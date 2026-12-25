@@ -95,9 +95,10 @@ priv fn TreeDiffs.file(mut out: TreeDiffs, d: [u8], e: TreeEntry) -> u32 {
     id | (e.mode << BLOB_BITS)
 }
 
-/// Appends the differences between two trees (either may be absent: `NO_TREE`) as one commit's.
+/// Appends the differences between two trees as one commit's. Without an old tree, everything is new.
+/// Directories that `limits` rule out are passed over.
 pub fn diff_trees(
-    mut r: Reader, st: Store, mut w: TreeWalker, old_tree: Option<[u8]>, new_tree: [u8], mut out: TreeDiffs,
+    mut r: Reader, st: Store, mut w: TreeWalker, old_tree: Option<[u8]>, new_tree: [u8], limits: PathSpec, mut out: TreeDiffs,
 ) needs { std.sys.Fs } fails { Handoff } {
     let a = if old_tree is .Some(t) { r.load_oid(st, t)? } else { NO_TREE }
     let b = r.load_oid(st, new_tree)?
@@ -147,6 +148,11 @@ pub fn diff_trees(
                 let dir_a = use_a && ea.mode == MODE_DIR
                 let dir_b = use_b && eb.mode == MODE_DIR
                 if dir_a || dir_b {
+                    if !limits.is_empty() {
+                        w.path.push('/')
+                        if !limits.may_hold(w.path) { continue }
+                        w.path.truncate(w.path.len() - 1)
+                    }
                     let ida: [u8; 20] = [0u8; 20]
                     let idb: [u8; 20] = [0u8; 20]
                     if dir_a { let _ = std.slice.copy_bytes(mut ida, x[ea.id..ea.id + 20]) }

@@ -45,6 +45,8 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
     for a in args { if a.contains("\u{FFFD}") { fail Handoff { why: "an argument is not UTF-8" } } }
     let full = try { std.sys.Fs.resolve(dir)? } catch { std.sys.IoError { .. } => fail Handoff { why: "the directory does not exist" } }
     let repo = Repo.find(if std.os.target() is .Windows { full.replace("\\", "/") } else { full.clone() })?
+    let home = index_home() ?? ""
+    check_git_version(full, home)?
     let config = Config.parse(ask_git(full, ["config", "--list", "-z", "--show-scope"])?)
     config.refuse_special()?
     let own = false
@@ -59,7 +61,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
     let place = Place { dir: full, repo: move repo, config: move config }
 
     let dirs = object_dirs(place.repo)?
-    let store = IndexFiles { home: index_home() ?? "", dir: "", names: [] }
+    let store = IndexFiles { home, dir: "", names: [] }
     let index_maps = Vec.new_linear<std.ReadMap>()
     if !store.home.is_empty() {
         store.dir = index_dir(store.home, place.repo)

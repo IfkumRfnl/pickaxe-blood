@@ -473,7 +473,7 @@ pub fn Index.save(x: Index, h: History, r: Records, fresh_pairs: [u32], blocks: 
 }
 
 /// Puts a file in place under its final name in one step, or not at all.
-priv fn place_file(dir: str, name: str, data: [u8]) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+pub fn place_file(dir: str, name: str, data: [u8]) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let part = "$dir/$name.${hex64(std.hash.wyhash(name, std.perf.now_ns()))}.part"
     let fd = std.sys.Fs.open(part, std.sys.OpenHow.CreateNew)?
     let wrote = try { std.sys.Fs.write_all(fd, data)?; true } catch { std.sys.IoError { .. } => false }

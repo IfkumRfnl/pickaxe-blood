@@ -173,6 +173,17 @@ pub fn PathSpec.matches(p: PathSpec, path: [u8], link: bool) -> bool {
     true
 }
 
+/// Whether a directory, its name ending in a slash, can hold anything the limits cover.
+pub fn PathSpec.may_hold(p: PathSpec, dir: [u8]) -> bool {
+    for i in p.items {
+        if i.exclude { continue }
+        let n = std.num.min<u64>(i.plain, dir.len())
+        if same_text(dir[0..n], i.text.view_of()[0..n], i.fold) { return true }
+        // `src` covers `src/`, but a shorter plain part before a wildcard says nothing about the rest.
+    }
+    false
+}
+
 const WILD_YES: u8 = 0
 const WILD_NO: u8 = 1
 const WILD_END: u8 = 2

@@ -7,7 +7,12 @@ pub struct LineDiff {
     /// Ranges of whole lines only in the old version, then only in the new one: from, to.
     gone: Vec<u64>
     come: Vec<u64>
+    /// Finds the old lines by their marks: slots hold the first line (plus one) of a chain through
+    /// `next`, and `last` its end. Lines are entered once, in order.
     table: Vec<u32>
+    last: Vec<u32>
+    next: Vec<u32>
+    size: u64
     ha: Vec<u32>
     hb: Vec<u32>
     ea: Vec<u64>
@@ -15,7 +20,7 @@ pub struct LineDiff {
 }
 
 pub fn LineDiff.new() -> LineDiff {
-    LineDiff { gone: [], come: [], table: Vec.filled<u32>(256, 0), ha: [], hb: [], ea: [], eb: [] }
+    LineDiff { gone: [], come: [], table: Vec.filled<u32>(256, 0), last: Vec.filled<u32>(256, 0), next: [], size: 64, ha: [], hb: [], ea: [], eb: [] }
 }
 
 @inline
@@ -72,6 +77,57 @@ priv fn skip_lines(at: u64, q: u64, mut marks: Vec<u32>, mut ends: Vec<u64>) -> 
     0
 }
 
+priv fn LineDiff.forget(mut s: LineDiff) {
+    s.size = 64
+    s.next.clear()
+    for k in 0u64..64 { s.table[k] = 0 }
+}
+
+priv fn LineDiff.enter(mut s: LineDiff, k: u64) {
+    let mask = s.size - 1
+    let mark = s.ha[k]
+    let q = (mark >> 1).to_u64() & mask
+    while s.table[q] != 0 && s.ha[(s.table[q] - 1).to_u64()] != mark { q = (q + 1) & mask }
+    if s.table[q] == 0 { s.table[q] = (k + 1).to_u32() } else { s.next[s.last[q].to_u64()] = k.to_u32() }
+    s.last[q] = k.to_u32()
+}
+
+/// Enters all marked old lines that are not in the table yet.
+priv fn LineDiff.enter_all(mut s: LineDiff) {
+    let k = s.next.len()
+    while s.next.len() < s.ha.len() { s.next.push(NONE) }
+    if s.ha.len() * 2 > s.size {
+        while s.ha.len() * 2 > s.size { s.size *= 4 }
+        if s.table.len() < s.size { s.table = Vec.filled<u32>(s.size, 0); s.last = Vec.filled<u32>(s.size, 0) }
+        else { for i in 0..s.size { s.table[i] = 0 } }
+        for i in 0..s.next.len() { s.next[i] = NONE }
+        k = 0
+    }
+    while k < s.ha.len() { s.enter(k); k += 1 }
+}
+
+/// The first old line from number `from` on with this mark, or `NONE`.
+@inline
+priv fn LineDiff.first(mut s: LineDiff, mark: u32, from: u64) -> u64 {
+    let mask = s.size - 1
+    let q = (mark >> 1).to_u64() & mask
+    while true {
+        let t = s.table[q]
+        if t == 0 { return NONE.to_u64() }
+        if s.ha[(t - 1).to_u64()] == mark { break }
+        q = (q + 1) & mask
+    }
+    let at = (s.table[q] - 1).to_u64()
+    if at >= from { return at }
+    while at < from {
+        // The slot stays taken by the last of the chain, for others to step over.
+        if s.next[at] == NONE { s.table[q] = (at + 1).to_u32(); return NONE.to_u64() }
+        at = s.next[at].to_u64()
+    }
+    s.table[q] = (at + 1).to_u32()
+    at
+}
+
 pub fn LineDiff.run(mut s: LineDiff, a: [u8], b: [u8]) {
     s.gone.clear()
     s.come.clear()
@@ -103,6 +159,7 @@ pub fn LineDiff.run(mut s: LineDiff, a: [u8], b: [u8]) {
     s.hb.clear()
     s.ea.clear()
     s.eb.clear()
+    s.forget()
     // The numbers of the lines at i and j among those marked so far.
     let qa: u64 = 0
     let qb: u64 = 0
@@ -113,29 +170,15 @@ pub fn LineDiff.run(mut s: LineDiff, a: [u8], b: [u8]) {
         mark_lines(b, j, tb, qb, window + 1, mut s.hb, mut s.eb)
         let na = std.num.min<u64>(s.ha.len() - qa, window)
         let nb = std.num.min<u64>(s.hb.len() - qb, window)
-        let size: u64 = 8
-        while size < na * 2 { size *= 2 }
-        if s.table.len() < size { s.table = Vec.filled<u32>(size, 0) } else { for k in 0..size { s.table[k] = 0 } }
-        let mask = size - 1
-        let k = na
-        while k > 0 {
-            k -= 1
-            // Later lines are entered first, so that the slot ends up with the nearest line.
-            let mark = s.ha[qa + k]
-            let q = (mark >> 1).to_u64() & mask
-            while s.table[q] != 0 && s.ha[qa + (s.table[q] - 1).to_u64()] != mark { q = (q + 1) & mask }
-            s.table[q] = (k + 1).to_u32()
-        }
+        s.enter_all()
         let best = std.u64.MAX
         let ma: u64 = 0
         let mb: u64 = 0
         for y in 0..nb {
             if y >= best { break }
-            let mark = s.hb[qb + y]
-            let q = (mark >> 1).to_u64() & mask
-            while s.table[q] != 0 && s.ha[qa + (s.table[q] - 1).to_u64()] != mark { q = (q + 1) & mask }
-            if s.table[q] == 0 { continue }
-            let x = (s.table[q] - 1).to_u64()
+            let line = s.first(s.hb[qb + y], qa)
+            if line >= qa + na { continue }
+            let x = line - qa
             // A lone brace or blank line agrees by chance: ask for the next line to agree too.
             let from: u64 = if y == 0 { j } else { s.eb[qb + y - 1] }
             let sure = s.eb[qb + y] - from > 8
@@ -169,6 +212,7 @@ pub fn LineDiff.run(mut s: LineDiff, a: [u8], b: [u8]) {
             j = xb
         }
         qa = skip_lines(i, qa, mut s.ha, mut s.ea)
+        if s.ha.len() == 0 { s.forget() }
         qb = skip_lines(j, qb, mut s.hb, mut s.eb)
     }
     add_range(mut s.gone, i, ta)

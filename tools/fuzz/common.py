@@ -1,0 +1,216 @@
+"""Shared helpers of the fuzz harness: running a command, quoting it, weighted choice, a clean environment."""
+import ctypes
+import os
+import re
+import resource
+import shutil
+import signal
+import subprocess
+import tempfile
+
+HANDED = b"pickaxe: handed to git: "
+HANDED_CODE = 125
+_libc = ctypes.CDLL(None)
+
+
+def pick(rng, table):
+    """One value of [(weight, value), ...]."""
+    total = 0
+    for w, _ in table:
+        total += w
+    x = rng.random() * total
+    for w, v in table:
+        x -= w
+        if x < 0:
+            return v
+    return table[-1][1]
+
+
+def scratch_base():
+    """A RAM disk when there is one: a repository is written and read back thousands of times a minute."""
+    base = os.environ.get("FUZZ_TMP")
+    if not base:
+        base = "/dev/shm" if os.access("/dev/shm", os.W_OK) else tempfile.gettempdir()
+    return base
+
+
+def new_scratch(prefix="pickaxe-fuzz-"):
+    return tempfile.mkdtemp(prefix=prefix, dir=scratch_base())
+
+
+def find_git(git):
+    """Absolute path of the git to compare with."""
+    path = shutil.which(git)
+    if not path:
+        raise SystemExit("no such git: %s" % git)
+    # Not realpath: the directory that goes on PATH must be one that holds a file called `git`.
+    return os.path.abspath(path)
+
+
+def base_env(git, extra=None):
+    """The environment both sides run in. Nothing of the user's own configuration may leak in."""
+    env = {k: v for k, v in os.environ.items()
+           if not k.startswith(("GIT_", "PICKAXE_", "LC_", "XDG_")) and k not in ("LANG", "LANGUAGE", "TZ", "PAGER")}
+    env["PATH"] = os.path.dirname(git) + os.pathsep + env.get("PATH", "/usr/bin:/bin")
+    env.update(HOME="/nonexistent-home", XDG_CACHE_HOME="/nonexistent-home/.cache",
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
+               GIT_TERMINAL_PROMPT="0", LC_ALL="C.UTF-8", TZ="UTC")
+    if extra:
+        env.update(extra)
+    return env
+
+
+class Result:
+    __slots__ = ("code", "out", "err")
+
+    def __init__(self, code, out, err):
+        self.code, self.out, self.err = code, out, err
+
+    def same(self, other):
+        return self.code == other.code and self.out == other.out and self.err == other.err
+
+    @property
+    def handed(self):
+        """Why the program would have run git instead, or None when it answered by itself."""
+        if self.code != HANDED_CODE:
+            return None
+        for line in self.err.split(b"\n"):
+            if line.startswith(HANDED):
+                return line[len(HANDED):].decode("latin-1")
+        return None
+
+
+def _no_big_files():
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0))
+
+
+def _obey_modes():
+    """Takes CAP_DAC_OVERRIDE and CAP_DAC_READ_SEARCH away, so that a read-only directory is one for root as well."""
+    if os.geteuid() == 0:
+        for capability in (1, 2):
+            _libc.prctl(24, capability, 0, 0, 0)   # PR_CAPBSET_DROP; the loss happens at exec
+
+
+def run(argv, env, cwd, timeout=30, full_disk=False, obey_modes=False):
+    """Runs to the end. code is None when it did not finish in time, negative when a signal ended it."""
+    if full_disk or obey_modes:
+        return finish(start(argv, env, cwd, full_disk, obey_modes), timeout)
+    return _run_fast(argv, env, cwd, timeout)
+
+
+def start(argv, env, cwd, full_disk=False, obey_modes=False):
+    """Starts it and returns at once; finish() collects the result."""
+    more = {}
+    if full_disk:
+        more.update(preexec_fn=_no_big_files, restore_signals=False)
+    elif obey_modes:
+        more.update(preexec_fn=_obey_modes)
+    try:
+        return subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, **more)
+    except OSError as e:
+        return _cannot_start(argv, e)
+
+
+def finish(p, timeout=30):
+    if isinstance(p, Result):
+        return p
+    try:
+        out, err = p.communicate(timeout=timeout)
+        return Result(p.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        p.kill()
+        out, err = p.communicate()
+        return Result(None, out, err)
+
+
+def side_job(argv, env, cwd, stdin=b"", timeout=5):
+    """Preparation done with git: (it went well, stdout). Kills children too: for some far-future dates git 2.98 never
+    finishes writing a commit-graph."""
+    p = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    try:
+        out = p.communicate(stdin, timeout=timeout)[0]
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        out = p.communicate()[0]
+    return p.returncode == 0, out
+
+
+def _cannot_start(argv, e):
+    return Result(-1000, b"", ("cannot start %r: %s" % (argv[0], e)).encode())
+
+
+_child = {"pid": 0, "late": False}
+_null = os.open(os.devnull, os.O_RDONLY)
+
+
+def _too_late(*_):
+    if _child["pid"]:
+        try:
+            os.kill(_child["pid"], signal.SIGKILL)
+            _child["late"] = True
+        except ProcessLookupError:   # it ended just now
+            pass
+
+
+def _run_fast(argv, env, cwd, timeout):
+    """subprocess costs more than git does on a small repository, so: posix_spawn, and output into memory files.
+    Changes the directory of this process; workers have one thread and only use absolute paths."""
+    out, err = os.memfd_create("out"), os.memfd_create("err")
+    try:
+        try:
+            os.chdir(cwd)
+            pid = os.posix_spawnp(argv[0], argv, env, setsigdef=[signal.SIGPIPE, signal.SIGXFSZ, signal.SIGINT],
+                                  file_actions=[(os.POSIX_SPAWN_DUP2, _null, 0), (os.POSIX_SPAWN_DUP2, out, 1), (os.POSIX_SPAWN_DUP2, err, 2)])
+        except OSError as e:
+            return _cannot_start(argv, e)
+        _child.update(pid=pid, late=False)
+        signal.signal(signal.SIGALRM, _too_late)
+        signal.setitimer(signal.ITIMER_REAL, timeout, 1)
+        status = os.waitpid(pid, 0)[1]
+        _child["pid"] = 0
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        code = None if _child["late"] else os.waitstatus_to_exitcode(status)
+        return Result(code, _contents(out), _contents(err))
+    finally:
+        os.close(out)
+        os.close(err)
+
+
+def _contents(fd):
+    size = os.fstat(fd).st_size
+    parts, at = [], 0
+    while at < size:
+        part = os.pread(fd, size - at, at)
+        if not part:
+            break
+        parts.append(part)
+        at += len(part)
+    return b"".join(parts)
+
+
+_PLAIN = re.compile(rb"^[A-Za-z0-9_@%+=:,./^~-]+$")
+
+
+def quote(arg):
+    """One argument for bash, readable and exact for any byte."""
+    if isinstance(arg, str):
+        arg = os.fsencode(arg)
+    if _PLAIN.match(arg) and not arg.startswith(b"~"):
+        return arg.decode()
+    if all(32 <= c < 127 for c in arg):
+        return "'" + arg.decode().replace("'", "'\\''") + "'"
+    out = []
+    for c in arg:
+        if c in b"\\'":
+            out.append("\\" + chr(c))
+        elif 32 <= c < 127:
+            out.append(chr(c))
+        else:
+            out.append("\\%03o" % c)
+    return "$'" + "".join(out) + "'"
+
+
+def quote_all(args):
+    return " ".join(quote(a) for a in args)

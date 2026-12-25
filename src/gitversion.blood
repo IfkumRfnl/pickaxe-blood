@@ -1,0 +1,53 @@
+/// Which git is installed. Older ones print some dates and find some renames differently, and the
+/// answer has to be the one that the user's own git gives.
+namespace pickaxe
+
+/// The oldest git whose answers are known to agree with those given here.
+const OLDEST: u64 = 2_046
+
+/// `git version 2.56.1.windows.1` as 2056, or 0.
+priv fn version_number(text: str) -> u64 {
+    if !text.starts_with("git version ") { return 0 }
+    let parts: [u64; 2] = [0, 0]
+    let k: u64 = 0
+    for i in 12..text.len() {
+        let c = text.byte(i)
+        if c >= '0' && c <= '9' && parts[k] < 1000 { parts[k] = parts[k] * 10 + (c - '0').to_u64() }
+        else if c == '.' && k == 0 { k = 1 }
+        else { break }
+    }
+    parts[0] * 1000 + parts[1]
+}
+
+/// Which file runs as `git`, with what tells one file from another.
+priv fn git_file() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let windows = std.os.target() is .Windows
+    let path = std.sys.Env.var("PATH") ?? ""
+    for dir in path.split(if windows { ";" } else { ":" }) {
+        if dir.is_empty() { continue }
+        let full = "$dir/${if windows { "git.exe" } else { "git" }}"
+        let s = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(full))? } catch { std.sys.IoError { .. } => continue }
+        if !(s.kind is .File) { continue }
+        // A small script that picks a git may pick another one tomorrow.
+        if s.len < 200_000 { return .None }
+        return .Some("$full ${s.len} ${s.modified.ns}")
+    }
+    .None
+}
+
+/// Hands over to a git that is too old. Asking takes a process, so the answer is kept.
+pub fn check_git_version(dir: str, home: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Handoff } {
+    let note = if home.is_empty() { "$home" } else { "$home/git-version" }
+    let file = if home.is_empty() { Option<str>.None } else { git_file() }
+    if file is .Some(f) {
+        if read_file(note) is .Some(d) {
+            let end = std.bytes.find_byte(d, 0, d.len(), '\n')
+            if end < d.len() && std.bytes.eq(d.view_of()[0..end], f) && version_number(lossy(d.view_of()[end + 1..d.len()])) >= OLDEST { return }
+        }
+    }
+    let said = lossy(ask_git(dir, ["version"])?)
+    if version_number(said) < OLDEST { fail Handoff { why: "this git is older than 2.46" } }
+    if file is .Some(f) {
+        try { std.sys.Fs.make_dir_all(home)?; place_file(home, "git-version", "$f\n$said")? } catch { std.sys.IoError { .. } => {} }
+    }
+}

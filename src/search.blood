@@ -383,7 +383,7 @@ priv fn refuse_tracked_attributes(place: Place, st: Store) needs { std.sys.Fs } 
     if r.kinds[slot] != KIND_COMMIT || !push_unhex_oid(r.data[slot], 5, mut tree) { fail Handoff { why: "a commit is damaged" } }
     let d = TreeDiffs.new()
     let w = TreeWalker.new()
-    diff_trees(mut r, st, mut w, .None, tree, mut d)?
+    diff_trees(mut r, st, mut w, .None, tree, PathSpec.none(), mut d)?
     for i in 0..d.paths.len() {
         if d.paths.at(i).ends_with(b".gitattributes") { fail Handoff { why: "a bare repository has attributes" } }
     }

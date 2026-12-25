@@ -1,0 +1,560 @@
+#!/usr/bin/env python3
+"""Runs `git log ...` and `pickaxe ...` on the same random questions and compares every byte.
+
+  compare.py fuzz   --program P [--git G] [--seeds A:B] [--time SECONDS] [--queries N] [--jobs N]
+  compare.py real   --program P --repo DIR [--seeds A:B] [--time SECONDS] [--window N] [--git-cache DIR]
+  compare.py replay --program P FAILURE_DIR        runs one saved difference again
+
+--index off|on|both|mix   whether the program may use its index (default both: each question is asked twice)
+--window N                real: most questions are about COMMIT~n..COMMIT with n up to N (default 20), so that git stays quick
+--handover N              one question in N also runs with the program allowed to start git (default 25, 0 for never)
+--variant V, --commits N  force one kind of object storage or size of history (fuzz)
+--save DIR                where differences go (default ./fuzz-failures)
+--keep-going N            stop after N differences (default 20)
+--no-shrink, --no-stderr  leave a difference as found; do not compare stderr of commands that succeed
+--reasons N               how many hand-over reasons to list (default 25)
+
+Exit status: 0 no differences, 1 differences, 2 nothing was compared.
+"""
+import argparse
+import collections
+import hashlib
+import json
+import multiprocessing
+import os
+import pickle
+import queue
+import random
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+import gen_query
+import gen_repo
+from common import Result, base_env, find_git, new_scratch, quote_all, run
+
+TIMEOUT = 30
+
+
+class Asker:
+    """Puts one query to git and to the program, in the same place and environment."""
+
+    def __init__(self, opts, repo):
+        self.o, self.repo = opts, repo
+        self.top = os.path.join(repo.root, repo.cwd) if repo.root else repo.cwd
+        self.env = base_env(opts.git, repo.env)
+        # What the environment allows, the program must allow too: it is given the same one, plus its own switches.
+        self.cache = os.path.join(repo.root or opts.scratch, "cache")
+        self.git_cache = None
+
+    def command(self, head, query, program=False):
+        where = os.path.join(os.fsencode(self.top), query.cwd) if query.cwd else os.fsencode(self.top)
+        argv = list(head)
+        if query.flag_c:
+            argv += ["-C", where]
+            cwd = self.repo.root or "/"
+        else:
+            cwd = where
+        if query.say_log or not program or query.args[:1] in (['-C'], [b'-C']):
+            argv.append("log")
+        return argv + query.args, cwd
+
+    def git(self, query, fresh=False):
+        key = None
+        if self.git_cache:
+            h = hashlib.sha256(repr((self.git_cache[1], query.args, query.cwd, query.flag_c, sorted(self.repo.env.items()))).encode())
+            key = os.path.join(self.git_cache[0], h.hexdigest())
+            if not fresh and os.path.exists(key):
+                with open(key, "rb") as f:
+                    r = Result(*pickle.load(f))
+                return r
+        argv, cwd = self.command([self.o.git], query)
+        r = run(argv, self.env, cwd, self.o.timeout)
+        if key and r.code is not None:
+            with open(key + ".%d" % os.getpid(), "wb") as f:
+                pickle.dump((r.code, r.out, r.err), f)
+            os.replace(key + ".%d" % os.getpid(), key)
+        return r
+
+    def program_env(self, index, no_git=True, cache=None):
+        env = dict(self.env)
+        env["PICKAXE_CACHE_DIR"] = cache or self.cache
+        if not index:
+            env["PICKAXE_NO_INDEX"] = "1"
+        if no_git:
+            env["PICKAXE_NO_GIT"] = "1"
+        return env
+
+    def program(self, query, index, no_git=True, cache=None, **kw):
+        argv, cwd = self.command(self.o.program, query, True)
+        return run(argv, self.program_env(index, no_git, cache), cwd, self.o.timeout * 2, **kw)
+
+    def shell(self, query, index, no_git=True):
+        """The whole thing as one line for bash."""
+        a, cwd = self.command([self.o.git], query)
+        b, _ = self.command(self.o.program, query, True)
+        env = self.program_env(index, no_git)
+        shown = {k: v for k, v in env.items() if k in ("LC_ALL", "TZ", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "HOME") or k.startswith("PICKAXE_") or k in self.repo.env}
+        prefix = " ".join("%s=%s" % (k, shlex.quote(v)) for k, v in sorted(shown.items()))
+        return "( cd %s && export PATH=%s:$PATH %s && cmp <(%s 2>&1; echo $?) <(%s 2>&1; echo $?) )" % (
+            quote_all([cwd]), shlex.quote(os.path.dirname(self.o.git)), prefix, quote_all(a), quote_all(b))
+
+
+def difference(want, got, compare_stderr=True):
+    """What kind of difference there is, None when equal. got may be a hand-over, which is not one."""
+    if got.handed is not None:
+        # The caller would now see git's output after ours: nothing may have been printed.
+        return "output before hand-over" if got.out else None
+    if got.code is None:
+        return "timeout"
+    if got.code < 0 and got.code != want.code:
+        return "crash %d" % -got.code
+    if got.out != want.out:
+        return "stdout"
+    if got.code != want.code:
+        return "exit"
+    if got.err != want.err and (compare_stderr or want.code):
+        return "stderr"
+    return None
+
+
+def first_difference(a, b):
+    n = len(os.path.commonprefix([a, b]))
+    start = a.rfind(b"\n", 0, n) + 1
+    return "at byte %d: git %r, program %r" % (n, a[start:n + 60], b[start:n + 60])
+
+
+def check(asker, query, index, no_git=True, want=None):
+    """(kind of difference or None, git's result, the program's result)."""
+    o = asker.o
+    if asker.repo.program_first:
+        got = asker.program(query, index, no_git)
+        want = asker.git(query)
+    else:
+        want = want or asker.git(query)
+        if want.code is None:
+            return None, want, None
+        got = asker.program(query, index, no_git)
+    if want.code is None:
+        return None, want, got
+    kind = difference(want, got, o.stderr)
+    if kind:
+        again = asker.git(query, fresh=True)
+        if again.code is None:
+            return None, want, got
+        if not again.same(want):   # a clock ticked between the two runs, or git changed the repository
+            got = asker.program(query, index, no_git)
+            want = asker.git(query, fresh=True)
+            kind = difference(want, got, o.stderr)
+    return kind, want, got
+
+
+def same_family(a, b):
+    return a is not None and b is not None and a.split()[0] == b.split()[0]
+
+
+def shrink(asker, query, index, kind, budget=250):
+    """Leaves out arguments, shortens texts and narrows the history while the difference stays of the same kind."""
+    left = [budget]
+    stop = time.time() + 40
+
+    def still(args, cwd=query.cwd):
+        if left[0] <= 0 or time.time() > stop:
+            return False
+        left[0] -= 1
+        return same_family(check(asker, gen_query.Query(args, cwd, query.flag_c, query.say_log), index)[0], kind)
+
+    args = list(query.args)
+
+    def drop_all():
+        nonlocal args
+        size = max(1, len(args) // 2)
+        while size:
+            i = 0
+            while i < len(args):
+                fewer = args[:i] + args[i + size:]
+                if still(fewer):
+                    args = fewer
+                else:
+                    i += 1
+            size //= 2
+
+    drop_all()
+    if query.cwd and still(args, b""):
+        query = gen_query.Query(args, b"", query.flag_c, query.say_log)
+    # The smallest history: one commit alone, else everything up to the oldest commit that shows it.
+    for more in ([b"-1"], []):
+        found = None
+        for c in asker.repo.commits[:80]:
+            if any(re.fullmatch(rb"[0-9a-f]{40,}", a) for a in args):
+                break
+            at = args.index(b"--") if b"--" in args else len(args)
+            if still(args[:at] + more + [c] + args[at:]):
+                found = args[:at] + more + [c] + args[at:]
+                break
+        if found:
+            args = found
+            drop_all()
+            break
+    # Shorter texts
+    for i in range(len(args)):
+        m = re.match(rb"(-[SG]|--[a-z-]+=)(.+)", args[i], re.S)
+        if not m:
+            continue
+        head, text = m.group(1), m.group(2)
+        size = max(1, len(text) // 2)
+        while size:
+            j = 0
+            while j < len(text):
+                fewer = text[:j] + text[j + size:]
+                if fewer and still(args[:i] + [head + fewer] + args[i + 1:]):
+                    text = fewer
+                    args[i] = head + text
+                else:
+                    j += size
+            size //= 2
+    return gen_query.Query(args, query.cwd, query.flag_c, query.say_log)
+
+
+def save_failure(o, asker, query, original, index, no_git, kind, want, got, label):
+    """Everything needed to look at it later. Returns the report."""
+    d = os.path.join(o.save, label)
+    n = 1
+    while os.path.exists(d):
+        n += 1
+        d = os.path.join(o.save, "%s-%d" % (label, n))
+    os.makedirs(d)
+    if asker.repo.root:
+        shutil.copytree(asker.repo.root, os.path.join(d, "root"), symlinks=True, ignore=shutil.ignore_patterns("cache") if not index else None)
+        copy = gen_repo.Repo()
+        copy.__dict__.update(asker.repo.__dict__)
+        copy.root = os.path.join(d, "root")
+        copy.save(os.path.join(d, "facts.json"))
+        # Absolute paths of the scratch directory (the promisor's url) follow the repository.
+        for base, _, names in os.walk(copy.root):
+            for name in names:
+                if name == "config":
+                    path = os.path.join(base, name)
+                    with open(path, "rb") as f:
+                        text = f.read()
+                    with open(path, "wb") as f:
+                        f.write(text.replace(os.fsencode(asker.repo.root), os.fsencode(copy.root)))
+        asker = Asker(o, copy)
+    else:
+        asker.repo.save(os.path.join(d, "facts.json"))
+    for name, r in (("git", want), ("program", got)):
+        for part, data in (("out", r.out), ("err", r.err)):
+            with open(os.path.join(d, "%s.%s" % (name, part)), "wb") as f:
+                f.write(data)
+    with open(os.path.join(d, "query.json"), "w") as f:
+        json.dump({"args": [a.decode("latin-1") for a in query.args], "cwd": query.cwd.decode("latin-1"), "flag_c": query.flag_c,
+                   "say_log": query.say_log, "index": index, "no_git": no_git, "kind": kind, "as_found": str(original), "timeout": o.timeout,
+                   "code": [want.code, got.code], "features": asker.repo.features}, f, indent=1)
+    line = asker.shell(query, index, no_git)
+    with open(os.path.join(d, "repro.sh"), "w") as f:
+        f.write("#!/bin/bash\n" + line + "\n")
+    detail = ""
+    if kind == "stdout":
+        detail = first_difference(want.out, got.out)
+    elif kind in ("exit", "stderr") or kind.startswith(("crash", "timeout")):
+        detail = "exit %s and %s; stderr %r and %r" % (want.code, got.code, want.err[-200:], got.err[-200:])
+    return "DIFFERENCE %s [%s] %s\n  %s\n  %s\n  saved in %s" % (label, kind, ", ".join(asker.repo.features), line, detail, d)
+
+
+class Tally(collections.Counter):
+    """Counts, plus the hand-over reasons under ("handed", reason)."""
+
+
+def ask_all(o, asker, rng, tally, reports, label, deadline):
+    maker = gen_query.Maker(rng, asker.repo)
+    for q in range(o.queries):
+        if deadline and time.time() > deadline:
+            return
+        query = maker.query()
+        if asker.repo.program_first or o.handover and rng.randrange(o.handover) == 0:
+            runs = [(False, True), (True, False)]
+        elif o.index == "both":
+            runs = [(False, True), (True, True)]
+        else:
+            runs = [({"on": True, "off": False}.get(o.index, rng.random() < 0.5), True)]
+        if o.index == "off":
+            runs = [(False, n) for n in {n for _, n in runs}]
+        want = None
+        t = time.time()
+        for index, no_git in runs:
+            kind, want, got = check(asker, query, index, no_git, want)
+            if want.code is None:
+                tally["git too slow"] += 1
+                break
+            tally["compared"] += 1
+            if want.code:
+                tally["git failed"] += 1
+            elif want.out:
+                tally["with output"] += 1
+            if got.handed is not None:
+                tally["handed"] += 1
+                tally["handed", got.handed] += 1
+            elif no_git:
+                tally["native"] += 1
+            if kind:
+                tally["different"] += 1
+                tally["different", kind] += 1
+                small, w, g = query, want, got
+                if o.shrink and no_git and not asker.repo.program_first:
+                    small = shrink(asker, query, index, kind)
+                    k2, w, g = check(asker, small, index, no_git)
+                    if not k2:   # does not happen every time
+                        small, w, g, kind = query, want, got, kind + " (not every time)"
+                reports.append(save_failure(o, asker, small, query, index, no_git, kind, w, g, "%s-%d" % (label, q)))
+                break
+        tally["seconds asking"] += time.time() - t
+
+
+def fuzz_seed(o, seed, deadline):
+    tally, reports = Tally(), []
+    root = os.path.join(o.scratch, "s%d" % seed)
+    try:
+        t = time.time()
+        repo = gen_repo.make(seed, root, o.git, commits=o.commits, variant=o.variant)
+        tally["seconds building"] += time.time() - t
+        tally["repositories"] += 1
+        ask_all(o, Asker(o, repo), random.Random("q%d" % seed), tally, reports, "seed%d" % seed, deadline)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    return tally, reports
+
+
+def real_facts(o, seed):
+    """Texts, paths, refs and dates drawn from an existing repository."""
+    rng = random.Random("real%d" % seed)
+    env = base_env(o.git)
+
+    def g(*args):
+        return subprocess.run([o.git, "-C", o.repo, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True).stdout
+    r = gen_repo.Repo()
+    r.cwd, r.window = o.repo, o.window
+    r.commits = o.real_commits
+    # A stretch around a few commits, so that texts, paths and ranges have to do with each other.
+    for c in rng.sample(r.commits, min(6, len(r.commits))):
+        out = g("show", "--format=%an <%ae>%x00%s%x00%ct%x00", "-p", "--no-ext-diff", "--no-textconv", "-m", "--first-parent", "--no-renames", "-U2", c.decode())[:300000]
+        parts = out.split(b"\0", 3)
+        if len(parts) < 4:
+            continue
+        r.focus.append(c)
+        r.people.append(parts[0])
+        r.subjects.append(parts[1])
+        r.dates.append(int(parts[2]) if parts[2].isdigit() else 0)
+        body = [x[1:] for x in parts[3].split(b"\n") if x[:1] in b"+- " and len(x) > 1 and (x[:1] != b" " or rng.random() < 0.2) and not x.startswith((b"+++", b"---"))]
+        for x in rng.sample(body, min(12, len(body))):
+            r.lines.append(x[:120])
+            r.words += [w for w in re.findall(rb"\w+", x)[:12] if len(w) > 1]
+        names = [x for x in g("ls-tree", "-r", "-z", "--name-only", c.decode()).split(b"\0") if x]
+        changed = [x for x in g("diff-tree", "-r", "-z", "--root", "--no-commit-id", "--name-only", c.decode()).split(b"\0") if x]
+        r.paths += changed[:10] + rng.sample(names, min(6, len(names)))
+        r.present += [x for x in changed if os.path.exists(os.path.join(os.fsencode(o.repo), x))]
+        r.renamed += [x for x in g("diff-tree", "-r", "-z", "-M", "--diff-filter=R", "--no-commit-id", "--name-only", c.decode()).split(b"\0") if x][:5]
+    r.words = r.words or [b"the"]
+    r.dirs = sorted({p.rpartition(b"/")[0] for p in r.paths} - {b""})
+    for line in rng.sample(o.real_refs, min(60, len(o.real_refs))):
+        for prefix, to in ((b"refs/heads/", r.branches), (b"refs/tags/", r.tags), (b"refs/remotes/", r.remotes)):
+            if line.startswith(prefix):
+                to.append(line[len(prefix):])
+                break
+        else:
+            r.refs.append(line)
+    if g("rev-parse", "--is-bare-repository").strip() == b"false":
+        r.subdirs = [d for d in sorted({p.split(b"/")[0] for p in r.paths if b"/" in p}) if os.path.isdir(os.path.join(os.fsencode(o.repo), d))]
+    r.env = {"TZ": rng.choice(gen_repo.TIMEZONES), "LC_ALL": rng.choice(["C", "C.UTF-8"])}
+    r.features = ["real", os.path.basename(o.repo)]
+    return r
+
+
+def real_seed(o, seed, deadline):
+    tally, reports = Tally(), []
+    repo = real_facts(o, seed)
+    tally["repositories"] += 1
+    asker = Asker(o, repo)
+    asker.cache = os.path.join(o.scratch, "cache")   # shared by all workers: that is how it will be used
+    if o.git_cache:
+        asker.git_cache = (o.git_cache, o.real_state)
+    ask_all(o, asker, random.Random("q%d" % seed), tally, reports, "real-%s-%d" % (os.path.basename(o.repo), seed), deadline)
+    return tally, reports
+
+
+def worker(o, number, todo, done, deadline):
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
+    job = {"fuzz": fuzz_seed, "real": real_seed}.get(o.mode) or o.job
+    while True:
+        seed = todo.get()
+        if seed is None or deadline and time.time() > deadline:
+            break
+        try:
+            done.put((seed,) + job(o, seed, deadline))
+        except Exception:
+            import traceback
+            done.put((seed, Tally({"harness errors": 1}), ["HARNESS ERROR seed %d\n%s" % (seed, traceback.format_exc())]))
+    done.put(None)
+
+
+def run_seeds(o):
+    """Spreads the seeds over the workers and prints differences as they come. Returns the totals."""
+    a, _, b = o.seeds.partition(":")
+    first, last = (int(a), int(b)) if b else (0, int(a))
+    deadline = time.time() + o.time if o.time else None
+    todo, done = multiprocessing.Queue(o.jobs * 2), multiprocessing.Queue()
+    crew = [multiprocessing.Process(target=worker, args=(o, i, todo, done, deadline), daemon=True) for i in range(o.jobs)]
+    for p in crew:
+        p.start()
+    total, start, busy, seeds = Tally(), time.time(), len(crew), iter(range(first, last))
+    stopping, failures, shown = False, 0, time.time()
+    pending = next(seeds, None)
+    ends = 0
+    try:
+        while busy:
+            while ends < o.jobs:   # keep the queue filled, then one end mark per worker
+                item = None if pending is None or stopping or deadline and time.time() > deadline else pending
+                try:
+                    todo.put_nowait(item)
+                except queue.Full:
+                    break
+                if item is None:
+                    ends += 1
+                else:
+                    pending = next(seeds, None)
+            try:
+                got = done.get(timeout=0.2)
+            except queue.Empty:
+                if all(not p.is_alive() for p in crew):
+                    break
+                continue
+            if got is None:
+                busy -= 1
+                continue
+            _, tally, reports = got
+            total.update(tally)
+            for r in reports:
+                print(r, flush=True)
+                failures += 1
+            if failures >= o.keep_going and not stopping:
+                print("stopping after %d differences" % failures, flush=True)
+                stopping = True
+            if time.time() - shown > 15:
+                shown = time.time()
+                print("... %d repositories, %d comparisons, %d differences, %.0f/s" % (
+                    total["repositories"], total["compared"], total["different"], total["compared"] / (shown - start)), flush=True)
+    except KeyboardInterrupt:
+        print("interrupted")
+    total["wall"] = time.time() - start
+    for p in crew:
+        p.join(5)
+        if p.is_alive():
+            p.terminate()
+    return total
+
+
+def summary(o, t):
+    n = t["compared"] or 1
+    print("%s: %d repositories, %d comparisons in %.1f s (%.0f per second, %d workers)" % (
+        o.mode, t["repositories"], t["compared"], t["wall"], t["compared"] / max(t["wall"], 0.001), o.jobs))
+    print("  answered by the program itself %d (%.1f%%), handed to git %d (%.1f%%)" % (t["native"], 100 * t["native"] / n, t["handed"], 100 * t["handed"] / n))
+    print("  git printed something in %d, failed in %d, was too slow in %d" % (t["with output"], t["git failed"], t["git too slow"]))
+    reasons = sorted(((c, k[1]) for k, c in t.items() if isinstance(k, tuple) and k[0] == "handed"), reverse=True)
+    for c, why in reasons[:o.reasons]:
+        print("    %6d  %s" % (c, why))
+    if len(reasons) > o.reasons:
+        print("    ... %d more reasons" % (len(reasons) - o.reasons))
+    kinds = ", ".join("%s %d" % (k[1], c) for k, c in t.items() if isinstance(k, tuple) and k[0] == "different")
+    print("  DIFFERENCES: %d%s" % (t["different"], " (%s)" % kinds if kinds else ""))
+    if t["harness errors"]:
+        print("  HARNESS ERRORS: %d" % t["harness errors"])
+    if t["different"] or t["harness errors"]:
+        return 1
+    return 0 if t["compared"] else 2
+
+
+def replay(o):
+    d = os.path.abspath(o.failure)
+    with open(os.path.join(d, "query.json")) as f:
+        q = json.load(f)
+    root = os.path.join(d, "root")
+    repo = gen_repo.Repo.load(os.path.join(d, "facts.json"), root if os.path.exists(root) else None)
+    query = gen_query.Query([a.encode("latin-1") for a in q["args"]], q["cwd"].encode("latin-1"), q["flag_c"], q["say_log"])
+    asker = Asker(o, repo)
+    print(asker.shell(query, q["index"], q["no_git"]))
+    kind, want, got = check(asker, query, q["index"], q["no_git"])
+    print("exit: git %s, program %s; %s" % (want.code, got.code, "DIFFERENT: " + kind if kind else "handed to git: " + got.handed if got.handed is not None else "equal"))
+    if kind == "stdout":
+        print(first_difference(want.out, got.out))
+    elif kind:
+        print("git stderr %r\nprogram stderr %r" % (want.err[-500:], got.err[-500:]))
+    return 1 if kind else 0
+
+
+def options(doc=__doc__, modes=("fuzz", "real", "replay")):
+    p = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("mode", choices=modes)
+    p.add_argument("failure", nargs="?")
+    p.add_argument("--program", required=True, help="command line of the program, split like a shell would")
+    p.add_argument("--git", default="git")
+    p.add_argument("--seeds", default="0:1000000000")
+    p.add_argument("--time", type=float, default=0)
+    p.add_argument("--queries", type=int, default=25)
+    p.add_argument("--jobs", type=int, default=2)
+    p.add_argument("--index", choices=("off", "on", "both", "mix"), default="both")
+    p.add_argument("--handover", type=int, default=25)
+    p.add_argument("--variant")
+    p.add_argument("--commits", type=int)
+    p.add_argument("--repo")
+    p.add_argument("--window", type=int, default=20)
+    p.add_argument("--git-cache")
+    p.add_argument("--save", default="fuzz-failures")
+    p.add_argument("--keep-going", type=int, default=20)
+    p.add_argument("--reasons", type=int, default=25)
+    p.add_argument("--timeout", type=float, help="seconds for git; the program gets twice that (default 30, real: 8)")
+    p.add_argument("--no-shrink", dest="shrink", action="store_false")
+    p.add_argument("--no-stderr", dest="stderr", action="store_false")
+    o = p.parse_args()
+    o.git = find_git(o.git)
+    o.program = shlex.split(o.program)
+    o.program[0] = os.path.abspath(o.program[0]) if os.path.exists(o.program[0]) else shutil.which(o.program[0]) or sys.exit("no such program: " + o.program[0])
+    o.save = os.path.abspath(o.save)
+    o.timeout = o.timeout or (8 if o.mode == "real" else TIMEOUT)
+    if o.seeds == "0:1000000000" and not o.time:
+        o.time = 60
+    return o
+
+
+def prepare_real(o):
+    o.repo = os.path.abspath(o.repo or sys.exit("real needs --repo"))
+    env = base_env(o.git)
+
+    def g(*args):
+        return subprocess.run([o.git, "-C", o.repo, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, check=True).stdout
+    refs = g("for-each-ref", "--format=%(objectname) %(refname)")
+    o.real_refs = [x.split(b" ", 1)[1] for x in refs.splitlines()]
+    o.real_commits = g("rev-list", "--all", "HEAD").split()
+    o.real_state = hashlib.sha256(refs + g("rev-parse", "HEAD") + g("version") + os.fsencode(o.repo)).hexdigest()
+    if o.git_cache:
+        os.makedirs(o.git_cache, exist_ok=True)
+        o.git_cache = os.path.abspath(o.git_cache)
+
+
+def main():
+    o = options()
+    o.scratch = new_scratch()
+    try:
+        if o.mode == "replay":
+            return replay(o)
+        if o.mode == "real":
+            prepare_real(o)
+        return summary(o, run_seeds(o))
+    finally:
+        shutil.rmtree(o.scratch, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

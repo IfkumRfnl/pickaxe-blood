@@ -294,7 +294,7 @@ pub fn History.need_pairs(mut h: History, st: Store, commits: [u32], workers: u6
                         let c = todo[i].to_u64()
                         let ref_at = against[c]
                         let old: Option<[u8]> = if ref_at == NONE { .None } else { .Some(trees[ref_at.to_u64() * 20..ref_at.to_u64() * 20 + 20]) }
-                        diff_trees(mut r, st, mut w, old, trees[c * 20..c * 20 + 20], mut out)?
+                        diff_trees(mut r, st, mut w, old, trees[c * 20..c * 20 + 20], PathSpec.none(), mut out)?
                         r.tidy()
                     }
                     done.push((k, move out))
@@ -362,7 +362,7 @@ pub fn History.edge_sums(mut h: History, st: Store, edge: [u32], limits: PathSpe
         let d = TreeDiffs.new()
         {
             let old: Option<[u8]> = if n == 0 { .None } else { let o = edge[n - 1].to_u64(); .Some(h.trees.view_of()[o * 20..o * 20 + 20]) }
-            diff_trees(mut r, st, mut w, old, h.trees.view_of()[c * 20..c * 20 + 20], mut d)?
+            diff_trees(mut r, st, mut w, old, h.trees.view_of()[c * 20..c * 20 + 20], limits, mut d)?
         }
         r.tidy()
         let i: u64 = 0
