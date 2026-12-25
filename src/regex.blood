@@ -46,8 +46,12 @@ priv struct RxTable {
     /// The starting state by what is to the left.
     starts: [u32; 8]
     /// The state most text leaves a search in, if there is one, and the bytes that lead out of it.
-    /// Everything up to the next of those can be skipped.
+    /// With `skip` those are rare enough to look for the next one instead of running.
     idle: u32
+    skip: bool
+    /// What is to the left of it, when a byte that keeps the state idle also ends every match that
+    /// was under way. `RX_NONE` when one may go on.
+    idle_left: u32
     exits: std.bytes.ByteSet
     learned: bool
 }
@@ -70,7 +74,7 @@ pub fn Regex.scratch(re: pickaxe.Regex) -> pickaxe.RegexScratch {
 }
 
 priv fn rx_table(run: RxRun) -> RxTable {
-    RxTable { run, cells: [], states: [], ids: Map.new<Vec<u32>, u32>(), starts: [RX_EMPTY; 8], idle: RX_EMPTY, exits: std.bytes.ByteSet.new(), learned: false }
+    RxTable { run, cells: [], states: [], ids: Map.new<Vec<u32>, u32>(), starts: [RX_EMPTY; 8], idle: RX_EMPTY, skip: false, idle_left: RX_NONE, exits: std.bytes.ByteSet.new(), learned: false }
 }
 
 // Building states.
@@ -123,7 +127,7 @@ priv fn rx_step(re: pickaxe.Regex, mut seen: Vec<u32>, mut round: u32, state: Ve
 
 priv fn rx_next_round(mut seen: Vec<u32>, mut round: u32) {
     if round == std.u32.MAX {
-        for i in 0..seen.len() { seen[i] = 0 }
+        for x in mut seen { x = 0 }
         round = 0
     }
     round += 1
@@ -227,15 +231,21 @@ priv fn rx_run(cells: [u32], columns: [u16; 256], d: [u8], from: u64, end: u64, 
     at
 }
 
-/// The same, but skips along while the state is `idle`.
+/// The same, but `since` becomes the last place where a byte left the state `idle`, and with `skip`
+/// everything up to the next of `exits` is passed over there.
+@inline(always)
 @overflow(wrap)
-priv fn rx_run_idle(cells: [u32], columns: [u16; 256], exits: std.bytes.ByteSet, idle: u32, d: [u8], from: u64, mut row: u32) -> u64 {
+priv fn rx_run_idle(cells: [u32], columns: [u16; 256], exits: std.bytes.ByteSet, idle: u32, skip: bool, d: [u8], from: u64, mut row: u32, mut since: u64) -> u64 {
     let at = from
     let s = row
+    let last = since
     while at < d.len() {
-        if s == idle {
+        if skip && s == idle {
             match exits.find_first(d, at) {
-                .Some(p) => { at = p }
+                .Some(p) => {
+                    if p > at { last = p }
+                    at = p
+                }
                 .None => {
                     at = d.len()
                     break
@@ -244,10 +254,12 @@ priv fn rx_run_idle(cells: [u32], columns: [u16; 256], exits: std.bytes.ByteSet,
         }
         let cell = cells[(s + columns[d[at].to_u64()].to_u32()).to_u64()]
         if cell >= RX_SPECIAL { break }
-        s = cell
         at += 1
+        if !skip && s == idle && cell == idle { last = at }
+        s = cell
     }
     row = s
+    since = last
     at
 }
 
@@ -255,7 +267,7 @@ priv fn rx_run_idle(cells: [u32], columns: [u16; 256], exits: std.bytes.ByteSet,
 @cold
 priv fn rx_learn(re: pickaxe.Regex, mut t: RxTable, mut seen: Vec<u32>, mut round: u32, start: u32) {
     t.learned = true
-    let best: u64 = RX_BUSY
+    let best: u64 = 1000
     let probes: Vec<u8> = [' ', 'q', '(']
     for probe in probes {
         let row = start
@@ -265,15 +277,23 @@ priv fn rx_learn(re: pickaxe.Regex, mut t: RxTable, mut seen: Vec<u32>, mut roun
         if row >= RX_SPECIAL { continue }
         let busy: u64 = 0
         let exits: [u64; 4] = [0; 4]
+        let fresh = true
         for b in 0..=255u8 {
             let column = re.byte_columns[b.to_u64()].to_u64()
-            if column != 0 && rx_cell(re, mut t, mut seen, mut round, row, column) == row { continue }
+            if column != 0 && rx_cell(re, mut t, mut seen, mut round, row, column) == row {
+                let (_, under_way) = rx_step(re, mut seen, mut round, t.states[row.to_u64() / re.columns], re.column_a[column].to_u64(), false)
+                if !under_way.is_empty() { fresh = false }
+                continue
+            }
             rx_set_bit(mut exits, b)
             busy += rx_frequency(b)
         }
         if busy < best {
             best = busy
             t.idle = row
+            t.skip = busy < RX_BUSY
+            let left = rx_context(re, re.column_a[re.byte_columns[probe.to_u64()].to_u64()].to_u64())
+            t.idle_left = if fresh && rx_start(re, mut t, mut seen, mut round, left) == row { left } else { RX_NONE }
             t.exits = std.bytes.ByteSet.from_bitmap(exits)
         }
     }
@@ -298,18 +318,35 @@ priv fn rx_cell(re: pickaxe.Regex, mut t: RxTable, mut seen: Vec<u32>, mut round
     if cell == RX_EMPTY { rx_fill(re, mut t, mut seen, mut round, row, column) } else { cell }
 }
 
+/// What a search found. `since` is a place the first match can't begin before, with what is left
+/// of it in `left`.
+@derive(Copy)
+priv struct RxFound {
+    verdict: pickaxe.RegexVerdict
+    end: u64
+    since: u64
+    left: u32
+}
+
 /// Where the first match ends, or which line has one: `end` is the first place in
 /// `d[from..stop]` where a match is complete, or in a `Lines` table a place in the line that has
-/// it, its newline at the latest. `at` says what is left of `from`; the text ends at `d.len()`.
-priv fn rx_search(re: pickaxe.Regex, mut t: RxTable, mut seen: Vec<u32>, mut round: u32, d: [u8], from: u64, stop: u64, left: u32) -> (pickaxe.RegexVerdict, u64) {
+/// it, its newline at the latest. `left` says what is left of `from`; the text ends at `d.len()`.
+priv fn rx_search(re: pickaxe.Regex, mut t: RxTable, mut seen: Vec<u32>, mut round: u32, d: [u8], from: u64, stop: u64, left: u32) -> RxFound {
     let row = rx_start(re, mut t, mut seen, mut round, left)
     let at = from
     if !t.learned {
         rx_learn(re, mut t, mut seen, mut round, row)
         row = rx_start(re, mut t, mut seen, mut round, left)
     }
+    let since = std.u64.MAX
     while true {
-        at = if t.idle != RX_EMPTY { rx_run_idle(t.cells, re.byte_columns, t.exits, t.idle, d[..stop], at, mut row) } else { rx_run(t.cells, re.byte_columns, d, at, stop, mut row) }
+        at = if t.idle != RX_EMPTY && t.skip {
+            rx_run_idle(t.cells, re.byte_columns, t.exits, t.idle, true, d[..stop], at, mut row, mut since)
+        } else if t.idle != RX_EMPTY && t.run == .Any {
+            rx_run_idle(t.cells, re.byte_columns, t.exits, t.idle, false, d[..stop], at, mut row, mut since)
+        } else {
+             rx_run(t.cells, re.byte_columns, d, at, stop, mut row)
+        }
         let column = re.columns - 1
         let len: u64 = 1
         if at < stop {
@@ -320,17 +357,18 @@ priv fn rx_search(re: pickaxe.Regex, mut t: RxTable, mut seen: Vec<u32>, mut rou
                 len = l
             }
         } else if at < d.len() {
-            return (.No, stop)
+            return RxFound { verdict: .No, end: stop, since: from, left }
         }
         let cell = rx_cell(re, mut t, mut seen, mut round, row, column)
         if cell >= RX_SPECIAL {
-            if cell & RX_HIT != 0 { return (.Yes, at) }
-            return (if cell == RX_UNSURE { .Unsure } else { .No }, at)
+            if cell & RX_HIT == 0 { return RxFound { verdict: if cell == RX_UNSURE { .Unsure } else { .No }, end: at, since: from, left } }
+            if since == std.u64.MAX || t.idle_left == RX_NONE { return RxFound { verdict: .Yes, end: at, since: from, left } }
+            return RxFound { verdict: .Yes, end: at, since, left: t.idle_left }
         }
         row = cell
         at += len
     }
-    (.No, at)
+    RxFound { verdict: .No, end: at, since: from, left }
 }
 
 /// The end of the longest match that starts at `from`.
@@ -373,20 +411,28 @@ pub fn Regex.matches(re: pickaxe.Regex, mut scratch: pickaxe.RegexScratch, text:
         if rx_scan_next(re.scan, text, 0) == text.len() { return .No }
         if re.scan_is_match { return .Yes }
     }
-    let (verdict, _) = rx_search(re, mut scratch.any, mut scratch.seen, mut scratch.round, text, 0, text.len(), RX_AT_NEWLINE | RX_AT_BEGBUF)
-    verdict
+    rx_search(re, mut scratch.any, mut scratch.seen, mut scratch.round, text, 0, text.len(), RX_AT_NEWLINE | RX_AT_BEGBUF).verdict
 }
 
 /// The first line from `from` on, which begins a line, that has a match when it is matched alone,
 /// newline included. The fast way through many lines. An `Unsure` line may have one; `end` is
 /// where to go on after either.
 pub fn Regex.next_line(re: pickaxe.Regex, mut scratch: pickaxe.RegexScratch, data: [u8], from: u64) -> pickaxe.RegexMatch {
-    let line = rx_next_line(re, mut scratch, data, from)
-    if re.facts.odd_case {
-        let odd = rx_odd_case(data, from, line.end)
-        if odd < line.end { return RegexMatch { verdict: .Unsure, start: rx_line_start(data, from, odd), end: rx_line_end(data, odd) } }
+    if !re.facts.odd_case { return rx_next_line(re, mut scratch, data, from) }
+    // Never far ahead of the line returned, or many odd lines would take quadratic time.
+    let at = from
+    let reach: u64 = 256
+    while at < data.len() {
+        let end = if data.len() - at <= reach { data.len() } else { rx_line_end(data, at + reach) }
+        let odd = rx_odd_case(data, at, end)
+        let stop = if odd < end { rx_line_start(data, at, odd) } else { end }
+        let line = rx_next_line(re, mut scratch, data[..stop], at)
+        if line.verdict != .No { return line }
+        if odd < end { return RegexMatch { verdict: .Unsure, start: stop, end: rx_line_end(data, odd) } }
+        at = end
+        reach *= 2
     }
-    line
+    RegexMatch { verdict: .No, start: data.len(), end: data.len() }
 }
 
 priv fn rx_next_line(re: pickaxe.Regex, mut scratch: pickaxe.RegexScratch, data: [u8], from: u64) -> pickaxe.RegexMatch {
@@ -400,15 +446,15 @@ priv fn rx_next_line(re: pickaxe.Regex, mut scratch: pickaxe.RegexScratch, data:
         let start = rx_line_start(data, at, found)
         let end = rx_line_end(data, found)
         if re.scan_is_match { return RegexMatch { verdict: .Yes, start, end } }
-        let (verdict, _) = rx_search(re, mut scratch.any, mut scratch.seen, mut scratch.round, data[start..end], 0, end - start, RX_AT_NEWLINE | RX_AT_BEGBUF)
+        let verdict = rx_search(re, mut scratch.any, mut scratch.seen, mut scratch.round, data[start..end], 0, end - start, RX_AT_NEWLINE | RX_AT_BEGBUF).verdict
         if verdict != .No { return RegexMatch { verdict, start, end } }
         at = end
     }
     if at >= n { return RegexMatch { verdict: .No, start: n, end: n } }
-    let (verdict, found) = rx_search(re, mut scratch.lines, mut scratch.seen, mut scratch.round, data, at, n, RX_AT_NEWLINE | RX_AT_BEGBUF)
+    let hit = rx_search(re, mut scratch.lines, mut scratch.seen, mut scratch.round, data, at, n, RX_AT_NEWLINE | RX_AT_BEGBUF)
     // After a final newline there is no further line.
-    if verdict == .No || found >= n && data[n - 1] == '\n' { return RegexMatch { verdict: .No, start: n, end: n } }
-    RegexMatch { verdict, start: rx_line_start(data, at, found), end: rx_line_end(data, found) }
+    if hit.verdict == .No || hit.end >= n && data[n - 1] == '\n' { return RegexMatch { verdict: .No, start: n, end: n } }
+    RegexMatch { verdict: hit.verdict, start: rx_line_start(data, at, hit.end), end: rx_line_end(data, hit.end) }
 }
 
 /// The start of the line that `at` is in, but no less than `from`.
@@ -460,17 +506,20 @@ priv fn rx_first_match(re: pickaxe.Regex, mut scratch: pickaxe.RegexScratch, dat
 
 /// `find` for matches that are complete before `stop`.
 priv fn rx_find(re: pickaxe.Regex, mut scratch: pickaxe.RegexScratch, d: [u8], from: u64, stop: u64, at_left: u32) -> pickaxe.RegexMatch {
-    let left = at_left
-    let (found, first_end) = rx_search(re, mut scratch.any, mut scratch.seen, mut scratch.round, d, from, stop, left)
-    if found != .Yes { return RegexMatch { verdict: found, start: d.len(), end: d.len() } }
+    let found = rx_search(re, mut scratch.any, mut scratch.seen, mut scratch.round, d, from, stop, at_left)
+    if found.verdict != .Yes { return RegexMatch { verdict: found.verdict, start: d.len(), end: d.len() } }
     // This match starts no later than any other ends, so the leftmost one starts before that too;
     // on the same line, when matches don't cross lines.
     let at = from
-    if !re.facts.can_match_newline {
-        at = rx_line_start(d, from, first_end)
+    let left = at_left
+    if !re.facts.can_match_empty && found.since > from {
+        at = found.since
+        left = found.left
+    } else if !re.facts.can_match_newline {
+        at = rx_line_start(d, from, found.end)
         if at != from { left = RX_AT_NEWLINE }
     }
-    while at <= first_end {
+    while at <= found.end {
         let (verdict, end) = rx_longest(re, mut scratch.here, mut scratch.seen, mut scratch.round, d, at, left)
         if verdict == .Yes && end == at {
             let slip = rx_slip(re, d, at, left)
@@ -558,7 +607,8 @@ priv fn rx_starts_differ(re: pickaxe.Regex, a: u32, b: u32) -> bool {
 pub fn Regex.count(re: pickaxe.Regex, mut scratch: pickaxe.RegexScratch, data: [u8], limit: u64) -> pickaxe.RegexCount {
     if re.facts.odd_case && Regex.has_odd_case(data) { return RegexCount { count: 0, sure: false } }
     let count: u64 = 0
-    if !re.facts.line_local || re.plain {
+    // Line by line is only better when a literal rules out most of them.
+    if !re.facts.line_local || re.plain || re.scan.texts.is_empty() {
         let done = rx_count(re, mut scratch, data, mut count, limit)
         return RegexCount { count, sure: done }
     }

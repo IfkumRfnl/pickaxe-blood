@@ -101,8 +101,8 @@ pub fn Store.entry(st: Store, loc: u64) -> Entry fails { Handoff } {
     let pack = loc >> 48
     let off = loc & 0xFFFF_FFFF_FFFF
     let d = st.packs[pack - 1].data
-    // The checksum at the end of the pack is longer than any header, so these reads stay inside.
-    if off + 40 > d.len() { fail Handoff { why: "a pack file is damaged" } }
+    // The checksum at the end of the pack is 20 bytes, and a header is shorter.
+    if off + 20 > d.len() { fail Handoff { why: "a pack file is damaged" } }
     let at = off
     let c = d[at]
     at += 1
@@ -129,7 +129,7 @@ pub fn Store.entry(st: Store, loc: u64) -> Entry fails { Handoff } {
         return Entry { kind, size, body: at, base: loc - back }
     }
     if kind == 7 {
-        if at + 28 > d.len() { fail Handoff { why: "a pack file is damaged" } }
+        if at + 20 > d.len() { fail Handoff { why: "a pack file is damaged" } }
         return Entry { kind, size, body: at + 20, base: st.locate(d[at..at + 20]) }
     }
     if kind == 0 || kind == 5 { fail Handoff { why: "a pack file is damaged" } }

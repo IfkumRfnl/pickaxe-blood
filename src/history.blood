@@ -50,17 +50,44 @@ pub fn History.pairs_of(h: History, c: u64) -> [u32] {
 @inline
 pub fn History.is_snapshot(h: History, c: u64) -> bool { h.against[c] != NONE && h.parents_of(c).len() == 0 }
 
-/// Commits as they come out of the object store, before they have a place in the history.
-struct Found {
+/// Commits as they come out of the object store, before they have a place in the history. A number
+/// is given to an id as soon as it is mentioned.
+pub struct Found {
     ids: Oids
     trees: Vec<u8>
     dates: Vec<i64>
-    parent_ends: Vec<u32>
-    /// Parents' ids, 20 bytes each.
-    parents: Vec<u8>
+    /// Where a commit's parents start in `parents`, or `NONE` while the commit has not been read.
+    parent_at: Vec<u32>
+    parent_n: Vec<u32>
+    parents: Vec<u32>
 }
 
-priv fn Found.new() -> Found { Found { ids: Oids.new(), trees: [], dates: [], parent_ends: [], parents: [] } }
+pub fn Found.new() -> Found { Found { ids: Oids.new(), trees: [], dates: [], parent_at: [], parent_n: [], parents: [] } }
+
+/// The number of an id.
+pub fn Found.name(mut f: Found, oid: [u8], at: u64) -> u32 {
+    let (id, fresh) = f.ids.add(oid, at)
+    if fresh {
+        f.trees.push_u64_le(0)
+        f.trees.push_u64_le(0)
+        f.trees.push_u32_le(0)
+        f.dates.push(0)
+        f.parent_at.push(NONE)
+        f.parent_n.push(0)
+    }
+    id
+}
+
+@inline
+pub fn Found.known(f: Found, id: u64) -> bool { f.parent_at[id] != NONE }
+
+/// Records a commit whose parents have been appended to `parents` from `start` on.
+pub fn Found.fill(mut f: Found, id: u64, tree: [u8], date: i64, start: u64) {
+    let _ = std.slice.copy_bytes(mut f.trees.items.slice_mut(id * 20, id * 20 + 20), tree)
+    f.dates[id] = date
+    f.parent_at[id] = start.to_u32()
+    f.parent_n[id] = (f.parents.len() - start).to_u32()
+}
 
 priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
 
@@ -89,30 +116,34 @@ pub fn commit_date(d: [u8], from: u64) -> i64 fails { Handoff } {
 }
 
 /// Takes in one raw commit object.
-priv fn Found.add(mut f: Found, oid: [u8], d: [u8]) fails { Handoff } {
-    let (_, fresh) = f.ids.add(oid, 0)
-    if !fresh { return }
-    if d.len() < 47 || !starts_with_at(d, 0, b"tree ") || d[45] != '\n' || !push_unhex_oid(d, 5, mut f.trees) {
+priv fn Found.add(mut f: Found, oid: [u8], d: [u8]) -> u32 fails { Handoff } {
+    let id = f.name(oid, 0)
+    if f.known(id.to_u64()) { return id }
+    let raw: Vec<u8> = []
+    if d.len() < 47 || !starts_with_at(d, 0, b"tree ") || d[45] != '\n' || !push_unhex_oid(d, 5, mut raw) {
         fail Handoff { why: "a commit is damaged" }
     }
+    let start = f.parents.len()
     let at: u64 = 46
     while at + 48 < d.len() && starts_with_at(d, at, b"parent ") {
-        if d[at + 47] != '\n' || !push_unhex_oid(d, at + 7, mut f.parents) { fail Handoff { why: "a commit is damaged" } }
+        if d[at + 47] != '\n' || !push_unhex_oid(d, at + 7, mut raw) { fail Handoff { why: "a commit is damaged" } }
+        let p = f.name(raw, raw.len() - 20)
+        f.parents.push(p)
         at += 48
     }
-    f.parent_ends.push((f.parents.len() / 20).to_u32())
-    f.dates.push(commit_date(d, at)?)
+    f.fill(id.to_u64(), raw.view_of()[0..20], commit_date(d, at)?, start)
+    id
 }
 
 priv fn Found.absorb(mut f: Found, move g: Found) {
+    let number: Vec<u32> = []
+    for k in 0..g.ids.len() { number.push(f.name(g.ids.raw, k * 20)) }
     for k in 0..g.ids.len() {
-        let (_, fresh) = f.ids.add(g.ids.raw, k * 20)
-        if !fresh { continue }
-        f.trees.push_bytes(g.trees.view_of()[k * 20..k * 20 + 20])
-        f.dates.push(g.dates[k])
-        let from: u64 = if k == 0 { 0 } else { g.parent_ends[k - 1].to_u64() }
-        f.parents.push_bytes(g.parents.view_of()[from * 20..g.parent_ends[k].to_u64() * 20])
-        f.parent_ends.push((f.parents.len() / 20).to_u32())
+        let id = number[k].to_u64()
+        if !g.known(k) || f.known(id) { continue }
+        let start = f.parents.len()
+        for i in g.parent_at[k].to_u64()..(g.parent_at[k] + g.parent_n[k]).to_u64() { f.parents.push(number[g.parents[i].to_u64()]) }
+        f.fill(id, g.trees.view_of()[k * 20..k * 20 + 20], g.dates[k], start)
     }
 }
 
@@ -133,12 +164,12 @@ priv fn all_packed_commits(st: Store, workers: u64, mut found: Found) needs { st
                     for i in from..std.num.min<u64>(from + step, count) {
                         let p = st.packs[k]
                         let off = p.offset(i)
-                        if off + 40 > p.data.len() { fail Handoff { why: "a pack file is damaged" } }
+                        if off + 20 > p.data.len() { fail Handoff { why: "a pack file is damaged" } }
                         if ((p.data[off] >> 4) & 7) != KIND_COMMIT { continue }
                         let e = st.entry(((k + 1) << 48) | off)?
                         buf.clear()
                         r.unzip(p.data, e.body, e.size, mut buf)?
-                        part.add(p.idx[1032 + i * 20..1052 + i * 20], buf)?
+                        let _ = part.add(p.idx[1032 + i * 20..1052 + i * 20], buf)?
                     }
                 }
                 .Ok(move part)
@@ -153,12 +184,22 @@ priv fn all_packed_commits(st: Store, workers: u64, mut found: Found) needs { st
     }
 }
 
-/// Adds `tips` and everything they reach.
-pub fn History.extend(mut h: History, st: Store, tips: [u8], workers: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+/// Reads one commit from the object store.
+priv fn Found.read(mut f: Found, st: Store, mut r: Reader, id: u64) needs { std.sys.Fs } fails { Handoff } {
+    let oid: [u8; 20] = [0u8; 20]
+    let _ = std.slice.copy_bytes(mut oid, f.ids.raw.view_of()[id * 20..id * 20 + 20])
+    r.tidy()
+    let slot = r.load_oid(st, oid)?
+    if r.kinds[slot] != KIND_COMMIT { fail Handoff { why: "a commit is not a commit" } }
+    let _ = f.add(oid, r.data[slot])?
+}
+
+/// Adds `tips` and everything they reach. A few new commits are read one by one; for many, git's
+/// commit-graph is asked, and then all the packs.
+pub fn History.extend(mut h: History, st: Store, tips: [u8], use_graph: bool, workers: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     let found = Found.new()
     let r = Reader.new(4_000_000)
     let read_one: u64 = 0
-    let bulk = false
     // Depth first, first parent first, emitting a commit once its parents are done: neighbours in
     // this order have neighbouring trees.
     let order: Vec<u32> = []
@@ -166,69 +207,46 @@ pub fn History.extend(mut h: History, st: Store, tips: [u8], workers: u64) needs
     let stack: Vec<u32> = []
     for t in 0..tips.len() / 20 {
         if h.commits.find(tips, t * 20) != NONE { continue }
-        let first = found.ids.find(tips, t * 20)
-        if first == NONE {
-            let slot = r.load_oid(st, tips[t * 20..t * 20 + 20])?
-            if r.kinds[slot] != KIND_COMMIT { fail Handoff { why: "a commit is not a commit" } }
-            found.add(tips[t * 20..t * 20 + 20], r.data[slot])?
-            first = (found.ids.len() - 1).to_u32()
-        }
-        stack.push(first)
+        stack.push(found.name(tips, t * 20))
         while stack.len() > 0 {
             let c = stack[stack.len() - 1].to_u64()
             while state.len() < found.ids.len() { state.push(0) }
             if state[c] == 2 { let _ = stack.pop() ?? 0; continue }
-            let from: u64 = if c == 0 { 0 } else { found.parent_ends[c - 1].to_u64() }
-            let to = found.parent_ends[c].to_u64()
             if state[c] == 1 {
                 state[c] = 2
                 order.push(c.to_u32())
                 let _ = stack.pop() ?? 0
                 continue
             }
+            if !found.known(c) {
+                read_one += 1
+                if use_graph && (read_one == 64 || (read_one == 1 && graph_is_small(st.dirs))) { let _ = found.take_graph(st.dirs)? }
+                if read_one == 512 { all_packed_commits(st, workers, mut found)? }
+                if !found.known(c) { found.read(st, mut r, c)? }
+                while state.len() < found.ids.len() { state.push(0) }
+            }
             state[c] = 1
-            let k = to
+            let from = found.parent_at[c].to_u64()
+            let k = from + found.parent_n[c].to_u64()
             while k > from {
                 k -= 1
-                if h.commits.find(found.parents, k * 20) != NONE { continue }
-                let p = found.ids.find(found.parents, k * 20)
-                if p == NONE {
-                    read_one += 1
-                    if read_one > 256 && !bulk {
-                        bulk = true
-                        all_packed_commits(st, workers, mut found)?
-                        p = found.ids.find(found.parents, k * 20)
-                    }
-                }
-                if p == NONE {
-                    let oid: [u8; 20] = [0u8; 20]
-                    let _ = std.slice.copy_bytes(mut oid, found.parents.view_of()[k * 20..k * 20 + 20])
-                    r.tidy()
-                    let slot = r.load_oid(st, oid)?
-                    if r.kinds[slot] != KIND_COMMIT { fail Handoff { why: "a commit is not a commit" } }
-                    found.add(oid, r.data[slot])?
-                    p = (found.ids.len() - 1).to_u32()
-                }
-                if p.to_u64() >= state.len() || state[p.to_u64()] == 0 { stack.push(p) }
-                else if state[p.to_u64()] == 1 { fail Handoff { why: "a commit is its own ancestor" } }
+                let p = found.parents[k]
+                if state[p.to_u64()] == 2 || h.commits.find(found.ids.raw, p.to_u64() * 20) != NONE { continue }
+                if state[p.to_u64()] == 1 { fail Handoff { why: "a commit is its own ancestor" } }
+                stack.push(p)
             }
         }
     }
-    if order.len() == 0 { return }
-    let base = h.len()
-    let place: Vec<u32> = Vec.filled<u32>(found.ids.len(), NONE)
-    for n in 0..order.len() {
-        let c = order[n].to_u64()
-        place[c] = (base + n).to_u32()
+    for c0 in order {
+        let c = c0.to_u64()
+        let n = h.len()
         let _ = h.commits.add(found.ids.raw, c * 20)
         h.trees.push_bytes(found.trees.view_of()[c * 20..c * 20 + 20])
         h.dates.push(found.dates[c])
-        let from: u64 = if c == 0 { 0 } else { found.parent_ends[c - 1].to_u64() }
-        for k in from..found.parent_ends[c].to_u64() {
-            h.parents.push(h.commits.find(found.parents, k * 20))
-        }
+        let from = found.parent_at[c].to_u64()
+        for k in from..from + found.parent_n[c].to_u64() { h.parents.push(h.commits.find(found.ids.raw, found.parents[k].to_u64() * 20)) }
         h.parent_ends.push(h.parents.len().to_u32())
-        let ps = h.parents_of(base + n)
+        let ps = h.parents_of(n)
         h.against.push(if ps.len() > 0 { ps[0] } else { NONE })
         h.pair_at.push(NONE)
         h.pair_n.push(0)

@@ -110,8 +110,9 @@ pub struct Ref { name: str, oid: [u8; 20], target: str }
 
 /// All loose refs below `dir`/`name`.
 priv fn list_loose(dir: str, name: str, mut out: Vec<Ref>) needs { std.sys.Fs } fails { Handoff } {
-    let entries = try { std.sys.Fs.list("$dir/$name")? } catch { std.sys.IoError { .. } => return }
-    for e in entries {
+    let found = try { std.sys.Fs.list_lossless("$dir/$name")? } catch { std.sys.IoError { .. } => return }
+    if found.invalid.len() > 0 { fail Handoff { why: "a ref has an odd name" } }
+    for e in found.entries {
         let full = "$name/${e.name}"
         if e.name.ends_with(".lock") || e.name.starts_with(".") { continue }
         if (e.kind is .Dir) || (!(e.kind is .File) && is_dir("$dir/$full")) { list_loose(dir, full, mut out)?; continue }

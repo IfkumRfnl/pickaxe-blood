@@ -54,6 +54,7 @@ priv fn is_utf8_name(v: str) -> bool { let w = lower_text(v); w == "utf-8" || w 
 
 /// Refuses settings that change the answer in ways not done here.
 pub fn Config.refuse_special(c: Config) fails { Handoff } {
+    for v in c.values { if v.contains("\u{FFFD}") { fail Handoff { why: "a setting is not UTF-8" } } }
     if !c.local { fail Handoff { why: "git does not trust this repository" } }
     if c.flag("log.showsignature", false)? { fail Handoff { why: "log.showSignature is set" } }
     if c.get("log.follow") is .Some(v) { if lower_text(v) != "false" { fail Handoff { why: "log.follow is set" } } }
@@ -62,6 +63,7 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
     for i in 0..c.keys.len() {
         let k = c.keys[i]
         let v = c.values[i]
+        c.refuse_odd(i)?
         if k.starts_with("color.") && lower_text(v) == "always" { fail Handoff { why: "colours are always on" } }
         if (k == "i18n.logoutputencoding" || k == "i18n.commitencoding") && !is_utf8_name(v) { fail Handoff { why: "$k is not UTF-8" } }
         if k == "log.diffmerges" || k == "diff.orderfile" || k == "log.excludedecoration" || k == "log.initialdecorationset" || k == "core.commentchar" && false {
@@ -79,6 +81,52 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
             if !known { fail Handoff { why: "the repository uses $k" } }
         }
     }
+}
+
+priv fn is_size(v: str) -> bool {
+    let n = v.len()
+    if n > 0 && !(v.byte(n - 1) >= '0' && v.byte(n - 1) <= '9') { let c = lower_byte(v.byte(n - 1)); if c != 'k' && c != 'm' && c != 'g' { return false }; n -= 1 }
+    if n == 0 || n > 9 { return false }
+    for i in 0..n { if v.byte(i) < '0' || v.byte(i) > '9' { return false } }
+    true
+}
+
+/// Git stops at a setting it cannot make sense of, even one that does not matter here. So every
+/// setting that `git log` reads is either understood or left to git.
+priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
+    let k = c.keys[i]
+    let v = c.values[i]
+    let w = lower_text(v)
+    let dots: u64 = 0
+    for n in 0..k.len() { if k.byte(n) == '.' { dots += 1 } }
+    let ok = true
+    if k.starts_with("diff.") && dots > 1 {
+        if k.ends_with(".cachetextconv") { let _ = c.flag(k, false)? }
+        else if k.ends_with(".binary") { ok = w == "auto" || w == "true" || w == "false" }
+        else { ok = k.ends_with(".textconv") || k.ends_with(".command") || k.ends_with(".xfuncname") || k.ends_with(".funcname") || k.ends_with(".wordregex") }
+    } else if k.starts_with("diff.") {
+        if k == "diff.noprefix" || k == "diff.mnemonicprefix" || k == "diff.indentheuristic" || k == "diff.trustexitcode" || k == "diff.autorefreshindex" || k == "diff.suppressblankempty" { let _ = c.flag(k, false)? }
+        else if k == "diff.context" || k == "diff.interhunkcontext" || k == "diff.statgraphwidth" || k == "diff.renamelimit" { ok = is_size(v) && v.len() < 9 }
+        else if k == "diff.algorithm" { ok = w == "myers" || w == "default" || w == "minimal" || w == "patience" || w == "histogram" }
+        else if k == "diff.submodule" { ok = v == "short" || v == "log" || v == "diff" }
+        else if k == "diff.colormoved" { ok = v == "no" || v == "default" || v == "blocks" || v == "zebra" || v == "dimmed-zebra" || v == "plain" || v == "true" || v == "false" }
+        else { ok = k == "diff.renames" || k == "diff.relative" || k == "diff.tool" || k == "diff.guitool" || k == "diff.external" || k == "diff.srcprefix" || k == "diff.dstprefix" }
+    } else if k.starts_with("log.") {
+        ok = k == "log.date" || k == "log.decorate" || k == "log.abbrevcommit" || k == "log.showroot" || k == "log.showsignature" || k == "log.follow" || k == "log.mailmap"
+    } else if k.starts_with("core.") {
+        for name in ["filemode", "bare", "symlinks", "ignorecase", "quotepath", "logallrefupdates", "trustctime", "precomposeunicode", "protecthfs", "protectntfs",
+            "longpaths", "fscache", "preloadindex", "commitgraph", "multipackindex", "warnambiguousrefs", "sparsecheckout", "sparsecheckoutcone", "usereplacerefs"] {
+            if k == "core.$name" && !(name == "logallrefupdates" && w == "always") { let _ = c.flag(k, false)? }
+        }
+        for name in ["packedgitwindowsize", "packedgitlimit", "deltabasecachelimit"] { if k == "core.$name" && !is_size(v) { ok = false } }
+    } else if k.starts_with("color.") {
+        if dots == 1 { ok = w == "auto" || w == "never" || w == "false" || w == "true" || w == "no" || w == "yes" }
+    } else if k.starts_with("format.") {
+        ok = k == "format.pretty" || !(k == "format.filenamemaxlength" || k == "format.encodeemailheaders")
+    } else if k.starts_with("grep.") {
+        ok = false
+    }
+    if !ok { fail Handoff { why: "the setting $k is unusual" } }
 }
 
 /// `core.abbrev`: a length, or `.None` for the usual one.

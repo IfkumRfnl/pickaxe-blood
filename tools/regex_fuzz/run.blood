@@ -1,0 +1,147 @@
+/// The Blood side of driver.c: reads its cases on stdin, writes the same lines, with `U` for a
+/// pattern that is refused and `?` for an answer that is not sure. It also checks what
+/// `RegexFacts` promises, and writes `F` where that is wrong.
+///
+///   regex_fuzz < cases > actual
+///   regex_fuzz time TEXT PATTERN [i][u]     how fast one pattern goes over a file
+namespace regex_fuzz
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    if args.len() >= 3 { return time(args)? }
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+    let d: [u8] = input
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < d.len() {
+        let flags = d[at]
+        let n = d[at + 1].to_u64() | d[at + 2].to_u64() << 8
+        let pattern = d[at + 3..at + 3 + n]
+        at += 3 + n
+        let texts = d[at]
+        at += 1
+        let first = at
+        for _ in 0..texts { at += 4 + std.bytes.load_u32_le(d, at).to_u64() }
+        answer(d[first..at], pattern, flags & 1 != 0, flags & 2 != 0, mut out) catch {
+            pickaxe.RegexError.Unsupported { .. } => { for _ in 0..texts { out.push_str("U\n") } }
+        }
+        if out.len() > 1 << 20 {
+            std.sys.Stdio.write_out(out)?
+            out.clear()
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+}
+
+priv fn answer(d: [u8], pattern: [u8], icase: bool, utf8: bool, mut out: std.bytes.Bytes) fails { pickaxe.RegexError } {
+    let re = pickaxe.Regex.compile(pattern, icase, utf8)?
+    let scratch = re.scratch()
+    let other_scratch = re.scratch()
+    let same_in_c = utf8 && !re.facts.mode_matters
+    let c = pickaxe.Regex.compile(pattern, icase, utf8 && !same_in_c)?
+    let c_scratch = c.scratch()
+    let at: u64 = 0
+    while at < d.len() {
+        let n = std.bytes.load_u32_le(d, at).to_u64()
+        let text = d[at + 4..at + 4 + n]
+        at += 4 + n
+        push_verdict(mut out, re.matches(mut scratch, text))
+        let whole = re.find(mut other_scratch, text, 0, false)
+        push_match(mut out, whole, 0)
+        push_match(mut out, re.find(mut scratch, text, n / 3, true), n / 3)
+        let count = re.count(mut scratch, text, 0)
+        if count.sure { out.push_u64(count.count) } else { out.push_byte('?') }
+        out.push_str(" :")
+        let from: u64 = 0
+        while from < n {
+            let line = re.next_line(mut scratch, text, from)
+            while from < line.start {
+                out.push_byte('0')
+                from = std.num.min(std.bytes.find_byte(text, from, n, '\n') + 1, n)
+            }
+            if line.verdict == .No { break }
+            out.push_byte(if line.verdict == .Yes { '1' } else { '?' })
+            from = line.end
+        }
+        if !facts_hold(re, text, whole) || same_in_c && (c.find(mut c_scratch, text, 0, false) != whole || c.count(mut c_scratch, text, 0) != count) { out.push_byte('F') }
+        out.push_byte('\n')
+    }
+}
+
+priv fn facts_hold(re: pickaxe.Regex, text: [u8], m: pickaxe.RegexMatch) -> bool {
+    if m.verdict != .Yes { return true }
+    let found = text[m.start..m.end]
+    if found.len() == 0 && !re.facts.can_match_empty { return false }
+    if std.bytes.find_byte(found, 0, found.len(), '\n') < found.len() && !re.facts.can_match_newline { return false }
+    if re.facts.literals.is_empty() || re.facts.odd_case && pickaxe.Regex.has_odd_case(text) { return true }
+    for literal in re.facts.literals {
+        for i in 0..found.len() {
+            if i + literal.len() > found.len() { break }
+            let k: u64 = 0
+            while k < literal.len() && (found[i + k] == literal[k] || re.facts.literals_ignore_case && std.text.ascii_lower(found[i + k]) == literal[k]) { k += 1 }
+            if k == literal.len() { return true }
+        }
+    }
+    false
+}
+
+priv fn push_verdict(mut out: std.bytes.Bytes, v: pickaxe.RegexVerdict) {
+    out.push_byte(match v { .Yes => '1', .No => '0', .Unsure => '?' })
+    out.push_byte(' ')
+}
+
+priv fn push_match(mut out: std.bytes.Bytes, m: pickaxe.RegexMatch, base: u64) {
+    match m.verdict {
+        .Yes => {
+            out.push_u64(m.start - base)
+            out.push_byte(' ')
+            out.push_u64(m.end - base)
+            out.push_byte(' ')
+        }
+        .No => out.push_str("- - "),
+        .Unsure => out.push_str("? ? "),
+    }
+}
+
+priv fn time(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let text = std.sys.Fs.read(args[1])?
+    let flags = if args.len() > 3 { args[3].clone() } else { "" }
+    let out = ""
+    let re = pickaxe.Regex.compile(args[2], flags.contains("i"), flags.contains("u")) catch {
+        pickaxe.RegexError.Unsupported { why } => {
+            std.sys.Stdio.write_out("unsupported: $why\n")?
+            return
+        }
+    }
+    let scratch = re.scratch()
+    for round in 0..3 {
+        let t0 = std.perf.now_ns()
+        let lines: u64 = 0
+        let at: u64 = 0
+        while at < text.len() {
+            let m = re.next_line(mut scratch, text, at)
+            if m.verdict == .No { break }
+            lines += 1
+            at = m.end
+        }
+        let t1 = std.perf.now_ns()
+        let each: u64 = 0
+        let total: u64 = 0
+        at = 0
+        while at < text.len() {
+            let end = std.num.min(std.bytes.find_byte(text, at, text.len(), '\n') + 1, text.len())
+            if re.matches(mut scratch, text.view_of()[at..end]) == .Yes { each += 1 }
+            total += 1
+            at = end
+        }
+        let t2 = std.perf.now_ns()
+        let count = re.count(mut scratch, text, 0)
+        let t3 = std.perf.now_ns()
+        if round == 2 {
+            out.push("next_line: $lines of $total lines, ${(t1 - t0) / 1000} us, ${text.len() * 1000 / (t1 - t0)} MB/s\n")
+            out.push("matches:   $each lines, ${(t2 - t1) / total} ns each\n")
+            out.push("count:     ${count.count}, ${(t3 - t2) / 1000} us\n")
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+}

@@ -1,0 +1,37 @@
+/// Runs `xdiff_changed` over the cases `tools/diff_ref.c` wrote, printing what that program prints for them.
+namespace pickaxe_fuzz.xdiff
+
+/// `xdiff CASES [ROUNDS]`: with ROUNDS, times the cases instead, over and over.
+pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let d = std.sys.Fs.read(args[0])?
+    let rounds: u64 = if args.len() > 1 { std.num.parse_u64(args[1]) ?? 1 } else { 0 }
+    let s = pickaxe.XdiffScratch.new()
+    let a: Vec<pickaxe.XdiffLine> = []
+    let b: Vec<pickaxe.XdiffLine> = []
+    let out = std.bytes.Bytes.new()
+    let begin = std.perf.now_ns()
+    for _ in 0..std.num.max(rounds, 1) {
+        out.clear()
+        let at: u64 = 0
+        while at < d.len() {
+            let trim = std.bytes.load_u32_le(d, at) != 0
+            let a_len = std.bytes.load_u32_le(d, at + 4).to_u64()
+            let b_len = std.bytes.load_u32_le(d, at + 8).to_u64()
+            at += 12
+            let mid = at + a_len
+            pickaxe.xdiff_changed(d[at..mid], d[mid..mid + b_len], trim, mut s, mut a, mut b)
+            at = mid + b_len
+            out.push_u32_le(a.len().to_u32())
+            out.push_u32_le(b.len().to_u32())
+            for x in a { out.push_u32_le(x.from) }
+            for x in b { out.push_u32_le(x.from) }
+        }
+    }
+    let spent = std.perf.now_ns() - begin
+    if rounds > 0 {
+        std.sys.Stdio.eprintln("${spent / rounds / 1000} us per round")
+    } else {
+        std.sys.Stdio.write_out(out)?
+    }
+}

@@ -50,6 +50,7 @@ priv fn long_value(args: [str], mut i: u64, name: str) -> Option<str> fails { Ha
     if a == name {
         if i + 1 >= args.len() { fail Handoff { why: "$name needs a value" } }
         i += 1
+        if args[i] == "--" { fail Handoff { why: "$name needs a value" } }
         return .Some(args[i].clone())
     }
     if a.len() > name.len() && a.starts_with(name) && a.byte(name.len()) == '=' { return .Some(a[name.len() + 1..a.len()].clone()) }
@@ -81,6 +82,7 @@ priv fn git_can_finish(a: str) -> bool {
 pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
     let q = Query { look: .None, text: "", revs: [], paths: [], walk: WalkOptions {}, ages: [], git_does: "", show_args: [] }
     let negated = false
+    let by_message = false
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
@@ -103,7 +105,7 @@ pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
                 i += 1
                 if i < args.len() { text = args[i].clone() }
             }
-            if text.is_empty() { fail Handoff { why: "there is no text to look for" } }
+            if text.is_empty() || (text == "--" && a.len() == 2) { fail Handoff { why: "there is no text to look for" } }
             let lines = a.starts_with("-G")
             if (q.look is .Text) && lines || (q.look is .Lines) && !lines { fail Handoff { why: "-S and -G are both given" } }
             q.look = if lines { .Lines } else { .Text }
@@ -139,7 +141,7 @@ pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
         else if a.len() > 1 && a.byte(1) >= '0' && a.byte(1) <= '9' { q.max_count = whole_number(a[1..a.len()])? }
         else if a == "-n" {
             i += 1
-            if i >= args.len() { fail Handoff { why: "-n needs a value" } }
+            if i >= args.len() || args[i] == "--" { fail Handoff { why: "-n needs a value" } }
             q.max_count = whole_number(args[i])?
         }
         else if a.starts_with("-n") { q.max_count = whole_number(a[2..a.len()])? }
@@ -153,12 +155,13 @@ pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
             let one = a.clone()
             if a == "--date" || a == "--author" || a == "--committer" || a == "--grep" || a == "--diff-filter" {
                 i += 1
-                if i >= args.len() { fail Handoff { why: "$a needs a value" } }
+                if i >= args.len() || args[i] == "--" { fail Handoff { why: "$a needs a value" } }
                 one = "$a=${args[i]}"
             }
             let taken = try { style.option(one)? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }
             if !taken {
                 if !git_can_finish(one) { fail Handoff { why: "the option $a is not done here" } }
+                if one.starts_with("--author=") || one.starts_with("--committer=") || one.starts_with("--grep=") || one == "--invert-grep" { by_message = true }
                 if q.git_does.is_empty() { q.git_does = one }
             }
         }
@@ -167,5 +170,7 @@ pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
     }
     if q.look is .None { fail Handoff { why: "there is no -S or -G" } }
     if q.pickaxe_regex && (q.look is .Lines) { fail Handoff { why: "-G and --pickaxe-regex are both given" } }
+    // These would count commits before the message has a say.
+    if by_message && (q.skip > 0 || (q.reverse && q.max_count >= 0)) { fail Handoff { why: "a limit on the number of commits together with one on messages" } }
     q
 }

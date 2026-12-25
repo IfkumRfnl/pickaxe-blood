@@ -1,0 +1,173 @@
+/// The expected answers come from glibc 2.39 and git's compat/regex, by tools/regex_fuzz.
+namespace pickaxe
+
+priv fn rx_hits(pattern: [u8], text: [u8], icase: bool, utf8: bool) -> bool {
+    let re = Regex.compile(pattern, icase, utf8) catch {
+        RegexError.Unsupported { .. } => {
+            assert false
+            return false
+        }
+    }
+    let scratch = re.scratch()
+    let verdict = re.matches(mut scratch, text)
+    let found = re.find(mut scratch, text, 0, false)
+    assert verdict != .Unsure && found.verdict == verdict
+    let line = re.next_line(mut scratch, text, 0)
+    if text.len() > 0 && std.bytes.find_byte(text, 0, text.len(), '\n') + 1 >= text.len() { assert line.verdict == verdict }
+    verdict == .Yes
+}
+
+priv fn rx_yes(pattern: [u8], text: [u8]) -> bool { rx_hits(pattern, text, false, false) && rx_hits(pattern, text, false, true) }
+
+priv fn rx_no(pattern: [u8], text: [u8]) -> bool { !rx_hits(pattern, text, false, false) && !rx_hits(pattern, text, false, true) }
+
+priv fn rx_refused(pattern: [u8], icase: bool, utf8: bool) -> bool {
+    let _ = Regex.compile(pattern, icase, utf8) catch { RegexError.Unsupported { .. } => return true }
+    false
+}
+
+/// The matches `contains` in diffcore-pickaxe.c goes through, as "0-1 3-5".
+priv fn rx_spans(pattern: [u8], text: [u8]) -> str fails { pickaxe.RegexError } {
+    let re = Regex.compile(pattern, false, false)?
+    let scratch = re.scratch()
+    let out = ""
+    let at: u64 = 0
+    let count: u64 = 0
+    while at < text.len() {
+        let m = re.find(mut scratch, text, at, count > 0)
+        if m.verdict != .Yes { break }
+        if count > 0 { out.push(" ") }
+        out.push("${m.start}-${m.end}")
+        count += 1
+        at = if m.start == m.end { m.end + 1 } else { m.end }
+    }
+    assert re.count(mut scratch, text, 0) == RegexCount { count, sure: true }
+    out
+}
+
+test "regex literals, alternatives and groups" {
+    assert rx_yes(b"foo", b"a foo b\n") && rx_no(b"foo", b"fo o\n")
+    assert rx_yes(b"foo|ba[rz]", b"xbaz\n") && rx_no(b"foo|ba[rz]", b"xbax\n")
+    assert rx_yes(b"(ab|c)+d", b"abcabd\n") && rx_no(b"^(ab|c)+d", b"abxd\n")
+    assert rx_yes(b"a\\.b\\(", b"a.b(\n") && rx_no(b"a\\.b\\(", b"axb(\n")
+    // Neither is special alone.
+    assert rx_yes(b"a}", b"a}\n") && rx_yes(b"a)", b"a)\n")
+}
+
+test "regex brackets" {
+    assert rx_yes(b"[]a]x", b"]x") && rx_yes(b"[^]a]x", b"bx") && rx_no(b"[^]a]x", b"]x")
+    assert rx_yes(b"[a-]x", b"-x") && rx_yes(b"[+--]x", b",x")
+    assert rx_yes(b"[[:digit:][:upper:]_]{3}", b"a1_B") && rx_no(b"[[:digit:][:upper:]_]{3}", b"a1_b")
+    assert rx_yes(b"[\\n]", b"n") && rx_yes(b"[\\n]", b"\\") && rx_no(b"[\\n]", b"\n")
+}
+
+test "regex intervals" {
+    assert rx_yes(b"^a{2,3}$", b"aaa\n") && rx_no(b"^a{2,3}$", b"aaaa\n") && rx_no(b"^a{2,3}$", b"a\n")
+    assert rx_yes(b"^a{,2}$", b"aa") && rx_yes(b"^(ab){2,}$", b"ababab") && rx_no(b"^(ab){2}$", b"ababab")
+}
+
+test "regex newlines" {
+    // The newline belongs to the line git asks about.
+    assert rx_yes(b"^$", b"foo\n") && rx_no(b"^$", b"foo") && rx_yes(b"foo\\s", b"foo\n") && rx_yes(b"foo$", b"foo\n")
+    assert rx_no(b"foo.", b"foo\n") && rx_no(b"foo[^x]", b"foo\n") && rx_yes(b"foo\\W", b"foo\n")
+    assert rx_no(b"a.b", b"a\x00b") && rx_yes(b"a[^x]b", b"a\x00b")
+}
+
+test "regex GNU operators" {
+    assert rx_yes(b"\\bint\\b", b"(int)") && rx_no(b"\\bint\\b", b"print int8")
+    assert rx_yes(b"\\<foo\\>", b"a foo") && rx_yes(b"o\\Bo", b"foo") && rx_no(b"\\Bfoo", b"foo")
+    assert rx_yes(b"\\`a", b"ab\n") && rx_no(b"\\`b", b"a\nb") && rx_yes(b"b\\'", b"a\nb") && rx_no(b"a\\'", b"a\nb")
+    assert rx_yes(b"^\\w+\\s\\S+$", b"a_1 ;;\n")
+}
+
+test "regex ignoring case" {
+    assert rx_hits(b"FoO[x-z]", b"fOoY", true, false) && rx_hits(b"[[:upper:]]{3}", b"abc", true, true)
+    // glibc uppercases the text, but not an escaped letter that means nothing.
+    assert !rx_hits(b"\\q", b"qQ", true, false)
+}
+
+test "regex UTF-8" {
+    assert rx_hits(b"^.$", "é\n", false, true) && !rx_hits(b"^.$", "é\n", false, false)
+    assert !rx_hits(b"^.$", b"\xe9\n", false, true) && rx_hits(b"^.$", b"\xe9\n", false, false)
+    assert rx_hits("[éà]b", "àb", false, true) && !rx_hits("[^é]b", "éb", false, true)
+    assert rx_hits("^é+$", "ééé", false, true) && !rx_hits("^é+$", "ééé", false, false)
+    assert !rx_hits(b"\\bt", "ét", false, true) && rx_hits(b"\\bt", "ét", false, false)
+    // A stray byte counts as the Latin-1 letter in front of a word, though \w doesn't match it.
+    assert !rx_hits(b"\\bt", b"\xe9t", false, true) && !rx_hits(b"\\w", b"\xe9", false, true)
+}
+
+test "regex unsure" {
+    let words = Regex.compile(b"\\bx", false, true)?
+    let scratch = words.scratch()
+    // U+1C89 became a letter in Unicode 16.
+    assert words.matches(mut scratch, b"\xe1\xb2\x89x\n") == .Unsure
+    assert words.matches(mut scratch, b"x\n") == .Yes
+    let folded = Regex.compile(b"is", true, true)?
+    let folded_scratch = folded.scratch()
+    assert folded.matches(mut folded_scratch, "ıs") == .Unsure && folded.facts.odd_case && Regex.has_odd_case("ıs") && !Regex.has_odd_case("éÉ中")
+    assert !folded.count(mut folded_scratch, "is\nſ\n", 0).sure
+}
+
+test "regex positions are git's" {
+    assert rx_spans(b"a|ab|abc", b"xabcab")? == "1-4 4-6"
+    assert rx_spans(b"^a", b"aaa\naa")? == "0-1 4-5"
+    assert rx_spans(b"x*", b"axxb")? == "0-0 1-3 3-3"
+    assert rx_spans(b"(a|b)*c|(a|ab)*c", b"abcab")? == "0-3"
+    assert rx_spans(b"\\bab", b"ababab ab")? == "0-2 2-4 4-6 7-9"
+}
+
+test "regex keeps glibc's mistakes" {
+    // A repeated group loses its anchors, and an empty match can move along.
+    assert rx_spans(b"(^b){2}", b"bb")? == "0-2"
+    assert rx_spans(b"^b^b", b"bb")? == ""
+    assert rx_spans(b"c*\\B", b"bc")? == "2-2"
+}
+
+test "regex refusals" {
+    for p in ["(a)\\1", "[[=a=]]", "[[.a.]]", "a{3,1}", "a{", "a{x}", "a{0}", "(", "[a", "[b-a]", "[[:foo:]]", "*a", "^*", "a|*b", "a\\", "a{32768}", "[a-c-e]"] {
+        assert rx_refused(p, false, false) && rx_refused(p, false, true)
+    }
+    assert rx_refused("é", true, false) && rx_refused("[a-é]", false, true) && rx_refused(b"\xe9", false, true)
+    assert rx_refused("((((a?){9}){9}){9}){9}", false, false) && rx_refused(b"a\x00", false, false)
+}
+
+test "regex lines of a buffer" {
+    let text = b"int a;\nprint\n\nint b;\nx int"
+    for p in ["\\bint", "\\bint\\b", "(^| )int", "in[t]\\>"] {
+        let re = Regex.compile(p, false, true)?
+        let scratch = re.scratch()
+        let lines = ""
+        let at: u64 = 0
+        while at < text.len() {
+            let m = re.next_line(mut scratch, text, at)
+            if m.verdict != .Yes { break }
+            lines.push("${m.start}-${m.end} ")
+            at = m.end
+        }
+        assert lines == if p == "in[t]\\>" { "0-7 7-13 14-21 21-26 " } else { "0-7 14-21 21-26 " }
+        assert re.count(mut scratch, text, 2).count == 2
+    }
+}
+
+test "regex facts" {
+    let a = Regex.compile(b"foo.*(bar|quux)\\(", false, true)?.facts
+    assert !a.can_match_newline && !a.can_match_empty && a.line_local && a.mode_matters && !a.ctype_matters
+    assert a.literals.len() == 2 && std.bytes.eq(a.literals[1], b"quux(")
+    let b = Regex.compile(b"a?\\s*", false, true)?.facts
+    assert b.can_match_newline && b.can_match_empty && !b.line_local && b.literals.is_empty() && b.ctype_matters
+    let c = Regex.compile(b"[A-Z]+_ID", false, true)?.facts
+    assert !c.mode_matters && std.bytes.eq(c.literals[0], b"_ID")
+    let d = Regex.compile(b"(x|y)Foo\\'", true, false)?.facts
+    assert d.literals_ignore_case && !d.line_local && std.bytes.eq(d.literals[0], b"xfoo")
+}
+
+test "regex search doesn't allocate" {
+    let re = Regex.compile(b"[a-z]+_[0-9]+|foo", false, true)?
+    let scratch = re.scratch()
+    let text = b"some text_12 and foo\nnothing here\n"
+    let warm = re.count(mut scratch, text, 0)
+    assert rx_count_again(re, mut scratch, text) == warm && warm.count == 2
+}
+
+@budget(max_heap_allocs: 0)
+priv fn rx_count_again(re: pickaxe.Regex, mut scratch: pickaxe.RegexScratch, text: [u8]) -> pickaxe.RegexCount { re.count(mut scratch, text, 0) }

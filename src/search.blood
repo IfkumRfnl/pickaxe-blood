@@ -9,15 +9,31 @@ pub struct Place {
     config: Config
 }
 
-/// Runs git and gives back what it prints. Anything on stderr or a failure is a `Handoff`: git
-/// had something to say that the user should hear from it.
-pub fn ask_git(dir: str, args: [str]) -> str needs { std.sys.Process } fails { Handoff } {
+/// What git printed, byte for byte.
+pub struct GitSaid { ok: bool, out: std.bytes.Bytes, quiet: bool }
+
+/// Runs git with `input` on its stdin. Git reads all of that before it prints.
+pub fn run_and_read(dir: str, args: [str], input: [u8]) -> GitSaid needs { std.sys.Process } fails { Handoff } {
     let cmd = std.sys.command("git")
     std.sys.in_dir(mut cmd, dir)
     for a in args { std.sys.arg(mut cmd, a) }
-    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
-    if !(out.status == std.sys.Exit.Code { code: 0 }) || !out.stderr.is_empty() { fail Handoff { why: "git ${args[0]} did not answer" } }
-    out.stdout.clone()
+    let out = std.bytes.Bytes.new()
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        child.write_all(input) ?? ()
+        child.close_stdin()
+        while (child.read_stdout_some(mut out) ?? 0) > 0 {}
+        let end = std.sys.IoChild.close(move child)?
+        GitSaid { ok: end.status == std.sys.Exit.Code { code: 0 }, out: move out, quiet: end.stderr.is_empty() }
+    } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
+}
+
+/// Asks git something. Anything on stderr or a failure is a `Handoff`: git had something to say
+/// that the user should hear from it.
+pub fn ask_git(dir: str, args: [str]) -> std.bytes.Bytes needs { std.sys.Process } fails { Handoff } {
+    let said = run_and_read(dir, args, "")?
+    if !said.ok || !said.quiet { fail Handoff { why: "git ${args[0]} did not answer" } }
+    move said.out
 }
 
 /// Maps every pack that has an index.
@@ -71,19 +87,6 @@ priv fn hex_lines(h: History, commits: [u32]) -> std.bytes.Bytes {
     b
 }
 
-/// Feeds commits to `git log`, which prints or filters them.
-priv fn git_log(dir: str, args: [str], commits: [u8]) -> std.sys.Output needs { std.sys.Process } fails { Handoff } {
-    let cmd = std.sys.command("git")
-    std.sys.in_dir(mut cmd, dir)
-    for a in args { std.sys.arg(mut cmd, a) }
-    try {
-        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
-        child.write_all(commits) ?? ()
-        child.close_stdin()
-        std.sys.IoChild.close(move child)?
-    } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
-}
-
 pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [str], from: [u64], mut sink: Sink) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let workers = std.tasks.Tasks.width()
@@ -107,7 +110,8 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
         let flags: u8 = if a.negated { UNINTERESTING | BOTTOM } else { 0 }
         if a.kind == .Name {
             let text = a.text.clone()
-            let word_is_path = !q.dashdash && path_exists(join(place.dir, text))
+            let word: str = if text.starts_with("^") { text[1..text.len()].clone() } else { text.clone() }
+            let word_is_path = !q.dashdash && path_exists(join(place.dir, word))
             let as_rev = try { r.name_tips(st, refs, text, flags, mut tip_ids, mut tip_flags, mut bases_of)?; "" } catch { Handoff { why } => why.clone() }
             if as_rev.is_empty() {
                 if word_is_path { fail Handoff { why: "$text is both a revision and a file" } }
@@ -150,7 +154,7 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
     if q.ages.len() > 0 {
         let args: Vec<str> = ["rev-parse"]
         for a in q.ages { args.push(a.clone()) }
-        for line in ask_git(place.dir, args)?.lines() {
+        for line in lossy(ask_git(place.dir, args)?).lines() {
             let eq = line.find("=") ?? line.len()
             let v = if eq < line.len() { std.num.parse_i64(line[eq + 1..line.len()]) ?? -1 } else { -1 }
             if v < 0 { fail Handoff { why: "a date limit is unusual" } }
@@ -160,7 +164,7 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
 
     // History, and the commits git would look at.
     let h = History.new()
-    h.extend(st, tip_ids, workers)?
+    h.extend(st, tip_ids, place.config.flag("core.commitgraph", true)?, workers)?
     watch.lap("commits")
     let tips: Vec<Tip> = []
     for i in 0..tip_flags.len() {
@@ -205,18 +209,27 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
         commits.push(looked[i])
     }
     if q.reverse { commits.reverse() }
-    if q.max_count == 0 { return 0 }
+    if q.max_count == 0 && q.git_does.is_empty() { return 0 }
 
     // Merges have no diff of their own, except with --first-parent.
     commits.retain { c => walk.first_parent || h.parents_of(c.to_u64()).len() < 2 }
-    if commits.len() == 0 { return 0 }
+    if commits.len() == 0 && q.git_does.is_empty() { return 0 }
+    if commits.len() == 0 { fail Handoff { why: "there is no commit to look at" } }
 
+    if !q.git_does.is_empty() {
+        for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } }
+        if place.config.get("format.pretty") is .Some(v) { if tells_the_way(v) { fail Handoff { why: "a format asks how a commit was reached" } } }
+    }
     let shower: Option<Shower> = if q.git_does.is_empty() { .Some(Shower.new(q, style, place, st, names, from, refs, h, move flags, mut r)?) } else { .None }
+    // Options that make git pair or diff files differently: then it gets every commit that could count.
+    let loose = place.config.get("diff.context") is .Some(_) && (q.look is .Lines)
+    for a in q.show_args { if a.starts_with("-M") || a.starts_with("-U") || a.starts_with("--unified") || a.starts_with("--find-renames=") { loose = true } }
     let finder = Finder {
         records: Records.new(), counts: Counts.new(), job: BlockJob { probe: make_probe(q)? }, presence: [],
         options: JudgeOptions {
-            lines: q.look is .Lines, as_text: q.as_text, renames: q.renames ?? place.config.renames()?, rename_limit: place.config.rename_limit()?, inside: [],
+            lines: q.look is .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? place.config.renames()?), rename_limit: place.config.rename_limit()?, inside: [], attrs: .None, loose,
         },
+        converts: q.textconv && has_converters(place.config),
     }
     // Small batches first, so that the newest hits are there at once, then larger and larger ones.
     let hits: Vec<u32> = []
@@ -227,7 +240,7 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
         at += batch.len()
         size *= 4
         let ask = false
-        let found = finder.batch(mut h, st, limits, batch, workers, mut ask, mut watch)?
+        let found = finder.batch(mut h, st, q, place, limits, batch, workers, mut ask, mut watch)?
         if ask && q.git_does.is_empty() { found = git_filters(q, place, h, found)? }
         if shower is .Some(_) {
             let done = show_batch(mut shower, q, place, st, h, found, mut r, mut sink)?
@@ -236,6 +249,12 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
         } else { for c in found { hits.push(c) } }
     }
     watch.lap("done")
+    if hits.len() == 0 && !q.git_does.is_empty() {
+        // Nothing to show, but git should still get to complain about its options.
+        hits.push(commits[0])
+        let nothing = Sink { out: std.bytes.Bytes.new(), started: false, closed: true }
+        return git_shows(q, place, h, hits, mut nothing)?
+    }
     if hits.len() > 0 { return git_shows(q, place, h, hits, mut sink)? }
     0
 }
@@ -266,11 +285,67 @@ struct Finder {
     options: JudgeOptions
     /// For snapshots: how many of their files hold the text, plus one; 0 while unknown.
     presence: Vec<u32>
+    /// Some program converts files for git's diff.
+    converts: bool
+}
+
+priv fn has_converters(c: Config) -> bool {
+    for k in c.keys { if k.starts_with("diff.") && k.ends_with(".textconv") { return true } }
+    false
+}
+
+/// Looks up the attributes of the files where they could change the answer.
+priv fn Finder.learn_attributes(mut f: Finder, h: History, q: Query, place: Place, st: Store, batch: [u32]) needs { std.sys.Fs, std.sys.Process } fails { Handoff } {
+    let paths: Vec<u32> = []
+    for c in batch {
+        let ps = h.pairs_of(c.to_u64())
+        let held = f.converts
+        let came = false
+        let went = false
+        let i: u64 = 0
+        while i < ps.len() {
+            if f.options.inside[ps[i].to_u64()] != 0 {
+                if ps[i + 1] == 0 { came = true }
+                if ps[i + 2] == 0 { went = true }
+                for x in [ps[i + 1], ps[i + 2]] {
+                    if x != 0 && (f.counts.value(x) != 0 || f.counts.unsure[(x & BLOB_MASK).to_u64()]) { held = true }
+                }
+            }
+            i += 3
+        }
+        if !held || !(f.converts || f.options.lines || (came && went)) { continue }
+        i = 0
+        while i < ps.len() { if f.options.inside[ps[i].to_u64()] != 0 { paths.push(ps[i]) }; i += 3 }
+    }
+    if paths.len() == 0 { return }
+    if f.options.attrs is .None {
+        if place.repo.work_tree.is_empty() { refuse_tracked_attributes(place, st)? }
+        f.options.attrs = .Some(Attributes.open(place.dir, place.repo, place.config, q.textconv)?)
+    }
+    let .Some(a) = std.mem.replace(mut f.options.attrs, .None) else { return }
+    a.learn(h, paths)?
+    f.options.attrs = .Some(move a)
+}
+
+/// Some versions of git read attributes from HEAD when there is no working tree.
+priv fn refuse_tracked_attributes(place: Place, st: Store) needs { std.sys.Fs } fails { Handoff } {
+    let refs = Refs.open(place.repo)?
+    let .Some(oid) = refs.resolve("HEAD")? else { return }
+    let r = Reader.new(16_000_000)
+    let slot = r.load_oid(st, oid)?
+    let tree: Vec<u8> = []
+    if r.kinds[slot] != KIND_COMMIT || !push_unhex_oid(r.data[slot], 5, mut tree) { fail Handoff { why: "a commit is damaged" } }
+    let d = TreeDiffs.new()
+    let w = TreeWalker.new()
+    diff_trees(mut r, st, mut w, .None, tree, mut d)?
+    for i in 0..d.paths.len() {
+        if d.paths.at(i).ends_with(b".gitattributes") { fail Handoff { why: "a bare repository has attributes" } }
+    }
 }
 
 /// The hits among these commits, in the same order.
-priv fn Finder.batch(mut f: Finder, mut h: History, st: Store, limits: PathSpec, batch: [u32], workers: u64, mut ask: bool, mut watch: Stopwatch) -> Vec<u32>
-    needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Handoff } {
+priv fn Finder.batch(mut f: Finder, mut h: History, st: Store, q: Query, place: Place, limits: PathSpec, batch: [u32], workers: u64, mut ask: bool, mut watch: Stopwatch) -> Vec<u32>
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
     h.need_pairs(st, batch, workers)?
     watch.lap("changed files")
     f.options.inside = covered(h, limits)?
@@ -289,10 +364,11 @@ priv fn Finder.batch(mut f: Finder, mut h: History, st: Store, limits: PathSpec,
         f.counts.add(f.records.base, fresh, done)
     }
     watch.lap("versions")
+    f.learn_attributes(h, q, place, st, if snapshots { support.view_of() } else { batch })?
     if snapshots { f.count_snapshots(h, support) }
     let verdicts = judge_all(h, st, f.counts, f.job.probe, f.options, batch, workers)?
     let hits: Vec<u32> = []
-    let doubt = snapshots && f.counts.unsure.contains(true)
+    let doubt = snapshots && (f.converts || f.counts.unsure.contains(true))
     for i in 0..batch.len() {
         let c = batch[i].to_u64()
         let v = if h.is_snapshot(c) { if doubt { Verdict.AskGit } else if f.presence[c] > 1 { Verdict.Yes } else { Verdict.No } } else { verdicts[i] }
@@ -315,8 +391,9 @@ priv fn Finder.count_snapshots(mut f: Finder, h: History, commits: [u32]) {
         let i: u64 = 0
         while i < ps.len() {
             if f.options.inside[ps[i].to_u64()] != 0 {
-                if f.holds(ps[i + 2]) { n += 1 }
-                if f.holds(ps[i + 1]) { n -= 1 }
+                let kind = f.options.kind(ps[i])
+                if f.holds(ps[i + 2], kind) { n += 1 }
+                if f.holds(ps[i + 1], kind) { n -= 1 }
             }
             i += 3
         }
@@ -324,11 +401,7 @@ priv fn Finder.count_snapshots(mut f: Finder, h: History, commits: [u32]) {
     }
 }
 
-priv fn Finder.holds(f: Finder, file: u32) -> bool {
-    if file == 0 { return false }
-    if f.options.lines && !f.options.as_text && f.counts.binary[(file & BLOB_MASK).to_u64()] { return false }
-    f.counts.value(file) != 0
-}
+priv fn Finder.holds(f: Finder, file: u32, kind: u8) -> bool { file != 0 && !f.options.skips(f.counts, file, kind) && f.counts.value(file) != 0 }
 
 /// `A..B`, `A...B`, `^A` and plain names.
 priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, text: str, flags: u8, mut ids: Vec<u8>, mut out: Vec<u8>, mut bases_of: Vec<(u64, u64)>) needs { std.sys.Fs } fails { Handoff } {
@@ -386,15 +459,29 @@ priv fn with_paths(q: Query, mut args: Vec<str>) {
     for p in q.paths { args.push(p.clone()) }
 }
 
+/// `%S` and `%m` say how a commit was reached, which git cannot know when it is handed commits.
+priv fn tells_the_way(format: [u8]) -> bool {
+    for i in 0..format.len() {
+        if format[i] != '%' || i + 1 >= format.len() { continue }
+        let k = i + 1
+        if (format[k] == '+' || format[k] == '-' || format[k] == ' ') && k + 1 < format.len() { k += 1 }
+        if format[k] == 'S' || format[k] == 'm' { return true }
+    }
+    false
+}
+
 /// Lets git print the commits we found, with the options we do not have.
 priv fn git_shows(q: Query, place: Place, h: History, hits: [u32], mut sink: Sink) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { Handoff } {
-    let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
+    let args: Vec<str> = ["log"]
     for a in q.show_args { args.push(a.clone()) }
     if !q.reverse && q.max_count >= 0 { args.push("--max-count=${q.max_count}") }
+    // Last, because --max-count turns walking on again.
+    args.push("--no-walk=unsorted")
+    args.push("--stdin")
     with_paths(q, mut args)
-    let out = git_log(place.dir, args, hex_lines(h, hits))?
-    if !(out.status == std.sys.Exit.Code { code: 0 }) || !out.stderr.is_empty() { fail Handoff { why: "git log did not take the commits" } }
-    sink.out.push_str(out.stdout)
+    let out = run_and_read(place.dir, args, hex_lines(h, hits))?
+    if !out.ok || !out.quiet { fail Handoff { why: "git log did not take the commits" } }
+    sink.out.push_bytes(out.out)
     sink.flush()
     0
 }
@@ -405,10 +492,10 @@ priv fn git_filters(q: Query, place: Place, h: History, hits: [u32]) -> Vec<u32>
     for a in q.show_args { args.push(a.clone()) }
     args.push("--format=%H")
     with_paths(q, mut args)
-    let out = git_log(place.dir, args, hex_lines(h, hits))?
-    if !(out.status == std.sys.Exit.Code { code: 0 }) || !out.stderr.is_empty() { fail Handoff { why: "git log did not take the commits" } }
+    let out = run_and_read(place.dir, args, hex_lines(h, hits))?
+    if !out.ok || !out.quiet { fail Handoff { why: "git log did not take the commits" } }
     let ids = Oids.new()
-    for line in out.stdout.lines() {
+    for line in lossy(out.out).lines() {
         let raw: Vec<u8> = []
         if push_unhex_oid(line, 0, mut raw) { let _ = ids.add(raw, 0) }
     }
@@ -556,8 +643,8 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
             for a in q.show_args { args.push(a.clone()) }
             with_paths(q, mut args)
-            let out = git_log(place.dir, args, hex_lines(h, [c]))?
-            s.printer.add_foreign(s.format, out.stdout, mut sink.out)
+            let out = run_and_read(place.dir, args, hex_lines(h, [c]))?
+            s.printer.add_foreign(s.format, out.out, mut sink.out)
         }
         if sink.out.len() > 32_768 { sink.flush(); if sink.closed { return true } }
     }

@@ -1,0 +1,86 @@
+/// Runs `rename_detect` over the cases `tools/rename_fuzz.py` took from git, printing what git should have found.
+namespace pickaxe_fuzz.rename
+
+@derive(Copy) struct Blob {
+    from: u64
+    to: u64
+}
+
+/// `rename BLOBS CASES MIN_SCORE LIMIT`. Prints `<deleted index> <percent>` or `-` per added file.
+pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let blobs = std.sys.Fs.read(args[0])?
+    let d = std.sys.Fs.read(args[1])?
+    let options = pickaxe.RenameOptions {
+        min_score: std.num.parse_u64(args[2]) ?? 0
+        limit: std.num.parse_i64(args[3]) ?? 0
+    }
+    let index: Map<Vec<u8>, Blob> = Map.new()
+    let at: u64 = 0
+    while at < blobs.len() {
+        let len = std.bytes.load_u32_le(blobs, at + 20).to_u64()
+        index.insert(blobs[at..at + 20].to_vec(), Blob { from: at + 24, to: at + 24 + len })
+        at += 24 + len
+    }
+    let s = pickaxe.RenameScratch.new()
+    let out = std.bytes.Bytes.new()
+    let found: Vec<pickaxe.RenameMatch> = []
+    let sides: [Vec<pickaxe.RenameFile>; 2] = [[], []]
+    let sized: u64 = 0
+    let loaded: u64 = 0
+    let spent: u64 = 0
+    at = 0
+    while at < d.len() {
+        let counts = [std.bytes.load_u32_le(d, at).to_u64(), std.bytes.load_u32_le(d, at + 4).to_u64()]
+        at += 8
+        for side in 0u64..2 {
+            sides[side].clear()
+            for _ in 0..counts[side] {
+                let len = std.bytes.load_u32_le(d, at).to_u64()
+                let oid: [u8; 20] = [0; 20]
+                for k in 0u64..20 { oid[k] = d[at + 9 + k] }
+                let path = at + 29
+                sides[side].push(pickaxe.RenameFile {
+                    path_from: path.to_u32()
+                    path_to: (path + len).to_u32()
+                    mode: std.bytes.load_u32_le(d, at + 4)
+                    oid
+                    text: match d[at + 8] { 1 => .Text, 2 => .Binary, _ => .Auto }
+                })
+                at = path + len
+            }
+        }
+        let begin = std.perf.now_ns()
+        let before = sized + loaded
+        let needed = pickaxe.rename_detect(mut s, d, sides[0], sides[1], options, mut found) { file, want, mut buffer =>
+            let blob = index.get_view(file.oid.to_vec()) ?? Blob { from: 0, to: 0 }
+            if want == .Content {
+                loaded += 1
+                assert buffer.len() == 0
+                buffer.push_bytes(blobs[blob.from..blob.to])
+            } else {
+                sized += 1
+            }
+            blob.to - blob.from
+        }
+        spent += std.perf.now_ns() - begin
+        // Each file is asked for at most twice, and not at all for exact renames only.
+        let asked = sized + loaded - before
+        assert asked <= 2 * (counts[0] + counts[1])
+        assert options.min_score < 60000 || asked == 0
+        if needed > 0 { out.push_str("limit $needed\n") }
+        for m in found {
+            if m.from == pickaxe.RENAME_NONE {
+                out.push_str("-\n")
+            } else {
+                out.push_u64(m.from.to_u64())
+                out.push_byte(' ')
+                out.push_u64(m.score.to_u64() * 100 / 60000)
+                out.push_byte('\n')
+            }
+        }
+        out.push_str(".\n")
+    }
+    std.sys.Stdio.eprintln("${spent / 1000} us, $sized sizes, $loaded contents")
+    std.sys.Stdio.write_out(out)?
+}

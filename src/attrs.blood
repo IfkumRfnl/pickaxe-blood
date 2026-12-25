@@ -1,0 +1,254 @@
+/// The one git attribute that changes a search: `diff`. It says whether a file counts as text or
+/// binary, or goes through a converter before git looks at it. A port of the lookup in attr.c.
+namespace pickaxe
+
+/// How a path's content is treated.
+pub const AS_AUTO: u8 = 0
+pub const AS_TEXT: u8 = 1
+pub const AS_BINARY: u8 = 2
+/// Through a textconv program: only git can tell.
+pub const AS_CONVERTED: u8 = 3
+
+const SET: str = "\u{1}set"
+const UNSET: str = "\u{1}unset"
+const UNSPECIFIED: str = "\u{1}none"
+
+struct AttrRule {
+    macro: bool
+    /// A macro's name, or the pattern.
+    text: Vec<u8>
+    plain: u64
+    /// No slash in the pattern: it is matched against the last part of the path.
+    base_only: bool
+    names: Vec<str>
+    values: Vec<str>
+}
+
+/// One file of rules and the directory it is about, ending in a slash or empty.
+struct AttrFile { dir: Vec<u8>, rules: Vec<AttrRule> }
+
+pub struct Attributes {
+    top: str
+    /// From weakest to strongest, without those of the working tree.
+    below: Vec<AttrFile>
+    info: AttrFile
+    /// The .gitattributes of the working tree that exist, by directory.
+    dirs: Names
+    files: Vec<AttrFile>
+    /// Drivers with a textconv, and with a setting for `binary`.
+    converts: Vec<str>
+    binary: Vec<(str, bool)>
+    fold: bool
+    textconv: bool
+    /// Per path number: one more than the answer, 0 while it is not worked out.
+    known: Vec<u8>
+}
+
+priv fn attr_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+/// Reads one file. Git complains about lines it does not like; then it should do the talking.
+priv fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { Handoff } {
+    let bad = "a .gitattributes line is not understood"
+    let f = AttrFile { dir: dir.to_vec(), rules: [] }
+    let at: u64 = if starts_with_at(text, 0, b"\xEF\xBB\xBF") { 3 } else { 0 }
+    if std.bytes.find_byte(text, 0, text.len(), 0) < text.len() { fail Handoff { why: bad } }
+    while at < text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        let i = at
+        if end - at >= 2048 { fail Handoff { why: bad } }
+        at = end + 1
+        while i < end && attr_blank(text[i]) { i += 1 }
+        if i == end || text[i] == '#' { continue }
+        let rule = AttrRule { macro: false, text: [], plain: 0, base_only: true, names: [], values: [] }
+        if text[i] == '"' { fail Handoff { why: "a .gitattributes pattern is quoted" } }
+        let e = i
+        while e < end && !attr_blank(text[e]) { e += 1 }
+        let name = text[i..e]
+        if starts_with_at(name, 0, b"[attr]") {
+            if !macros { fail Handoff { why: bad } }
+            rule.macro = true
+            i += 6
+            while i < end && attr_blank(text[i]) { i += 1 }
+            e = i
+            while e < end && !attr_blank(text[e]) { e += 1 }
+            if e == i { fail Handoff { why: bad } }
+            rule.text.push_bytes(text[i..e])
+        } else {
+            if name[0] == '!' { fail Handoff { why: bad } }
+            rule.text.push_bytes(name)
+            for c in name { if c == '/' { rule.base_only = false } }
+            while rule.plain < name.len() && !is_glob_byte(name[rule.plain]) { rule.plain += 1 }
+        }
+        i = e
+        while true {
+            while i < end && attr_blank(text[i]) { i += 1 }
+            if i == end { break }
+            e = i
+            while e < end && !attr_blank(text[e]) { e += 1 }
+            let word = text[i..e]
+            i = e
+            let sign = word[0]
+            let from: u64 = if sign == '-' || sign == '!' { 1 } else { 0 }
+            let eq = std.bytes.find_byte(word, 0, word.len(), '=')
+            if eq == from || word.len() == from || word[from] == '-' { fail Handoff { why: bad } }
+            for k in from..eq {
+                let c = word[k]
+                if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { fail Handoff { why: bad } }
+            }
+            rule.names.push(lossy(word[from..eq]))
+            rule.values.push(if sign == '-' { UNSET.clone() } else if sign == '!' { UNSPECIFIED.clone() } else if eq == word.len() { SET.clone() } else { lossy(word[eq + 1..word.len()]) })
+        }
+        f.rules.push(move rule)
+    }
+    f
+}
+
+/// Whether a rule is about this path.
+priv fn AttrFile.applies(f: AttrFile, r: AttrRule, path: [u8], base: u64, fold: bool) -> bool {
+    let p: [u8] = r.text
+    // A pattern for directories only never fits a file.
+    if p.len() > 0 && p[p.len() - 1] == '/' { return false }
+    if r.base_only {
+        let name = path[base..path.len()]
+        if r.plain == p.len() { return same_text(p, name, fold) }
+        return wild_match(p, name, false, fold)
+    }
+    if path.len() < f.dir.len() || !same_text(path[0..f.dir.len()], f.dir, fold) { return false }
+    let from: u64 = if p[0] == '/' { 1 } else { 0 }
+    let name = path[f.dir.len()..path.len()]
+    let rest = p[from..p.len()]
+    if r.plain == p.len() { return same_text(rest, name, fold) }
+    let head = r.plain - std.num.min<u64>(r.plain, from)
+    if name.len() < head || !same_text(rest[0..head], name[0..head], fold) { return false }
+    wild_match(rest[head..rest.len()], name[head..name.len()], true, fold)
+}
+
+pub fn Attributes.open(place_dir: str, repo: Repo, config: Config, textconv: bool) -> Attributes needs { std.sys.Fs, std.sys.Process } fails { Handoff } {
+    if config.get("attr.tree") is .Some(_) { fail Handoff { why: "attr.tree is set" } }
+    let a = Attributes {
+        top: repo.work_tree.clone(), below: [], info: AttrFile { dir: [], rules: [] }, dirs: Names.new(), files: [], converts: [], binary: [],
+        fold: config.flag("core.ignorecase", false)?, textconv, known: [],
+    }
+    a.below.push(AttrFile.parse(b"", b"[attr]binary -diff -merge -text", true)?)
+    for i in 0..config.keys.len() {
+        let k = config.keys[i]
+        if !k.starts_with("diff.") || k.len() < 6 { continue }
+        if k.ends_with(".textconv") { a.converts.push(k[5..k.len() - 9].clone()) }
+        if k.ends_with(".binary") && k.len() > 12 {
+            let v = config.values[i].clone()
+            if v != "auto" { a.binary.push((k[5..k.len() - 7].clone(), config.flag(k, false)?)) }
+        }
+    }
+    for line in lossy(ask_git(place_dir, ["var", "-l"])?).lines() {
+        if line.starts_with("GIT_ATTR_SYSTEM=") || line.starts_with("GIT_ATTR_GLOBAL=") {
+            let path: str = line[16..line.len()].clone()
+            if read_file(path) is .Some(d) { a.below.push(AttrFile.parse(b"", d, true)?) }
+        }
+    }
+    if read_file("${repo.common_dir}/info/attributes") is .Some(d) { a.info = AttrFile.parse(b"", d, true)? }
+    a
+}
+
+/// Reads the .gitattributes of a directory and those above it, once.
+priv fn Attributes.enter(mut a: Attributes, dir: [u8]) needs { std.sys.Fs } fails { Handoff } {
+    if a.top.is_empty() { return }
+    let (_, fresh) = a.dirs.add(dir)
+    if !fresh { return }
+    if dir.len() > 0 {
+        let up = dir.len() - 1
+        while up > 0 && dir[up - 1] != '/' { up -= 1 }
+        a.enter(dir[0..up])?
+    }
+    let name = "${a.top}/${lossy(dir)}.gitattributes"
+    if read_file(name) is .Some(d) {
+        let kind = try { std.sys.Fs.stat_os(std.path.OsPath.from_str(name))?.kind is .File } catch { std.sys.IoError { .. } => false }
+        if !kind { fail Handoff { why: "a .gitattributes is a link" } }
+        a.files.push(AttrFile.parse(dir, d, dir.len() == 0)?)
+    }
+}
+
+/// Works out the answer for paths that have none yet.
+pub fn Attributes.learn(mut a: Attributes, h: History, paths: [u32]) needs { std.sys.Fs } fails { Handoff } {
+    while a.known.len() < h.paths.len() { a.known.push(0) }
+    for p in paths {
+        if a.known[p.to_u64()] != 0 { continue }
+        let path = h.paths.at(p.to_u64())
+        let base = path.len()
+        while base > 0 && path[base - 1] != '/' { base -= 1 }
+        a.enter(path[0..base])?
+        a.known[p.to_u64()] = a.look_up(path, base) + 1
+    }
+}
+
+@inline
+pub fn Attributes.of(a: Attributes, path: u32) -> u8 { if path.to_u64() < a.known.len() && a.known[path.to_u64()] != 0 { a.known[path.to_u64()] - 1 } else { AS_AUTO } }
+
+struct AttrFound { names: Vec<str>, values: Vec<str> }
+
+priv fn AttrFound.get(f: AttrFound, name: str) -> u64 {
+    for i in 0..f.names.len() { if f.names[i] == name { return i } }
+    std.u64.MAX
+}
+
+priv fn Attributes.fill(a: Attributes, r: AttrRule, mut found: AttrFound) {
+    let i = r.names.len()
+    while i > 0 {
+        i -= 1
+        if found.get(r.names[i]) != std.u64.MAX { continue }
+        found.names.push(r.names[i].clone())
+        found.values.push(r.values[i].clone())
+        if r.values[i] == SET { a.expand(r.names[i], mut found) }
+    }
+}
+
+/// A macro that is set brings its own attributes. The strongest file that defines it counts.
+priv fn Attributes.expand(a: Attributes, name: str, mut found: AttrFound) {
+    let k = a.below.len() + 2
+    while k > 0 {
+        k -= 1
+        if k == a.below.len() + 1 { if a.expand_from(a.info, name, mut found) { return } }
+        else if k < a.below.len() { if a.expand_from(a.below[k], name, mut found) { return } }
+        else { for f in a.files { if f.dir.len() == 0 && a.expand_from(f, name, mut found) { return } } }
+    }
+}
+
+priv fn Attributes.expand_from(a: Attributes, f: AttrFile, name: str, mut found: AttrFound) -> bool {
+    let i = f.rules.len()
+    while i > 0 {
+        i -= 1
+        if f.rules[i].macro && std.bytes.eq(f.rules[i].text, name) { a.fill(f.rules[i], mut found); return true }
+    }
+    false
+}
+
+priv fn Attributes.look_up(a: Attributes, path: [u8], base: u64) -> u8 {
+    let found = AttrFound { names: [], values: [] }
+    a.apply(a.info, path, base, mut found)
+    let up = base
+    while true {
+        for f in a.files { if f.dir.len() == up && std.bytes.eq(f.dir, path[0..up]) { a.apply(f, path, base, mut found) } }
+        if up == 0 { break }
+        up -= 1
+        while up > 0 && path[up - 1] != '/' { up -= 1 }
+    }
+    let k = a.below.len()
+    while k > 0 { k -= 1; a.apply(a.below[k], path, base, mut found) }
+    let at = found.get("diff")
+    if at == std.u64.MAX { return AS_AUTO }
+    let v = found.values[at]
+    if v == SET { return AS_TEXT }
+    if v == UNSET { return AS_BINARY }
+    if v == UNSPECIFIED { return AS_AUTO }
+    if a.textconv && a.converts.contains(v) { return AS_CONVERTED }
+    let answer = AS_AUTO
+    for b in a.binary { if b.0 == v { answer = if b.1 { AS_BINARY } else { AS_TEXT } } }
+    answer
+}
+
+priv fn Attributes.apply(a: Attributes, f: AttrFile, path: [u8], base: u64, mut found: AttrFound) {
+    let i = f.rules.len()
+    while i > 0 {
+        i -= 1
+        if !f.rules[i].macro && f.applies(f.rules[i], path, base, a.fold) { a.fill(f.rules[i], mut found) }
+    }
+}

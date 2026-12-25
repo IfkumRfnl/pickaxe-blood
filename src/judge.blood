@@ -13,7 +13,25 @@ pub struct JudgeOptions {
     rename_limit: i64
     /// Which paths count, by path number.
     inside: Vec<u8>
+    /// Only there when they could matter.
+    attrs: Option<Attributes>
+    /// Leave every close call to git.
+    loose: bool
 }
+
+/// Attributes speak of regular files only, not of links and submodules.
+@inline
+priv fn kind_for(file: u32, kind: u8) -> u8 { if (file >> BLOB_BITS) == MODE_FILE || (file >> BLOB_BITS) == MODE_EXEC { kind } else { AS_AUTO } }
+
+/// Whether -G leaves this version alone. `kind` is what the attributes say about its path.
+@inline
+pub fn JudgeOptions.skips(o: JudgeOptions, c: Counts, file: u32, path_kind: u8) -> bool {
+    let kind = kind_for(file, path_kind)
+    file != 0 && o.lines && !o.as_text && (kind == AS_BINARY || (kind == AS_AUTO && c.binary[(file & BLOB_MASK).to_u64()]))
+}
+
+@inline
+pub fn JudgeOptions.kind(o: JudgeOptions, path: u32) -> u8 { if o.attrs is .Some(a) { a.of(path) } else { AS_AUTO } }
 
 @derive(Copy, Eq, Show)
 pub enum Verdict {
@@ -34,6 +52,8 @@ pub struct Judge {
     come: Vec<RenameFile>
     gone_file: Vec<u32>
     come_file: Vec<u32>
+    gone_kind: Vec<u8>
+    come_kind: Vec<u8>
     matches: Vec<RenameMatch>
 }
 
@@ -42,11 +62,12 @@ pub fn Judge.new(probe: Probe) -> Judge {
     if probe is .Lines { re } { regex.push(re.scratch()) }
     Judge {
         reader: Reader.new(32_000_000), rename: RenameScratch.new(), diff: XdiffScratch.new(), regex,
-        old: [], new: [], gone: [], come: [], gone_file: [], come_file: [], matches: [],
+        old: [], new: [], gone: [], come: [], gone_file: [], come_file: [], gone_kind: [], come_kind: [], matches: [],
     }
 }
 
-priv fn rename_file(h: History, path: u32, file: u32) -> RenameFile {
+priv fn rename_file(h: History, path: u32, file: u32, path_kind: u8) -> RenameFile {
+    let kind = kind_for(file, path_kind)
     let p = path.to_u64()
     let from: u32 = if p == 0 { 0 } else { h.paths.ends[p - 1] }
     let b = (file & BLOB_MASK).to_u64()
@@ -54,7 +75,7 @@ priv fn rename_file(h: History, path: u32, file: u32) -> RenameFile {
     let oid: [u8; 20] = [0u8; 20]
     let _ = std.slice.copy_bytes(mut oid, h.blobs.raw.view_of()[b * 20..b * 20 + 20])
     let git_mode: u32 = if mode == MODE_FILE { 0o100644 } else if mode == MODE_EXEC { 0o100755 } else if mode == MODE_LINK { 0o120000 } else { 0o160000 }
-    RenameFile { path_from: from, path_to: h.paths.ends[p], mode: git_mode, oid }
+    RenameFile { path_from: from, path_to: h.paths.ends[p], mode: git_mode, oid, text: if kind == AS_TEXT { .Text } else if kind == AS_BINARY { .Binary } else { .Auto } }
 }
 
 /// Appends a file's content the way git's diff sees it: a submodule is a line of text.
@@ -75,17 +96,19 @@ priv fn load_file(mut r: Reader, h: History, st: Store, file: u32, mut out: Vec<
 }
 
 /// Whether one pair of versions is a hit.
-priv fn Judge.pair(mut j: Judge, h: History, st: Store, c: Counts, probe: Probe, o: JudgeOptions, old: u32, new: u32) -> Verdict needs { std.sys.Fs } fails { Handoff } {
+priv fn Judge.pair(mut j: Judge, h: History, st: Store, c: Counts, probe: Probe, o: JudgeOptions, old: u32, new: u32, old_kind: u8, new_kind: u8) -> Verdict needs { std.sys.Fs } fails { Handoff } {
     // Same content: git does not even look.
     if old != 0 && new != 0 && (old & BLOB_MASK) == (new & BLOB_MASK) { return .No }
     let a = (old & BLOB_MASK).to_u64()
     let b = (new & BLOB_MASK).to_u64()
-    if o.lines && !o.as_text && ((old != 0 && c.binary[a]) || (new != 0 && c.binary[b])) { return .No }
+    if kind_for(old, old_kind) == AS_CONVERTED || kind_for(new, new_kind) == AS_CONVERTED { return .AskGit }
+    if o.skips(c, old, old_kind) || o.skips(c, new, new_kind) { return .No }
     if (old != 0 && c.unsure[a]) || (new != 0 && c.unsure[b]) { return .AskGit }
     let x = c.value(old)
     let y = c.value(new)
     if x != y { return .Yes }
     if x == 0 || !o.lines { return .No }
+    if o.loose { return .AskGit }
     let .Lines { re } = probe else { return .No }
     // The same matching lines on both sides. One that moved still counts.
     let ta: Vec<u8> = []
@@ -133,7 +156,8 @@ pub fn Judge.commit(mut j: Judge, h: History, st: Store, c: Counts, probe: Probe
                 let a = (old & BLOB_MASK).to_u64()
                 let b = (new & BLOB_MASK).to_u64()
                 if a != b {
-                    if c.unsure[a] || c.unsure[b] || (o.lines && !o.as_text && (c.binary[a] || c.binary[b])) { later = true }
+                    let kind = o.kind(ps[i])
+                    if kind == AS_CONVERTED || c.unsure[a] || c.unsure[b] || o.skips(c, old, kind) || o.skips(c, new, kind) { later = true }
                     else {
                         let x = c.value(old)
                         let y = c.value(new)
@@ -145,7 +169,8 @@ pub fn Judge.commit(mut j: Judge, h: History, st: Store, c: Counts, probe: Probe
                 if new != 0 { came += 1 } else { went += 1 }
                 let f = if new != 0 { new } else { old }
                 let b = (f & BLOB_MASK).to_u64()
-                if c.unsure[b] || (c.value(f) != 0 && !(o.lines && !o.as_text && c.binary[b])) { held = true }
+                let kind = o.kind(ps[i])
+                if kind == AS_CONVERTED || c.unsure[b] || (c.value(f) != 0 && !o.skips(c, f, kind)) { held = true }
             }
         }
         i += 3
@@ -155,7 +180,7 @@ pub fn Judge.commit(mut j: Judge, h: History, st: Store, c: Counts, probe: Probe
         i = 0
         while i < ps.len() {
             if o.inside[ps[i].to_u64()] != 0 && ps[i + 1] != 0 && ps[i + 2] != 0 {
-                let v = j.pair(h, st, c, probe, o, ps[i + 1], ps[i + 2])?
+                let v = j.pair(h, st, c, probe, o, ps[i + 1], ps[i + 2], o.kind(ps[i]), o.kind(ps[i]))?
                 if v == .Yes { return .Yes }
                 if v == .AskGit { ask = true }
             }
@@ -175,11 +200,13 @@ priv fn Judge.moved(mut j: Judge, h: History, st: Store, c: Counts, probe: Probe
     j.come.clear()
     j.gone_file.clear()
     j.come_file.clear()
+    j.gone_kind.clear()
+    j.come_kind.clear()
     let i: u64 = 0
     while i < ps.len() {
         if o.inside[ps[i].to_u64()] != 0 {
-            if ps[i + 2] == 0 { j.gone.push(rename_file(h, ps[i], ps[i + 1])); j.gone_file.push(ps[i + 1]) }
-            else if ps[i + 1] == 0 { j.come.push(rename_file(h, ps[i], ps[i + 2])); j.come_file.push(ps[i + 2]) }
+            if ps[i + 2] == 0 { j.gone.push(rename_file(h, ps[i], ps[i + 1], o.kind(ps[i]))); j.gone_file.push(ps[i + 1]); j.gone_kind.push(o.kind(ps[i])) }
+            else if ps[i + 1] == 0 { j.come.push(rename_file(h, ps[i], ps[i + 2], o.kind(ps[i]))); j.come_file.push(ps[i + 2]); j.come_kind.push(o.kind(ps[i])) }
         }
         i += 3
     }
@@ -188,6 +215,8 @@ priv fn Judge.moved(mut j: Judge, h: History, st: Store, c: Counts, probe: Probe
     if pairing {
         let blind = false
         for f in j.gone_file { let b = (f & BLOB_MASK).to_u64(); if c.unsure[b] || c.binary[b] { blind = true } }
+        for k in j.gone_kind { if k != AS_AUTO { blind = true } }
+        for k in j.come_kind { if k != AS_AUTO { blind = true } }
         for f in j.come_file { let b = (f & BLOB_MASK).to_u64(); if c.unsure[b] || c.binary[b] { blind = true } }
         if !blind {
             let there: Set<u64> = Set.new()
@@ -224,13 +253,13 @@ priv fn Judge.moved(mut j: Judge, h: History, st: Store, c: Counts, probe: Probe
     for k in 0..j.come.len() {
         let from: u32 = if pairing { j.matches[k].from } else { RENAME_NONE }
         let old: u32 = if from == RENAME_NONE { 0 } else { used[from.to_u64()] = true; j.gone_file[from.to_u64()] }
-        let v = j.pair(h, st, c, probe, o, old, j.come_file[k])?
+        let v = j.pair(h, st, c, probe, o, old, j.come_file[k], if from == RENAME_NONE { AS_AUTO } else { j.gone_kind[from.to_u64()] }, j.come_kind[k])?
         if v == .Yes { return .Yes }
         if v == .AskGit { ask = true }
     }
     for k in 0..j.gone.len() {
         if used[k] { continue }
-        let v = j.pair(h, st, c, probe, o, j.gone_file[k], 0)?
+        let v = j.pair(h, st, c, probe, o, j.gone_file[k], 0, j.gone_kind[k], AS_AUTO)?
         if v == .Yes { return .Yes }
         if v == .AskGit { ask = true }
     }
