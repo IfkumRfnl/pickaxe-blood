@@ -1,0 +1,145 @@
+/// Rename detection as `git log` does it. `tools/fuzz.sh` compares far more with git itself.
+namespace pickaxe
+
+/// Runs `deleted` against `added`, each a list of `path=content` with ',' for newlines, separated by spaces. The
+/// answer lists, per added file, the path it came from and the percentage.
+priv fn rename_show(deleted: str, added: str, min_score: u64, limit: i64) -> str {
+    let paths = std.bytes.Bytes.new()
+    let blobs: Vec<Vec<u8>> = []
+    let sides: [Vec<RenameFile>; 2] = [[], []]
+    for side in 0u64..2 {
+        let list = if side == 0 { deleted.split(" ") } else { added.split(" ") }
+        for entry in list {
+            if entry.is_empty() { continue }
+            let cut = entry.find("=") ?? 0
+            let text = entry[cut + 1..].clone()
+            let content = std.bytes.of_str(text.replace(",", "\n"))
+            let number = blobs.len()
+            for i in 0..blobs.len() { if std.bytes.eq(blobs[i], content) && number == blobs.len() { number = i } }
+            if number == blobs.len() { blobs.push(move content) }
+            let from = paths.len().to_u32()
+            paths.push_str(entry[..cut])
+            let oid: [u8; 20] = [7; 20]
+            oid[0] = number.to_u8()
+            let mode: u32 = if entry.starts_with("link") { 0xa000 } else { 0x81a4 }
+            sides[side].push(RenameFile { path_from: from, path_to: paths.len().to_u32(), mode, oid })
+        }
+    }
+    let s = RenameScratch.new()
+    let found: Vec<RenameMatch> = []
+    let options = RenameOptions { min_score, limit }
+    let needed = rename_detect(mut s, paths, sides[0], sides[1], options, mut found) { file, want, mut buffer =>
+        let blob: [u8] = blobs[file.oid[0].to_u64()]
+        if want == .Content { buffer.push_bytes(blob) }
+        blob.len()
+    }
+    let out = std.bytes.Bytes.new()
+    for m in found {
+        if m.from == RENAME_NONE {
+            out.push_str("- ")
+        } else {
+            out.push_bytes(rename_path(paths, sides[0][m.from.to_u64()]))
+            out.push_byte(':')
+            out.push_u64(m.score.to_u64() * 100 / 60000)
+            out.push_byte(' ')
+        }
+    }
+    if needed > 0 { out.push_str("needs $needed") }
+    out.to_str() ?? ""
+}
+
+test "rename: exact renames prefer an unused source of the same base name" {
+    assert rename_show("a/x=1 b/y=1", "c/y=1 c/x=1", 30000, 1000) == "b/y:100 a/x:100 "
+    assert rename_show("a/x=1", "c/w=1 c/x=1", 30000, 1000) == "a/x:100 - "
+    assert rename_show("a=", "b=", 30000, 1000) == "a:100 "
+}
+
+test "rename: links only become equal links" {
+    assert rename_show("link=1", "file=1", 30000, 1000) == "- "
+    assert rename_show("link=1", "link2=1", 30000, 1000) == "link:100 "
+    assert rename_show("link=a,b,c,", "link2=a,b,d,", 30000, 1000) == "- "
+}
+
+test "rename: similar files, the best score first" {
+    assert rename_show("a=one,two,three,four,", "b=one,two,three,five,", 30000, 1000) == "a:73 "
+    assert rename_show("a=one,two,three,four,", "b=one,x,y,z,", 30000, 1000) == "- "
+    assert rename_show("p=aa,bb,cc,dd, q=aa,bb,cc,ee,", "r=aa,bb,cc,ee,ff,", 30000, 1000) == "q:80 "
+}
+
+test "rename: a unique base name comes before a better score" {
+    assert rename_show("a/x=aa,bb,cc,dd, a/y=aa,bb,cc,dd,e,f,", "b/x=aa,bb,cc,dd,e,", 30000, 1000) == "a/x:85 "
+    // But only from 75% on.
+    assert rename_show("a/x=aa,bb,cc,dd,ee, a/y=aa,bb,cc,ff,f,", "b/x=aa,bb,cc,ff,", 30000, 1000) == "a/y:85 "
+}
+
+test "rename: over the limit only names help" {
+    let deleted = "a/x=aa,bb,cc,dd, p=11,22,33,44, q=1a,2a,3a,4a,"
+    let added = "b/x=aa,bb,cc,dd,ee, r=11,22,33,44,55, s=1a,2a,3a,4a,5a,"
+    assert rename_show(deleted, added, 30000, 1000) == "a/x:80 p:80 q:80 "
+    assert rename_show(deleted, added, 30000, 1) == "a/x:80 - - needs 2"
+    assert rename_show(deleted, added, 30000, 0) == "a/x:80 p:80 q:80 "
+}
+
+test "rename: exact only reads nothing" {
+    let paths: [u8] = b"abc"
+    let oid: [u8; 20] = [1; 20]
+    let other: [u8; 20] = [2; 20]
+    let a = [
+        RenameFile { path_from: 0, path_to: 1, mode: 0x81a4, oid }
+        RenameFile { path_from: 1, path_to: 2, mode: 0x81a4, oid: other }
+    ]
+    let b = [RenameFile { path_from: 2, path_to: 3, mode: 0x81a4, oid }]
+    let s = RenameScratch.new()
+    let found: Vec<RenameMatch> = []
+    // Everything added is matched exactly, so nothing is read even at the default score.
+    let reads: u64 = 0
+    let _ = rename_detect(mut s, paths, a, b, RenameOptions {}, mut found) { _, _, _ =>
+        reads += 1
+        0
+    }
+    assert reads == 0
+    assert found[0] == RenameMatch { from: 0, score: 60000 }
+    let c = [RenameFile { path_from: 2, path_to: 3, mode: 0x81a4, oid: [3; 20] }]
+    let _ = rename_detect(mut s, paths, a, c, RenameOptions { min_score: 60000 }, mut found) { _, _, _ =>
+        reads += 1
+        0
+    }
+    assert reads == 0
+    assert found[0].from == RENAME_NONE
+}
+
+test "rename: git's table grows on the last insertion at these sizes only" {
+    let sizes: Vec<u64> = []
+    for n in 1u64..60000 { if rename_table_grows(n) { sizes.push(n) } }
+    assert sizes == [205, 3277, 52429]
+}
+
+@derive(Copy, Eq, Show) priv struct RenameLost {
+    size: u64
+}
+
+priv fn rename_lose(want: RenameWant, mut buffer: Vec<u8>, lose: bool) -> u64 fails { RenameLost } {
+    if want == .Size { return 8 }
+    if lose { fail RenameLost { size: 8 } }
+    buffer.push_bytes(b"one\ntwo\n")
+    8
+}
+
+test "rename: a failed read is passed on, and the buffers stay fit for use" {
+    let a = [RenameFile { path_from: 0, path_to: 1, mode: 0x81a4, oid: [1; 20] }]
+    let b = [RenameFile { path_from: 1, path_to: 2, mode: 0x81a4, oid: [2; 20] }]
+    let s = RenameScratch.new()
+    let found: Vec<RenameMatch> = []
+    let reads: u64 = 0
+    for round in 0u64..4 {
+        let lost = try {
+            let _ = rename_detect(mut s, b"ab", a, b, RenameOptions {}, mut found) { _, want, mut buffer =>
+                reads += 1
+                rename_lose(want, mut buffer, round % 2 == 0 && reads % 4 == 0)?
+            }?
+            false
+        } catch { RenameLost { .. } => true }
+        assert lost == (round % 2 == 0)
+        assert lost || found[0].score == 60000
+    }
+}

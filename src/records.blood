@@ -31,52 +31,66 @@ pub struct Plan {
     ends: Vec<u32>
 }
 
-/// Chooses for each blob from number `from` on the earlier version it is described against.
-pub fn choose_bases(h: History, from_commit: u64, mut bases: Vec<u32>, mut homes: Vec<u32>) {
-    while bases.len() < h.blobs.len() { bases.push(NONE - 1); homes.push(0) }
-    for c in from_commit..h.len() {
-        let ps = h.pairs_of(c)
+/// Which blobs have a record, and against which other version. A record may only build on one
+/// that was made before it, so adding up in the order of `order` gives every count.
+pub struct Records {
+    /// Per blob: the base, `NONE` for a whole text, `NO_RECORD` for none yet.
+    base: Vec<u32>
+    order: Vec<u32>
+    /// The path a blob was met at, to keep versions of one file together.
+    home: Vec<u32>
+}
+
+pub const NO_RECORD: u32 = 0xFFFF_FFFE
+
+pub fn Records.new() -> Records { Records { base: [], order: [], home: [] } }
+
+@inline
+priv fn Records.plan_one(mut r: Records, h: History, blob: u64, other: u32, path: u32) {
+    let o = (other & BLOB_MASK).to_u64()
+    r.base[blob] = if other != 0 && r.base[o] != NO_RECORD && h.links[o] == 0 && h.links[blob] == 0 { o.to_u32() } else { NONE }
+    r.home[blob] = path
+    r.order.push(blob.to_u32())
+}
+
+/// Plans records for all files these commits change (under the path limits) that have none. A
+/// version is described against its neighbour in history, whichever of the two was there first.
+/// Answers where the new ones start in `order`.
+pub fn Records.need(mut r: Records, h: History, commits: [u32], inside: [u8]) -> u64 {
+    while r.base.len() < h.blobs.len() { r.base.push(NO_RECORD); r.home.push(0) }
+    let first = r.order.len()
+    for c in commits {
+        let ps = h.pairs_of(c.to_u64())
         let i: u64 = 0
         while i < ps.len() {
-            let new = ps[i + 2]
-            if new != 0 {
-                let b = (new & BLOB_MASK).to_u64()
-                if bases[b] == NONE - 1 {
-                    let old = ps[i + 1]
-                    let o = (old & BLOB_MASK).to_u64()
-                    bases[b] = if old != 0 && o < b && bases[o] != NONE - 1 && h.links[o] == 0 && h.links[b] == 0 { o.to_u32() } else { NONE }
-                    homes[b] = ps[i]
-                }
+            if inside[ps[i].to_u64()] != 0 {
+                let old = ps[i + 1]
+                let new = ps[i + 2]
+                if new != 0 && r.base[(new & BLOB_MASK).to_u64()] == NO_RECORD { r.plan_one(h, (new & BLOB_MASK).to_u64(), old, ps[i]) }
+                if old != 0 && r.base[(old & BLOB_MASK).to_u64()] == NO_RECORD { r.plan_one(h, (old & BLOB_MASK).to_u64(), new, ps[i]) }
             }
             i += 3
         }
     }
+    first
 }
 
 const GROUP: u64 = 96
 
-/// Groups the wanted blobs by the file they first appeared as.
-pub fn Plan.new(h: History, want: [u8], homes: [u32]) -> Plan {
-    let starts: Vec<u32> = Vec.filled<u32>(h.paths.len() + 1, 0)
-    let total: u64 = 0
-    for b in 0..want.len() {
-        if want[b] == 0 { continue }
-        starts[homes[b].to_u64() + 1] += 1
-        total += 1
-    }
+/// Groups blobs by the file they first appeared as, newest first as they come.
+pub fn Plan.new(paths: u64, blobs: [u32], homes: [u32]) -> Plan {
+    let starts: Vec<u32> = Vec.filled<u32>(paths + 1, 0)
+    for b in blobs { starts[homes[b.to_u64()].to_u64() + 1] += 1 }
     for p in 1..starts.len() { starts[p] += starts[p - 1] }
-    let order: Vec<u32> = Vec.filled<u32>(total, 0)
+    let order: Vec<u32> = Vec.filled<u32>(blobs.len(), 0)
     let fill: Vec<u32> = starts.clone()
-    let b = want.len()
-    while b > 0 {
-        b -= 1
-        if want[b] == 0 { continue }
-        let p = homes[b].to_u64()
-        order[fill[p].to_u64()] = b.to_u32()
+    for b in blobs {
+        let p = homes[b.to_u64()].to_u64()
+        order[fill[p].to_u64()] = b
         fill[p] += 1
     }
     let ends: Vec<u32> = []
-    for p in 0..h.paths.len() {
+    for p in 0..paths {
         let at = starts[p].to_u64()
         let to = starts[p + 1].to_u64()
         while at < to {
@@ -207,7 +221,7 @@ pub fn build_records(
                     } else {
                         let b = r.load_oid(st, raw[blob * 20..blob * 20 + 20])?
                         let base = bases[blob]
-                        if base == NONE { k.add(mut s, blob.to_u32(), .None, r.data[b]) } else {
+                        if base >= NO_RECORD { k.add(mut s, blob.to_u32(), .None, r.data[b]) } else {
                             let o = base.to_u64()
                             let a = r.load_oid(st, raw[o * 20..o * 20 + 20])?
                             k.add(mut s, blob.to_u32(), .Some(r.data[a]), r.data[b])
@@ -247,7 +261,8 @@ priv fn Block.count_text(k: Block, n: Needle, mut out: Vec<Hit>) {
     }
 }
 
-/// Every matching line of a block, judged as git does: together with its line break, if it has one.
+/// Every matching line of a block, judged as git does: together with its line break. An unfinished
+/// last line has none when matches are counted.
 @overflow(wrap)
 priv fn Block.match_lines(k: Block, re: Regex, whole_lines: bool, mut out: Vec<Hit>) {
     let scratch = re.scratch()
@@ -261,6 +276,8 @@ priv fn Block.match_lines(k: Block, re: Regex, whole_lines: bool, mut out: Vec<H
         if cut < k.entries.len() / 2 {
             let entry = cut / 2 * 4
             let gone = cut % 2 == 0
+            // With -G git ends an unfinished line itself before it looks at it.
+            if whole_lines { continue }
             if (k.entries[entry + 3] & (if gone { OPEN_GONE } else { OPEN_COME })) == 0 { continue }
             to = if gone { k.entries[entry + 2].to_u64() } else if entry + 4 < k.entries.len() { k.entries[entry + 5].to_u64() } else { text.len() }
             open = true
@@ -300,11 +317,18 @@ pub struct Counts {
     binary: Vec<bool>
 }
 
-/// Adds the differences up along the chains of bases. A base always has the smaller number.
+pub fn Counts.new() -> Counts { Counts { count: [], sum: [], unsure: [], binary: [] } }
+
+/// Takes in what was found in new blocks, and adds the differences up along the chains of bases
+/// for `fresh`, the blobs those blocks are about, in the order their records were planned.
 @overflow(wrap)
-pub fn Counts.from_hits(bases: [u32], done: [BlockDone]) -> Counts {
-    let n = bases.len()
-    let c = Counts { count: Vec.filled<i64>(n, 0), sum: Vec.filled<u64>(n, 0), unsure: Vec.filled<bool>(n, false), binary: Vec.filled<bool>(n, false) }
+pub fn Counts.add(mut c: Counts, bases: [u32], fresh: [u32], done: [BlockDone]) {
+    while c.count.len() < bases.len() {
+        c.count.push(0)
+        c.sum.push(0)
+        c.unsure.push(false)
+        c.binary.push(false)
+    }
     for d in done {
         for b in d.binary { c.binary[b.to_u64()] = true }
         for h in d.hits {
@@ -314,14 +338,14 @@ pub fn Counts.from_hits(bases: [u32], done: [BlockDone]) -> Counts {
             if h.unsure { c.unsure[b] = true }
         }
     }
-    for b in 0..n {
-        if bases[b] >= NONE - 1 { continue }
+    for f in fresh {
+        let b = f.to_u64()
+        if bases[b] >= NO_RECORD { continue }
         let o = bases[b].to_u64()
         c.count[b] += c.count[o]
         c.sum[b] += c.sum[o]
         if c.unsure[o] { c.unsure[b] = true }
     }
-    c
 }
 
 /// Two versions with the same value cannot be told apart; 0 means that nothing was found.
@@ -333,7 +357,7 @@ pub fn Counts.value(c: Counts, file: u32) -> u64 {
 }
 
 /// Counts in whole files, for texts and patterns that may cross a line break.
-pub fn count_whole(h: History, st: Store, plan: Plan, probe: Probe, workers: u64) -> Counts needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+pub fn count_whole(h: History, st: Store, plan: Plan, probe: Probe, workers: u64) -> Vec<BlockDone> needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     let next = std.sync.Atomic.new(0u64)
     let groups = plan.ends.len()
     let parts: Vec<Result<Vec<Hit>, Handoff>> = std.tasks.run_workers(workers, |_w: u64| -> Result<Vec<Hit>, Handoff> {
@@ -380,6 +404,5 @@ pub fn count_whole(h: History, st: Store, plan: Plan, probe: Probe, workers: u64
             .Err(e) => fail e,
         }
     }
-    let alone: Vec<u32> = Vec.filled<u32>(h.blobs.len(), NONE)
-    Counts.from_hits(alone, done)
+    done
 }

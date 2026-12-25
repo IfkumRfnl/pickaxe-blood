@@ -93,17 +93,23 @@ priv fn Judge.pair(mut j: Judge, h: History, st: Store, c: Counts, probe: Probe,
     load_file(mut j.reader, h, st, old, mut ta)?
     load_file(mut j.reader, h, st, new, mut tb)?
     j.reader.tidy()
-    if ta.len() > XDIFF_MAX_SIZE || tb.len() > XDIFF_MAX_SIZE { return .No }
+    // Git takes its diff giving up for a hit.
+    if ta.len() > XDIFF_MAX_SIZE || tb.len() > XDIFF_MAX_SIZE { return .Yes }
     j.old.clear()
     j.new.clear()
+    let la = ta.len()
+    let lb = tb.len()
     xdiff_changed(ta, tb, false, mut j.diff, mut j.old, mut j.new)
+    // The regular expression sees an unfinished last line with a line break.
+    if la > 0 && ta[la - 1] != '\n' { ta.push('\n') }
+    if lb > 0 && tb[lb - 1] != '\n' { tb.push('\n') }
     for l in j.old {
-        let v = re.matches(mut j.regex[0], ta.view_of()[l.from.to_u64()..l.to.to_u64()])
+        let v = re.matches(mut j.regex[0], ta.view_of()[l.from.to_u64()..if l.to.to_u64() == la { ta.len() } else { l.to.to_u64() }])
         if v == .Yes { return .Yes }
         if v == .Unsure { return .AskGit }
     }
     for l in j.new {
-        let v = re.matches(mut j.regex[0], tb.view_of()[l.from.to_u64()..l.to.to_u64()])
+        let v = re.matches(mut j.regex[0], tb.view_of()[l.from.to_u64()..if l.to.to_u64() == lb { tb.len() } else { l.to.to_u64() }])
         if v == .Yes { return .Yes }
         if v == .Unsure { return .AskGit }
     }

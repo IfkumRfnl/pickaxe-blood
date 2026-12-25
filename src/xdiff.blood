@@ -49,6 +49,8 @@ pub struct XdiffScratch {
     /// Where the text is; `XDIFF_IN_B` marks the second file.
     at: u32
     len: u32
+    /// The first record with this text, in the file the text is in.
+    record: u32
     a_count: u32
     b_count: u32
 }
@@ -157,17 +159,17 @@ priv fn xdiff_search(
     let a_end = a.len() - tail
     let b_end = b.len() - tail
     xdiff_split_lines(a, head, a_end, mut s.a_starts)
-    xdiff_split_lines(b, head, b_end, mut s.b_starts)
     let a_count = s.a_starts.len() - 1
-    let b_count = s.b_starts.len() - 1
     // With no line of one middle present in the other, nothing can be kept. That covers plain insertions and
     // deletions, where one middle is empty.
-    if a_count == 0 || b_count == 0 || !xdiff_classify(a, b, mut s) {
+    if a_count == 0 || head == b_end || !xdiff_classify(a, b, head, b_end, mut s) {
+        if a_count == 0 || head == b_end { xdiff_split_lines(b, head, b_end, mut s.b_starts) }
         xdiff_push_all(s.a_starts, mut a_changed)
         xdiff_push_all(s.b_starts, mut b_changed)
         return
     }
     // From here on the lines outside the middle matter too: git counts occurrences in whole files.
+    let b_count = s.b_ids.len()
     let common = xdiff_count_common(a, b, 0, head, mut s) + xdiff_count_common(a, b, a_end, a.len(), mut s)
     let a_many = std.num.min(xdiff_bogosqrt(common + a_count), XDIFF_MAX_EQLIMIT)
     let b_many = std.num.min(xdiff_bogosqrt(common + b_count), XDIFF_MAX_EQLIMIT)
@@ -279,15 +281,15 @@ priv fn xdiff_text(a: [u8], b: [u8], c: XdiffClass) -> [u8] {
     if c.at & XDIFF_IN_B != 0 { b[at..at + c.len.to_u64()] } else { a[at..at + c.len.to_u64()] }
 }
 
-/// Gives every record of both middles its class. False when the middles have no line in common.
+/// Gives every record of both middles its class, and finds the records of `b[from..to]` while at it. False when the
+/// middles have no line in common.
 @overflow(wrap)
-priv fn xdiff_classify(a: [u8], b: [u8], mut s: XdiffScratch) -> bool {
-    let records = s.a_starts.len() + s.b_starts.len()
+priv fn xdiff_classify(a: [u8], b: [u8], from: u64, to: u64, mut s: XdiffScratch) -> bool {
+    // An upper bound for the lines of b would cost a pass over it, so the table grows when it has to.
+    let records = s.a_starts.len() * 2
     let size: u64 = 16
     while size < records * 2 { size *= 2 }
-    s.slots.clear()
-    s.slots.reserve(size)
-    for _ in 0..size { s.slots.push(0) }
+    xdiff_clear_slots(mut s, size)
     s.classes.clear()
     s.a_ids.clear()
     s.b_ids.clear()
@@ -299,7 +301,7 @@ priv fn xdiff_classify(a: [u8], b: [u8], mut s: XdiffScratch) -> bool {
         let slot = xdiff_find(a, b, s.slots, s.classes, mask, h, a[at..at + len])
         let id = s.slots[slot]
         if id == 0 {
-            s.classes.push(XdiffClass { hash: h, at: at.to_u32(), len: len.to_u32(), a_count: 1, b_count: 0 })
+            s.classes.push(XdiffClass { hash: h, at: at.to_u32(), len: len.to_u32(), record: i.to_u32(), a_count: 1, b_count: 0 })
             id = s.classes.len().to_u32()
             s.slots[slot] = id
         } else {
@@ -309,17 +311,25 @@ priv fn xdiff_classify(a: [u8], b: [u8], mut s: XdiffScratch) -> bool {
     }
     let known = s.classes.len()
     let shared = false
-    for i in 0..s.b_starts.len() - 1 {
-        let at = s.b_starts[i].to_u64()
-        let len = s.b_starts[i + 1].to_u64() - at
+    s.b_starts.clear()
+    s.b_starts.push(from.to_u32())
+    let a_end = s.a_starts[s.a_starts.len() - 1].to_u64()
+    let at = from
+    // The two files mostly run side by side. While they do, comparing bytes and copying the classes of a will do;
+    // after a difference, the next line that a has as well brings them together again.
+    while at < to {
+        let end = std.bytes.find_byte(b, at, to, '\n')
+        if end < to { end += 1 }
+        let len = end - at
         let h = xdiff_hash(b, at, len)
-        let slot = xdiff_find(a, b, s.slots, s.classes, mask, h, b[at..at + len])
+        let slot = xdiff_find(a, b, s.slots, s.classes, mask, h, b[at..end])
         let id = s.slots[slot]
         if id == 0 {
             s.classes.push(XdiffClass {
                 hash: h
                 at: at.to_u32() | XDIFF_IN_B
                 len: len.to_u32()
+                record: s.b_ids.len().to_u32()
                 a_count: 0
                 b_count: 1
             })
@@ -327,11 +337,63 @@ priv fn xdiff_classify(a: [u8], b: [u8], mut s: XdiffScratch) -> bool {
             s.slots[slot] = id
         } else {
             s.classes[(id - 1).to_u64()].b_count += 1
-            if (id - 1).to_u64() < known { shared = true }
         }
         s.b_ids.push(id - 1)
+        s.b_starts.push(end.to_u32())
+        at = end
+        if (id - 1).to_u64() < known {
+            shared = true
+            at = xdiff_follow(a, b, at, to, a_end, s.classes[(id - 1).to_u64()].record.to_u64() + 1, mut s)
+        }
+        if s.classes.len() * 2 > s.slots.len() {
+            xdiff_clear_slots(mut s, s.slots.len() * 2)
+            mask = s.slots.len() - 1
+            for k in 0..s.classes.len() {
+                let free = s.classes[k].hash & mask
+                while s.slots[free] != 0 { free = (free + 1) & mask }
+                s.slots[free] = (k + 1).to_u32()
+            }
+        }
     }
     shared
+}
+
+priv fn xdiff_clear_slots(mut s: XdiffScratch, size: u64) {
+    s.slots.clear()
+    s.slots.reserve(size)
+    for _ in 0..size { s.slots.push(0) }
+}
+
+/// Takes over the classes of the records of a from number `record` on for as many whole lines as b has the same
+/// bytes at `at`. Returns where in b that ends.
+@overflow(wrap)
+priv fn xdiff_follow(
+    a: [u8]
+    b: [u8]
+    at: u64
+    to: u64
+    a_end: u64
+    record: u64
+    mut s: XdiffScratch
+) -> u64 {
+    let a_from = s.a_starts[record].to_u64()
+    // The next line differs more often than not after a common line such as "}".
+    if at >= to || a_from >= a_end || a[a_from] != b[at] { return at }
+    let same = std.bytes.common_prefix_len(a[a_from..a_end], b[at..to])
+    let i = record
+    let past = at
+    while i < s.a_ids.len() {
+        let end = s.a_starts[i + 1].to_u64()
+        // A last line without '\n' is only the same line if it is the last one of both.
+        if end - a_from > same || a[end - 1] != '\n' && at + (end - a_from) != to { break }
+        past = at + (end - a_from)
+        let id = s.a_ids[i]
+        s.classes[id.to_u64()].b_count += 1
+        s.b_ids.push(id)
+        s.b_starts.push(past.to_u32())
+        i += 1
+    }
+    past
 }
 
 /// The slot that holds the class of `line`, or the empty one where it belongs.
@@ -556,6 +618,9 @@ priv fn xdiff_split(
     let bmax = bmid
     kf[(mid + fmid).to_u64()] = off1.to_i32()
     kb[(mid + bmid).to_u64()] = lim1.to_i32()
+    // Cut to the box, so that one comparison serves as limit and bounds check.
+    let a_box = a[0..lim1.to_u64()]
+    let b_box = b[0..lim2.to_u64()]
     let ec: i64 = 0
     loop {
         ec += 1
@@ -573,17 +638,20 @@ priv fn xdiff_split(
             fmax -= 1
         }
         let d = fmax
+        let above = kf[(mid + fmax + 1).to_u64()].to_i64()
         while d >= fmin {
             let at = (mid + d).to_u64()
             let below = kf[at - 1].to_i64()
-            let above = kf[at + 1].to_i64()
-            let i1 = if below >= above { below + 1 } else { above }
-            let from = i1
-            let i2 = i1 - d
-            while i1 < lim1 && i2 < lim2 && a[i1.to_u64()] == b[i2.to_u64()] {
-                i1 += 1
-                i2 += 1
+            let from = if below >= above { below + 1 } else { above }
+            above = below
+            let x1 = from.to_u64()
+            let x2 = (from - d).to_u64()
+            while x1 < a_box.len() && x2 < b_box.len() && a_box[x1] == b_box[x2] {
+                x1 += 1
+                x2 += 1
             }
+            let i1 = x1.to_i64()
+            let i2 = x2.to_i64()
             if i1 - from > XDIFF_SNAKE { got_snake = true }
             kf[at] = i1.to_i32()
             if odd && bmin <= d && d <= bmax && kb[at].to_i64() <= i1 {
@@ -604,11 +672,12 @@ priv fn xdiff_split(
             bmax -= 1
         }
         d = bmax
+        above = kb[(mid + bmax + 1).to_u64()].to_i64()
         while d >= bmin {
             let at = (mid + d).to_u64()
             let below = kb[at - 1].to_i64()
-            let above = kb[at + 1].to_i64()
             let i1 = if below < above { below } else { above - 1 }
+            above = below
             let from = i1
             let i2 = i1 - d
             while i1 > off1 && i2 > off2 && a[(i1 - 1).to_u64()] == b[(i2 - 1).to_u64()] {

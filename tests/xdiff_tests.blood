@@ -1,0 +1,71 @@
+/// The lines git's xdiff marks as changed. `tools/fuzz.sh` compares far more with git itself.
+namespace pickaxe
+
+/// The changed lines as `-old` and `+new`, the way a diff without context shows them.
+priv fn xdiff_show(a: str, b: str, trim_tail: bool) -> str {
+    let s = XdiffScratch.new()
+    let gone: Vec<XdiffLine> = []
+    let come: Vec<XdiffLine> = []
+    xdiff_changed(a, b, trim_tail, mut s, mut gone, mut come)
+    let out = ""
+    for x in gone { out.push("-${a[x.from.to_u64()..x.to.to_u64()]}") }
+    for x in come { out.push("+${b[x.from.to_u64()..x.to.to_u64()]}") }
+    out
+}
+
+test "xdiff: equal files have no changed lines" {
+    assert xdiff_show("", "", false) == ""
+    assert xdiff_show("a\nb\n", "a\nb\n", false) == ""
+    assert xdiff_show("a\nb", "a\nb", true) == ""
+}
+
+test "xdiff: insertions, deletions and empty files" {
+    assert xdiff_show("", "a\nb", false) == "+a\n+b"
+    assert xdiff_show("a\nb\n", "", false) == "-a\n-b\n"
+    assert xdiff_show("a\nc\n", "a\nb\nc\n", false) == "+b\n"
+    assert xdiff_show("a\nb\nc\n", "a\nc\n", false) == "-b\n"
+}
+
+test "xdiff: a missing newline or a carriage return makes another line" {
+    assert xdiff_show("a\nb\n", "a\nb", false) == "-b\n+b"
+    assert xdiff_show("a\r\nb\n", "a\nb\n", false) == "-a\r\n+a\n"
+    assert xdiff_show("x", "xy", false) == "-x+xy"
+}
+
+test "xdiff: moved lines show on both sides, kept ones on neither" {
+    assert xdiff_show("a\nb\nc\nd\n", "b\nc\nd\na\n", false) == "-a\n+a\n"
+    assert xdiff_show("a\nb\nc\na\nb\nb\na\n", "c\nb\na\nb\na\nc\n", false) == "-a\n-b\n-a\n+a\n+c\n"
+}
+
+test "xdiff: nothing is allocated for a pair once the buffers have grown" {
+    let s = XdiffScratch.new()
+    let gone: Vec<XdiffLine> = []
+    let come: Vec<XdiffLine> = []
+    let a = "one\ntwo\nthree\nfour\nfive\nsix\n"
+    let b = "one\nthree\ntwo\nfour\nsix\nfive\nseven\n"
+    xdiff_changed(a, b, false, mut s, mut gone, mut come)
+    let before = std.perf.heap_allocs()
+    xdiff_changed(a, b, false, mut s, mut gone, mut come)
+    assert std.perf.heap_allocs() == before
+}
+
+test "xdiff: short lines have one hash wherever they stand" {
+    let d: [u8] = b"abc\n--------abc\n"
+    assert xdiff_hash(d, 0, 4) == xdiff_hash(d, 12, 4)
+    assert xdiff_glance(d, 0, 4) == xdiff_glance(d, 12, 4)
+}
+
+test "xdiff: git's square root is a power of two" {
+    assert xdiff_bogosqrt(0) == 1
+    assert xdiff_bogosqrt(1) == 2
+    assert xdiff_bogosqrt(65535) == 256
+    assert xdiff_bogosqrt(65536) == 512
+}
+
+test "xdiff: the tail git trims without context ends on a line" {
+    let same = ""
+    for _ in 0..300 { same.push("0123456\n") }
+    // 2400 equal bytes: two blocks of 1024, less the line the cut may go through.
+    assert xdiff_tail_cut("a\n$same", "b\n$same") == 2040
+    assert xdiff_tail_cut("a\n", "b\n") == 0
+}

@@ -1,6 +1,6 @@
-/// Everything a search needs to know about commits, in flat tables: parents, dates, and which
-/// files each commit changes. Commits come after their parents, so one pass over the tables can
-/// carry a value from parent to child.
+/// Everything a search needs to know about commits, in flat tables: parents, dates, and, for the
+/// commits a search has reached so far, which files they change. Commits come after their parents,
+/// so one pass over the tables can carry a value from parent to child.
 namespace pickaxe
 
 pub struct History {
@@ -9,9 +9,13 @@ pub struct History {
     dates: Vec<i64>
     parent_ends: Vec<u32>
     parents: Vec<u32>
-    /// The commit whose tree `pairs` is relative to, or `NONE` for the empty tree.
+    /// The commit whose tree this one's pairs are relative to, or `NONE` for the empty tree. That is
+    /// the first parent. A commit without parents may name another such commit: a repository can hold
+    /// thousands of snapshots, each a whole tree on its own and nearly the same as the one before.
     against: Vec<u32>
-    pair_ends: Vec<u32>
+    /// Where a commit's pairs start, counted in triples, or `NONE` while they are not known; and how many.
+    pair_at: Vec<u32>
+    pair_n: Vec<u32>
     /// Triples: path, old blob and mode, new blob and mode.
     pairs: Vec<u32>
     paths: Names
@@ -22,7 +26,7 @@ pub struct History {
 pub fn History.new() -> History {
     History {
         commits: Oids.new(), trees: [], dates: [], parent_ends: [], parents: [], against: [],
-        pair_ends: [], pairs: [], paths: Names.new(), blobs: Oids.new(), links: [],
+        pair_at: [], pair_n: [], pairs: [], paths: Names.new(), blobs: Oids.new(), links: [],
     }
 }
 
@@ -38,9 +42,13 @@ pub fn History.parents_of(h: History, c: u64) -> [u32] {
 /// The files this commit changes against `against`, as triples.
 @inline
 pub fn History.pairs_of(h: History, c: u64) -> [u32] {
-    let from: u64 = if c == 0 { 0 } else { h.pair_ends[c - 1].to_u64() }
-    h.pairs.view_of()[from * 3..h.pair_ends[c].to_u64() * 3]
+    let from = h.pair_at[c].to_u64() * 3
+    h.pairs.view_of()[from..from + h.pair_n[c].to_u64() * 3]
 }
+
+/// Whether this commit's pairs are against another one that is not its parent.
+@inline
+pub fn History.is_snapshot(h: History, c: u64) -> bool { h.against[c] != NONE && h.parents_of(c).len() == 0 }
 
 /// Commits as they come out of the object store, before they have a place in the history.
 struct Found {
@@ -145,7 +153,7 @@ priv fn all_packed_commits(st: Store, workers: u64, mut found: Found) needs { st
     }
 }
 
-/// Adds `tips` and everything they reach, with each commit's list of changed files.
+/// Adds `tips` and everything they reach.
 pub fn History.extend(mut h: History, st: Store, tips: [u8], workers: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     let found = Found.new()
     let r = Reader.new(4_000_000)
@@ -222,20 +230,35 @@ pub fn History.extend(mut h: History, st: Store, tips: [u8], workers: u64) needs
         h.parent_ends.push(h.parents.len().to_u32())
         let ps = h.parents_of(base + n)
         h.against.push(if ps.len() > 0 { ps[0] } else { NONE })
+        h.pair_at.push(NONE)
+        h.pair_n.push(0)
     }
-    h.diff_from(st, base, workers)?
 }
 
-/// Lists the changed files of every commit from number `from` on.
-priv fn History.diff_from(mut h: History, st: Store, from: u64, workers: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
-    let count = h.len() - from
-    let step: u64 = std.num.clamp(count / (workers * 16), 16, 1024)
+/// Works out the changed files of those of these commits where they are not known yet.
+pub fn History.need_pairs(mut h: History, st: Store, commits: [u32], workers: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+    let todo: Vec<u32> = []
+    let roots: Vec<u32> = []
+    for c in commits {
+        if h.pair_at[c.to_u64()] != NONE { continue }
+        todo.push(c)
+        if h.parents_of(c.to_u64()).len() == 0 { roots.push(c) }
+    }
+    if todo.len() == 0 { return }
+    // Neighbours in the tables have neighbouring trees.
+    todo.sort()
+    if roots.len() > 8 {
+        roots.sort()
+        for i in 1..roots.len() { h.against[roots[i].to_u64()] = roots[i - 1] }
+    }
+    let count = todo.len()
+    let step: u64 = std.num.clamp(count / (workers * 16), 4, 1024)
     let chunks = (count + step - 1) / step
     let next = std.sync.Atomic.new(0u64)
     let parts: Vec<Result<Vec<(u64, TreeDiffs)>, Handoff>> = {
         let trees: [u8] = h.trees
         let against: [u32] = h.against
-        std.tasks.run_workers(workers, |_w: u64| -> Result<Vec<(u64, TreeDiffs)>, Handoff> {
+        std.tasks.run_workers(std.num.min<u64>(workers, chunks), |_w: u64| -> Result<Vec<(u64, TreeDiffs)>, Handoff> {
             let done: Vec<(u64, TreeDiffs)> = []
             let r = Reader.new(48_000_000)
             let w = TreeWalker.new()
@@ -244,7 +267,8 @@ priv fn History.diff_from(mut h: History, st: Store, from: u64, workers: u64) ne
                     let k = next.fetch_add(1, std.sync.Ordering.Relaxed)
                     if k >= chunks { break }
                     let out = TreeDiffs.new()
-                    for c in from + k * step..std.num.min<u64>(from + (k + 1) * step, from + count) {
+                    for i in k * step..std.num.min<u64>((k + 1) * step, count) {
+                        let c = todo[i].to_u64()
                         let ref_at = against[c]
                         let old: Option<[u8]> = if ref_at == NONE { .None } else { .Some(trees[ref_at.to_u64() * 20..ref_at.to_u64() * 20 + 20]) }
                         diff_trees(mut r, st, mut w, old, trees[c * 20..c * 20 + 20], mut out)?
@@ -264,6 +288,7 @@ priv fn History.diff_from(mut h: History, st: Store, from: u64, workers: u64) ne
             .Err(e) => fail e,
         }
     }
+    let at: u64 = 0
     let path_no: Vec<u32> = []
     let blob_no: Vec<u32> = []
     for d in sorted {
@@ -285,7 +310,77 @@ priv fn History.diff_from(mut h: History, st: Store, from: u64, workers: u64) ne
             }
             i += 3
         }
-        for e in d.ends { h.pair_ends.push(start + e) }
+        let before: u32 = 0
+        for e in d.ends {
+            let c = todo[at].to_u64()
+            h.pair_at[c] = start + before
+            h.pair_n[c] = e - before
+            before = e
+            at += 1
+        }
     }
     if h.blobs.len() >= BLOB_MASK.to_u64() { fail Handoff { why: "there are too many files to number" } }
+}
+
+/// Sums over the files under the path limits for a few commits whose pairs are not known, one tree
+/// against the next. See `Walk.sums`.
+@overflow(wrap)
+pub fn History.edge_sums(mut h: History, st: Store, edge: [u32], limits: PathSpec) -> Vec<(u32, u64)> needs { std.sys.Fs } fails { Handoff } {
+    let out: Vec<(u32, u64)> = []
+    let r = Reader.new(48_000_000)
+    let w = TreeWalker.new()
+    let sum: u64 = 0
+    for n in 0..edge.len() {
+        let c = edge[n].to_u64()
+        let d = TreeDiffs.new()
+        {
+            let old: Option<[u8]> = if n == 0 { .None } else { let o = edge[n - 1].to_u64(); .Some(h.trees.view_of()[o * 20..o * 20 + 20]) }
+            diff_trees(mut r, st, mut w, old, h.trees.view_of()[c * 20..c * 20 + 20], mut d)?
+        }
+        r.tidy()
+        let i: u64 = 0
+        while i < d.pairs.len() {
+            let name = d.paths.at(d.pairs[i].to_u64())
+            if limits.matches(name, false) {
+                let (path, _) = h.paths.add(name)
+                for side in 1u64..3 {
+                    let x = d.pairs[i + side]
+                    if x == 0 { continue }
+                    let b = (x & BLOB_MASK).to_u64()
+                    let (id, fresh) = h.blobs.add(d.blobs.raw, b * 20)
+                    if fresh { h.links.push(d.links[b]) }
+                    let mark = file_mark(path, id | (x & (15 << BLOB_BITS)))
+                    sum = if side == 1 { sum - mark } else { sum + mark }
+                }
+            }
+            i += 3
+        }
+        out.push((edge[n], sum))
+    }
+    out
+}
+
+/// `commits` and, for snapshots among them, the others they are described against; in rising order.
+pub fn History.with_support(h: History, commits: [u32]) -> Vec<u32> {
+    let all: Vec<u32> = []
+    let extra = false
+    for c in commits {
+        all.push(c)
+        if h.is_snapshot(c.to_u64()) { extra = true }
+    }
+    if extra {
+        let seen: Vec<bool> = Vec.filled<bool>(h.len(), false)
+        for c in commits { seen[c.to_u64()] = true }
+        for c in commits {
+            let at = c
+            while h.is_snapshot(at.to_u64()) {
+                at = h.against[at.to_u64()]
+                if seen[at.to_u64()] { break }
+                seen[at.to_u64()] = true
+                all.push(at)
+            }
+        }
+    }
+    all.sort()
+    all
 }

@@ -247,7 +247,7 @@ pub fn walk_commits(h: History, tips: [Tip], o: WalkOptions, move sums: Vec<u64>
 
 @inline
 @overflow(wrap)
-priv fn file_mark(path: u32, file: u32) -> u64 {
+pub fn file_mark(path: u32, file: u32) -> u64 {
     if file == 0 { return 0 }
     let x = ((path.to_u64() << 32) | file.to_u64()) * 0x9E37_79B9_7F4A_7C15
     x = (x ^ (x >> 32)) * 0xD6E8_FEB8_6659_FD93
@@ -255,20 +255,35 @@ priv fn file_mark(path: u32, file: u32) -> u64 {
     x ^ (x >> 32)
 }
 
-/// See `Walk.sums`. `inside` says for each path whether the limits cover it.
+/// The commits a walk without path limits goes through: the only ones, with their parents, whose
+/// files matter.
+pub fn Walk.visited(w: Walk) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in 0..w.flags.len() { if (w.flags[c] & (ADDED | UNINTERESTING)) == ADDED { out.push(c.to_u32()) } }
+    out
+}
+
 @overflow(wrap)
-pub fn path_sums(h: History, inside: [u8]) -> Vec<u64> {
-    let sums: Vec<u64> = Vec.with_capacity<u64>(h.len())
-    for c in 0..h.len() {
+priv fn pair_sum(ps: [u32], inside: [u8]) -> u64 {
+    let sum: u64 = 0
+    let i: u64 = 0
+    while i < ps.len() {
+        if inside[ps[i].to_u64()] != 0 { sum = sum - file_mark(ps[i], ps[i + 1]) + file_mark(ps[i], ps[i + 2]) }
+        i += 3
+    }
+    sum
+}
+
+/// See `Walk.sums`; `visited` in rising order, with their pairs known. `edge` holds the sums of
+/// commits just outside.
+@overflow(wrap)
+pub fn path_sums(h: History, visited: [u32], edge: [(u32, u64)], inside: [u8]) -> Vec<u64> {
+    let sums: Vec<u64> = Vec.filled<u64>(h.len(), 0)
+    for e in edge { sums[e.0.to_u64()] = e.1 }
+    for v in visited {
+        let c = v.to_u64()
         let from = h.against[c]
-        let sum: u64 = if from == NONE { 0 } else { sums[from.to_u64()] }
-        let ps = h.pairs_of(c)
-        let i: u64 = 0
-        while i < ps.len() {
-            if inside[ps[i].to_u64()] != 0 { sum = sum - file_mark(ps[i], ps[i + 1]) + file_mark(ps[i], ps[i + 2]) }
-            i += 3
-        }
-        sums.push(sum)
+        sums[c] = (if from == NONE { 0 } else { sums[from.to_u64()] }) + pair_sum(h.pairs_of(c), inside)
     }
     sums
 }
