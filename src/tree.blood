@@ -1,0 +1,179 @@
+/// Tree objects and the list of files that differ between two of them, in git's order.
+namespace pickaxe
+
+/// File modes, as git canonicalises them.
+pub const MODE_NONE: u32 = 0
+pub const MODE_FILE: u32 = 1
+pub const MODE_EXEC: u32 = 2
+pub const MODE_LINK: u32 = 3
+pub const MODE_GITLINK: u32 = 4
+const MODE_DIR: u32 = 5
+
+/// A blob number and a mode in one word.
+pub const BLOB_BITS: u32 = 28
+pub const BLOB_MASK: u32 = 0x0FFF_FFFF
+
+/// The differences of a run of commits, with numbers of its own for paths and blobs.
+pub struct TreeDiffs {
+    paths: Names
+    blobs: Oids
+    /// Per blob: 1 when it is a submodule commit instead.
+    links: Vec<u8>
+    /// Triples: path, old blob and mode, new blob and mode.
+    pairs: Vec<u32>
+    /// Per commit: where its pairs end, in triples.
+    ends: Vec<u32>
+}
+
+pub fn TreeDiffs.new() -> TreeDiffs { TreeDiffs { paths: Names.new(), blobs: Oids.new(), links: [], pairs: [], ends: [] } }
+
+/// One tree entry: `at` is where it starts, `id` where its object id does.
+@derive(Copy)
+struct TreeEntry { mode: u32, name: u64, id: u64 }
+
+@inline
+priv fn tree_entry(d: [u8], at: u64) -> TreeEntry fails { Handoff } {
+    let n = d.len()
+    let mode: u64 = 0
+    let i = at
+    while i < n && d[i] != ' ' {
+        let c = d[i]
+        if c < '0' || c > '7' || i - at > 10 { fail Handoff { why: "a tree is damaged" } }
+        mode = mode * 8 + (c - '0').to_u64()
+        i += 1
+    }
+    let nul = std.bytes.find_byte(d, i, n, 0)
+    if nul + 21 > n || nul < i + 2 { fail Handoff { why: "a tree is damaged" } }
+    let kind = mode & 0o170000
+    let m = if kind == 0o100000 { if (mode & 0o100) != 0 { MODE_EXEC } else { MODE_FILE } }
+        else if kind == 0o040000 { MODE_DIR }
+        else if kind == 0o120000 { MODE_LINK }
+        else { MODE_GITLINK }
+    TreeEntry { mode: m, name: i + 1, id: nul + 1 }
+}
+
+/// How much of the front of `d` is whole entries. Modes hold no NUL, so the first one ends the name.
+priv fn whole_entries(d: [u8]) -> u64 {
+    let at: u64 = 0
+    let n = d.len()
+    while at + 32 <= n {
+        let zeros = (std.simd.u8x32.load(d, at) == std.simd.u8x32.splat(0)).bitmask()
+        let nul: u64 = if zeros != 0 { at + zeros.trailing_zeros().to_u64() } else { std.bytes.find_byte(d, at + 32, n, 0) }
+        if nul + 21 > n { return at }
+        at = nul + 21
+    }
+    while at < n {
+        let nul = std.bytes.find_byte(d, at, n, 0)
+        if nul + 21 > n { return at }
+        at = nul + 21
+    }
+    at
+}
+
+/// Git's order of names in a tree: a directory sorts as if its name ended in a slash.
+priv fn tree_name_cmp(a: [u8], adir: bool, b: [u8], bdir: bool) -> std.Ordering {
+    let n = std.num.min<u64>(a.len(), b.len())
+    let same = std.bytes.common_prefix_len(a, b)
+    if same < n { return a[same].cmp(b[same]) }
+    let x: u8 = if a.len() > n { a[n] } else if adir { '/' } else { 0 }
+    let y: u8 = if b.len() > n { b[n] } else if bdir { '/' } else { 0 }
+    x.cmp(y)
+}
+
+@derive(Copy)
+struct TreeFrame { a: u64, b: u64, i: u64, j: u64, base: u64 }
+
+pub struct TreeWalker { frames: Vec<TreeFrame>, path: Vec<u8> }
+
+pub fn TreeWalker.new() -> TreeWalker { TreeWalker { frames: [], path: [] } }
+
+const NO_TREE: u64 = 0xFFFF_FFFF
+
+priv fn TreeDiffs.file(mut out: TreeDiffs, d: [u8], e: TreeEntry) -> u32 {
+    let (id, fresh) = out.blobs.add(d, e.id)
+    if fresh { out.links.push(if e.mode == MODE_GITLINK { 1 } else { 0 }) }
+    id | (e.mode << BLOB_BITS)
+}
+
+/// Appends the differences between two trees (either may be absent: `NO_TREE`) as one commit's.
+pub fn diff_trees(
+    mut r: Reader, st: Store, mut w: TreeWalker, old_tree: Option<[u8]>, new_tree: [u8], mut out: TreeDiffs,
+) needs { std.sys.Fs } fails { Handoff } {
+    let a = if old_tree is .Some(t) { r.load_oid(st, t)? } else { NO_TREE }
+    let b = r.load_oid(st, new_tree)?
+    w.frames.clear()
+    w.path.clear()
+    if a != b { w.frames.push(TreeFrame { a, b, i: 0, j: 0, base: 0 }) }
+    while w.frames.len() > 0 {
+        let top = w.frames.len() - 1
+        let f = w.frames[top]
+        // Walk this level until a pair of subtrees has to be opened.
+        let down: Option<([u8; 20], [u8; 20], bool, bool)> = .None
+        {
+            let none: [u8] = []
+            let x: [u8] = if f.a == NO_TREE { none } else { r.data[f.a].view_of() }
+            let y: [u8] = if f.b == NO_TREE { none } else { r.data[f.b].view_of() }
+            if (f.a != NO_TREE && r.kinds[f.a] != KIND_TREE) || (f.b != NO_TREE && r.kinds[f.b] != KIND_TREE) {
+                fail Handoff { why: "a tree is not a tree" }
+            }
+            let i = f.i
+            let j = f.j
+            while true {
+                let more_a = i < x.len()
+                let more_b = j < y.len()
+                if !more_a && !more_b { break }
+                // Most entries are the same on both sides.
+                if more_a && more_b {
+                    let same = std.bytes.common_prefix_len(x[i..x.len()], y[j..y.len()])
+                    let skip = whole_entries(x[i..i + same])
+                    if skip > 0 {
+                        i += skip
+                        j += skip
+                        continue
+                    }
+                }
+                let ea = if more_a { tree_entry(x, i)? } else { TreeEntry { mode: 0, name: 0, id: 0 } }
+                let eb = if more_b { tree_entry(y, j)? } else { TreeEntry { mode: 0, name: 0, id: 0 } }
+                let order: std.Ordering = if !more_b { .Less } else if !more_a { .Greater } else {
+                    tree_name_cmp(x[ea.name..ea.id - 1], ea.mode == MODE_DIR, y[eb.name..eb.id - 1], eb.mode == MODE_DIR)
+                }
+                let use_a = !(order is .Greater)
+                let use_b = !(order is .Less)
+                if use_a { i = ea.id + 20 }
+                if use_b { j = eb.id + 20 }
+                if use_a && use_b && ea.mode == eb.mode && same_oid(x, ea.id, y, eb.id) { continue }
+                w.path.truncate(f.base)
+                if use_a { w.path.push_bytes(x[ea.name..ea.id - 1]) } else { w.path.push_bytes(y[eb.name..eb.id - 1]) }
+                let dir_a = use_a && ea.mode == MODE_DIR
+                let dir_b = use_b && eb.mode == MODE_DIR
+                if dir_a || dir_b {
+                    let ida: [u8; 20] = [0u8; 20]
+                    let idb: [u8; 20] = [0u8; 20]
+                    if dir_a { let _ = std.slice.copy_bytes(mut ida, x[ea.id..ea.id + 20]) }
+                    if dir_b { let _ = std.slice.copy_bytes(mut idb, y[eb.id..eb.id + 20]) }
+                    down = .Some((ida, idb, dir_a, dir_b))
+                    break
+                }
+                let was: u32 = if use_a { out.file(x, ea) } else { 0 }
+                let is: u32 = if use_b { out.file(y, eb) } else { 0 }
+                let (p, _) = out.paths.add(w.path)
+                out.pairs.push(p)
+                out.pairs.push(was)
+                out.pairs.push(is)
+            }
+            w.frames[top].i = i
+            w.frames[top].j = j
+        }
+        match down {
+            .None => { let _ = w.frames.pop() ?? f },
+            .Some((ida, idb, dir_a, dir_b)) => {
+                if w.frames.len() > 2000 { fail Handoff { why: "trees are nested too deep" } }
+                let sa = if dir_a { r.load_oid(st, ida)? } else { NO_TREE }
+                let sb = if dir_b { r.load_oid(st, idb)? } else { NO_TREE }
+                w.path.push('/')
+                w.frames.push(TreeFrame { a: sa, b: sb, i: 0, j: 0, base: w.path.len() })
+            },
+        }
+    }
+    out.ends.push((out.pairs.len() / 3).to_u32())
+}

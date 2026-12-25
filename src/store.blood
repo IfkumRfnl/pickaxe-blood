@@ -1,0 +1,407 @@
+/// Git's object store, read only: pack files and their indexes, mapped, plus loose objects.
+namespace pickaxe
+
+/// One mapped pack with its version 2 index.
+pub struct PackView {
+    data: [u8]
+    idx: [u8]
+    count: u64
+}
+
+pub struct Store {
+    packs: Vec<PackView>
+    /// Object directories: the repository's own, then its alternates.
+    dirs: Vec<str>
+}
+
+pub const KIND_COMMIT: u8 = 1
+pub const KIND_TREE: u8 = 2
+pub const KIND_BLOB: u8 = 3
+pub const KIND_TAG: u8 = 4
+
+const LOOSE: u64 = 0xFFFF_0000_0000_0000
+
+pub fn PackView.open(data: [u8], idx: [u8]) -> PackView fails { Handoff } {
+    if idx.len() < 1032 + 40 || std.bytes.load_u32_be(idx, 0) != 0xFF74_4F63 || std.bytes.load_u32_be(idx, 4) != 2 {
+        fail Handoff { why: "a pack index is not version 2" }
+    }
+    let count = std.bytes.load_u32_be(idx, 8 + 255 * 4).to_u64()
+    if idx.len() < 1032 + count * 28 + 40 || data.len() < 32 || !starts_with_at(data, 0, b"PACK") {
+        fail Handoff { why: "a pack file is damaged" }
+    }
+    PackView { data, idx, count }
+}
+
+@inline
+pub fn PackView.offset(p: PackView, i: u64) -> u64 {
+    let small = std.bytes.load_u32_be(p.idx, 1032 + p.count * 24 + i * 4)
+    if small < 0x8000_0000 { return small.to_u64() }
+    let at = 1032 + p.count * 28 + (small & 0x7FFF_FFFF).to_u64() * 8
+    if at + 8 > p.idx.len() { return std.u64.MAX }
+    std.bytes.load_u64_be(p.idx, at)
+}
+
+/// Whether the id at position `i` of the index sorts before `oid`.
+@inline
+priv fn PackView.before(p: PackView, i: u64, oid: [u8]) -> bool {
+    let at = 1032 + i * 20
+    let want = std.bytes.load_u64_be(oid, 0)
+    let got = std.bytes.load_u64_be(p.idx, at)
+    if got != want { return got < want }
+    let want2 = std.bytes.load_u64_be(oid, 8)
+    let got2 = std.bytes.load_u64_be(p.idx, at + 8)
+    if got2 != want2 { return got2 < want2 }
+    std.bytes.load_u32_be(p.idx, at + 16) < std.bytes.load_u32_be(oid, 16)
+}
+
+/// The first position in the index whose id is not less than `oid`. Ids are spread evenly, so
+/// the first guess is a few entries off at most, where halving would miss the cache ten times.
+pub fn PackView.lower_bound(p: PackView, oid: [u8]) -> u64 {
+    let first = oid[0].to_u64()
+    let lo: u64 = if first == 0 { 0 } else { std.bytes.load_u32_be(p.idx, 8 + (first - 1) * 4).to_u64() }
+    let hi: u64 = std.num.min<u64>(std.bytes.load_u32_be(p.idx, 8 + first * 4).to_u64(), p.count)
+    if lo >= hi { return hi }
+    let next24 = (std.bytes.load_u32_be(oid, 0) & 0xFF_FFFF).to_u64()
+    let guess = lo + (((hi - lo) * next24) >> 24)
+    let step: u64 = 8
+    if p.before(guess, oid) {
+        lo = guess + 1
+        while lo + step < hi && p.before(lo + step, oid) { lo += step + 1; step *= 2 }
+        hi = std.num.min<u64>(hi, lo + step)
+    } else {
+        hi = guess
+        while hi >= lo + step && !p.before(hi - step, oid) { hi -= step; step *= 2 }
+        if hi >= lo + step { lo = hi - step + 1 }
+    }
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if p.before(mid, oid) { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// Where a packed object is, as `(pack + 1) << 48 | offset`, or 0.
+pub fn Store.locate(st: Store, oid: [u8]) -> u64 {
+    for k in 0..st.packs.len() {
+        let p = st.packs[k]
+        let i = p.lower_bound(oid)
+        if i < p.count && same_oid(p.idx, 1032 + i * 20, oid, 0) {
+            let off = p.offset(i)
+            if off < p.data.len() { return ((k + 1) << 48) | off }
+        }
+    }
+    0
+}
+
+/// The header of a pack entry. For a delta, `base` is where its base is, or 0 when it is in no pack.
+@derive(Copy)
+pub struct Entry { kind: u8, size: u64, body: u64, base: u64 }
+
+pub fn Store.entry(st: Store, loc: u64) -> Entry fails { Handoff } {
+    let pack = loc >> 48
+    let off = loc & 0xFFFF_FFFF_FFFF
+    let d = st.packs[pack - 1].data
+    // The checksum at the end of the pack is longer than any header, so these reads stay inside.
+    if off + 40 > d.len() { fail Handoff { why: "a pack file is damaged" } }
+    let at = off
+    let c = d[at]
+    at += 1
+    let kind = (c >> 4) & 7
+    let size = (c & 15).to_u64()
+    let shift: u64 = 4
+    while c >= 128 && shift < 60 {
+        c = d[at]
+        at += 1
+        size |= (c & 127).to_u64() << shift
+        shift += 7
+    }
+    if kind == 6 {
+        c = d[at]
+        at += 1
+        let back = (c & 127).to_u64()
+        while c >= 128 && back < 0x1_0000_0000_0000 {
+            c = d[at]
+            at += 1
+            back = ((back + 1) << 7) | (c & 127).to_u64()
+            if at + 20 > d.len() { fail Handoff { why: "a pack file is damaged" } }
+        }
+        if back == 0 || back >= off { fail Handoff { why: "a pack file is damaged" } }
+        return Entry { kind, size, body: at, base: loc - back }
+    }
+    if kind == 7 {
+        if at + 28 > d.len() { fail Handoff { why: "a pack file is damaged" } }
+        return Entry { kind, size, body: at + 20, base: st.locate(d[at..at + 20]) }
+    }
+    if kind == 0 || kind == 5 { fail Handoff { why: "a pack file is damaged" } }
+    Entry { kind, size, body: at, base: 0 }
+}
+
+/// Reads objects for one thread, and keeps what it unpacked for a while: the base of the next
+/// object is usually one of the last few.
+pub struct Reader {
+    scratch: std.compress.deflate.InflateScratch
+    delta: Vec<u8>
+    chain: Vec<u64>
+    table: Vec<u32>
+    keys: Vec<u64>
+    keys2: Vec<u64>
+    age: Vec<u32>
+    kinds: Vec<u8>
+    data: Vec<Vec<u8>>
+    spare: Vec<Vec<u8>>
+    now: u32
+    held: u64
+    budget: u64
+}
+
+pub fn Reader.new(budget: u64) -> Reader {
+    Reader {
+        scratch: std.compress.deflate.InflateScratch.new(), delta: [], chain: [], table: Vec.filled<u32>(1024, 0),
+        keys: [], keys2: [], age: [], kinds: [], data: [], spare: [], now: 1, held: 0, budget,
+    }
+}
+
+@inline
+pub fn Reader.bytes(r: Reader, slot: u64) -> [u8] { r.data[slot].view_of() }
+
+@inline
+@overflow(wrap)
+priv fn reader_hash(key: u64) -> u64 {
+    let h = key * 0x9E37_79B9_7F4A_7C15
+    h ^ (h >> 32)
+}
+
+/// The slot holding this object, or `NONE`.
+priv fn Reader.find(mut r: Reader, key: u64, key2: u64) -> u64 {
+    let mask = r.table.len() - 1
+    let i = reader_hash(key) & mask
+    while r.table[i] != 0 {
+        let s = (r.table[i] - 1).to_u64()
+        if r.keys[s] == key && r.keys2[s] == key2 { r.age[s] = r.now; return s }
+        i = (i + 1) & mask
+    }
+    NONE.to_u64()
+}
+
+priv fn Reader.reindex(mut r: Reader, size: u64) {
+    r.table = Vec.filled<u32>(size, 0)
+    for s in 0..r.keys.len() {
+        let i = reader_hash(r.keys[s]) & (size - 1)
+        while r.table[i] != 0 { i = (i + 1) & (size - 1) }
+        r.table[i] = (s + 1).to_u32()
+    }
+}
+
+priv fn Reader.keep(mut r: Reader, key: u64, key2: u64, kind: u8, move content: Vec<u8>) -> u64 {
+    let s = r.keys.len()
+    r.held += content.len()
+    r.keys.push(key)
+    r.keys2.push(key2)
+    r.age.push(r.now)
+    r.kinds.push(kind)
+    r.data.push(move content)
+    if (s + 1) * 2 > r.table.len() { r.reindex(r.table.len() * 2) } else {
+        let i = reader_hash(key) & (r.table.len() - 1)
+        while r.table[i] != 0 { i = (i + 1) & (r.table.len() - 1) }
+        r.table[i] = (s + 1).to_u32()
+    }
+    s
+}
+
+/// Forgets what was not used since the last time, once over budget. Slot numbers are only good
+/// until this is called, so callers call it between two units of work.
+pub fn Reader.tidy(mut r: Reader) {
+    if r.held <= r.budget { return }
+    let kept: u64 = 0
+    r.held = 0
+    for s in 0..r.keys.len() {
+        if r.age[s] == r.now {
+            r.keys[kept] = r.keys[s]
+            r.keys2[kept] = r.keys2[s]
+            r.age[kept] = r.age[s]
+            r.kinds[kept] = r.kinds[s]
+            r.data.swap(kept, s)
+            r.held += r.data[kept].len()
+            kept += 1
+        }
+    }
+    r.keys.truncate(kept)
+    r.keys2.truncate(kept)
+    r.age.truncate(kept)
+    r.kinds.truncate(kept)
+    while r.data.len() > kept {
+        let old = r.data.pop() ?? []
+        if r.spare.len() < 64 && old.cap() < 1_048_576 { old.clear(); r.spare.push(move old) }
+    }
+    r.now += 1
+    let size: u64 = 1024
+    while size < kept * 4 { size *= 2 }
+    r.reindex(size)
+}
+
+priv fn Reader.blank(mut r: Reader) -> Vec<u8> { r.spare.pop() ?? [] }
+
+/// Unpacks the zlib stream at `body` and checks its length and checksum.
+pub fn Reader.unzip(mut r: Reader, d: [u8], body: u64, size: u64, mut out: Vec<u8>) fails { Handoff } {
+    out.reserve(size + 16)
+    // A deflate stream is at most a few bytes per 16 KiB longer than its content.
+    let end = std.num.min<u64>(d.len(), body + size + size / 1024 + 64)
+    let got = try {
+        std.compress.deflate.inflate_zlib_consumed_with_scratch_into(
+            d[body..end], std.compress.deflate.Options { max_out: size, max_blocks: std.u64.MAX }, mut r.scratch, mut out)?.written
+    } catch { _ => std.u64.MAX }
+    if got != size { fail Handoff { why: "an object does not unpack" } }
+}
+
+/// Loads an object given where it is; answers its slot.
+pub fn Reader.load(mut r: Reader, st: Store, loc: u64) -> u64 fails { Handoff } {
+    let slot = r.find(loc, 0)
+    if slot != NONE.to_u64() { return slot }
+    r.chain.clear()
+    let at = loc
+    let kind: u8 = 0
+    while true {
+        let e = st.entry(at)?
+        if e.kind != 6 && e.kind != 7 {
+            let out = r.blank()
+            r.unzip(st.packs[(at >> 48) - 1].data, e.body, e.size, mut out)?
+            kind = e.kind
+            slot = r.keep(at, 0, kind, move out)
+            break
+        }
+        r.chain.push(at)
+        if r.chain.len() > 10_000 { fail Handoff { why: "a delta chain has no end" } }
+        if e.base == 0 {
+            // A thin pack's base can be loose.
+            let d = st.packs[(at >> 48) - 1].data
+            slot = r.load_loose(st, d[e.body - 20..e.body])?
+            kind = r.kinds[slot]
+            break
+        }
+        at = e.base
+        slot = r.find(at, 0)
+        if slot != NONE.to_u64() { kind = r.kinds[slot]; break }
+    }
+    while r.chain.len() > 0 {
+        let next = r.chain.pop() ?? 0
+        let e = st.entry(next)?
+        let delta = std.mem.take(mut r.delta)
+        delta.clear()
+        r.unzip(st.packs[(next >> 48) - 1].data, e.body, e.size, mut delta)?
+        let out = r.blank()
+        let ok = apply_delta(r.data[slot].view_of(), delta, mut out)
+        r.delta = move delta
+        if !ok { fail Handoff { why: "a delta does not apply" } }
+        slot = r.keep(next, 0, kind, move out)
+    }
+    slot
+}
+
+/// Loads an object by its id, wherever it is.
+pub fn Reader.load_oid(mut r: Reader, st: Store, oid: [u8]) -> u64 needs { std.sys.Fs } fails { Handoff } {
+    let loc = st.locate(oid)
+    if loc != 0 { r.load(st, loc)? } else { r.load_loose_file(st, oid)? }
+}
+
+/// A loose object that an earlier `load_loose_file` already brought in.
+priv fn Reader.load_loose(mut r: Reader, _st: Store, oid: [u8]) -> u64 fails { Handoff } {
+    let slot = r.find(LOOSE | (std.bytes.load_u64_be(oid, 0) >> 16), std.bytes.load_u64_be(oid, 8))
+    if slot == NONE.to_u64() { fail Handoff { why: "a pack needs an object from outside it" } }
+    slot
+}
+
+pub fn loose_path(dir: str, oid: [u8]) -> str {
+    let b = std.bytes.Bytes.with_capacity(dir.len() + 44)
+    b.push_str(dir)
+    b.push_str("/")
+    push_hex(mut b, oid, 2)
+    b.push_str("/")
+    push_hex(mut b, oid[1..20], 38)
+    lossy(b)
+}
+
+priv fn Reader.load_loose_file(mut r: Reader, st: Store, oid: [u8]) -> u64 needs { std.sys.Fs } fails { Handoff } {
+    let key = LOOSE | (std.bytes.load_u64_be(oid, 0) >> 16)
+    let key2 = std.bytes.load_u64_be(oid, 8)
+    let slot = r.find(key, key2)
+    if slot != NONE.to_u64() { return slot }
+    for dir in st.dirs {
+        let file = std.bytes.Bytes.new()
+        let found = try { std.sys.Fs.read_into(loose_path(dir, oid), mut file)?; true } catch { std.sys.IoError { .. } => false }
+        if !found { continue }
+        let raw: Vec<u8> = []
+        let n = try {
+            std.compress.deflate.inflate_zlib_consumed_with_scratch_into(
+                file, std.compress.deflate.Options { max_out: std.u64.MAX, max_blocks: std.u64.MAX }, mut r.scratch, mut raw)?.written
+        } catch { _ => 0 }
+        let kind: u8 = if starts_with_at(raw, 0, b"commit ") { KIND_COMMIT }
+            else if starts_with_at(raw, 0, b"tree ") { KIND_TREE }
+            else if starts_with_at(raw, 0, b"blob ") { KIND_BLOB }
+            else if starts_with_at(raw, 0, b"tag ") { KIND_TAG }
+            else { 0 }
+        let nul = std.bytes.find_byte(raw, 0, n, 0)
+        if kind == 0 || nul == n { fail Handoff { why: "a loose object is damaged" } }
+        let digits = std.bytes.find_byte(raw, 0, nul, ' ') + 1
+        let size: u64 = 0
+        while digits < nul {
+            let c = raw[digits]
+            if c < '0' || c > '9' || size > 1_000_000_000_000 { fail Handoff { why: "a loose object is damaged" } }
+            size = size * 10 + (c - '0').to_u64()
+            digits += 1
+        }
+        if size != n - nul - 1 { fail Handoff { why: "a loose object is damaged" } }
+        let out = r.blank()
+        out.push_bytes(raw.view_of()[nul + 1..n])
+        return r.keep(key, key2, kind, move out)
+    }
+    fail Handoff { why: "an object is missing" }
+}
+
+@inline
+priv fn delta_varint(d: [u8], mut at: u64) -> u64 {
+    let v: u64 = 0
+    let shift: u64 = 0
+    while at < d.len() && shift < 60 {
+        let c = d[at]
+        at += 1
+        v |= (c & 127).to_u64() << shift
+        shift += 7
+        if c < 128 { break }
+    }
+    v
+}
+
+/// Rebuilds an object from its base and git's copy and insert instructions.
+pub fn apply_delta(base: [u8], d: [u8], mut out: Vec<u8>) -> bool {
+    let at: u64 = 0
+    if delta_varint(d, mut at) != base.len() { return false }
+    let size = delta_varint(d, mut at)
+    if size > 0x7FFF_FFFF_FFFF { return false }
+    out.reserve(size + 32)
+    let n = d.len()
+    while at < n {
+        let c = d[at]
+        at += 1
+        if c >= 128 {
+            if at + 7 > n && at + (c & 127).popcount().to_u64() > n { return false }
+            let from: u64 = 0
+            let len: u64 = 0
+            if (c & 1) != 0 { from = d[at].to_u64(); at += 1 }
+            if (c & 2) != 0 { from |= d[at].to_u64() << 8; at += 1 }
+            if (c & 4) != 0 { from |= d[at].to_u64() << 16; at += 1 }
+            if (c & 8) != 0 { from |= d[at].to_u64() << 24; at += 1 }
+            if (c & 16) != 0 { len = d[at].to_u64(); at += 1 }
+            if (c & 32) != 0 { len |= d[at].to_u64() << 8; at += 1 }
+            if (c & 64) != 0 { len |= d[at].to_u64() << 16; at += 1 }
+            if len == 0 { len = 65_536 }
+            if from + len > base.len() || out.len() + len > size { return false }
+            out.push_bytes(base[from..from + len])
+        } else {
+            let len = c.to_u64()
+            if len == 0 || at + len > n || out.len() + len > size { return false }
+            out.push_bytes(d[at..at + len])
+            at += len
+        }
+    }
+    out.len() == size
+}

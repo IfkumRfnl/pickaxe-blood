@@ -1,0 +1,55 @@
+/// Small helpers over raw bytes shared by every module, and the one way out: [[Handoff]].
+namespace pickaxe
+
+/// We cannot answer this exactly (or the repository is not one we can read), so real git must.
+@derive(Eq, Show)
+pub struct Handoff { why: str }
+
+pub const NONE: u32 = 0xFFFF_FFFF
+
+/// Object ids are kept as raw 20-byte strings inside larger buffers.
+pub const OID: u64 = 20
+
+@inline
+pub fn same_oid(a: [u8], i: u64, b: [u8], j: u64) -> bool {
+    std.bytes.load_u64_le(a, i) == std.bytes.load_u64_le(b, j)
+        && std.bytes.load_u64_le(a, i + 8) == std.bytes.load_u64_le(b, j + 8)
+        && std.bytes.load_u32_le(a, i + 16) == std.bytes.load_u32_le(b, j + 16)
+}
+
+/// The value of a hex digit, or 255.
+@inline
+pub fn hex_digit(c: u8) -> u8 {
+    if c >= '0' && c <= '9' { c - '0' }
+    else if c >= 'a' && c <= 'f' { c - 'a' + 10 }
+    else if c >= 'A' && c <= 'F' { c - 'A' + 10 }
+    else { 255 }
+}
+
+/// Reads 40 hex digits at `at` onto the end of `out`; false when they are not all hex.
+pub fn push_unhex_oid(text: [u8], at: u64, mut out: Vec<u8>) -> bool {
+    if at + 40 > text.len() { return false }
+    let start = out.len()
+    for i in 0u64..20 {
+        let hi = hex_digit(text[at + i * 2])
+        let lo = hex_digit(text[at + i * 2 + 1])
+        if hi > 15 || lo > 15 { out.truncate(start); return false }
+        out.push(hi * 16 + lo)
+    }
+    true
+}
+
+pub fn push_hex(mut out: std.bytes.Bytes, oid: [u8], digits: u64) {
+    let hex: [u8; 16] = b"0123456789abcdef"
+    for i in 0..digits {
+        let b = oid[i / 2]
+        out.push_byte(hex[(if i % 2 == 0 { b >> 4 } else { b & 15 }).to_u64()])
+    }
+}
+
+pub fn starts_with_at(d: [u8], at: u64, what: [u8]) -> bool {
+    at + what.len() <= d.len() && std.bytes.eq(d[at..at + what.len()], what)
+}
+
+/// For messages only: names that are not UTF-8 are shown as well as they can be.
+pub fn lossy(d: [u8]) -> str { std.text.from_utf8_lossy(d) }

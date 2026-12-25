@@ -1,0 +1,57 @@
+namespace pickaxe
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, std.os.Errno } {
+    let a = std.os.args()
+    let pack: std.ReadMap = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str("${a[0]}.pack"))?
+    defer std.ReadMap.close(move pack)?
+    let idx: std.ReadMap = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str("${a[0]}.idx"))?
+    defer std.ReadMap.close(move idx)?
+    let t0 = std.perf.now_ns()
+    try {
+        let st = Store { packs: [PackView.open(pack.view_of(), idx.view_of())?], dirs: [] }
+        let tip: Vec<u8> = []
+        let _ = push_unhex_oid(a[1], 0, mut tip)
+        let h = History.new()
+        provide { std.tasks.PoolTasks } { h.extend(st, tip, std.num.parse_u64(a[2]) ?? 4)? }
+        let t1 = std.perf.now_ns()
+        std.sys.Stdio.eprintln("commits ${h.len()} pairs ${h.pairs.len() / 3} paths ${h.paths.len()} blobs ${h.blobs.len()} ${(t1 - t0) / 1000} us")
+        let bases: Vec<u32> = []
+        let homes: Vec<u32> = []
+        choose_bases(h, 0, mut bases, mut homes)
+        let want: Vec<u8> = Vec.filled<u8>(h.blobs.len(), 1)
+        let plan = Plan.new(h, want, homes)
+        let t2 = std.perf.now_ns()
+        let n = Needle.new(a[3], false)
+        let got: Vec<BlockDone> = provide { std.tasks.PoolTasks } {
+            build_records(h, st, plan, bases, std.num.parse_u64(a[2]) ?? 4, BlockJob { needle: move n })?
+        }
+        let t3 = std.perf.now_ns()
+        let bytes: u64 = 0
+        let hits: u64 = 0
+        let recs: u64 = 0
+        for g in got { bytes += g.bytes; hits += g.hits.len() / 2 }
+        std.sys.Stdio.eprintln("plan ${(t2 - t1) / 1000} us, records ${(t3 - t2) / 1000} us, blocks ${got.len()} recs $recs bytes $bytes hits $hits")
+        let _ = History.report(h, bases, got)
+        0
+    } catch { Handoff { why } => { std.sys.Stdio.eprintln("handoff: $why"); 1 } }
+}
+
+/// Prototype: which commits change the count.
+priv fn History.report(h: History, bases: [u32], got: [BlockDone]) -> u64 needs { std.sys.Stdio } {
+    let n: Vec<i64> = Vec.filled<i64>(bases.len(), 0)
+    for g in got { let i: u64 = 0; while i < g.hits.len() { n[g.hits[i].to_u64()] += if g.hits[i + 1] == 1 { 1 } else { -1 }; i += 2 } }
+    for b in 0..bases.len() { if bases[b] < NONE - 1 { n[b] += n[bases[b].to_u64()] } }
+    let hits: u64 = 0
+    for c in 0..h.len() {
+        if h.parents_of(c).len() > 1 { continue }
+        let ps = h.pairs_of(c)
+        let i: u64 = 0
+        while i < ps.len() {
+            let x: i64 = if ps[i + 1] == 0 { 0 } else { n[(ps[i + 1] & BLOB_MASK).to_u64()] }
+            let y: i64 = if ps[i + 2] == 0 { 0 } else { n[(ps[i + 2] & BLOB_MASK).to_u64()] }
+            if x != y { hits += 1; let b = std.bytes.Bytes.new(); push_hex(mut b, h.commits.raw.view_of()[c * 20..c * 20 + 20], 40); std.sys.Stdio.eprintln(lossy(b)); break }
+            i += 3
+        }
+    }
+    hits
+}

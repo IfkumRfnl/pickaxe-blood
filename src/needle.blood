@@ -1,0 +1,94 @@
+/// Finding a fixed text in a lot of bytes: compare its two rarest bytes 64 positions at a time,
+/// and look closer only where both fit.
+namespace pickaxe
+
+pub struct Needle {
+    text: Vec<u8>
+    /// Ignore ASCII case. `text` is lower case then.
+    fold: bool
+    p1: u64
+    p2: u64
+}
+
+/// Roughly how common a byte is in source code and prose; higher is more common.
+priv fn commonness(c: u8) -> u8 {
+    if c == ' ' { 255 }
+    else if c == 'e' || c == 't' { 240 }
+    else if c == 'a' || c == 'i' || c == 'n' || c == 'o' || c == 'r' || c == 's' { 230 }
+    else if c == 'c' || c == 'd' || c == 'l' || c == 'm' || c == 'p' || c == 'u' { 200 }
+    else if c >= 'a' && c <= 'z' { if c == 'q' || c == 'z' || c == 'j' { 70 } else { 150 } }
+    else if c == '_' || c == '(' || c == ')' || c == ',' || c == '.' || c == ';' || c == '-' || c == '=' || c == '"' || c == '/' || c == '*' { 140 }
+    else if c >= '0' && c <= '9' { 110 }
+    else if c >= 'A' && c <= 'Z' { 80 }
+    else if c == '\n' || c == '\t' { 160 }
+    else { 60 }
+}
+
+@inline
+pub fn lower_byte(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+
+pub fn Needle.new(pattern: [u8], fold: bool) -> Needle {
+    let text: Vec<u8> = []
+    for i in 0..pattern.len() { text.push(if fold { lower_byte(pattern[i]) } else { pattern[i] }) }
+    let p1: u64 = 0
+    for i in 1..text.len() { if commonness(text[i]) < commonness(text[p1]) { p1 = i } }
+    let p2: u64 = if p1 == 0 && text.len() > 1 { 1 } else { 0 }
+    for i in 0..text.len() {
+        if i != p1 && text[i] != text[p1] && (text[p2] == text[p1] || commonness(text[i]) < commonness(text[p2])) { p2 = i }
+    }
+    Needle { text, fold, p1, p2 }
+}
+
+@inline
+priv fn Needle.here(n: Needle, d: [u8], at: u64) -> bool {
+    let len = n.text.len()
+    if !n.fold { return std.bytes.eq(d[at..at + len], n.text) }
+    for i in 0..len { if lower_byte(d[at + i]) != n.text[i] { return false } }
+    true
+}
+
+/// The first place at or after `from` where the text starts, or `d.len()`.
+pub fn Needle.find(n: Needle, d: [u8], from: u64) -> u64 {
+    let len = n.text.len()
+    let end = d.len()
+    if from + len > end { return end }
+    // Starts are tried in from..last.
+    let last = end - len + 1
+    let at = from
+    let far = std.num.max<u64>(n.p1, n.p2)
+    let c1 = n.text[n.p1]
+    let c2 = n.text[n.p2]
+    // Folding sets bit 5, which joins a letter with its other case (and a few symbols, sorted out by `here`).
+    let bit: u8 = if n.fold { 32 } else { 0 }
+    let v1 = std.simd.u8x32.splat(c1 | bit)
+    let v2 = std.simd.u8x32.splat(c2 | bit)
+    let vb = std.simd.u8x32.splat(bit)
+    while at + far + 64 <= end {
+        let a = ((std.simd.u8x32.load(d, at + n.p1) | vb) == v1) & ((std.simd.u8x32.load(d, at + n.p2) | vb) == v2)
+        let b = ((std.simd.u8x32.load(d, at + n.p1 + 32) | vb) == v1) & ((std.simd.u8x32.load(d, at + n.p2 + 32) | vb) == v2)
+        let hits: u64 = a.bitmask().to_u64() | (b.bitmask().to_u64() << 32)
+        while hits != 0 {
+            let p = at + hits.trailing_zeros()
+            if p >= last { return end }
+            if n.here(d, p) { return p }
+            hits &= hits - 1
+        }
+        at += 64
+    }
+    while at < last {
+        if (d[at + n.p1] | bit) == (c1 | bit) && n.here(d, at) { return at }
+        at += 1
+    }
+    end
+}
+
+/// How often the text occurs, counted the way git does: left to right, never overlapping.
+pub fn Needle.count(n: Needle, d: [u8]) -> u64 {
+    let total: u64 = 0
+    let at = n.find(d, 0)
+    while at < d.len() {
+        total += 1
+        at = n.find(d, at + n.text.len())
+    }
+    total
+}

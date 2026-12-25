@@ -1,0 +1,291 @@
+/// Everything a search needs to know about commits, in flat tables: parents, dates, and which
+/// files each commit changes. Commits come after their parents, so one pass over the tables can
+/// carry a value from parent to child.
+namespace pickaxe
+
+pub struct History {
+    commits: Oids
+    trees: Vec<u8>
+    dates: Vec<i64>
+    parent_ends: Vec<u32>
+    parents: Vec<u32>
+    /// The commit whose tree `pairs` is relative to, or `NONE` for the empty tree.
+    against: Vec<u32>
+    pair_ends: Vec<u32>
+    /// Triples: path, old blob and mode, new blob and mode.
+    pairs: Vec<u32>
+    paths: Names
+    blobs: Oids
+    links: Vec<u8>
+}
+
+pub fn History.new() -> History {
+    History {
+        commits: Oids.new(), trees: [], dates: [], parent_ends: [], parents: [], against: [],
+        pair_ends: [], pairs: [], paths: Names.new(), blobs: Oids.new(), links: [],
+    }
+}
+
+@inline
+pub fn History.len(h: History) -> u64 { h.dates.len() }
+
+@inline
+pub fn History.parents_of(h: History, c: u64) -> [u32] {
+    let from: u64 = if c == 0 { 0 } else { h.parent_ends[c - 1].to_u64() }
+    h.parents.view_of()[from..h.parent_ends[c].to_u64()]
+}
+
+/// The files this commit changes against `against`, as triples.
+@inline
+pub fn History.pairs_of(h: History, c: u64) -> [u32] {
+    let from: u64 = if c == 0 { 0 } else { h.pair_ends[c - 1].to_u64() }
+    h.pairs.view_of()[from * 3..h.pair_ends[c].to_u64() * 3]
+}
+
+/// Commits as they come out of the object store, before they have a place in the history.
+struct Found {
+    ids: Oids
+    trees: Vec<u8>
+    dates: Vec<i64>
+    parent_ends: Vec<u32>
+    /// Parents' ids, 20 bytes each.
+    parents: Vec<u8>
+}
+
+priv fn Found.new() -> Found { Found { ids: Oids.new(), trees: [], dates: [], parent_ends: [], parents: [] } }
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+/// The committer date as `parse_commit_date` in git's commit.c reads it, from where the parents end.
+pub fn commit_date(d: [u8], from: u64) -> i64 fails { Handoff } {
+    let n = d.len()
+    let at = from
+    if at + 6 >= n || !starts_with_at(d, at, b"author") { return 0 }
+    at = std.num.min<u64>(std.bytes.find_byte(d, at, n, '\n') + 1, n)
+    if at + 9 >= n || !starts_with_at(d, at, b"committer") { return 0 }
+    let eol = std.bytes.find_byte(d, at, n, '\n')
+    if eol == n { return 0 }
+    let i = eol
+    while i > at && d[i - 1] != '>' { i -= 1 }
+    if i == at { return 0 }
+    while i < eol && is_space(d[i]) { i += 1 }
+    if d[i] == '-' { fail Handoff { why: "a commit has a negative date" } }
+    let v: i64 = 0
+    while d[i] >= '0' && d[i] <= '9' {
+        v = v * 10 + (d[i] - '0').to_i64()
+        // The commit-graph file keeps 34 bits, so what git sees depends on whether there is one.
+        if v >= 0x4_0000_0000 { fail Handoff { why: "a commit has a date beyond the year 2514" } }
+        i += 1
+    }
+    v
+}
+
+/// Takes in one raw commit object.
+priv fn Found.add(mut f: Found, oid: [u8], d: [u8]) fails { Handoff } {
+    let (_, fresh) = f.ids.add(oid, 0)
+    if !fresh { return }
+    if d.len() < 47 || !starts_with_at(d, 0, b"tree ") || d[45] != '\n' || !push_unhex_oid(d, 5, mut f.trees) {
+        fail Handoff { why: "a commit is damaged" }
+    }
+    let at: u64 = 46
+    while at + 48 < d.len() && starts_with_at(d, at, b"parent ") {
+        if d[at + 47] != '\n' || !push_unhex_oid(d, at + 7, mut f.parents) { fail Handoff { why: "a commit is damaged" } }
+        at += 48
+    }
+    f.parent_ends.push((f.parents.len() / 20).to_u32())
+    f.dates.push(commit_date(d, at)?)
+}
+
+priv fn Found.absorb(mut f: Found, move g: Found) {
+    for k in 0..g.ids.len() {
+        let (_, fresh) = f.ids.add(g.ids.raw, k * 20)
+        if !fresh { continue }
+        f.trees.push_bytes(g.trees.view_of()[k * 20..k * 20 + 20])
+        f.dates.push(g.dates[k])
+        let from: u64 = if k == 0 { 0 } else { g.parent_ends[k - 1].to_u64() }
+        f.parents.push_bytes(g.parents.view_of()[from * 20..g.parent_ends[k].to_u64() * 20])
+        f.parent_ends.push((f.parents.len() / 20).to_u32())
+    }
+}
+
+/// Reads every undeltified commit in the packs, on all cores. Nearly all commits are.
+priv fn all_packed_commits(st: Store, workers: u64, mut found: Found) needs { std.tasks.Tasks } fails { Handoff } {
+    for k in 0..st.packs.len() {
+        let count = st.packs[k].count
+        let next = std.sync.Atomic.new(0u64)
+        let step: u64 = 2048
+        let parts: Vec<Result<Found, Handoff>> = std.tasks.run_workers(workers, |_w: u64| -> Result<Found, Handoff> {
+            let part = Found.new()
+            let r = Reader.new(0)
+            let buf: Vec<u8> = []
+            try {
+                while true {
+                    let from = next.fetch_add(step, std.sync.Ordering.Relaxed)
+                    if from >= count { break }
+                    for i in from..std.num.min<u64>(from + step, count) {
+                        let p = st.packs[k]
+                        let off = p.offset(i)
+                        if off + 40 > p.data.len() { fail Handoff { why: "a pack file is damaged" } }
+                        if ((p.data[off] >> 4) & 7) != KIND_COMMIT { continue }
+                        let e = st.entry(((k + 1) << 48) | off)?
+                        buf.clear()
+                        r.unzip(p.data, e.body, e.size, mut buf)?
+                        part.add(p.idx[1032 + i * 20..1052 + i * 20], buf)?
+                    }
+                }
+                .Ok(move part)
+            } catch { e => .Err(e) }
+        })
+        for part in move parts {
+            match move part {
+                .Ok(g) => found.absorb(move g),
+                .Err(e) => fail e,
+            }
+        }
+    }
+}
+
+/// Adds `tips` and everything they reach, with each commit's list of changed files.
+pub fn History.extend(mut h: History, st: Store, tips: [u8], workers: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+    let found = Found.new()
+    let r = Reader.new(4_000_000)
+    let read_one: u64 = 0
+    let bulk = false
+    // Depth first, first parent first, emitting a commit once its parents are done: neighbours in
+    // this order have neighbouring trees.
+    let order: Vec<u32> = []
+    let state: Vec<u8> = []
+    let stack: Vec<u32> = []
+    for t in 0..tips.len() / 20 {
+        if h.commits.find(tips, t * 20) != NONE { continue }
+        let first = found.ids.find(tips, t * 20)
+        if first == NONE {
+            let slot = r.load_oid(st, tips[t * 20..t * 20 + 20])?
+            if r.kinds[slot] != KIND_COMMIT { fail Handoff { why: "a commit is not a commit" } }
+            found.add(tips[t * 20..t * 20 + 20], r.data[slot])?
+            first = (found.ids.len() - 1).to_u32()
+        }
+        stack.push(first)
+        while stack.len() > 0 {
+            let c = stack[stack.len() - 1].to_u64()
+            while state.len() < found.ids.len() { state.push(0) }
+            if state[c] == 2 { let _ = stack.pop() ?? 0; continue }
+            let from: u64 = if c == 0 { 0 } else { found.parent_ends[c - 1].to_u64() }
+            let to = found.parent_ends[c].to_u64()
+            if state[c] == 1 {
+                state[c] = 2
+                order.push(c.to_u32())
+                let _ = stack.pop() ?? 0
+                continue
+            }
+            state[c] = 1
+            let k = to
+            while k > from {
+                k -= 1
+                if h.commits.find(found.parents, k * 20) != NONE { continue }
+                let p = found.ids.find(found.parents, k * 20)
+                if p == NONE {
+                    read_one += 1
+                    if read_one > 256 && !bulk {
+                        bulk = true
+                        all_packed_commits(st, workers, mut found)?
+                        p = found.ids.find(found.parents, k * 20)
+                    }
+                }
+                if p == NONE {
+                    let oid: [u8; 20] = [0u8; 20]
+                    let _ = std.slice.copy_bytes(mut oid, found.parents.view_of()[k * 20..k * 20 + 20])
+                    r.tidy()
+                    let slot = r.load_oid(st, oid)?
+                    if r.kinds[slot] != KIND_COMMIT { fail Handoff { why: "a commit is not a commit" } }
+                    found.add(oid, r.data[slot])?
+                    p = (found.ids.len() - 1).to_u32()
+                }
+                if p.to_u64() >= state.len() || state[p.to_u64()] == 0 { stack.push(p) }
+                else if state[p.to_u64()] == 1 { fail Handoff { why: "a commit is its own ancestor" } }
+            }
+        }
+    }
+    if order.len() == 0 { return }
+    let base = h.len()
+    let place: Vec<u32> = Vec.filled<u32>(found.ids.len(), NONE)
+    for n in 0..order.len() {
+        let c = order[n].to_u64()
+        place[c] = (base + n).to_u32()
+        let _ = h.commits.add(found.ids.raw, c * 20)
+        h.trees.push_bytes(found.trees.view_of()[c * 20..c * 20 + 20])
+        h.dates.push(found.dates[c])
+        let from: u64 = if c == 0 { 0 } else { found.parent_ends[c - 1].to_u64() }
+        for k in from..found.parent_ends[c].to_u64() {
+            h.parents.push(h.commits.find(found.parents, k * 20))
+        }
+        h.parent_ends.push(h.parents.len().to_u32())
+        let ps = h.parents_of(base + n)
+        h.against.push(if ps.len() > 0 { ps[0] } else { NONE })
+    }
+    h.diff_from(st, base, workers)?
+}
+
+/// Lists the changed files of every commit from number `from` on.
+priv fn History.diff_from(mut h: History, st: Store, from: u64, workers: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+    let count = h.len() - from
+    let step: u64 = std.num.clamp(count / (workers * 16), 16, 1024)
+    let chunks = (count + step - 1) / step
+    let next = std.sync.Atomic.new(0u64)
+    let parts: Vec<Result<Vec<(u64, TreeDiffs)>, Handoff>> = {
+        let trees: [u8] = h.trees
+        let against: [u32] = h.against
+        std.tasks.run_workers(workers, |_w: u64| -> Result<Vec<(u64, TreeDiffs)>, Handoff> {
+            let done: Vec<(u64, TreeDiffs)> = []
+            let r = Reader.new(48_000_000)
+            let w = TreeWalker.new()
+            try {
+                while true {
+                    let k = next.fetch_add(1, std.sync.Ordering.Relaxed)
+                    if k >= chunks { break }
+                    let out = TreeDiffs.new()
+                    for c in from + k * step..std.num.min<u64>(from + (k + 1) * step, from + count) {
+                        let ref_at = against[c]
+                        let old: Option<[u8]> = if ref_at == NONE { .None } else { .Some(trees[ref_at.to_u64() * 20..ref_at.to_u64() * 20 + 20]) }
+                        diff_trees(mut r, st, mut w, old, trees[c * 20..c * 20 + 20], mut out)?
+                        r.tidy()
+                    }
+                    done.push((k, move out))
+                }
+                .Ok(move done)
+            } catch { e => .Err(e) }
+        })
+    }
+    let sorted: Vec<TreeDiffs> = []
+    for _ in 0..chunks { sorted.push(TreeDiffs.new()) }
+    for part in move parts {
+        match move part {
+            .Ok(list) => { for item in move list { let (k, d) = move item; sorted[k] = move d } },
+            .Err(e) => fail e,
+        }
+    }
+    let path_no: Vec<u32> = []
+    let blob_no: Vec<u32> = []
+    for d in sorted {
+        path_no.clear()
+        for i in 0..d.paths.len() { path_no.push(h.paths.add(d.paths.at(i)).0) }
+        blob_no.clear()
+        for i in 0..d.blobs.len() {
+            let (id, fresh) = h.blobs.add(d.blobs.raw, i * 20)
+            if fresh { h.links.push(d.links[i]) }
+            blob_no.push(id)
+        }
+        let start = (h.pairs.len() / 3).to_u32()
+        let i: u64 = 0
+        while i < d.pairs.len() {
+            h.pairs.push(path_no[d.pairs[i].to_u64()])
+            for side in 1u64..3 {
+                let x = d.pairs[i + side]
+                h.pairs.push(if x == 0 { 0 } else { blob_no[(x & BLOB_MASK).to_u64()] | (x & (15 << BLOB_BITS)) })
+            }
+            i += 3
+        }
+        for e in d.ends { h.pair_ends.push(start + e) }
+    }
+    if h.blobs.len() >= BLOB_MASK.to_u64() { fail Handoff { why: "there are too many files to number" } }
+}

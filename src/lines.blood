@@ -1,0 +1,130 @@
+/// The lines that differ between two versions of a file, as sets: what has to be taken away from
+/// one and added to get the other. Any correct answer will do, a small one is better, and it has to
+/// be found at close to the speed of comparing the files.
+namespace pickaxe
+
+pub struct LineDiff {
+    /// Ranges of whole lines only in the old version, then only in the new one: from, to.
+    gone: Vec<u64>
+    come: Vec<u64>
+    table: Vec<u32>
+    ha: Vec<u32>
+    hb: Vec<u32>
+    ea: Vec<u64>
+    eb: Vec<u64>
+}
+
+pub fn LineDiff.new() -> LineDiff {
+    LineDiff { gone: [], come: [], table: Vec.filled<u32>(256, 0), ha: [], hb: [], ea: [], eb: [] }
+}
+
+@inline
+priv fn line_end(d: [u8], at: u64, to: u64) -> u64 { std.num.min<u64>(std.bytes.find_byte(d, at, to, '\n') + 1, to) }
+
+@inline
+priv fn add_range(mut v: Vec<u64>, from: u64, to: u64) {
+    if from == to { return }
+    let n = v.len()
+    if n > 0 && v[n - 1] == from { v[n - 1] = to } else { v.push(from); v.push(to) }
+}
+
+/// Hashes up to `count` lines from `at` on; `ends` gets where each one stops.
+priv fn hash_lines(d: [u8], at: u64, to: u64, count: u64, mut hashes: Vec<u32>, mut ends: Vec<u64>) {
+    hashes.clear()
+    ends.clear()
+    let i = at
+    while i < to && hashes.len() < count {
+        let e = line_end(d, i, to)
+        hashes.push(std.hash.wyhash(d[i..e], 0).to_u32() | 1)
+        ends.push(e)
+        i = e
+    }
+}
+
+pub fn LineDiff.run(mut s: LineDiff, a: [u8], b: [u8]) {
+    s.gone.clear()
+    s.come.clear()
+    let i = std.bytes.common_prefix_len(a, b)
+    if i == a.len() && i == b.len() { return }
+    while i > 0 && a[i - 1] != '\n' { i -= 1 }
+    let j = i
+    let ta = a.len()
+    let tb = b.len()
+    // The common end, cut back to where a line starts on both sides.
+    let room = std.num.min<u64>(ta, tb) - i
+    let back: u64 = 0
+    while back + 32 <= room {
+        let m = (std.simd.u8x32.load(a, ta - back - 32) == std.simd.u8x32.load(b, tb - back - 32)).bitmask()
+        if m != 0xFFFF_FFFF { break }
+        back += 32
+    }
+    while back < room && a[ta - back - 1] == b[tb - back - 1] { back += 1 }
+    let ka = ta - back
+    let kb = tb - back
+    if !((ka == i || a[ka - 1] == '\n') && (kb == j || b[kb - 1] == '\n')) {
+        let e = line_end(a, ka, ta)
+        kb += e - ka
+        ka = e
+    }
+    ta = ka
+    tb = kb
+    let window: u64 = 64
+    while i < ta && j < tb {
+        // Here the lines at i and j differ. Find the nearest pair of lines that agree.
+        hash_lines(a, i, ta, window, mut s.ha, mut s.ea)
+        hash_lines(b, j, tb, window, mut s.hb, mut s.eb)
+        let size: u64 = 256
+        while size < s.ha.len() * 2 { size *= 2 }
+        if s.table.len() < size { s.table = Vec.filled<u32>(size, 0) } else { for k in 0..size { s.table[k] = 0 } }
+        let mask = size - 1
+        let k = s.ha.len()
+        while k > 0 {
+            k -= 1
+            // Later lines are entered first, so that the slot found first is the nearest line.
+            let q = (s.ha[k] >> 1).to_u64() & mask
+            while s.table[q] != 0 && s.ha[(s.table[q] - 1).to_u64()] != s.ha[k] { q = (q + 1) & mask }
+            s.table[q] = (k + 1).to_u32()
+        }
+        let best = std.u64.MAX
+        let ma: u64 = 0
+        let mb: u64 = 0
+        for y in 0..s.hb.len() {
+            if y >= best { break }
+            let q = (s.hb[y] >> 1).to_u64() & mask
+            while s.table[q] != 0 && s.ha[(s.table[q] - 1).to_u64()] != s.hb[y] { q = (q + 1) & mask }
+            if s.table[q] == 0 { continue }
+            let x = (s.table[q] - 1).to_u64()
+            // A lone brace or blank line agrees by chance: ask for the next line to agree too.
+            let sure = x + 1 < s.ha.len() && y + 1 < s.hb.len() && s.ha[x + 1] == s.hb[y + 1]
+            let cost = x + y + (if sure { 0 } else { 16 })
+            if cost < best { best = cost; ma = x; mb = y }
+        }
+        let found = false
+        if best != std.u64.MAX {
+            let xa: u64 = if ma == 0 { i } else { s.ea[ma - 1] }
+            let xb: u64 = if mb == 0 { j } else { s.eb[mb - 1] }
+            let same = std.bytes.common_prefix_len(a[xa..ta], b[xb..tb])
+            while same > 0 && a[xa + same - 1] != '\n' { same -= 1 }
+            if same > 0 {
+                found = true
+                add_range(mut s.gone, i, xa)
+                add_range(mut s.come, j, xb)
+                i = xa + same
+                j = xb + same
+                window = 64
+            }
+        }
+        if !found {
+            if s.ha.len() < window && s.hb.len() < window { break }
+            if window < 65_536 { window *= 8; continue }
+            let xa = s.ea[s.ea.len() - 1]
+            let xb = s.eb[s.eb.len() - 1]
+            add_range(mut s.gone, i, xa)
+            add_range(mut s.come, j, xb)
+            i = xa
+            j = xb
+        }
+    }
+    add_range(mut s.gone, i, ta)
+    add_range(mut s.come, j, tb)
+}
