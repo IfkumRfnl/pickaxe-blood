@@ -124,7 +124,9 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
     } else if k.starts_with("format.") {
         ok = k == "format.pretty" || !(k == "format.filenamemaxlength" || k == "format.encodeemailheaders")
     } else if k.starts_with("grep.") {
-        ok = false
+        if k == "grep.patterntype" { ok = v == "default" || v == "basic" || v == "extended" || v == "fixed" || v == "perl" }
+        else if k == "grep.extendedregexp" || k == "grep.linenumber" || k == "grep.column" || k == "grep.fullname" { let _ = c.flag(k, false)? }
+        else { ok = false }
     }
     if !ok { fail Handoff { why: "the setting $k is unusual" } }
 }

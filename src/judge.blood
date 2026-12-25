@@ -97,11 +97,11 @@ priv fn load_file(mut r: Reader, h: History, st: Store, file: u32, mut out: Vec<
 
 /// Whether one pair of versions is a hit.
 priv fn Judge.pair(mut j: Judge, h: History, st: Store, c: Counts, probe: Probe, o: JudgeOptions, old: u32, new: u32, old_kind: u8, new_kind: u8) -> Verdict needs { std.sys.Fs } fails { Handoff } {
-    // Same content: git does not even look.
+    if kind_for(old, old_kind) == AS_CONVERTED || kind_for(new, new_kind) == AS_CONVERTED { return .AskGit }
+    // Same content: git does not even look, unless a converter makes a difference.
     if old != 0 && new != 0 && (old & BLOB_MASK) == (new & BLOB_MASK) { return .No }
     let a = (old & BLOB_MASK).to_u64()
     let b = (new & BLOB_MASK).to_u64()
-    if kind_for(old, old_kind) == AS_CONVERTED || kind_for(new, new_kind) == AS_CONVERTED { return .AskGit }
     if o.skips(c, old, old_kind) || o.skips(c, new, new_kind) { return .No }
     if (old != 0 && c.unsure[a]) || (new != 0 && c.unsure[b]) { return .AskGit }
     let x = c.value(old)
@@ -155,9 +155,10 @@ pub fn Judge.commit(mut j: Judge, h: History, st: Store, c: Counts, probe: Probe
                 // The cheap half of `pair`; the rest waits until nothing cheap has decided.
                 let a = (old & BLOB_MASK).to_u64()
                 let b = (new & BLOB_MASK).to_u64()
-                if a != b {
-                    let kind = o.kind(ps[i])
-                    if kind == AS_CONVERTED || c.unsure[a] || c.unsure[b] || o.skips(c, old, kind) || o.skips(c, new, kind) { later = true }
+                let kind = o.kind(ps[i])
+                if kind == AS_CONVERTED { later = true }
+                else if a != b {
+                    if c.unsure[a] || c.unsure[b] || o.skips(c, old, kind) || o.skips(c, new, kind) { later = true }
                     else {
                         let x = c.value(old)
                         let y = c.value(new)

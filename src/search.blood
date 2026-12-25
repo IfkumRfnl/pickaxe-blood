@@ -222,12 +222,13 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
     }
     let shower: Option<Shower> = if q.git_does.is_empty() { .Some(Shower.new(q, style, place, st, names, from, refs, h, move flags, mut r)?) } else { .None }
     // Options that make git pair or diff files differently: then it gets every commit that could count.
-    let loose = place.config.get("diff.context") is .Some(_) && (q.look is .Lines)
-    for a in q.show_args { if a.starts_with("-M") || a.starts_with("-U") || a.starts_with("--unified") || a.starts_with("--find-renames=") { loose = true } }
+    let loose = place.config.get("diff.context") is .Some(_) && (q.look is .Lines) && !q.git_does.is_empty()
+    for a in q.show_args { if (a.starts_with("-M") && a.len() > 2) || a.starts_with("-U") || a.starts_with("--unified") || a.starts_with("--find-renames=") { loose = true } }
+    let by_default = place.config.renames()?
     let finder = Finder {
         records: Records.new(), counts: Counts.new(), job: BlockJob { probe: make_probe(q)? }, presence: [],
         options: JudgeOptions {
-            lines: q.look is .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? place.config.renames()?), rename_limit: place.config.rename_limit()?, inside: [], attrs: .None, loose,
+            lines: q.look is .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, inside: [], attrs: .None, loose,
         },
         converts: q.textconv && has_converters(place.config),
     }
