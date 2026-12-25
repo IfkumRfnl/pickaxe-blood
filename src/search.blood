@@ -258,6 +258,7 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
         if q.look is .Lines { for b in index.binaries() { finder.counts.binary[b.to_u64()] = true } }
         watch.lap("index search")
     }
+    if q.full_diff { limits = PathSpec.none() }
     // Small batches first, so that the newest hits are there at once, then larger and larger ones.
     let hits: Vec<u32> = []
     let needed: (u64, u64) = (0, 0)

@@ -15,6 +15,8 @@ pub struct Query {
     text: str
     pickaxe_regex: bool = false
     fold: bool = false
+    /// `--full-diff`: the paths choose commits, but all their files are searched.
+    full_diff: bool = false
     /// `--text`: search binary files with -G too.
     as_text: bool = false
     textconv: bool = true
@@ -161,6 +163,7 @@ pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
             let taken = try { style.option(one)? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }
             if !taken {
                 if !git_can_finish(one) { fail Handoff { why: "the option $a is not done here" } }
+                if one == "--full-diff" { q.full_diff = true }
                 if one.starts_with("--author=") || one.starts_with("--committer=") || one.starts_with("--grep=") || one == "--invert-grep" { by_message = true }
                 if q.git_does.is_empty() { q.git_does = one }
             }
