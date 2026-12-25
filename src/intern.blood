@@ -2,9 +2,14 @@
 namespace pickaxe
 
 /// Object ids, numbered in order of arrival.
-pub struct Oids { raw: Vec<u8>, table: Vec<u32> }
+pub struct Oids {
+    raw: Vec<u8>
+    table: Vec<u32>
+    /// Ids were put in `raw` directly and are not in the table yet.
+    stale: bool
+}
 
-pub fn Oids.new() -> Oids { Oids { raw: [], table: Vec.filled<u32>(64, 0) } }
+pub fn Oids.new() -> Oids { Oids { raw: [], table: Vec.filled<u32>(64, 0), stale: false } }
 
 @inline
 pub fn Oids.len(o: Oids) -> u64 { o.raw.len() / 20 }
@@ -42,9 +47,9 @@ pub fn Oids.add(mut o: Oids, oid: [u8], at: u64) -> (u32, bool) {
     (n.to_u32(), true)
 }
 
-/// Makes the table for ids that were put in `raw` directly. Until then `find` and `add` do not work.
+/// Makes the table for ids that came from the index. Until then `find` and `add` do not work.
 pub fn Oids.ready(mut o: Oids) {
-    if o.table.len() >= o.len() * 2 { return }
+    if !o.stale { return }
     let size = o.table.len()
     while size < o.len() * 2 + 2 { size *= 2 }
     o.rehash(size)
@@ -58,12 +63,13 @@ priv fn Oids.rehash(mut o: Oids, size: u64) {
         table[i] = (k + 1).to_u32()
     }
     o.table = move table
+    o.stale = false
 }
 
 /// Byte strings, numbered in order of arrival.
-pub struct Names { text: Vec<u8>, ends: Vec<u32>, hashes: Vec<u32>, table: Vec<u32> }
+pub struct Names { text: Vec<u8>, ends: Vec<u32>, hashes: Vec<u32>, table: Vec<u32>, stale: bool }
 
-pub fn Names.new() -> Names { Names { text: [], ends: [], hashes: [], table: Vec.filled<u32>(64, 0) } }
+pub fn Names.new() -> Names { Names { text: [], ends: [], hashes: [], table: Vec.filled<u32>(64, 0), stale: false } }
 
 @inline
 pub fn Names.len(n: Names) -> u64 { n.ends.len() }
@@ -96,7 +102,7 @@ pub fn Names.add(mut n: Names, name: [u8]) -> (u32, bool) {
 
 /// See `Oids.ready`.
 pub fn Names.ready(mut n: Names) {
-    if n.table.len() >= n.len() * 2 { return }
+    if !n.stale { return }
     let size = n.table.len()
     while size < n.len() * 2 + 2 { size *= 2 }
     n.rehash(size)
@@ -110,4 +116,5 @@ priv fn Names.rehash(mut n: Names, size: u64) {
         table[i] = (j + 1).to_u32()
     }
     n.table = move table
+    n.stale = false
 }

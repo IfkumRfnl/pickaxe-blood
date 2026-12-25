@@ -59,6 +59,9 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
     if c.flag("log.showsignature", false)? { fail Handoff { why: "log.showSignature is set" } }
     if c.get("log.follow") is .Some(v) { if lower_text(v) != "false" { fail Handoff { why: "log.follow is set" } } }
     if !c.flag("log.showroot", true)? { fail Handoff { why: "log.showRoot is off" } }
+    let _ = c.renames()?
+    let _ = c.rename_limit()?
+    let _ = c.abbrev()?
     if c.flag("diff.relative", false)? { fail Handoff { why: "diff.relative is set" } }
     for i in 0..c.keys.len() {
         let k = c.keys[i]

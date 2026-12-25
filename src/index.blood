@@ -228,6 +228,9 @@ pub fn Index.load(dir: str, names: [str], files: [[u8]], workers: u64) -> Option
     h.parent_ends = std.mem.take(mut columns[S_PARENT_ENDS].words)
     h.parents = std.mem.take(mut columns[S_PARENTS].words)
     h.against = std.mem.take(mut columns[S_AGAINST].words)
+    h.commits.stale = true
+    h.paths.stale = true
+    h.blobs.stale = true
     h.pair_at = Vec.filled<u32>(n, NONE)
     h.pair_n = Vec.filled<u32>(n, 0)
     for i in 0..columns[S_PAIRED].words.len() {
