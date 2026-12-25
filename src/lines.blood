@@ -28,17 +28,48 @@ priv fn add_range(mut v: Vec<u64>, from: u64, to: u64) {
     if n > 0 && v[n - 1] == from { v[n - 1] = to } else { v.push(from); v.push(to) }
 }
 
-/// Hashes up to `count` lines from `at` on; `ends` gets where each one stops.
-priv fn hash_lines(d: [u8], at: u64, to: u64, count: u64, mut hashes: Vec<u32>, mut ends: Vec<u64>) {
-    hashes.clear()
-    ends.clear()
-    let i = at
-    while i < to && hashes.len() < count {
+/// A quick mark for a line. Two different lines may share one: that costs a larger answer, never
+/// a wrong one, as the bytes are compared afterwards.
+@inline
+@overflow(wrap)
+priv fn line_mark(d: [u8], from: u64, to: u64) -> u32 {
+    let n = to - from
+    let h: u64 = n
+    if n >= 8 {
+        let at = from
+        while at + 8 < to {
+            h = (h ^ std.bytes.load_u64_le(d, at)) * 0x9E37_79B9_7F4A_7C15
+            h ^= h >> 32
+            at += 8
+        }
+        h ^= std.bytes.load_u64_le(d, to - 8)
+    } else {
+        for k in from..to { h = (h << 8) ^ d[k].to_u64() ^ (h >> 56) }
+    }
+    h *= 0x9E37_79B9_7F4A_7C15
+    (h >> 32).to_u32() | 1
+}
+
+/// Makes sure that `count` lines from number `q` on are marked, as far as there are lines.
+priv fn mark_lines(d: [u8], start: u64, to: u64, q: u64, count: u64, mut marks: Vec<u32>, mut ends: Vec<u64>) {
+    let i: u64 = if ends.len() > q { ends[ends.len() - 1] } else { start }
+    while i < to && marks.len() < q + count {
         let e = line_end(d, i, to)
-        hashes.push(std.hash.wyhash(d[i..e], 0).to_u32() | 1)
+        marks.push(line_mark(d, i, e))
         ends.push(e)
         i = e
     }
+}
+
+/// Moves the line number `q` on to the line starting at `at`, forgetting all marks when it is past them.
+@inline
+priv fn skip_lines(at: u64, q: u64, mut marks: Vec<u32>, mut ends: Vec<u64>) -> u64 {
+    let k = q
+    while k < ends.len() && ends[k] <= at { k += 1 }
+    if k < ends.len() { return k }
+    marks.clear()
+    ends.clear()
+    0
 }
 
 pub fn LineDiff.run(mut s: LineDiff, a: [u8], b: [u8]) {
@@ -68,41 +99,54 @@ pub fn LineDiff.run(mut s: LineDiff, a: [u8], b: [u8]) {
     }
     ta = ka
     tb = kb
-    let window: u64 = 64
+    s.ha.clear()
+    s.hb.clear()
+    s.ea.clear()
+    s.eb.clear()
+    // The numbers of the lines at i and j among those marked so far.
+    let qa: u64 = 0
+    let qb: u64 = 0
+    let window: u64 = 4
     while i < ta && j < tb {
         // Here the lines at i and j differ. Find the nearest pair of lines that agree.
-        hash_lines(a, i, ta, window, mut s.ha, mut s.ea)
-        hash_lines(b, j, tb, window, mut s.hb, mut s.eb)
-        let size: u64 = 256
-        while size < s.ha.len() * 2 { size *= 2 }
+        mark_lines(a, i, ta, qa, window + 1, mut s.ha, mut s.ea)
+        mark_lines(b, j, tb, qb, window + 1, mut s.hb, mut s.eb)
+        let na = std.num.min<u64>(s.ha.len() - qa, window)
+        let nb = std.num.min<u64>(s.hb.len() - qb, window)
+        let size: u64 = 8
+        while size < na * 2 { size *= 2 }
         if s.table.len() < size { s.table = Vec.filled<u32>(size, 0) } else { for k in 0..size { s.table[k] = 0 } }
         let mask = size - 1
-        let k = s.ha.len()
+        let k = na
         while k > 0 {
             k -= 1
-            // Later lines are entered first, so that the slot found first is the nearest line.
-            let q = (s.ha[k] >> 1).to_u64() & mask
-            while s.table[q] != 0 && s.ha[(s.table[q] - 1).to_u64()] != s.ha[k] { q = (q + 1) & mask }
+            // Later lines are entered first, so that the slot ends up with the nearest line.
+            let mark = s.ha[qa + k]
+            let q = (mark >> 1).to_u64() & mask
+            while s.table[q] != 0 && s.ha[qa + (s.table[q] - 1).to_u64()] != mark { q = (q + 1) & mask }
             s.table[q] = (k + 1).to_u32()
         }
         let best = std.u64.MAX
         let ma: u64 = 0
         let mb: u64 = 0
-        for y in 0..s.hb.len() {
+        for y in 0..nb {
             if y >= best { break }
-            let q = (s.hb[y] >> 1).to_u64() & mask
-            while s.table[q] != 0 && s.ha[(s.table[q] - 1).to_u64()] != s.hb[y] { q = (q + 1) & mask }
+            let mark = s.hb[qb + y]
+            let q = (mark >> 1).to_u64() & mask
+            while s.table[q] != 0 && s.ha[qa + (s.table[q] - 1).to_u64()] != mark { q = (q + 1) & mask }
             if s.table[q] == 0 { continue }
             let x = (s.table[q] - 1).to_u64()
             // A lone brace or blank line agrees by chance: ask for the next line to agree too.
-            let sure = x + 1 < s.ha.len() && y + 1 < s.hb.len() && s.ha[x + 1] == s.hb[y + 1]
-            let cost = x + y + (if sure { 0 } else { 16 })
+            let from: u64 = if y == 0 { j } else { s.eb[qb + y - 1] }
+            let sure = s.eb[qb + y] - from > 8
+                || (qa + x + 1 < s.ha.len() && qb + y + 1 < s.hb.len() && s.ha[qa + x + 1] == s.hb[qb + y + 1])
+            let cost = x + y + (if sure { 0 } else { 64 })
             if cost < best { best = cost; ma = x; mb = y }
         }
         let found = false
-        if best != std.u64.MAX {
-            let xa: u64 = if ma == 0 { i } else { s.ea[ma - 1] }
-            let xb: u64 = if mb == 0 { j } else { s.eb[mb - 1] }
+        if best < 64 || (best != std.u64.MAX && window >= 64) {
+            let xa: u64 = if ma == 0 { i } else { s.ea[qa + ma - 1] }
+            let xb: u64 = if mb == 0 { j } else { s.eb[qb + mb - 1] }
             let same = std.bytes.common_prefix_len(a[xa..ta], b[xb..tb])
             while same > 0 && a[xa + same - 1] != '\n' { same -= 1 }
             if same > 0 {
@@ -111,19 +155,21 @@ pub fn LineDiff.run(mut s: LineDiff, a: [u8], b: [u8]) {
                 add_range(mut s.come, j, xb)
                 i = xa + same
                 j = xb + same
-                window = 64
+                window = 4
             }
         }
         if !found {
-            if s.ha.len() < window && s.hb.len() < window { break }
-            if window < 65_536 { window *= 8; continue }
-            let xa = s.ea[s.ea.len() - 1]
-            let xb = s.eb[s.eb.len() - 1]
+            if na < window && nb < window { break }
+            if window < 16_384 { window *= 4; continue }
+            let xa = s.ea[qa + na - 1]
+            let xb = s.eb[qb + nb - 1]
             add_range(mut s.gone, i, xa)
             add_range(mut s.come, j, xb)
             i = xa
             j = xb
         }
+        qa = skip_lines(i, qa, mut s.ha, mut s.ea)
+        qb = skip_lines(j, qb, mut s.hb, mut s.eb)
     }
     add_range(mut s.gone, i, ta)
     add_range(mut s.come, j, tb)

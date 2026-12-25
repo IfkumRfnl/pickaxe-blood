@@ -1,0 +1,171 @@
+/// The command line of `git log`, as far as it can be answered here.
+namespace pickaxe
+
+pub enum Look { None, Text, Lines }
+
+/// One thing on the command line that names commits.
+@derive(Copy, Eq)
+pub enum RevKind { Name, All, Branches, Tags, Remotes }
+
+pub struct RevArg { kind: RevKind, text: str, negated: bool }
+
+pub struct Query {
+    /// -S or -G, and its text.
+    look: Look
+    text: str
+    pickaxe_regex: bool = false
+    fold: bool = false
+    /// `--text`: search binary files with -G too.
+    as_text: bool = false
+    textconv: bool = true
+    revs: Vec<RevArg>
+    paths: Vec<str>
+    walk: WalkOptions
+    /// `--since` and friends that need git's own idea of dates: option and value.
+    ages: Vec<str>
+    max_count: i64 = -1
+    skip: i64 = 0
+    reverse: bool = false
+    /// `--no-renames` or `-M`, once given.
+    renames: Option<bool> = .None
+    /// `--abbrev=N`, once given; 0 stands for the full length.
+    abbrev: Option<u64> = .None
+    /// What else to show or to filter by, for git to do on the commits we found. Empty most of the time.
+    git_does: str
+    /// The arguments without everything that chooses commits, for that same purpose.
+    show_args: Vec<str>
+    /// A `--` was given.
+    dashdash: bool = false
+}
+
+priv fn whole_number(s: str) -> i64 fails { Handoff } {
+    let n = std.num.parse_i64(s) ?? -1000
+    if n < -1 || n > 2_000_000_000 || s.starts_with("+") { fail Handoff { why: "a number is unusual: $s" } }
+    n
+}
+
+/// The value of `--name=value` or `--name value`.
+priv fn long_value(args: [str], mut i: u64, name: str) -> Option<str> fails { Handoff } {
+    let a = args[i]
+    if a == name {
+        if i + 1 >= args.len() { fail Handoff { why: "$name needs a value" } }
+        i += 1
+        return .Some(args[i].clone())
+    }
+    if a.len() > name.len() && a.starts_with(name) && a.byte(name.len()) == '=' { return .Some(a[name.len() + 1..a.len()].clone()) }
+    .None
+}
+
+/// Options for the shape of a diff or the choice of commits by message. Git is asked to apply
+/// these to the few commits that the search has found.
+priv fn git_can_finish(a: str) -> bool {
+    for exact in ["-p", "-u", "--patch", "--stat", "--shortstat", "--numstat", "--summary", "--compact-summary", "--name-only", "--name-status", "--raw",
+        "--patch-with-stat", "--patch-with-raw", "--no-prefix", "--full-index", "--binary", "--word-diff", "--minimal", "--patience", "--histogram",
+        "--pickaxe-all", "--all-match", "--invert-grep", "--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "-E", "-F", "-P",
+        "--function-context", "-W", "--no-ext-diff", "--full-diff", "--find-renames", "--no-indent-heuristic", "--indent-heuristic"] {
+        if a == exact { return true }
+    }
+    for start in ["--stat=", "--diff-filter=", "--author=", "--committer=", "--grep=", "--unified=", "--word-diff=", "--diff-algorithm=", "--dirstat",
+        "--find-renames=", "--stat-width=", "--stat-name-width=", "--stat-count="] {
+        if a.starts_with(start) { return true }
+    }
+    // -U3, -M90%
+    if a.len() >= 2 && (a.starts_with("-U") || a.starts_with("-M")) {
+        for i in 2..a.len() { let c = a.byte(i); if (c < '0' || c > '9') && !(c == '%' && a.starts_with("-M")) { return false } }
+        return a.len() > 2 || a == "-M"
+    }
+    false
+}
+
+/// Reads the arguments that follow `git log`. Everything not known here for certain is a `Handoff`.
+pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
+    let q = Query { look: .None, text: "", revs: [], paths: [], walk: WalkOptions {}, ages: [], git_does: "", show_args: [] }
+    let negated = false
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "--" {
+            q.dashdash = true
+            for k in i + 1..args.len() { q.paths.push(args[k].clone()) }
+            break
+        }
+        if !a.starts_with("-") || a == "-" {
+            q.revs.push(RevArg { kind: .Name, text: a.clone(), negated })
+            i += 1
+            continue
+        }
+        let first = i
+        let choosing = true
+        if a.starts_with("-S") || a.starts_with("-G") {
+            choosing = false
+            let text = a[2..a.len()].clone()
+            if text.is_empty() {
+                i += 1
+                if i < args.len() { text = args[i].clone() }
+            }
+            if text.is_empty() { fail Handoff { why: "there is no text to look for" } }
+            let lines = a.starts_with("-G")
+            if (q.look is .Text) && lines || (q.look is .Lines) && !lines { fail Handoff { why: "-S and -G are both given" } }
+            q.look = if lines { .Lines } else { .Text }
+            q.text = text
+        }
+        else if a == "--pickaxe-regex" { choosing = false; q.pickaxe_regex = true }
+        else if a == "-i" || a == "--regexp-ignore-case" { choosing = false; q.fold = true }
+        else if a == "-a" || a == "--text" { choosing = false; q.as_text = true }
+        else if a == "--no-textconv" { choosing = false; q.textconv = false }
+        else if a == "--textconv" { choosing = false; q.textconv = true }
+        else if a == "-s" || a == "--no-patch" || a == "-r" || a == "-t" && false { choosing = false }
+        else if a == "--all" { q.revs.push(RevArg { kind: .All, text: "", negated }) }
+        else if a == "--branches" { q.revs.push(RevArg { kind: .Branches, text: "", negated }) }
+        else if a == "--tags" { q.revs.push(RevArg { kind: .Tags, text: "", negated }) }
+        else if a == "--remotes" { q.revs.push(RevArg { kind: .Remotes, text: "", negated }) }
+        else if a == "--not" { negated = !negated }
+        else if a == "--reverse" { q.reverse = !q.reverse }
+        else if a == "--no-merges" { q.walk.max_parents = 1 }
+        else if a == "--merges" { q.walk.min_parents = 2 }
+        else if a == "--first-parent" { choosing = false; q.walk.first_parent = true }
+        else if a == "--no-renames" { choosing = false; q.renames = .Some(false) }
+        else if a == "-M" || a == "--find-renames" { choosing = false; q.renames = .Some(true) }
+        else if a == "--no-abbrev" { choosing = false; q.abbrev = .Some(0) }
+        else if a == "--abbrev" { choosing = false; q.abbrev = .None }
+        else if a.starts_with("--abbrev=") {
+            choosing = false
+            let n = whole_number(a[9..a.len()])?
+            if n < 4 || n > 40 { fail Handoff { why: "the length of --abbrev is unusual" } }
+            q.abbrev = .Some(n.to_u64())
+        }
+        else if long_value(args, mut i, "--max-count")? is .Some(v) { q.max_count = whole_number(v)? }
+        else if long_value(args, mut i, "--skip")? is .Some(v) { q.skip = whole_number(v)? }
+        else if a.len() > 1 && a.byte(1) >= '0' && a.byte(1) <= '9' { q.max_count = whole_number(a[1..a.len()])? }
+        else if a == "-n" {
+            i += 1
+            if i >= args.len() { fail Handoff { why: "-n needs a value" } }
+            q.max_count = whole_number(args[i])?
+        }
+        else if a.starts_with("-n") { q.max_count = whole_number(a[2..a.len()])? }
+        else if long_value(args, mut i, "--since")? is .Some(v) { q.ages.push("--since=$v") }
+        else if long_value(args, mut i, "--after")? is .Some(v) { q.ages.push("--after=$v") }
+        else if long_value(args, mut i, "--until")? is .Some(v) { q.ages.push("--until=$v") }
+        else if long_value(args, mut i, "--before")? is .Some(v) { q.ages.push("--before=$v") }
+        else {
+            choosing = false
+            // `--date` and the filters may have their value in the next argument.
+            let one = a.clone()
+            if a == "--date" || a == "--author" || a == "--committer" || a == "--grep" || a == "--diff-filter" {
+                i += 1
+                if i >= args.len() { fail Handoff { why: "$a needs a value" } }
+                one = "$a=${args[i]}"
+            }
+            let taken = try { style.option(one)? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }
+            if !taken {
+                if !git_can_finish(one) { fail Handoff { why: "the option $a is not done here" } }
+                if q.git_does.is_empty() { q.git_does = one }
+            }
+        }
+        if !choosing { for k in first..i + 1 { q.show_args.push(args[k].clone()) } }
+        i += 1
+    }
+    if q.look is .None { fail Handoff { why: "there is no -S or -G" } }
+    if q.pickaxe_regex && (q.look is .Lines) { fail Handoff { why: "-G and --pickaxe-regex are both given" } }
+    q
+}

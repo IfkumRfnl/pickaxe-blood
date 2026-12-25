@@ -1,0 +1,109 @@
+/// Git's configuration, asked from git itself: which files count, and what they include, is its business.
+namespace pickaxe
+
+pub struct Config { keys: Vec<str>, values: Vec<str>, local: bool }
+
+/// Reads what `git config --list -z --show-scope` prints.
+pub fn Config.parse(text: [u8]) -> Config {
+    let c = Config { keys: [], values: [], local: false }
+    let at: u64 = 0
+    while at < text.len() {
+        let scope = std.bytes.find_byte(text, at, text.len(), 0)
+        if scope == text.len() { break }
+        if std.bytes.eq(text[at..scope], b"local") { c.local = true }
+        let end = std.bytes.find_byte(text, scope + 1, text.len(), 0)
+        let line = std.bytes.find_byte(text, scope + 1, end, '\n')
+        c.keys.push(lossy(text[scope + 1..line]))
+        // A key without `=` means true.
+        c.values.push(if line < end { lossy(text[line + 1..end]) } else { "true" })
+        at = end + 1
+    }
+    c
+}
+
+/// The last value given.
+pub fn Config.get(c: Config, key: str) -> Option<str> {
+    let i = c.keys.len()
+    while i > 0 {
+        i -= 1
+        if c.keys[i] == key { return .Some(c.values[i].clone()) }
+    }
+    .None
+}
+
+pub fn Config.text(c: Config, key: str) -> Option<Vec<u8>> {
+    match c.get(key) { .Some(v) => .Some(std.bytes.of_str(v)), .None => .None }
+}
+
+priv fn lower_text(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for i in 0..s.len() { b.push_byte(lower_byte(s.byte(i))) }
+    lossy(b)
+}
+
+/// A yes or no, or a `Handoff` for what git would take for a number or refuse.
+pub fn Config.flag(c: Config, key: str, usual: bool) -> bool fails { Handoff } {
+    let .Some(v) = c.get(key) else { return usual }
+    let w = lower_text(v)
+    if w == "true" || w == "yes" || w == "on" || w == "1" { return true }
+    if w == "false" || w == "no" || w == "off" || w == "0" || w == "" { return false }
+    fail Handoff { why: "the setting $key is unusual" }
+}
+
+priv fn is_utf8_name(v: str) -> bool { let w = lower_text(v); w == "utf-8" || w == "utf8" }
+
+/// Refuses settings that change the answer in ways not done here.
+pub fn Config.refuse_special(c: Config) fails { Handoff } {
+    if !c.local { fail Handoff { why: "git does not trust this repository" } }
+    if c.flag("log.showsignature", false)? { fail Handoff { why: "log.showSignature is set" } }
+    if c.get("log.follow") is .Some(v) { if lower_text(v) != "false" { fail Handoff { why: "log.follow is set" } } }
+    if !c.flag("log.showroot", true)? { fail Handoff { why: "log.showRoot is off" } }
+    if c.flag("diff.relative", false)? { fail Handoff { why: "diff.relative is set" } }
+    for i in 0..c.keys.len() {
+        let k = c.keys[i]
+        let v = c.values[i]
+        if k.starts_with("color.") && lower_text(v) == "always" { fail Handoff { why: "colours are always on" } }
+        if (k == "i18n.logoutputencoding" || k == "i18n.commitencoding") && !is_utf8_name(v) { fail Handoff { why: "$k is not UTF-8" } }
+        if k == "log.diffmerges" || k == "diff.orderfile" || k == "log.excludedecoration" || k == "log.initialdecorationset" || k == "core.commentchar" && false {
+            fail Handoff { why: "$k is set" }
+        }
+        if k == "core.bigfilethreshold" || k == "diff.ignoresubmodules" || (k.starts_with("submodule.") && k.ends_with(".ignore")) {
+            fail Handoff { why: "$k is set" }
+        }
+        if k == "notes.displayref" || k == "core.notesref" { fail Handoff { why: "$k is set" } }
+        if k.starts_with("remote.") && (k.ends_with(".promisor") || k.ends_with(".partialclonefilter")) { fail Handoff { why: "this is a partial clone" } }
+        if k.starts_with("extensions.") {
+            let w = lower_text(v)
+            let known = k == "extensions.worktreeconfig" || k == "extensions.noop" || k == "extensions.preciousobjects" || k == "extensions.relativeworktrees"
+                || (k == "extensions.objectformat" && w == "sha1") || (k == "extensions.refstorage" && w == "files")
+            if !known { fail Handoff { why: "the repository uses $k" } }
+        }
+    }
+}
+
+/// `core.abbrev`: a length, or `.None` for the usual one.
+pub fn Config.abbrev(c: Config) -> Option<u64> fails { Handoff } {
+    let .Some(v) = c.get("core.abbrev") else { return .None }
+    let w = lower_text(v)
+    if w == "auto" { return .None }
+    if w == "no" || w == "false" || w == "off" { return .Some(0) }
+    let n = std.num.parse_u64(v) ?? 0
+    if n < 4 || n > 40 { fail Handoff { why: "core.abbrev is unusual" } }
+    .Some(n)
+}
+
+/// `diff.renames`: whether renames are looked for.
+pub fn Config.renames(c: Config) -> bool fails { Handoff } {
+    if c.get("diff.renames") is .Some(v) {
+        let w = lower_text(v)
+        if w == "copies" || w == "copy" { fail Handoff { why: "diff.renames asks for copies" } }
+    }
+    c.flag("diff.renames", true)?
+}
+
+pub fn Config.rename_limit(c: Config) -> i64 fails { Handoff } {
+    let .Some(v) = c.get("diff.renamelimit") else { return 1000 }
+    let n = std.num.parse_i64(v) ?? -1000
+    if n < 0 || n > 2_000_000_000 { fail Handoff { why: "diff.renameLimit is unusual" } }
+    n
+}

@@ -1,0 +1,118 @@
+/// Dates as git's t/t0006-date.sh expects them, and the odd ones checked against git by hand.
+namespace pickaxe
+
+/// A zone two hours east, whatever the machine's is.
+priv layer TwoHoursEast: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 7200 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+priv fn shown(mode: str, digits: str, zone: str, now: i64) -> str {
+    let out = std.bytes.Bytes.new()
+    provide { TwoHoursEast } {
+        try { DateMode.parse(mode)?.push(mut out, digits, zone, now)? } catch {
+            Unsupported { what } => { out.push_str("unsupported: $what") }
+            NeedsGit { why } => { out.push_str("git: $why") }
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn at_noon(mode: str) -> str { shown(mode, "1466000000", "+0200", 1251660000) }
+
+test "every mode of t0006" {
+    assert at_noon("iso8601") == "2016-06-15 16:13:20 +0200"
+    assert at_noon("iso8601-strict") == "2016-06-15T16:13:20+02:00"
+    assert at_noon("rfc2822") == "Wed, 15 Jun 2016 16:13:20 +0200"
+    assert at_noon("short") == "2016-06-15"
+    assert at_noon("default") == "Wed Jun 15 16:13:20 2016 +0200"
+    assert at_noon("raw") == "1466000000 +0200"
+    assert at_noon("unix") == "1466000000"
+    assert at_noon("format:%z") == "+0200"
+    assert at_noon("format-local:%z") == "+0200"
+    assert at_noon("format:%Z") == ""
+    assert at_noon("format:%%z") == "%z"
+    assert at_noon("format-local:%%z") == "%z"
+    assert shown("iso-strict", "1466000000", "+0000", 0) == "2016-06-15T14:13:20Z"
+    assert shown("iso-local", "1466000000", "-0700", 0) == "2016-06-15 16:13:20 +0200"
+    assert shown("local", "1466000000", "-0700", 0) == "Wed Jun 15 16:13:20 2016"
+    assert shown("raw-local", "1466000000", "-0700", 0) == "1466000000 +0200"
+    assert shown("auto:iso", "0", "+0000", 0) == "Thu Jan 1 00:00:00 1970 +0000"
+}
+
+test "relative dates of t0006" {
+    let now: i64 = 1251660000
+    for (ago, text) in [
+        (5i64, "5 seconds ago"), (1, "1 second ago"), (300, "5 minutes ago"), (18000, "5 hours ago"), (432000, "5 days ago"),
+        (1728000, "3 weeks ago"), (12960000, "5 months ago"), (37500000, "1 year, 2 months ago"),
+        (55188000, "1 year, 9 months ago"), (630000000, "20 years ago"), (31449600, "12 months ago"), (62985600, "2 years ago"),
+        (-1, "in the future"),
+    ] {
+        assert shown("relative", "${now - ago}", "+0000", now) == text
+    }
+}
+
+test "human dates of t0006" {
+    let now: i64 = 1251660000
+    assert shown("human", "${now - 18000}", "+0200", now) == "5 hours ago"
+    assert shown("human", "${now - 432000}", "+0200", now) == "Tue Aug 25 21:20"
+    assert shown("human", "${now - 172800}", "+0200", now) == "Fri 21:20"
+    assert shown("human", "${now - 172800}", "+0000", now) == "Fri 19:20 +0000"
+    assert shown("human", "${now - 1728000}", "+0200", now) == "Mon Aug 10 21:20"
+    assert shown("human", "${now - 630000000}", "+0200", now) == "Sep 13 1989"
+}
+
+test "strftime conversions" {
+    let all = "format:%a|%A|%b|%B|%c|%C|%d|%D|%e|%F|%g|%G|%h|%H|%I|%j|%m|%M|%p|%r|%R|%s|%S|%T|%u|%U|%V|%w|%W|%x|%X|%y|%Y"
+    assert shown(all, "1104537600", "-0100", 0)
+        == "Fri|Friday|Dec|December|Fri Dec 31 23:00:00 2004|20|31|12/31/04|31|2004-12-31|04|2004|Dec|23|11|366|12|00|PM|11:00:00 PM|23:00|1104537600|00|23:00:00|5|52|53|5|52|12/31/04|23:00:00|04|2004"
+    assert shown("format:%G-W%V-%u %U %W", "1104537600", "+0000", 0) == "2004-W53-6 00 00"
+    assert shown("format:", "0", "+0000", 0) == ""
+}
+
+test "what no libc agrees on is refused" {
+    for f in ["format:%-d", "format:%Ey", "format:%k", "format:%P", "format:%", "format-local:%Z", "format:é", "format", "isox", "nonsense", "short:x"] {
+        assert shown(f, "0", "+0000", 0).starts_with("unsupported: ")
+    }
+}
+
+test "broken dates and zones" {
+    assert shown("iso", "", "", 0) == "1970-01-01 00:00:00 +0000"
+    // Too large for a time_t: the zone goes too.
+    assert shown("raw", "9223372036854775808", "+0100", 0) == "0 +0000"
+    assert shown("raw", "9223372036854775807", "+0100", 0) == "9223372036854775807 +0100"
+    // The year does not fit in an int, so gmtime fails.
+    assert shown("iso", "67768036191676800", "+0100", 0) == "1970-01-01 00:00:00 +0000"
+    assert shown("iso", "0", "-0100", 0) == "git: timestamp and zone out of range"
+    assert shown("raw", "0", "-0100", 0) == "0 -0100"
+    assert shown("raw", "7", "+2147483647", 0) == "7 +0000"
+    assert shown("raw", "7", "-2147483647", 0) == "7 -2147483647"
+    assert shown("raw", "7", "-5", 0) == "7 -0005"
+    // An unset "now" has zone -1.
+    assert shown("default", "3600", "-0001", 0) == "Thu Jan 1 00:59:00 1970"
+    assert shown("short", "253402300800", "+0000", 0) == "10000-01-01"
+    assert shown("format:%Y", "253402300800", "+0000", 0).starts_with("git: ")
+}
+
+test "the calendar agrees with std for every day of 400 years" {
+    for day in 0..146097i64 {
+        let c = dates_civil(day * 86400 + 86399)
+        let d = std.time.civil_from_days(day)
+        assert c.year == d.year.to_i64() && c.month + 1 == d.month.to_u64() && c.day == d.day.to_u64()
+        assert c.hour == 23 && c.minute == 59 && c.second == 59
+    }
+}
+
+test "locales" {
+    assert DateMode.parse("short")?.locale() is .None
+    assert DateMode.parse("human")?.locale() is .Messages
+    assert DateMode.parse("format:%Y %B")?.locale() is .Time
+    assert DateMode.parse("format:%Y %%B")?.locale() is .None
+    assert DateLocale.Messages.is_english("", "", "", "en_US.UTF-8", "")
+    assert !DateLocale.Messages.is_english("", "", "", "en_US.UTF-8", "de")
+    assert !DateLocale.Messages.is_english("de_DE.UTF-8", "C", "", "", "")
+    assert DateLocale.Time.is_english("", "de_DE", "C.UTF-8", "de_DE", "")
+    assert !DateLocale.Time.is_english("", "", "", "en_US.UTF-8", "")
+}

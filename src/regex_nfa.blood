@@ -1,0 +1,298 @@
+/// From the tree to a nondeterministic automaton: a port of the middle of glibc's regcomp.c.
+/// Anchors are constraints on nodes there, handed on to everything reachable without consuming
+/// text by duplicating nodes. That duplication is not exact for some odd patterns, so it is
+/// reproduced as it is instead of being replaced by the textbook construction.
+namespace pickaxe
+
+priv const RX_MAX_NODES: u64 = 3000
+priv const RX_MAX_CLOSURES: u64 = 1_000_000
+/// Nested repetitions of anchors take glibc exponential time.
+priv const RX_MAX_WORK: u64 = 5_000_000
+
+priv struct RxNfa {
+    kinds: Vec<RxKind>
+    /// The set of a `Set` node.
+    args: Vec<u32>
+    constraints: Vec<u32>
+    nexts: Vec<u32>
+    duplicated: Vec<bool>
+    origins: Vec<u32>
+    edges: Vec<Vec<u32>>
+    closures: Vec<Vec<u32>>
+    /// 0 not started, 1 in progress, 2 done.
+    state: Vec<u8>
+    start: u32
+    total: u64
+    work: u64
+}
+
+priv fn RxNfa.add(mut n: RxNfa, kind: RxKind, arg: u32, constraint: u32) -> u32 fails { pickaxe.RegexError } {
+    if n.kinds.len() >= RX_MAX_NODES { rx_refuse("a pattern that expands too much")? }
+    n.kinds.push(kind)
+    n.args.push(arg)
+    n.constraints.push(constraint)
+    n.nexts.push(RX_NONE)
+    n.duplicated.push(false)
+    n.origins.push(RX_NONE)
+    n.edges.push([])
+    n.closures.push([])
+    n.state.push(0)
+    (n.kinds.len() - 1).to_u32()
+}
+
+priv fn rx_build(mut p: RxParser, root: u32) -> RxNfa fails { pickaxe.RegexError } {
+    rx_merge_groups(mut p.tree, root)
+    rx_lower_groups(mut p, root)?
+
+    let n = RxNfa { kinds: [], args: [], constraints: [], nexts: [], duplicated: [], origins: [], edges: [], closures: [], state: [], start: 0, total: 0, work: 0 }
+    let order = rx_postorder(p.tree, root)
+    for id in order {
+        let t = p.tree[id.to_u64()]
+        if t.kind == .Cat {
+            let left = p.tree[t.left.to_u64()]
+            p.tree[id.to_u64()].first = left.first
+            p.tree[id.to_u64()].node = left.node
+        } else {
+            p.tree[id.to_u64()].first = id
+            let node = n.add(t.kind, t.arg, if t.kind == .Anchor { t.arg } else { 0 })?
+            n.duplicated[node.to_u64()] = t.copied
+            p.tree[id.to_u64()].node = node
+        }
+    }
+
+    // What follows each subtree; parents come first.
+    let i = order.len()
+    while i > 0 {
+        i -= 1
+        let id = order[i]
+        let t = p.tree[id.to_u64()]
+        match t.kind {
+            .Star => { p.tree[t.left.to_u64()].next = id }
+            .Cat => {
+                p.tree[t.left.to_u64()].next = p.tree[t.right.to_u64()].first
+                p.tree[t.right.to_u64()].next = t.next
+            }
+            _ => {
+                if t.left != RX_NONE { p.tree[t.left.to_u64()].next = t.next }
+                if t.right != RX_NONE { p.tree[t.right.to_u64()].next = t.next }
+            }
+        }
+    }
+
+    for id in order {
+        let t = p.tree[id.to_u64()]
+        let node = t.node.to_u64()
+        match t.kind {
+            .Cat | .End => {}
+            .Star | .Alt => {
+                let left = rx_node_of(p, if t.left != RX_NONE { p.tree[t.left.to_u64()].first } else { t.next })
+                let right = rx_node_of(p, if t.right != RX_NONE { p.tree[t.right.to_u64()].first } else { t.next })
+                rx_insert(mut n.edges[node], left)
+                rx_insert(mut n.edges[node], right)
+            }
+            .Anchor | .Open | .Close => { rx_insert(mut n.edges[node], rx_node_of(p, t.next)) }
+            _ => { n.nexts[node] = rx_node_of(p, t.next) }
+        }
+    }
+
+    n.all_closures()?
+    n.start = rx_node_of(p, p.tree[root.to_u64()].first)
+    n
+}
+
+priv fn rx_node_of(p: RxParser, id: u32) -> u32 { p.tree[id.to_u64()].node }
+
+/// `((x))` keeps only the outer group.
+priv fn rx_merge_groups(mut tree: Vec<RxTree>, root: u32) {
+    let stack: Vec<u32> = [root]
+    while !stack.is_empty() {
+        let id = rx_pop(mut stack)
+        let t = tree[id.to_u64()]
+        if t.kind == .Group && t.left != RX_NONE && tree[t.left.to_u64()].kind == .Group {
+            t.left = tree[t.left.to_u64()].left
+            tree[id.to_u64()].left = t.left
+            if t.left != RX_NONE { tree[t.left.to_u64()].parent = id }
+        }
+        if t.right != RX_NONE { stack.push(t.right) }
+        if t.left != RX_NONE { stack.push(t.left) }
+    }
+}
+
+/// Turns each group into its opening mark, body and closing mark.
+priv fn rx_lower_groups(mut p: RxParser, root: u32) fails { pickaxe.RegexError } {
+    for id in rx_postorder(p.tree, root) {
+        let t = p.tree[id.to_u64()]
+        if t.left != RX_NONE && p.tree[t.left.to_u64()].kind == .Group {
+            let lowered = rx_lower_group(mut p, t.left)?
+            p.tree[id.to_u64()].left = lowered
+        }
+        if t.right != RX_NONE && p.tree[t.right.to_u64()].kind == .Group {
+            let lowered = rx_lower_group(mut p, t.right)?
+            p.tree[id.to_u64()].right = lowered
+        }
+    }
+}
+
+priv fn rx_lower_group(mut p: RxParser, id: u32) -> u32 fails { pickaxe.RegexError } {
+    let t = p.tree[id.to_u64()]
+    let open = rx_node(mut p, .Open, RX_NONE, RX_NONE, t.arg)?
+    let close = rx_node(mut p, .Close, RX_NONE, RX_NONE, t.arg)?
+    let rest = if t.left != RX_NONE { rx_node(mut p, .Cat, t.left, close, 0)? } else { close }
+    rx_node(mut p, .Cat, open, rest, 0)?
+}
+
+/// Inserts into a sorted list without duplicates.
+priv fn rx_insert(mut set: Vec<u32>, x: u32) {
+    let at = set.len()
+    while at > 0 && set[at - 1] >= x {
+        if set[at - 1] == x { return }
+        at -= 1
+    }
+    set.push(x)
+    let i = set.len() - 1
+    while i > at {
+        set[i] = set[i - 1]
+        i -= 1
+    }
+    set[at] = x
+}
+
+/// The union of two sorted lists.
+priv fn rx_union(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
+    let out = Vec.with_capacity<u32>(a.len() + b.len())
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() || j < b.len() {
+        if j >= b.len() || i < a.len() && a[i] < b[j] {
+            out.push(a[i])
+            i += 1
+        } else {
+            if i < a.len() && a[i] == b[j] { i += 1 }
+            out.push(b[j])
+            j += 1
+        }
+    }
+    out
+}
+
+/// A copy of a node that also carries `constraint`.
+priv fn RxNfa.duplicate(mut n: RxNfa, origin: u32, constraint: u32) -> u32 fails { pickaxe.RegexError } {
+    let o = origin.to_u64()
+    let id = n.add(n.kinds[o], n.args[o], constraint | n.constraints[o])?
+    n.duplicated[id.to_u64()] = true
+    n.origins[id.to_u64()] = origin
+    id
+}
+
+priv fn RxNfa.find_duplicate(n: RxNfa, origin: u32, constraint: u32) -> u32 {
+    let id = n.kinds.len() - 1
+    while id > 0 && n.duplicated[id] {
+        if n.origins[id] == origin && n.constraints[id] == constraint { return id.to_u32() }
+        id -= 1
+    }
+    RX_NONE
+}
+
+/// glibc's duplicate_node_closure.
+priv fn RxNfa.duplicate_closure(mut n: RxNfa, top: u32, top_clone: u32, root: u32, initial: u32, depth: u64) fails { pickaxe.RegexError } {
+    if depth > 200 { rx_refuse("a pattern that expands too much")? }
+    let origin = top
+    let clone_id = top_clone
+    let constraint = initial
+    while true {
+        let edges = n.edges[origin.to_u64()].clone()
+        let dest: u32 = 0
+        let dest_clone: u32 = 0
+        if edges.len() == 0 {
+            n.nexts[clone_id.to_u64()] = n.nexts[origin.to_u64()]
+            return
+        }
+        n.edges[clone_id.to_u64()] = []
+        if edges.len() == 1 {
+            dest = edges[0]
+            if origin == root && clone_id != origin {
+                // The closure loops back to where it began.
+                rx_insert(mut n.edges[clone_id.to_u64()], dest)
+                return
+            }
+            constraint |= n.constraints[origin.to_u64()]
+            dest_clone = n.duplicate(dest, constraint)?
+            rx_insert(mut n.edges[clone_id.to_u64()], dest_clone)
+        } else {
+            dest = edges[0]
+            dest_clone = n.find_duplicate(dest, constraint)
+            if dest_clone == RX_NONE {
+                dest_clone = n.duplicate(dest, constraint)?
+                rx_insert(mut n.edges[clone_id.to_u64()], dest_clone)
+                n.duplicate_closure(dest, dest_clone, root, constraint, depth + 1)?
+            } else {
+                rx_insert(mut n.edges[clone_id.to_u64()], dest_clone)
+            }
+            dest = edges[1]
+            dest_clone = n.duplicate(dest, constraint)?
+            rx_insert(mut n.edges[clone_id.to_u64()], dest_clone)
+        }
+        origin = dest
+        clone_id = dest_clone
+    }
+}
+
+/// The nodes reachable from each node without consuming text.
+priv fn RxNfa.all_closures(mut n: RxNfa) fails { pickaxe.RegexError } {
+    let incomplete = false
+    let id: u64 = 0
+    while true {
+        if id == n.kinds.len() {
+            if !incomplete { return }
+            incomplete = false
+            id = 0
+        }
+        if n.state[id] == 0 {
+            n.closure(id.to_u32(), true, 0)?
+            if n.state[id] == 0 { incomplete = true }
+        }
+        id += 1
+    }
+}
+
+/// glibc's calc_eclosure_iter: the closure as far as it is known, stored once complete.
+priv fn RxNfa.closure(mut n: RxNfa, id: u32, root: bool, depth: u64) -> Vec<u32> fails { pickaxe.RegexError } {
+    if depth > RX_MAX_NODES { rx_refuse("a pattern that expands too much")? }
+    let at = id.to_u64()
+    let set: Vec<u32> = [id]
+    let incomplete = false
+    n.state[at] = 1
+    if n.constraints[at] != 0 && !n.edges[at].is_empty() && !n.duplicated[n.edges[at][0].to_u64()] {
+        n.duplicate_closure(id, id, id, n.constraints[at], 0)?
+    }
+    if n.kinds[at] != .Set && n.kinds[at] != .End {
+        let i: u64 = 0
+        while i < n.edges[at].len() {
+            let edge = n.edges[at][i]
+            i += 1
+            let state = n.state[edge.to_u64()]
+            if state == 1 {
+                incomplete = true
+                continue
+            }
+            if state == 0 {
+                let part = n.closure(edge, false, depth + 1)?
+                set = rx_union(set, part)
+                if n.state[edge.to_u64()] == 0 { incomplete = true }
+            } else {
+                set = rx_union(set, n.closures[edge.to_u64()])
+            }
+        }
+    }
+    n.work += set.len()
+    if n.work > RX_MAX_WORK { rx_refuse("a pattern that expands too much")? }
+    if incomplete && !root {
+        n.state[at] = 0
+    } else {
+        n.state[at] = 2
+        n.total += set.len()
+        if n.total > RX_MAX_CLOSURES { rx_refuse("a pattern that expands too much")? }
+        n.closures[at] = set.clone()
+    }
+    set
+}

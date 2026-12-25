@@ -1,0 +1,142 @@
+/// Turning names into commits.
+namespace pickaxe
+
+/// Letters that need no thought in the name of a ref.
+priv fn is_plain_name(s: str) -> bool {
+    if s.is_empty() || s.starts_with("/") || s.ends_with("/") || s.starts_with(".") || s.ends_with(".") || s.contains("..") || s.contains("//") || s.contains("@{") { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '-' || c == '_' || c == '.' || c == '+' || c == '#' || c == '@' || c == '%' || c == '=' || c == ','
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn is_hex(s: str) -> bool {
+    for i in 0..s.len() { if hex_digit(s.byte(i)) > 15 { return false } }
+    s.len() > 0
+}
+
+priv fn has_digits(oid: [u8], digits: [u8]) -> bool {
+    for i in 0..digits.len() {
+        let b = oid[i / 2]
+        if (if i % 2 == 0 { b >> 4 } else { b & 15 }) != hex_digit(digits[i]) { return false }
+    }
+    true
+}
+
+/// How many objects start with these hex digits, two at most, and one of them.
+priv fn short_matches(st: Store, digits: str, mut found: Vec<u8>) -> u64 needs { std.sys.Fs } {
+    let low = std.bytes.Bytes.new()
+    for i in 0..digits.len() { low.push_byte(lower_byte(digits.byte(i))) }
+    let full = low.clone()
+    while full.len() < 40 { full.push_byte('0') }
+    let floor: Vec<u8> = []
+    let _ = push_unhex_oid(full, 0, mut floor)
+    let seen = Oids.new()
+    for p in st.packs {
+        let i = p.lower_bound(floor)
+        while i < p.count && seen.len() < 2 {
+            let oid = p.idx[1032 + i * 20..1052 + i * 20]
+            if !has_digits(oid, low) { break }
+            let _ = seen.add(oid, 0)
+            i += 1
+        }
+    }
+    let folder = lossy(low.view_of()[0..2])
+    for dir in st.dirs {
+        let entries = try { std.sys.Fs.list("$dir/$folder")? } catch { std.sys.IoError { .. } => continue }
+        for e in entries {
+            if e.name.len() != 38 { continue }
+            let raw: Vec<u8> = []
+            if push_unhex_oid("$folder${e.name}", 0, mut raw) && has_digits(raw, low) { let _ = seen.add(raw, 0) }
+        }
+    }
+    found.clear()
+    if seen.len() > 0 { found.push_bytes(seen.raw.view_of()[0..20]) }
+    seen.len()
+}
+
+/// Follows tags to a commit. `.None` when it leads to a tree or a file.
+pub fn peel_to_commit(mut r: Reader, st: Store, oid: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handoff } {
+    let at: Vec<u8> = oid.to_vec()
+    for _ in 0u64..1000 {
+        let slot = r.load_oid(st, at)?
+        if r.kinds[slot] == KIND_COMMIT { return .Some(move at) }
+        if r.kinds[slot] != KIND_TAG { return .None }
+        let next: Vec<u8> = []
+        if !starts_with_at(r.data[slot], 0, b"object ") || !push_unhex_oid(r.data[slot], 7, mut next) { fail Handoff { why: "a tag is damaged" } }
+        at = move next
+    }
+    fail Handoff { why: "a tag has no end" }
+}
+
+/// The parents of a commit, 20 bytes each.
+priv fn parents_in(d: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 46
+    while at + 48 < d.len() && starts_with_at(d, at, b"parent ") && push_unhex_oid(d, at + 7, mut out) { at += 48 }
+    out
+}
+
+const PLACES: [str; 6] = ["", "refs/", "refs/tags/", "refs/heads/", "refs/remotes/", "refs/remotes/"]
+
+/// The commit that `name` stands for. Only what is certain is answered: a name that git would warn
+/// about, look for in the reflog or fail on is a `Handoff`.
+pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, name: str) -> Vec<u8> needs { std.sys.Fs } fails { Handoff } {
+    let cut = name.len()
+    for i in 0..name.len() { if name.byte(i) == '^' || name.byte(i) == '~' { cut = i; break } }
+    let base: str = name[0..cut].clone()
+    if base == "@" { base = "HEAD" }
+    if !is_plain_name(base) { fail Handoff { why: "the revision $name is not simple" } }
+    let oid: Vec<u8> = []
+    if base.len() == 40 && is_hex(base) { let _ = push_unhex_oid(base, 0, mut oid) }
+    else {
+        let found: u64 = 0
+        for k in 0u64..6 {
+            let full = if k == 5 { "refs/remotes/$base/HEAD" } else { "${PLACES[k]}$base" }
+            // Anything may lie in the git directory itself; only the usual heads are names there.
+            if k == 0 && !base.starts_with("refs/") {
+                let caps = true
+                for i in 0..base.len() { let c = base.byte(i); if !((c >= 'A' && c <= 'Z') || c == '_') { caps = false } }
+                if !caps { continue }
+            }
+            if refs.resolve(full)? is .Some(o) {
+                found += 1
+                if found == 1 { oid.push_bytes(o) }
+            }
+        }
+        if found > 1 { fail Handoff { why: "the name $base is ambiguous" } }
+        if is_hex(base) && base.len() >= 4 && base.len() < 40 {
+            let short: Vec<u8> = []
+            let n = short_matches(st, base, mut short)
+            if n > 1 || (n == 1 && found > 0) { fail Handoff { why: "the name $base is ambiguous" } }
+            if n == 1 { oid = move short }
+        }
+        if oid.len() == 0 { fail Handoff { why: "there is no revision $base" } }
+    }
+    let i = cut
+    while true {
+        let .Some(c) = peel_to_commit(mut r, st, oid)? else { fail Handoff { why: "$name is not a commit" } }
+        oid = move c
+        if i >= name.len() { break }
+        let op = name.byte(i)
+        i += 1
+        let n: u64 = 0
+        let digits: u64 = 0
+        while i < name.len() && name.byte(i) >= '0' && name.byte(i) <= '9' && digits < 9 { n = n * 10 + (name.byte(i) - '0').to_u64(); i += 1; digits += 1 }
+        if i < name.len() && name.byte(i) != '^' && name.byte(i) != '~' { fail Handoff { why: "the revision $name is not simple" } }
+        if digits == 0 { n = 1 }
+        if op == '^' && n == 0 { continue }
+        for step in 0..(if op == '~' { n } else { 1 }) {
+            let slot = r.load_oid(st, oid)?
+            let ps = parents_in(r.data[slot])
+            r.tidy()
+            let k: u64 = if op == '^' { n } else { 1 }
+            if ps.len() < k * 20 { fail Handoff { why: "there is no revision $name" } }
+            oid = ps.view_of()[(k - 1) * 20..k * 20].to_vec()
+            let _ = step
+        }
+    }
+    oid
+}

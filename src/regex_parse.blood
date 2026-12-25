@@ -1,0 +1,628 @@
+/// Regular expression syntax: a port of the parser in glibc's regcomp.c (the same as git's
+/// compat/regex) for REG_EXTENDED | REG_NEWLINE. The tree has glibc's exact shape, because the
+/// automaton built from it depends on the shape in corner cases.
+namespace pickaxe
+
+/// The pattern can't be guaranteed to mean here what it means to the C library: let git do it.
+@derive(Eq, Show)
+pub enum RegexError {
+    Unsupported { why: str }
+}
+
+// What a position requires of the characters on its two sides, with glibc's numbers.
+priv const RX_PREV_WORD: u32 = 0x01
+priv const RX_PREV_NOTWORD: u32 = 0x02
+priv const RX_NEXT_WORD: u32 = 0x04
+priv const RX_NEXT_NOTWORD: u32 = 0x08
+priv const RX_PREV_NEWLINE: u32 = 0x10
+priv const RX_NEXT_NEWLINE: u32 = 0x20
+priv const RX_PREV_BEGBUF: u32 = 0x40
+priv const RX_NEXT_ENDBUF: u32 = 0x80
+priv const RX_WORD_DELIM: u32 = 0x100
+priv const RX_NOT_WORD_DELIM: u32 = 0x200
+priv const RX_ANY_WORD: u32 = 0x0f
+
+/// "No node", "no child".
+priv const RX_NONE: u32 = 0xffff_ffff
+
+/// Beyond these a pattern goes to git, which keeps memory and stack use small.
+priv const RX_MAX_PATTERN: u64 = 1000
+priv const RX_MAX_TREE: u64 = 6000
+priv const RX_MAX_NEST: u64 = 60
+
+priv const RX_DUP_MAX: i64 = 0x7fff
+
+@derive(Copy, Eq)
+priv enum RxTok { Char, Alt, Star, Plus, Question, OpenBrace, CloseBrace, OpenGroup, CloseGroup, OpenBracket, Dot, Anchor, Word, NotWord, Space, NotSpace, BackRef, Backslash, End }
+
+@derive(Copy, Eq)
+priv enum RxKind { Set, Anchor, Cat, Alt, Star, Group, Open, Close, End }
+
+/// A tree node. `arg` is the set of a `Set`, the constraint of an `Anchor`, the number of a group.
+@derive(Copy)
+priv struct RxTree {
+    kind: RxKind
+    left: u32 = RX_NONE
+    right: u32 = RX_NONE
+    parent: u32 = RX_NONE
+    arg: u32 = 0
+    first: u32 = RX_NONE
+    next: u32 = RX_NONE
+    node: u32 = RX_NONE
+    /// Made by a repetition. glibc confuses these with nodes it duplicated for a constraint, so
+    /// that `(^b){2}` matches "bb".
+    copied: bool = false
+}
+
+/// Which character classes a set needs to know about non-ASCII characters.
+priv const RX_USES_ALNUM: u32 = 1
+priv const RX_USES_SPACE: u32 = 2
+priv const RX_USES_CASE: u32 = 4
+priv const RX_USES_PRINT: u32 = 8
+priv const RX_USES_PUNCT: u32 = 16
+priv const RX_USES_CTRL: u32 = 32
+
+/// What one character of the text must be. With REG_ICASE the text is uppercased first, so sets
+/// hold uppercase letters.
+priv struct RxSet {
+    /// Single bytes: all 256 in the C locale, ASCII in UTF-8.
+    bits: [u64; 4]
+    /// UTF-8 only: accepts non-ASCII characters by the fields below.
+    wide: bool = false
+    negated: bool = false
+    /// Bits of `RX_USES_*`: any member of one of these classes.
+    classes: u32 = 0
+    chars: Vec<u32>
+    /// A character outside brackets. glibc matches it byte by byte.
+    literal: bool = false
+}
+
+priv fn rx_no_chars() -> RxSet { RxSet { bits: [0; 4], chars: [] } }
+
+@inline
+priv fn rx_bit(bits: [u64; 4], b: u8) -> bool { bits[(b >> 6).to_u64()] >> (b & 63).to_u32() & 1 == 1 }
+
+@inline
+priv fn rx_set_bit(mut bits: [u64; 4], b: u8) { bits[(b >> 6).to_u64()] |= 1u64 << (b & 63).to_u32() }
+
+priv struct RxParser {
+    /// The pattern as REG_ICASE sees it, uppercased, and as written.
+    text: Vec<u8>
+    raw: Vec<u8>
+    at: u64
+    icase: bool
+    utf8: bool
+    tok: RxTok
+    /// The token's byte, or in UTF-8 its character when that isn't ASCII.
+    ch: u32
+    arg: u32
+    tree: Vec<RxTree>
+    sets: Vec<RxSet>
+    groups: u32
+    /// `RX_USES_*` over the whole pattern.
+    uses: u32
+    /// glibc has a multibyte bracket or a word operator here, which rules out its shortcut of
+    /// matching UTF-8 as bytes.
+    complex: bool = false
+    /// Can tell the C locale from UTF-8 when the text is not ASCII.
+    mode_matters: bool
+}
+
+@cold
+priv fn rx_refuse(why: str) fails { pickaxe.RegexError } { fail .Unsupported { why: why.clone() } }
+
+/// A parser at the start of the pattern.
+priv fn rx_parser(pattern: [u8], icase: bool, utf8: bool) -> RxParser fails { pickaxe.RegexError } {
+    if pattern.len() > RX_MAX_PATTERN { rx_refuse("a long pattern")? }
+    let text: Vec<u8> = []
+    let raw: Vec<u8> = []
+    let i: u64 = 0
+    while i < pattern.len() {
+        let b = pattern[i]
+        if b == 0 { rx_refuse("a NUL in the pattern")? }
+        if b >= 0x80 && icase { rx_refuse("ignoring the case of non-ASCII text")? }
+        if b >= 0x80 && utf8 {
+            let (cp, len) = rx_decode(pattern, i, false)
+            if len < 2 || cp > 0x10ffff { rx_refuse("a pattern that is not UTF-8")? }
+            i += len - 1
+        }
+        i += 1
+    }
+    for c in pattern {
+        raw.push(c)
+        text.push(if icase { rx_upper(c) } else { c })
+    }
+    RxParser { text, raw, at: 0, icase, utf8, tok: .End, ch: 0, arg: 0, tree: [], sets: [], groups: 0, uses: 0, mode_matters: false }
+}
+
+@inline
+priv fn rx_upper(c: u8) -> u8 { if c >= 'a' && c <= 'z' { c - 32 } else { c } }
+
+/// The character at `at`, and its length: 1 for ASCII and for a byte that starts no valid
+/// character. Accepts what glibc's mbrtowc does, including lengths 5 and 6. `lax` also lets
+/// surrogates pass, as glibc's shortcut for `.` does.
+@overflow(wrap)
+priv fn rx_decode(d: [u8], at: u64, lax: bool) -> (u32, u64) {
+    let b = d[at]
+    if b < 0xc2 || b > 0xfd { return (b.to_u32(), 1) }
+    let len: u64 = if b < 0xe0 { 2 } else if b < 0xf0 { 3 } else if b < 0xf8 { 4 } else if b < 0xfc { 5 } else { 6 }
+    if d.len() - at < len { return (b.to_u32(), 1) }
+    let cp = b.to_u32() & (0x7fu32 >> len.to_u32())
+    for k in 1..len {
+        let c = d[at + k]
+        if c & 0xc0 != 0x80 { return (b.to_u32(), 1) }
+        cp = cp << 6 | (c & 0x3f).to_u32()
+    }
+    // Too long for its value, or half of a UTF-16 pair.
+    let least: u32 = if len == 2 { 0x80 } else if len == 3 { 0x800 } else if len == 4 { 0x10000 } else if len == 5 { 0x200000 } else { 0x4000000 }
+    if cp < least || !lax && cp >= 0xd800 && cp <= 0xdfff { return (b.to_u32(), 1) }
+    (cp, len)
+}
+
+// The tree.
+
+priv fn rx_node(mut p: RxParser, kind: RxKind, left: u32, right: u32, arg: u32) -> u32 fails { pickaxe.RegexError } {
+    if p.tree.len() >= RX_MAX_TREE { rx_refuse("a pattern that expands too much")? }
+    let id = p.tree.len().to_u32()
+    p.tree.push(RxTree { kind, left, right, arg })
+    if left != RX_NONE { p.tree[left.to_u64()].parent = id }
+    if right != RX_NONE { p.tree[right.to_u64()].parent = id }
+    id
+}
+
+priv fn RxParser.set_node(mut p: RxParser, move set: RxSet) -> u32 fails { pickaxe.RegexError } {
+    p.sets.push(move set)
+    rx_node(mut p, .Set, RX_NONE, RX_NONE, (p.sets.len() - 1).to_u32())?
+}
+
+/// Children before parents, left before right.
+priv fn rx_postorder(tree: Vec<RxTree>, root: u32) -> Vec<u32> {
+    // Parent, right, left from a stack is the reverse of that order.
+    let out: Vec<u32> = []
+    let stack: Vec<u32> = [root]
+    while !stack.is_empty() {
+        let id = stack[stack.len() - 1]
+        stack.truncate(stack.len() - 1)
+        out.push(id)
+        let t = tree[id.to_u64()]
+        if t.left != RX_NONE { stack.push(t.left) }
+        if t.right != RX_NONE { stack.push(t.right) }
+    }
+    out.reverse()
+    out
+}
+
+/// A copy of the tree at `root`.
+priv fn RxParser.duplicate(mut p: RxParser, root: u32) -> u32 fails { pickaxe.RegexError } {
+    let order = rx_postorder(p.tree, root)
+    // Copies are made in the same order, so a child's copy is found from the back.
+    let made: Vec<u32> = []
+    let pending: Vec<u32> = []
+    for id in order {
+        let t = p.tree[id.to_u64()]
+        let right = if t.right != RX_NONE { rx_pop(mut pending) } else { RX_NONE }
+        let left = if t.left != RX_NONE { rx_pop(mut pending) } else { RX_NONE }
+        let copy = rx_node(mut p, t.kind, left, right, t.arg)?
+        p.tree[copy.to_u64()].copied = true
+        pending.push(copy)
+        made.push(copy)
+    }
+    made[made.len() - 1]
+}
+
+priv fn rx_pop(mut v: Vec<u32>) -> u32 {
+    let x = v[v.len() - 1]
+    v.truncate(v.len() - 1)
+    x
+}
+
+// Tokens.
+
+/// Reads the next token outside brackets.
+priv fn RxParser.advance(mut p: RxParser) {
+    p.arg = 0
+    if p.at >= p.text.len() {
+        p.tok = .End
+        return
+    }
+    let c = p.text[p.at]
+    p.ch = c.to_u32()
+    if c == '\\' {
+        if p.at + 1 >= p.text.len() {
+            p.tok = .Backslash
+            p.at += 1
+            return
+        }
+        // The byte as written, even with REG_ICASE: \W is not \w. As a side effect an escaped
+        // lowercase letter without a meaning matches nothing then, in glibc too.
+        let e = p.raw[p.at + 1]
+        p.ch = e.to_u32()
+        p.at += 1
+        p.at += p.width()
+        p.tok = match e {
+            '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' => .BackRef,
+            '<' => p.anchor(RX_PREV_NOTWORD | RX_NEXT_WORD),
+            '>' => p.anchor(RX_PREV_WORD | RX_NEXT_NOTWORD),
+            'b' => p.anchor(RX_WORD_DELIM),
+            'B' => p.anchor(RX_NOT_WORD_DELIM),
+            '`' => p.anchor(RX_PREV_BEGBUF),
+            '\'' => p.anchor(RX_NEXT_ENDBUF),
+            'w' => .Word,
+            'W' => .NotWord,
+            's' => .Space,
+            'S' => .NotSpace,
+            _ => .Char,
+        }
+        return
+    }
+    p.at += p.width()
+    p.tok = match c {
+        '|' => .Alt,
+        '*' => .Star,
+        '+' => .Plus,
+        '?' => .Question,
+        '{' => .OpenBrace,
+        '}' => .CloseBrace,
+        '(' => .OpenGroup,
+        ')' => .CloseGroup,
+        '[' => .OpenBracket,
+        '.' => .Dot,
+        '^' => p.anchor(RX_PREV_NEWLINE),
+        '$' => p.anchor(RX_NEXT_NEWLINE),
+        _ => .Char,
+    }
+}
+
+priv fn RxParser.anchor(mut p: RxParser, constraint: u32) -> RxTok {
+    p.arg = constraint
+    .Anchor
+}
+
+/// The length of the character at `at`; when it isn't ASCII, `ch` becomes it.
+priv fn RxParser.width(mut p: RxParser) -> u64 {
+    if !p.utf8 || p.text[p.at] < 0x80 { return 1 }
+    let (cp, len) = rx_decode(p.text, p.at, false)
+    p.ch = cp
+    len
+}
+
+// Expressions. Each of these returns `RX_NONE` for an empty branch, as in `a|`, which leaves no
+// node behind in glibc either.
+
+/// The whole pattern: its tree followed by the end mark.
+priv fn rx_parse(mut p: RxParser) -> u32 fails { pickaxe.RegexError } {
+    p.advance()
+    let tree = p.alternatives(0)?
+    let end = rx_node(mut p, .End, RX_NONE, RX_NONE, 0)?
+    if tree == RX_NONE { end } else { rx_node(mut p, .Cat, tree, end, 0)? }
+}
+
+priv fn RxParser.at_branch_end(p: RxParser, nest: u64) -> bool {
+    p.tok == .Alt || p.tok == .End || nest > 0 && p.tok == .CloseGroup
+}
+
+priv fn RxParser.alternatives(mut p: RxParser, nest: u64) -> u32 fails { pickaxe.RegexError } {
+    if nest > RX_MAX_NEST { rx_refuse("deeply nested groups")? }
+    let tree = p.branch(nest)?
+    while p.tok == .Alt {
+        p.advance()
+        let other = if p.at_branch_end(nest) { RX_NONE } else { p.branch(nest)? }
+        tree = rx_node(mut p, .Alt, tree, other, 0)?
+    }
+    tree
+}
+
+priv fn RxParser.branch(mut p: RxParser, nest: u64) -> u32 fails { pickaxe.RegexError } {
+    let tree = p.expression(nest)?
+    while !p.at_branch_end(nest) {
+        let more = p.expression(nest)?
+        if tree != RX_NONE && more != RX_NONE {
+            tree = rx_node(mut p, .Cat, tree, more, 0)?
+        } else if tree == RX_NONE {
+            tree = more
+        }
+    }
+    tree
+}
+
+priv fn RxParser.expression(mut p: RxParser, nest: u64) -> u32 fails { pickaxe.RegexError } {
+    let tree = RX_NONE
+    match p.tok {
+        // `}` alone, and `)` with nothing to close, are ordinary characters.
+        .Char | .CloseBrace | .CloseGroup => {
+            tree = p.character()?
+        }
+        .OpenGroup => {
+            let number = p.groups
+            p.groups += 1
+            p.advance()
+            let body = RX_NONE
+            if p.tok != .CloseGroup {
+                body = p.alternatives(nest + 1)?
+                if p.tok != .CloseGroup { rx_refuse("an unmatched (")? }
+            }
+            tree = rx_node(mut p, .Group, body, RX_NONE, number)?
+        }
+        .OpenBracket => {
+            tree = p.bracket()?
+        }
+        .BackRef => rx_refuse("a backreference")?,
+        .Backslash => rx_refuse("a trailing backslash")?,
+        .OpenBrace | .Star | .Plus | .Question => rx_refuse("a repetition of nothing")?,
+        .Anchor => {
+            if p.arg == RX_WORD_DELIM {
+                let a = rx_node(mut p, .Anchor, RX_NONE, RX_NONE, RX_PREV_NOTWORD | RX_NEXT_WORD)?
+                let b = rx_node(mut p, .Anchor, RX_NONE, RX_NONE, RX_PREV_WORD | RX_NEXT_NOTWORD)?
+                tree = rx_node(mut p, .Alt, a, b, 0)?
+            } else if p.arg == RX_NOT_WORD_DELIM {
+                let a = rx_node(mut p, .Anchor, RX_NONE, RX_NONE, RX_PREV_WORD | RX_NEXT_WORD)?
+                let b = rx_node(mut p, .Anchor, RX_NONE, RX_NONE, RX_PREV_NOTWORD | RX_NEXT_NOTWORD)?
+                tree = rx_node(mut p, .Alt, a, b, 0)?
+            } else {
+                tree = rx_node(mut p, .Anchor, RX_NONE, RX_NONE, p.arg)?
+            }
+            if p.arg & (RX_ANY_WORD | RX_WORD_DELIM | RX_NOT_WORD_DELIM) != 0 {
+                p.uses |= RX_USES_ALNUM
+                p.complex = true
+            }
+            // Nothing repeats an anchor: in `^*` the star is an error.
+            p.advance()
+            return tree
+        }
+        .Dot => {
+            let set = rx_no_chars()
+            let top: u64 = if p.utf8 { 0 } else { std.u64.MAX }
+            // Neither a newline (REG_NEWLINE) nor a NUL (POSIX syntax).
+            set.bits = [std.u64.MAX ^ 0x401, std.u64.MAX, top, top]
+            set.wide = p.utf8
+            set.negated = p.utf8
+            p.mode_matters = true
+            tree = p.set_node(move set)?
+        }
+        .Word => { tree = p.class_operator(true, false)? }
+        .NotWord => { tree = p.class_operator(true, true)? }
+        .Space => { tree = p.class_operator(false, false)? }
+        .NotSpace => { tree = p.class_operator(false, true)? }
+        .Alt | .End => return RX_NONE,
+    }
+    p.advance()
+    while p.tok == .Star || p.tok == .Plus || p.tok == .Question || p.tok == .OpenBrace {
+        tree = p.repeat(tree)?
+    }
+    tree
+}
+
+priv fn RxParser.character(mut p: RxParser) -> u32 fails { pickaxe.RegexError } {
+    let set = rx_no_chars()
+    set.literal = true
+    if p.ch >= 0x80 { p.mode_matters = true }
+    if p.utf8 && p.ch >= 0x80 {
+        set.wide = true
+        set.chars.push(p.ch)
+    } else {
+        rx_set_bit(mut set.bits, p.ch.to_u8())
+    }
+    p.set_node(move set)?
+}
+
+/// `\w`, `\W`, `\s` and `\S`. Unlike `[^...]`, the negated ones do match a newline.
+priv fn RxParser.class_operator(mut p: RxParser, word: bool, negated: bool) -> u32 fails { pickaxe.RegexError } {
+    let set = rx_no_chars()
+    let uses = rx_add_class(mut set.bits, if word { b"alnum" } else { b"space" })
+    if word { rx_set_bit(mut set.bits, '_') }
+    p.uses |= uses
+    if negated { rx_invert(mut set.bits, p.utf8) }
+    let tree = p.set_node(move set)?
+    if !p.utf8 { return tree }
+    p.complex = true
+    let wide = RxSet { bits: [0; 4], wide: true, negated, classes: uses, chars: [] }
+    let other = p.set_node(move wide)?
+    rx_node(mut p, .Alt, tree, other, 0)?
+}
+
+priv fn rx_invert(mut bits: [u64; 4], ascii: bool) {
+    for i in 0..4 { bits[i] = if ascii && i >= 2 { 0 } else { ~bits[i] } }
+}
+
+/// Adds a POSIX class in the C locale; returns what it asks of non-ASCII characters, or
+/// `RX_NONE` when there is no such class.
+priv fn rx_add_class(mut bits: [u64; 4], name: [u8]) -> u32 {
+    let uses: u32 = if std.bytes.eq(name, b"alnum") || std.bytes.eq(name, b"alpha") {
+        RX_USES_ALNUM
+    } else if std.bytes.eq(name, b"space") {
+        RX_USES_SPACE
+    } else if std.bytes.eq(name, b"upper") || std.bytes.eq(name, b"lower") {
+        RX_USES_CASE
+    } else if std.bytes.eq(name, b"print") || std.bytes.eq(name, b"graph") {
+        RX_USES_PRINT
+    } else if std.bytes.eq(name, b"punct") {
+        RX_USES_PUNCT
+    } else if std.bytes.eq(name, b"cntrl") || std.bytes.eq(name, b"blank") {
+        RX_USES_CTRL
+    } else if std.bytes.eq(name, b"digit") || std.bytes.eq(name, b"xdigit") {
+        // ASCII only, in every locale.
+        0
+    } else {
+        return RX_NONE
+    }
+    for c in 0..128u8 {
+        let upper = c >= 'A' && c <= 'Z'
+        let lower = c >= 'a' && c <= 'z'
+        let digit = c >= '0' && c <= '9'
+        let graph = c > 32 && c < 127
+        let member = match name[0] {
+            'a' => upper || lower || digit && name[2] == 'n',
+            's' => c == 32 || c >= 9 && c <= 13,
+            'u' => upper,
+            'l' => lower,
+            'g' => graph,
+            'p' => if name[1] == 'r' { graph || c == 32 } else { graph && !upper && !lower && !digit },
+            'c' => c < 32 || c == 127,
+            'b' => c == 32 || c == 9,
+            'd' => digit,
+            _ => digit || c >= 'A' && c <= 'F' || c >= 'a' && c <= 'f',
+        }
+        if member { rx_set_bit(mut bits, c) }
+    }
+    uses
+}
+
+/// `*`, `+`, `?` and `{n,m}` after `elem`: "x{2,4}" becomes "xx(x(x)?)?", with glibc's nesting.
+priv fn RxParser.repeat(mut p: RxParser, operand: u32) -> u32 fails { pickaxe.RegexError } {
+    let elem = operand
+    let low: i64 = 0
+    // -1 is no limit.
+    let high: i64 = -1
+    if p.tok == .OpenBrace {
+        low = p.number()?
+        if low == -1 {
+            if p.tok != .Char || p.ch != ',' { rx_refuse("an invalid interval")? }
+            low = 0
+        }
+        high = if p.tok == .CloseBrace { low } else { p.number()? }
+        if p.tok != .CloseBrace || high != -1 && low > high || std.num.max(low, high) > RX_DUP_MAX {
+            rx_refuse("an invalid interval")?
+        }
+    } else if p.tok == .Plus {
+        low = 1
+    } else if p.tok == .Question {
+        high = 1
+    }
+    p.advance()
+    // glibc drops the operand, but not all of its side effects on the rest.
+    if high == 0 { rx_refuse("repeating something zero times")? }
+
+    let before = RX_NONE
+    if low > 0 {
+        let tree = elem
+        for _ in 2..=low {
+            elem = p.duplicate(elem)?
+            tree = rx_node(mut p, .Cat, tree, elem, 0)?
+        }
+        if low == high { return tree }
+        elem = p.duplicate(elem)?
+        before = tree
+    }
+    let tree = rx_node(mut p, if high == -1 { .Star } else { .Alt }, elem, RX_NONE, 0)?
+    let i = low + 2
+    while i <= high {
+        elem = p.duplicate(elem)?
+        tree = rx_node(mut p, .Cat, tree, elem, 0)?
+        tree = rx_node(mut p, .Alt, tree, RX_NONE, 0)?
+        i += 1
+    }
+    if before == RX_NONE { tree } else { rx_node(mut p, .Cat, before, tree, 0)? }
+}
+
+/// A bound of an interval, up to its `,` or `}`; -1 when it is empty.
+priv fn RxParser.number(mut p: RxParser) -> i64 fails { pickaxe.RegexError } {
+    let n: i64 = -1
+    while true {
+        p.advance()
+        if p.tok == .End { rx_refuse("an unfinished interval")? }
+        if p.tok == .CloseBrace { break }
+        if p.ch == ',' {
+            // glibc takes an escaped comma as well.
+            if p.tok != .Char { rx_refuse("an invalid interval")? }
+            break
+        }
+        if p.tok != .Char || p.ch < '0' || p.ch > '9' { rx_refuse("an invalid interval")? }
+        n = std.num.min(std.num.max(n, 0) * 10 + (p.ch - '0').to_i64(), RX_DUP_MAX + 1)
+    }
+    n
+}
+
+// Brackets.
+
+@derive(Copy, Eq)
+priv enum RxElem { Byte, Wide, Class }
+
+/// Is the byte at `at` this one?
+priv fn RxParser.peek(p: RxParser, at: u64, c: u8) -> bool { at < p.text.len() && p.text[at] == c }
+
+/// A bracket expression; `at` is after the `[`, and in the end after the `]`.
+priv fn RxParser.bracket(mut p: RxParser) -> u32 fails { pickaxe.RegexError } {
+    let set = rx_no_chars()
+    let wide = rx_no_chars()
+    let negated = p.peek(p.at, '^')
+    if negated {
+        rx_set_bit(mut set.bits, '\n')
+        p.at += 1
+    }
+    let ranges = false
+    let class_used = false
+    // A `]` is an ordinary character in first place, a `-` at both ends.
+    let first = true
+    while true {
+        if p.at >= p.text.len() { rx_refuse("an unmatched [")? }
+        let c = p.text[p.at]
+        if c == ']' && !first { break }
+        if c == '-' && !first && !p.peek(p.at + 1, ']') { rx_refuse("an invalid range")? }
+        let start = p.element(mut set, mut wide)?
+        first = false
+        if start == .Class {
+            class_used = true
+            continue
+        }
+        let low = p.ch
+        if p.peek(p.at, '-') && !p.peek(p.at + 1, ']') {
+            p.at += 1
+            if p.at >= p.text.len() { rx_refuse("an unmatched [")? }
+            let end = p.element(mut set, mut wide)?
+            // git leaves LC_COLLATE alone, so ranges go by byte value and only take single bytes.
+            if start != .Byte || end != .Byte { rx_refuse("a range of something else than single bytes")? }
+            if low > p.ch { rx_refuse("an invalid range")? }
+            for b in low..=p.ch { rx_set_bit(mut set.bits, b.to_u8()) }
+            ranges = true
+        } else if start == .Wide {
+            wide.chars.push(low)
+        } else {
+            rx_set_bit(mut set.bits, low.to_u8())
+        }
+    }
+    p.at += 1
+    if negated { rx_invert(mut set.bits, p.utf8) }
+    if negated || (set.bits[2] | set.bits[3]) != 0 || !wide.chars.is_empty() { p.mode_matters = true }
+    if !p.utf8 { return p.set_node(move set)? }
+
+    // In UTF-8 glibc splits the set into its single bytes and the rest.
+    if !ranges && !class_used && !negated && wide.chars.is_empty() { return p.set_node(move set)? }
+    p.complex = true
+    wide.wide = negated || wide.classes != 0 || !wide.chars.is_empty()
+    wide.negated = negated
+    let single = (set.bits[0] | set.bits[1]) != 0
+    if !single { return p.set_node(move wide)? }
+    let left = p.set_node(move set)?
+    let right = p.set_node(move wide)?
+    rx_node(mut p, .Alt, left, right, 0)?
+}
+
+/// One element of a bracket expression. A class is added to the sets, a character left in `ch`.
+priv fn RxParser.element(mut p: RxParser, mut set: RxSet, mut wide: RxSet) -> RxElem fails { pickaxe.RegexError } {
+    let c = p.text[p.at]
+    if p.utf8 && c >= 0x80 {
+        p.at += p.width()
+        return .Wide
+    }
+    if c == '[' && (p.peek(p.at + 1, '.') || p.peek(p.at + 1, '=')) { rx_refuse("a collating element or equivalence class")? }
+    if c == '[' && p.peek(p.at + 1, ':') {
+        let from = p.at + 2
+        let to = from
+        while !(p.peek(to, ':') && p.peek(to + 1, ']')) {
+            to += 1
+            if to >= p.text.len() || to - from > 30 { rx_refuse("an unfinished character class")? }
+        }
+        let uses = rx_add_class(mut set.bits, p.raw.view_of()[from..to])
+        if uses == RX_NONE { rx_refuse("an unknown character class")? }
+        if p.icase && uses == RX_USES_CASE {
+            uses = rx_add_class(mut set.bits, b"alpha")
+        }
+        wide.classes |= uses
+        p.uses |= uses
+        p.at = to + 2
+        return .Class
+    }
+    p.ch = c.to_u32()
+    p.at += 1
+    .Byte
+}

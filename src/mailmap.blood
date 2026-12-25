@@ -1,0 +1,137 @@
+/// git's .mailmap: a port of mailmap.c, with the entries sorted once instead of on every insert.
+namespace pickaxe
+
+/// The names and addresses to print instead of the recorded ones. An empty map changes nothing.
+pub struct Mailmap {
+    /// Sorted by address, ignoring ASCII case.
+    priv entries: Vec<MailmapEntry>
+}
+
+/// Empty `name` or `email` means "keep the recorded one": git never stores an empty replacement.
+priv struct MailmapEntry {
+    old_email: Vec<u8>
+    name: Vec<u8>
+    email: Vec<u8>
+    /// Replacements that also ask for a recorded name, sorted by it.
+    named: Vec<MailmapNamed>
+}
+
+priv struct MailmapNamed { old_name: Vec<u8>, name: Vec<u8>, email: Vec<u8> }
+
+pub fn Mailmap.new() -> Mailmap { Mailmap { entries: [] } }
+
+pub fn Mailmap.is_empty(m: Mailmap) -> bool { m.entries.len() == 0 }
+
+/// Adds one source, later lines winning over earlier ones. git reads `.mailmap` of the worktree
+/// (not in a bare repository, and never through a symlink), then the blob `mailmap.blob`, which
+/// in a bare repository is `HEAD:.mailmap` unless set, then the file `mailmap.file`.
+pub fn Mailmap.add(mut m: Mailmap, text: [u8]) fails { Unsupported } {
+    if std.bytes.find_byte(text, 0, text.len(), 0) < text.len() { fail Unsupported { what: "NUL in a mailmap" } }
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        // git reads files in pieces of 1023 bytes and takes each for a line.
+        if end - at >= 1022 { fail Unsupported { what: "very long line in a mailmap" } }
+        mailmap_line(mut m, text[at..end])
+        at = end + 1
+    }
+}
+
+@derive(Copy)
+priv struct MailmapPerson { name: [u8], email: [u8], rest: u64, found: bool }
+
+/// "Name <email>"; `rest` is where the text after it starts.
+priv fn mailmap_person(line: [u8], allow_empty: bool) -> MailmapPerson from { line } {
+    let none = MailmapPerson { name: line[0..0], email: line[0..0], rest: 0, found: false }
+    let left = std.bytes.find_byte(line, 0, line.len(), '<')
+    if left == line.len() { return none }
+    let right = std.bytes.find_byte(line, left + 1, line.len(), '>')
+    if right == line.len() || !allow_empty && right == left + 1 { return none }
+    let from: u64 = 0
+    while from < left && pretty_space(line[from]) { from += 1 }
+    let to = left
+    while to > from && pretty_space(line[to - 1]) { to -= 1 }
+    MailmapPerson { name: line[from..to], email: line[left + 1..right], rest: right + 1, found: true }
+}
+
+priv fn mailmap_line(mut m: Mailmap, line: [u8]) {
+    if line.len() > 0 && line[0] == '#' { return }
+    let new = mailmap_person(line, false)
+    if !new.found { return }
+    let old = mailmap_person(line[new.rest..], true)
+    if !old.found {
+        // One address alone is the recorded one.
+        let e = mailmap_entry(mut m, new.email)
+        if new.name.len() > 0 { m.entries[e].name = new.name.to_vec() }
+        return
+    }
+    let e = mailmap_entry(mut m, old.email)
+    if old.name.len() == 0 {
+        if new.name.len() > 0 { m.entries[e].name = new.name.to_vec() }
+        m.entries[e].email = new.email.to_vec()
+        return
+    }
+    let named = MailmapNamed { old_name: old.name.to_vec(), name: new.name.to_vec(), email: new.email.to_vec() }
+    let at: u64 = 0
+    while at < m.entries[e].named.len() {
+        let c = mailmap_cmp(m.entries[e].named[at].old_name, old.name)
+        if c == 0 { m.entries[e].named[at] = move named; return }
+        if c > 0 { break }
+        at += 1
+    }
+    // `at` is never past the end, so there is nothing to handle.
+    try { m.entries[e].named.insert(at, move named)? } catch { std.NotFound { .. } => { assert false } }
+}
+
+/// The index of the entry for `email`, made if it is new.
+priv fn mailmap_entry(mut m: Mailmap, email: [u8]) -> u64 {
+    let at = mailmap_find(m, email)
+    if at < m.entries.len() && mailmap_cmp(m.entries[at].old_email, email) == 0 { return at }
+    let new = MailmapEntry { old_email: email.to_vec(), name: [], email: [], named: [] }
+    try { m.entries.insert(at, move new)? } catch { std.NotFound { .. } => { assert false } }
+    at
+}
+
+/// Where `email` is, or would be.
+priv fn mailmap_find(m: Mailmap, email: [u8]) -> u64 {
+    let low: u64 = 0
+    let high = m.entries.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        if mailmap_cmp(m.entries[mid].old_email, email) < 0 { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+/// strcasecmp: below, at or above zero.
+@overflow(wrap)
+priv fn mailmap_cmp(a: [u8], b: [u8]) -> i64 {
+    let n = if a.len() < b.len() { a.len() } else { b.len() }
+    for i in 0..n {
+        let x = pretty_lower(a[i])
+        let y = pretty_lower(b[i])
+        if x != y { return x.to_i64() - y.to_i64() }
+    }
+    a.len().to_i64() - b.len().to_i64()
+}
+
+@derive(Copy)
+priv struct MailmapHit { name: [u8], email: [u8] }
+
+/// What to print for the person recorded as `name` and `email`.
+priv fn mailmap_apply(m: Mailmap, name: [u8], email: [u8]) -> MailmapHit from { m, name, email } {
+    let same = MailmapHit { name, email }
+    if m.entries.len() == 0 { return same }
+    let at = mailmap_find(m, email)
+    if at == m.entries.len() || mailmap_cmp(m.entries[at].old_email, email) != 0 { return same }
+    let e = m.entries[at]
+    for n in 0..e.named.len() {
+        if mailmap_cmp(e.named[n].old_name, name) == 0 {
+            return MailmapHit {
+                name: if e.named[n].name.len() > 0 { e.named[n].name } else { name },
+                email: if e.named[n].email.len() > 0 { e.named[n].email } else { email },
+            }
+        }
+    }
+    MailmapHit { name: if e.name.len() > 0 { e.name } else { name }, email: if e.email.len() > 0 { e.email } else { email } }
+}

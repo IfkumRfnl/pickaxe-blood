@@ -1,0 +1,254 @@
+/// The literals every match must contain, and a SIMD search for them.
+namespace pickaxe
+
+priv const RX_MAX_LITERALS: u64 = 8
+
+/// What a subtree says about the text it matches.
+priv struct RxText {
+    /// `exact` lists every text it can match.
+    known: bool
+    exact: Vec<Vec<u8>>
+    /// Every match contains one of these; empty when there is nothing to say.
+    must: Vec<Vec<u8>>
+}
+
+priv fn rx_unknown_text() -> RxText { RxText { known: false, exact: [], must: [] } }
+
+priv fn rx_text_of(p: RxParser, id: u32, depth: u64) -> RxText {
+    if id == RX_NONE { return RxText { known: true, exact: [[]], must: [] } }
+    if depth > 100 { return rx_unknown_text() }
+    let t = p.tree[id.to_u64()]
+    match t.kind {
+        .Set => rx_set_text(p, t.arg),
+        .Star => rx_unknown_text(),
+        .Group => rx_text_of(p, t.left, depth + 1),
+        .Cat => rx_sequence_text(p, id, depth + 1),
+        .Alt => {
+            let a = rx_text_of(p, t.left, depth + 1)
+            let b = rx_text_of(p, t.right, depth + 1)
+            let out = rx_unknown_text()
+            if a.known && b.known && a.exact.len() + b.exact.len() <= RX_MAX_LITERALS {
+                out.known = true
+                for x in a.exact { rx_add_text(mut out.exact, x) }
+                for x in b.exact { rx_add_text(mut out.exact, x) }
+                return out
+            }
+            let left = rx_best(a)
+            let right = rx_best(b)
+            if !left.is_empty() && !right.is_empty() && left.len() + right.len() <= RX_MAX_LITERALS {
+                for x in left { rx_add_text(mut out.must, x) }
+                for x in right { rx_add_text(mut out.must, x) }
+            }
+            out
+        }
+        _ => RxText { known: true, exact: [[]], must: [] },
+    }
+}
+
+/// Concatenation: grows a run of known texts and starts over at anything unknown.
+priv fn rx_sequence_text(p: RxParser, id: u32, depth: u64) -> RxText {
+    let best: Vec<Vec<u8>> = []
+    let run: Vec<Vec<u8>> = [[]]
+    let whole = true
+    let stack: Vec<u32> = [id]
+    while !stack.is_empty() {
+        let at = rx_pop(mut stack)
+        let t = p.tree[at.to_u64()]
+        if t.kind == .Cat {
+            stack.push(t.right)
+            stack.push(t.left)
+            continue
+        }
+        let part = rx_text_of(p, at, depth)
+        if part.known && run.len() * part.exact.len() <= RX_MAX_LITERALS {
+            let grown: Vec<Vec<u8>> = []
+            for x in run {
+                for y in part.exact {
+                    let xy = x.clone()
+                    for c in y { xy.push(c) }
+                    rx_add_text(mut grown, xy)
+                }
+            }
+            run = move grown
+            continue
+        }
+        whole = false
+        if rx_score(run) > rx_score(best) { best = run.clone() }
+        let own = rx_best(part)
+        if rx_score(own) > rx_score(best) { best = move own }
+        // The next run may begin with this part's texts: they are adjacent to what follows.
+        run = if part.known { part.exact.clone() } else { [[]] }
+    }
+    if whole { return RxText { known: true, exact: move run, must: [] } }
+    if rx_score(run) > rx_score(best) { best = move run }
+    RxText { known: false, exact: [], must: move best }
+}
+
+priv fn rx_set_text(p: RxParser, set: u32) -> RxText {
+    let s = p.sets[set.to_u64()]
+    if s.wide && (s.negated || s.classes != 0) || rx_bit(s.bits, '\n') { return rx_unknown_text() }
+    let out = RxText { known: true, exact: [], must: [] }
+    let singles: u64 = 0
+    for i in 0..4 { singles += s.bits[i].popcount() }
+    if singles + s.chars.len() > RX_MAX_LITERALS { return rx_unknown_text() }
+    for b in 0..=255u8 {
+        if !rx_bit(s.bits, b) { continue }
+        // The text is uppercased before it is compared, so nothing matches an escaped `\q`.
+        if p.icase && b >= 'a' && b <= 'z' { continue }
+        out.exact.push([if p.icase { std.text.ascii_lower(b) } else { b }])
+    }
+    for cp in s.chars { out.exact.push(rx_encode(cp)) }
+    out
+}
+
+/// A character as UTF-8.
+priv fn rx_encode(cp: u32) -> Vec<u8> {
+    let tail = (cp & 0x3f | 0x80).to_u8()
+    let middle = (cp >> 6 & 0x3f | 0x80).to_u8()
+    if cp < 0x800 { return [(cp >> 6 | 0xc0).to_u8(), tail] }
+    if cp < 0x10000 { return [(cp >> 12 | 0xe0).to_u8(), middle, tail] }
+    [(cp >> 18 | 0xf0).to_u8(), (cp >> 12 & 0x3f | 0x80).to_u8(), middle, tail]
+}
+
+priv fn rx_add_text(mut set: Vec<Vec<u8>>, x: Vec<u8>) {
+    for y in set {
+        if std.bytes.eq(x, y) { return }
+    }
+    set.push(x.clone())
+}
+
+/// The literals one of which every match of this contains.
+priv fn rx_best(t: RxText) -> Vec<Vec<u8>> {
+    if t.known && rx_score(t.exact) > 0 { t.exact.clone() } else { t.must.clone() }
+}
+
+/// How rare a set of literals probably is in source code. 0 for one that says nothing.
+priv fn rx_score(set: Vec<Vec<u8>>) -> u64 {
+    if set.is_empty() { return 0 }
+    let least: u64 = 1000
+    for x in set {
+        let score: u64 = 0
+        for c in x {
+            score += if c == ' ' || c == '\t' {
+                1
+            } else if c == 'e' || c == 't' || c == 'a' || c == 'i' || c == 'n' || c == 'r' || c == 's' || c == 'o' {
+                4
+            } else if c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' {
+                5
+            } else {
+                6
+            }
+        }
+        least = std.num.min(least, score)
+    }
+    if least == 0 { return 0 }
+    if least * 2 > set.len() { least * 2 - (set.len() - 1) } else { 1 }
+}
+
+/// Finds the first of up to eight literals. Three neighbouring bytes of each are looked up in
+/// nibble tables, 32 positions at a time, and compared in full where all three fit.
+priv struct RxScan {
+    texts: Vec<Vec<u8>>
+    fold: bool
+    /// Where in each literal its three bytes are.
+    offsets: Vec<u64>
+    window: u64
+    low: [[u8; 32]; 3]
+    high: [[u8; 32]; 3]
+}
+
+priv fn rx_scan(texts: Vec<Vec<u8>>, fold: bool) -> RxScan {
+    let shortest: u64 = 1000
+    for t in texts { shortest = std.num.min(shortest, t.len()) }
+    let s = RxScan { texts: texts.clone(), fold, offsets: [], window: if texts.is_empty() { 0 } else { std.num.min(shortest, 3) }, low: [[0; 32]; 3], high: [[0; 32]; 3] }
+    for k in 0..texts.len() {
+        let t = texts[k].clone()
+        let offset: u64 = 0
+        let best: u64 = 0
+        for at in 0..=(t.len() - s.window) {
+            let score = rx_score([rx_piece(t, at, s.window)])
+            if score > best {
+                best = score
+                offset = at
+            }
+        }
+        s.offsets.push(offset)
+        for w in 0..s.window {
+            rx_mark(mut s, w, t[offset + w], k)
+            if fold && t[offset + w] >= 'a' && t[offset + w] <= 'z' { rx_mark(mut s, w, t[offset + w] - 32, k) }
+        }
+    }
+    s
+}
+
+priv fn rx_piece(t: Vec<u8>, at: u64, len: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in at..at + len { out.push(t[i]) }
+    out
+}
+
+priv fn rx_mark(mut s: RxScan, w: u64, b: u8, k: u64) {
+    let bit = 1u8 << k.to_u8()
+    for half in 0..2 {
+        s.low[w][half * 16 + (b & 15).to_u64()] |= bit
+        s.high[w][half * 16 + (b >> 4).to_u64()] |= bit
+    }
+}
+
+/// A position inside the first literal in `d[from..]`, or `d.len()`. The first literal is the one
+/// whose looked-up bytes come first, which for literals on different lines is the first line's.
+@overflow(wrap)
+priv fn rx_scan_next(s: RxScan, d: [u8], from: u64) -> u64 {
+    if from >= d.len() { return d.len() }
+    if !s.fold && s.texts.len() == 1 { return std.bytes.find(d, from, d.len(), s.texts[0]) }
+    let l0 = std.simd.u8x32.from_array(s.low[0])
+    let h0 = std.simd.u8x32.from_array(s.high[0])
+    let l1 = std.simd.u8x32.from_array(s.low[1])
+    let h1 = std.simd.u8x32.from_array(s.high[1])
+    let l2 = std.simd.u8x32.from_array(s.low[2])
+    let h2 = std.simd.u8x32.from_array(s.high[2])
+    let at = from
+    while at + 34 <= d.len() {
+        let hits = rx_fits(l0, h0, std.simd.u8x32.load_slice(d, at))
+        if s.window > 1 { hits = hits & rx_fits(l1, h1, std.simd.u8x32.load_slice(d, at + 1)) }
+        if s.window > 2 { hits = hits & rx_fits(l2, h2, std.simd.u8x32.load_slice(d, at + 2)) }
+        let mask = (hits != 0u8).bitmask()
+        while mask != 0 {
+            let p = at + mask.trailing_zeros().to_u64()
+            if rx_text_at(s, d, p) { return p }
+            mask &= mask - 1
+        }
+        at += 32
+    }
+    while at < d.len() {
+        let hits = rx_fits(l0, h0, std.simd.u8x32.load_tail(d, at, 0))
+        if s.window > 1 && at + 1 <= d.len() { hits = hits & rx_fits(l1, h1, std.simd.u8x32.load_tail(d, at + 1, 0)) }
+        if s.window > 2 && at + 2 <= d.len() { hits = hits & rx_fits(l2, h2, std.simd.u8x32.load_tail(d, at + 2, 0)) }
+        let mask = (hits != 0u8).bitmask()
+        while mask != 0 {
+            let p = at + mask.trailing_zeros().to_u64()
+            if rx_text_at(s, d, p) { return p }
+            mask &= mask - 1
+        }
+        at += 32
+    }
+    d.len()
+}
+
+@inline(always)
+priv fn rx_fits(low: simd<u8, 32>, high: simd<u8, 32>, v: simd<u8, 32>) -> simd<u8, 32> {
+    std.simd.u8x32.swizzle(low, v & std.simd.u8x32.splat(15)) & std.simd.u8x32.swizzle(high, v >> std.simd.u8x32.splat(4))
+}
+
+/// Is there a literal whose looked-up bytes are at `p`?
+priv fn rx_text_at(s: RxScan, d: [u8], p: u64) -> bool {
+    for k in 0..s.texts.len() {
+        let offset = s.offsets[k]
+        let len = s.texts[k].len()
+        if p < offset || p - offset + len > d.len() { continue }
+        let i: u64 = 0
+        while i < len && (d[p - offset + i] == s.texts[k][i] || s.fold && std.text.ascii_lower(d[p - offset + i]) == s.texts[k][i]) { i += 1 }
+        if i == len { return true }
+    }
+    false
+}

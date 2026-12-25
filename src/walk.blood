@@ -1,0 +1,291 @@
+/// Which commits `git log` looks at, and in which order: a port of the parts of git's revision.c
+/// that matter here. Dates can run backwards in real histories, and then the answer depends on the
+/// exact order things are looked at, so this follows the original step by step.
+namespace pickaxe
+
+const SEEN: u8 = 1
+pub const UNINTERESTING: u8 = 2
+const TREESAME: u8 = 4
+const ADDED: u8 = 8
+pub const BOTTOM: u8 = 16
+const PARSED: u8 = 32
+pub const LEFT: u8 = 64
+
+const SLOP: u64 = 5
+
+/// A commit named on the command line, with `UNINTERESTING`, `BOTTOM` and `LEFT` as they apply.
+@derive(Copy)
+pub struct Tip { commit: u32, flags: u8 }
+
+pub struct WalkOptions {
+    /// `--since` and `--until`, or -1.
+    max_age: i64 = -1
+    min_age: i64 = -1
+    first_parent: bool = false
+    min_parents: u64 = 0
+    /// `--no-merges` makes this 1.
+    max_parents: u64 = std.u64.MAX
+}
+
+pub struct Walk {
+    flags: Vec<u8>
+    /// For a merge that was simplified to one parent: that parent, else `NONE`.
+    only: Vec<u32>
+    /// Per commit, a sum over the files under the path limits. Two commits agree on all those
+    /// files when their sums are equal. Empty without path limits.
+    sums: Vec<u64>
+    first_parent: bool
+    heap: Vec<(i64, u64, u32)>
+    counter: u64
+}
+
+/// Later dates first, and first come, first served among equals.
+@inline
+priv fn sooner(a: (i64, u64, u32), b: (i64, u64, u32)) -> bool { if a.0 != b.0 { a.0 > b.0 } else { a.1 < b.1 } }
+
+priv fn Walk.put(mut w: Walk, h: History, c: u32) {
+    let item = (h.dates[c.to_u64()], w.counter, c)
+    w.counter += 1
+    w.heap.push(item)
+    let i = w.heap.len() - 1
+    while i > 0 {
+        let up = (i - 1) / 2
+        if !sooner(item, w.heap[up]) { break }
+        w.heap[i] = w.heap[up]
+        i = up
+    }
+    w.heap[i] = item
+}
+
+priv fn Walk.get(mut w: Walk) -> u32 {
+    if w.heap.len() == 0 { return NONE }
+    let first = w.heap[0].2
+    let last = w.heap[w.heap.len() - 1]
+    w.heap.truncate(w.heap.len() - 1)
+    let n = w.heap.len()
+    if n == 0 { return first }
+    let i: u64 = 0
+    while true {
+        let k = i * 2 + 1
+        if k >= n { break }
+        if k + 1 < n && sooner(w.heap[k + 1], w.heap[k]) { k += 1 }
+        if !sooner(w.heap[k], last) { break }
+        w.heap[i] = w.heap[k]
+        i = k
+    }
+    w.heap[i] = last
+    first
+}
+
+@inline
+priv fn Walk.has(w: Walk, c: u64, flag: u8) -> bool { (w.flags[c] & flag) != 0 }
+
+@inline
+priv fn Walk.set(mut w: Walk, c: u64, flag: u8) { w.flags[c] |= flag }
+
+@inline
+priv fn Walk.relevant(w: Walk, c: u64) -> bool { (w.flags[c] & (UNINTERESTING | BOTTOM)) != UNINTERESTING }
+
+/// The parents as they stand after simplification.
+@inline
+priv fn Walk.parent_count(w: Walk, h: History, c: u64) -> u64 { if w.only[c] != NONE { 1 } else { h.parents_of(c).len() } }
+
+@inline
+priv fn Walk.parent(w: Walk, h: History, c: u64, n: u64) -> u64 {
+    if w.only[c] != NONE { w.only[c].to_u64() } else { h.parents_of(c)[n].to_u64() }
+}
+
+/// Marks the ancestors as far as git has read them by now.
+priv fn Walk.spread(mut w: Walk, h: History, c: u64) {
+    let pending: Vec<u32> = []
+    for n in 0..w.parent_count(h, c) {
+        let p = w.parent(h, c, n)
+        if !w.has(p, UNINTERESTING) { pending.push(p.to_u32()) }
+    }
+    while pending.len() > 0 {
+        let p = (pending.pop() ?? 0).to_u64()
+        if w.has(p, UNINTERESTING) { continue }
+        w.set(p, UNINTERESTING)
+        if !w.has(p, PARSED) { continue }
+        for n in 0..w.parent_count(h, p) { pending.push(w.parent(h, p, n).to_u32()) }
+    }
+}
+
+/// `try_to_simplify_commit`: does this commit change anything under the path limits, and does a
+/// merge get all of it from one parent?
+priv fn Walk.simplify(mut w: Walk, h: History, c: u64) {
+    if w.sums.len() == 0 { return }
+    let ps = h.parents_of(c)
+    if ps.len() == 0 {
+        if w.sums[c] == 0 { w.set(c, TREESAME) }
+        return
+    }
+    let relevant: u64 = 0
+    let changed = false
+    let changed_other = false
+    for n in 0..ps.len() {
+        let p = ps[n].to_u64()
+        let r = w.relevant(p)
+        if r { relevant += 1 }
+        if n == 1 && w.first_parent { break }
+        w.set(p, PARSED)
+        if w.sums[p] == w.sums[c] {
+            if !r { continue }
+            if ps.len() > 1 { w.only[c] = p.to_u32() }
+            w.set(c, TREESAME)
+            return
+        }
+        if r { changed = true } else { changed_other = true }
+    }
+    if if relevant > 0 { !changed } else { !changed_other } { w.set(c, TREESAME) }
+}
+
+/// `process_parents`: simplifies a commit and queues its parents.
+priv fn Walk.process(mut w: Walk, h: History, c: u64) {
+    if w.has(c, ADDED) { return }
+    w.set(c, ADDED)
+    if w.has(c, UNINTERESTING) {
+        for n in 0..w.parent_count(h, c) {
+            let p = w.parent(h, c, n)
+            w.set(p, UNINTERESTING | PARSED)
+            w.spread(h, p)
+            if w.has(p, SEEN) { continue }
+            w.set(p, SEEN)
+            w.put(h, p.to_u32())
+        }
+        return
+    }
+    w.simplify(h, c)
+    let left = w.flags[c] & LEFT
+    for n in 0..w.parent_count(h, c) {
+        let p = w.parent(h, c, n)
+        w.set(p, left | PARSED)
+        if !w.has(p, SEEN) {
+            w.set(p, SEEN)
+            w.put(h, p.to_u32())
+        }
+        if w.first_parent { break }
+    }
+}
+
+/// `limit_list`: with something excluded, the whole list is made before anything is shown.
+priv fn Walk.limit(mut w: Walk, h: History, o: WalkOptions) -> Vec<u32> {
+    let list: Vec<u32> = []
+    let slop = SLOP
+    let date = std.i64.MAX
+    let cached: u32 = NONE
+    while true {
+        let next = w.get()
+        if next == NONE { break }
+        let c = next.to_u64()
+        if cached == next { cached = NONE }
+        if o.max_age != -1 && h.dates[c] < o.max_age { w.set(c, UNINTERESTING) }
+        w.process(h, c)
+        if w.has(c, UNINTERESTING) {
+            w.spread(h, c)
+            // `still_interesting`
+            if w.heap.len() == 0 { break }
+            if date <= w.heap[0].0 { slop = SLOP; continue }
+            if cached == NONE || w.has(cached.to_u64(), UNINTERESTING) {
+                cached = NONE
+                for i in w.heap { if !w.has(i.2.to_u64(), UNINTERESTING) { cached = i.2; break } }
+            }
+            if cached != NONE { slop = SLOP; continue }
+            slop -= 1
+            if slop > 0 { continue }
+            break
+        }
+        if o.min_age != -1 && h.dates[c] > o.min_age { continue }
+        date = h.dates[c]
+        list.push(next)
+    }
+    list
+}
+
+/// `get_commit_action`, for what can be told without the message.
+priv fn Walk.wanted(w: Walk, h: History, o: WalkOptions, c: u64) -> bool {
+    if w.has(c, UNINTERESTING) { return false }
+    if o.min_age != -1 && h.dates[c] > o.min_age { return false }
+    let n = w.parent_count(h, c)
+    if n < o.min_parents || n > o.max_parents { return false }
+    !(w.sums.len() > 0 && w.has(c, TREESAME))
+}
+
+/// The commits git would look at, in git's order. `sums` is empty without path limits.
+pub fn walk_commits(h: History, tips: [Tip], o: WalkOptions, move sums: Vec<u64>) -> (Vec<u32>, Walk) {
+    let n = h.len()
+    let w = Walk { flags: Vec.filled<u8>(n, 0), only: Vec.filled<u32>(n, NONE), sums: move sums, first_parent: o.first_parent, heap: [], counter: 0 }
+    let limited = false
+    for t in tips { w.set(t.commit.to_u64(), t.flags | PARSED) }
+    let start: Vec<u32> = []
+    for t in tips {
+        let c = t.commit.to_u64()
+        if w.has(c, UNINTERESTING) {
+            w.spread(h, c)
+            limited = true
+        }
+        if w.has(c, SEEN) { continue }
+        w.set(c, SEEN)
+        start.push(t.commit)
+    }
+    // Both git's sort by date and this queue keep equal dates in the order given.
+    for c in start { w.put(h, c) }
+    let out: Vec<u32> = []
+    if limited {
+        for c in w.limit(h, o) { if w.wanted(h, o, c.to_u64()) { out.push(c) } }
+        return (out, w)
+    }
+    while true {
+        let c = w.get()
+        if c == NONE { break }
+        if o.max_age != -1 && h.dates[c.to_u64()] < o.max_age { continue }
+        w.process(h, c.to_u64())
+        if w.wanted(h, o, c.to_u64()) { out.push(c) }
+    }
+    (out, w)
+}
+
+@inline
+@overflow(wrap)
+priv fn file_mark(path: u32, file: u32) -> u64 {
+    if file == 0 { return 0 }
+    let x = ((path.to_u64() << 32) | file.to_u64()) * 0x9E37_79B9_7F4A_7C15
+    x = (x ^ (x >> 32)) * 0xD6E8_FEB8_6659_FD93
+    x = (x ^ (x >> 32)) * 0xD6E8_FEB8_6659_FD93
+    x ^ (x >> 32)
+}
+
+/// See `Walk.sums`. `inside` says for each path whether the limits cover it.
+@overflow(wrap)
+pub fn path_sums(h: History, inside: [u8]) -> Vec<u64> {
+    let sums: Vec<u64> = Vec.with_capacity<u64>(h.len())
+    for c in 0..h.len() {
+        let from = h.against[c]
+        let sum: u64 = if from == NONE { 0 } else { sums[from.to_u64()] }
+        let ps = h.pairs_of(c)
+        let i: u64 = 0
+        while i < ps.len() {
+            if inside[ps[i].to_u64()] != 0 { sum = sum - file_mark(ps[i], ps[i + 1]) + file_mark(ps[i], ps[i + 2]) }
+            i += 3
+        }
+        sums.push(sum)
+    }
+    sums
+}
+
+/// The merge bases of two commits: common ancestors that no other common ancestor descends from.
+pub fn merge_bases(h: History, a: u32, b: u32) -> Vec<u32> {
+    let mark: Vec<u8> = Vec.filled<u8>(h.len(), 0)
+    mark[a.to_u64()] |= 1
+    mark[b.to_u64()] |= 2
+    let out: Vec<u32> = []
+    let c = std.num.max<u64>(a.to_u64(), b.to_u64()) + 1
+    while c > 0 {
+        c -= 1
+        if mark[c] == 0 { continue }
+        if mark[c] == 3 { out.push(c.to_u32()) }
+        let down: u8 = if mark[c] >= 3 { 7 } else { mark[c] }
+        for p in h.parents_of(c) { mark[p.to_u64()] |= down }
+    }
+    out
+}

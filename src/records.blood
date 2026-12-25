@@ -128,17 +128,54 @@ priv fn Block.add(mut k: Block, mut s: LineDiff, blob: u32, a: Option<[u8]>, b: 
     k.entries.push(flags)
 }
 
+/// What is looked for.
+pub enum Probe {
+    /// A text without line breaks: occurrences are counted.
+    Text { needle: Needle }
+    /// -G: lines with a match, and a sum that tells one set of such lines from another.
+    Lines { re: Regex }
+    /// --pickaxe-regex, for patterns that never look past a line: matches are counted.
+    Matches { re: Regex }
+    /// Whatever may cross a line break has to see whole files.
+    WholeText { needle: Needle }
+    WholeMatches { re: Regex }
+}
+
 /// What to do with every finished block.
-pub struct BlockJob { needle: Needle }
+pub struct BlockJob { probe: Probe }
+
+/// One place where a blob's count changes against its base.
+@derive(Copy)
+pub struct Hit {
+    blob: u32
+    /// How much is added to the count, or taken from it.
+    count: i32
+    /// The same for the sum over matching lines.
+    sum: u64
+    /// Nobody but git can tell whether this line matches.
+    unsure: bool
+}
 
 /// What became of a block.
 pub struct BlockDone {
     bytes: u64
-    hits: Vec<u32>
+    hits: Vec<Hit>
+    /// Blobs that git calls binary.
+    binary: Vec<u32>
 }
 
 priv fn BlockJob.finish(job: BlockJob, k: Block) -> BlockDone {
-    BlockDone { bytes: k.text.len(), hits: k.count_text(job.needle) }
+    let hits: Vec<Hit> = []
+    match job.probe {
+        .Text { needle } => k.count_text(needle, mut hits),
+        .Lines { re } => k.match_lines(re, true, mut hits),
+        .Matches { re } => k.match_lines(re, false, mut hits),
+        .WholeText { .. } => {},
+        .WholeMatches { .. } => {},
+    }
+    let binary: Vec<u32> = []
+    for i in 0..k.entries.len() / 4 { if (k.entries[i * 4 + 3] & BINARY) != 0 { binary.push(k.entries[i * 4]) } }
+    BlockDone { bytes: k.text.len(), hits, binary }
 }
 
 /// Reads the planned blobs on all cores and finishes every block of differences. The results
@@ -199,16 +236,150 @@ pub fn build_records(
     all
 }
 
-/// Every occurrence of the text in a block, as pairs: blob number, and +1 or -1 as `u32`.
-pub fn Block.count_text(k: Block, n: Needle) -> Vec<u32> {
-    let out: Vec<u32> = []
+/// Every occurrence of the text in a block.
+priv fn Block.count_text(k: Block, n: Needle, mut out: Vec<Hit>) {
     let e: u64 = 0
     let at = n.find(k.text, 0)
     while at < k.text.len() {
         while e + 4 < k.entries.len() && k.entries[e + 5].to_u64() <= at { e += 4 }
-        out.push(k.entries[e])
-        out.push(if at < k.entries[e + 2].to_u64() { NONE } else { 1 })
+        out.push(Hit { blob: k.entries[e], count: if at < k.entries[e + 2].to_u64() { -1 } else { 1 }, sum: 0, unsure: false })
         at = n.find(k.text, at + n.text.len())
     }
-    out
+}
+
+/// Every matching line of a block, judged as git does: together with its line break, if it has one.
+@overflow(wrap)
+priv fn Block.match_lines(k: Block, re: Regex, whole_lines: bool, mut out: Vec<Hit>) {
+    let scratch = re.scratch()
+    let text: [u8] = k.text
+    let e: u64 = 0
+    let from: u64 = 0
+    // Runs of text end where a line lost its missing line break, and at the end.
+    for cut in 0..k.entries.len() / 2 + 1 {
+        let to = text.len()
+        let open = false
+        if cut < k.entries.len() / 2 {
+            let entry = cut / 2 * 4
+            let gone = cut % 2 == 0
+            if (k.entries[entry + 3] & (if gone { OPEN_GONE } else { OPEN_COME })) == 0 { continue }
+            to = if gone { k.entries[entry + 2].to_u64() } else if entry + 4 < k.entries.len() { k.entries[entry + 5].to_u64() } else { text.len() }
+            open = true
+        }
+        let run = text[0..if open { to - 1 } else { to }]
+        let at = from
+        while at < run.len() {
+            let m = re.next_line(mut scratch, run, at)
+            if m.verdict == .No { break }
+            while e + 4 < k.entries.len() && k.entries[e + 5].to_u64() <= m.start { e += 4 }
+            let sign: i32 = if m.start < k.entries[e + 2].to_u64() { -1 } else { 1 }
+            let unsure = m.verdict == .Unsure
+            let count: i32 = 1
+            let sum: u64 = 0
+            let line = run[m.start..m.end]
+            if whole_lines {
+                let end = if line.len() > 0 && line[line.len() - 1] == '\n' { line.len() - 1 } else { line.len() }
+                sum = std.hash.wyhash(line[0..end], 77)
+                if sign < 0 { sum = 0 - sum }
+            } else if !unsure {
+                let c = re.count(mut scratch, line, 0)
+                count = c.count.to_i32()
+                unsure = !c.sure
+            }
+            out.push(Hit { blob: k.entries[e], count: count * sign, sum, unsure })
+            at = m.end
+        }
+        from = to
+    }
+}
+
+/// What a search found out about every blob it looked at.
+pub struct Counts {
+    count: Vec<i64>
+    sum: Vec<u64>
+    unsure: Vec<bool>
+    binary: Vec<bool>
+}
+
+/// Adds the differences up along the chains of bases. A base always has the smaller number.
+@overflow(wrap)
+pub fn Counts.from_hits(bases: [u32], done: [BlockDone]) -> Counts {
+    let n = bases.len()
+    let c = Counts { count: Vec.filled<i64>(n, 0), sum: Vec.filled<u64>(n, 0), unsure: Vec.filled<bool>(n, false), binary: Vec.filled<bool>(n, false) }
+    for d in done {
+        for b in d.binary { c.binary[b.to_u64()] = true }
+        for h in d.hits {
+            let b = h.blob.to_u64()
+            c.count[b] += h.count.to_i64()
+            c.sum[b] += h.sum
+            if h.unsure { c.unsure[b] = true }
+        }
+    }
+    for b in 0..n {
+        if bases[b] >= NONE - 1 { continue }
+        let o = bases[b].to_u64()
+        c.count[b] += c.count[o]
+        c.sum[b] += c.sum[o]
+        if c.unsure[o] { c.unsure[b] = true }
+    }
+    c
+}
+
+/// Two versions with the same value cannot be told apart; 0 means that nothing was found.
+@inline
+pub fn Counts.value(c: Counts, file: u32) -> u64 {
+    if file == 0 { return 0 }
+    let b = (file & BLOB_MASK).to_u64()
+    if c.count[b] == 0 { 0 } else if c.sum[b] != 0 { c.sum[b] } else { c.count[b].to_u64() }
+}
+
+/// Counts in whole files, for texts and patterns that may cross a line break.
+pub fn count_whole(h: History, st: Store, plan: Plan, probe: Probe, workers: u64) -> Counts needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+    let next = std.sync.Atomic.new(0u64)
+    let groups = plan.ends.len()
+    let parts: Vec<Result<Vec<Hit>, Handoff>> = std.tasks.run_workers(workers, |_w: u64| -> Result<Vec<Hit>, Handoff> {
+        let hits: Vec<Hit> = []
+        let r = Reader.new(96_000_000)
+        let scratch: Vec<RegexScratch> = []
+        if probe is .WholeMatches { re } { scratch.push(re.scratch()) }
+        let link = std.bytes.Bytes.new()
+        try {
+            while true {
+                let g = next.fetch_add(1, std.sync.Ordering.Relaxed)
+                if g >= groups { break }
+                let from: u64 = if g == 0 { 0 } else { plan.ends[g - 1].to_u64() }
+                for i in from..plan.ends[g].to_u64() {
+                    let blob = plan.order[i].to_u64()
+                    let oid = h.blobs.raw.view_of()[blob * 20..blob * 20 + 20]
+                    link.clear()
+                    let slot: u64 = 0
+                    let is_link = h.links[blob] == 1
+                    if is_link {
+                        link.push_str("Subproject commit ")
+                        push_hex(mut link, oid, 40)
+                        link.push_byte('\n')
+                    } else { slot = r.load_oid(st, oid)? }
+                    let text: [u8] = if is_link { link.view_of() } else { r.data[slot].view_of() }
+                    let hit = Hit { blob: blob.to_u32(), count: 0, sum: 0, unsure: false }
+                    if probe is .WholeText { needle } { hit.count = needle.count(text).to_i32() }
+                    if probe is .WholeMatches { re } {
+                        let c = re.count(mut scratch[0], text, 0)
+                        hit.count = c.count.to_i32()
+                        hit.unsure = !c.sure
+                    }
+                    if hit.count != 0 || hit.unsure { hits.push(hit) }
+                    r.tidy()
+                }
+            }
+            .Ok(move hits)
+        } catch { e => .Err(e) }
+    })
+    let done: Vec<BlockDone> = []
+    for part in move parts {
+        match move part {
+            .Ok(hits) => done.push(BlockDone { bytes: 0, hits, binary: [] }),
+            .Err(e) => fail e,
+        }
+    }
+    let alone: Vec<u32> = Vec.filled<u32>(h.blobs.len(), NONE)
+    Counts.from_hits(alone, done)
 }

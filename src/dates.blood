@@ -1,0 +1,537 @@
+/// How git prints a commit's date: a port of git's date.c for every `--date` mode.
+namespace pickaxe
+
+/// Something in the request that only real git can answer exactly. `what` names it.
+@derive(Eq, Show)
+pub struct Unsupported { pub what: str }
+
+/// This one commit has to be printed by real git. `why` says what is odd about it.
+@derive(Eq, Show)
+pub struct NeedsGit { pub why: str }
+
+@derive(Copy, Eq, Show)
+pub enum DateKind { Normal, Relative, Short, Iso, IsoStrict, Rfc, Human, Raw, Unix, Strftime }
+
+/// A `--date` mode. git keeps the three parts apart, so `reference` changes only the kind.
+@derive(Eq)
+pub struct DateMode {
+    pub kind: DateKind
+    pub local: bool
+    /// The strftime format, with `%%` and the conversions checked by `parse`.
+    pub format: Vec<u8>
+}
+
+/// Which part of the environment's locale changes the text, when git was built with gettext.
+@derive(Copy, Eq, Show)
+pub enum DateLocale {
+    None
+    /// "3 days ago" is translated.
+    Messages
+    /// strftime names follow LC_TIME.
+    Time
+}
+
+/// `--date` without an argument, and no `--date` at all.
+pub fn DateMode.normal() -> DateMode { DateMode { kind: .Normal, local: false, format: [] } }
+
+/// Reads the value of `--date=` or `log.date`, for output that is not a terminal.
+pub fn DateMode.parse(value: [u8]) -> DateMode fails { Unsupported } {
+    if value.starts_with("auto:") || value == b"default" { return DateMode.normal() }
+    if value == b"local" { return DateMode { kind: .Normal, local: true, format: [] } }
+    // In git's order: a longer name before the shorter one it starts with.
+    let (kind, used): (DateKind, u64) =
+        if value.starts_with("relative") { (.Relative, 8) }
+        else if value.starts_with("iso8601-strict") { (.IsoStrict, 14) }
+        else if value.starts_with("iso-strict") { (.IsoStrict, 10) }
+        else if value.starts_with("iso8601") { (.Iso, 7) }
+        else if value.starts_with("iso") { (.Iso, 3) }
+        else if value.starts_with("rfc2822") { (.Rfc, 7) }
+        else if value.starts_with("rfc") { (.Rfc, 3) }
+        else if value.starts_with("short") { (.Short, 5) }
+        else if value.starts_with("default") { (.Normal, 7) }
+        else if value.starts_with("human") { (.Human, 5) }
+        else if value.starts_with("raw") { (.Raw, 3) }
+        else if value.starts_with("unix") { (.Unix, 4) }
+        else if value.starts_with("format") { (.Strftime, 6) }
+        else { fail Unsupported { what: "unknown date format" } }
+    let rest = value[used..]
+    let local = rest.starts_with("-local")
+    if local { rest = rest[6..] }
+    if kind is .Strftime {
+        if rest.len() == 0 || rest[0] != ':' { fail Unsupported { what: "date format missing colon separator" } }
+        dates_check_strftime(rest[1..], local)?
+        return DateMode { kind, local, format: rest[1..].to_vec() }
+    }
+    if rest.len() > 0 { fail Unsupported { what: "unknown date format" } }
+    DateMode { kind, local, format: [] }
+}
+
+/// True when the text depends on the machine's time zone. `std.sys.Clock.zone_offset` asks
+/// `localtime_r`, as git does, so on Linux and macOS it is exact.
+pub fn DateMode.needs_zone(m: DateMode) -> bool { m.local || m.kind is .Human }
+
+/// True when the text depends on the current time.
+pub fn DateMode.needs_now(m: DateMode) -> bool { m.kind is .Relative | .Human }
+
+/// Which locale setting would change the text.
+pub fn DateMode.locale(m: DateMode) -> DateLocale {
+    if m.needs_now() { return .Messages }
+    if !(m.kind is .Strftime) { return .None }
+    let i: u64 = 0
+    while i + 1 < m.format.len() {
+        if m.format[i] != '%' { i += 1; continue }
+        if dates_among("aAbBchprxX", m.format[i + 1]) { return .Time }
+        i += 2
+    }
+    .None
+}
+
+/// Only the conversions of ISO C are the same in every libc; flags, widths and GNU's own are not.
+priv fn dates_check_strftime(f: [u8], local: bool) fails { Unsupported } {
+    let i: u64 = 0
+    while i < f.len() {
+        // libc walks the format in the locale's character set.
+        if f[i] >= 0x80 || f[i] == 0 { fail Unsupported { what: "non-ASCII --date=format" } }
+        if f[i] != '%' { i += 1; continue }
+        if i + 1 >= f.len() { fail Unsupported { what: "--date=format ending in %" } }
+        let c = f[i + 1]
+        // Off the local zone git prints nothing for %Z; in it, the name is libc's to give.
+        if !dates_among("aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYzs%Z", c) || c == 'Z' && local {
+            fail Unsupported { what: "strftime conversion %${dates_char(c)}" }
+        }
+        i += 2
+    }
+}
+
+priv fn dates_char(c: u8) -> str { std.text.from_utf8_lossy([c]) }
+
+priv fn dates_among(set: [u8], c: u8) -> bool { std.bytes.find_byte(set, 0, set.len(), c) < set.len() }
+
+/// `struct tm`, for the fields git reads.
+@derive(Copy, Eq, Show)
+priv struct Civil {
+    year: i64
+    month: u64
+    day: u64
+    hour: u64
+    minute: u64
+    second: u64
+    /// Sunday is 0.
+    weekday: u64
+    /// January 1st is 0.
+    yearday: u64
+}
+
+priv const DATES_MONTHS: [str; 12] = [
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December",
+]
+priv const DATES_DAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+/// First letters, three bytes each: the short names are what nearly every commit needs.
+priv const DATES_MON: [u8; 36] = b"JanFebMarAprMayJunJulAugSepOctNovDec"
+priv const DATES_DAY: [u8; 21] = b"SunMonTueWedThuFriSat"
+priv const DATES_BEFORE_MONTH: [u64; 12] = [0u64, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334]
+
+/// gmtime for seconds since 1970, which here may be slightly negative (a local time in 1969).
+@overflow(wrap)
+priv fn dates_civil(t: i64) -> Civil {
+    // Shift by whole 400-year cycles so that everything below is unsigned.
+    let shifted = t.to_u64() + 146097 * 86400 * 5
+    let days = shifted / 86400
+    let left = shifted % 86400
+    // Days from 0000-03-01, so that the leap day is the last of its year.
+    let z = days + 719468
+    let era = z / 146097
+    let doe = z % 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let month = if mp < 10 { mp + 2 } else { mp - 10 }
+    let late: u64 = if month < 2 { 1 } else { 0 }
+    let year = (yoe + era * 400 + late).to_i64() - 2000
+    let leap: u64 = if month > 1 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 1 } else { 0 }
+    let day = doy - (153 * mp + 2) / 5 + 1
+    Civil {
+        year, month, day,
+        hour: left / 3600, minute: left / 60 % 60, second: left % 60,
+        // Both 1970-01-01 and the shifted origin (five cycles of whole weeks) are Thursdays.
+        weekday: (days + 4) % 7,
+        yearday: DATES_BEFORE_MONTH[month] + leap + day - 1,
+    }
+}
+
+/// git's tm_to_time_t: -1 outside 1970 to 2099, which its callers do not all check.
+@overflow(wrap)
+priv fn dates_from_civil(c: Civil) -> i64 {
+    if c.year < 1970 || c.year > 2099 { return -1 }
+    let y = c.year.to_u64() - 1970
+    let day = if c.month < 2 || (y + 2) % 4 != 0 { c.day - 1 } else { c.day }
+    let days = y * 365 + (y + 1) / 4 + DATES_BEFORE_MONTH[c.month] + day
+    (days * 86400 + c.hour * 3600 + c.minute * 60 + c.second).to_i64()
+}
+
+/// -0130 is stored as the number -130; this makes it -90.
+priv fn dates_tz_minutes(tz: i64) -> i64 {
+    let m = if tz < 0 { -tz } else { tz }
+    let minutes = m / 100 * 60 + m % 100
+    if tz < 0 { -minutes } else { minutes }
+}
+
+@derive(Copy)
+priv struct LocalTime { civil: Civil, tz: i64 }
+
+/// localtime_r, and the zone the way git derives it from the result.
+priv fn dates_local(t: i64) -> LocalTime needs { std.sys.Clock } fails { NeedsGit } {
+    // std's clock counts nanoseconds in 64 bits, up to the year 2262.
+    if t < 0 || t > 9_000_000_000 { fail NeedsGit { why: "date beyond the clock's range" } }
+    let off = try { std.sys.Clock.zone_offset(std.time.Timestamp { ns: t * 1_000_000_000 })? } catch {
+        std.sys.IoError { .. } => { fail NeedsGit { why: "no local time zone" } }
+    }
+    let civil = dates_civil(t + off)
+    let local = dates_from_civil(civil)
+    if local == -1 { return LocalTime { civil, tz: 0 } }
+    let gap = if local < t { t - local } else { local - t }
+    let minutes = gap / 60
+    let tz = minutes / 60 * 100 + minutes % 60
+    LocalTime { civil, tz: if local < t { -tz } else { tz } }
+}
+
+/// The date of an ident line as git's show_ident_date prints it. `digits` and `zone` are the
+/// bytes git found (`zone` with its sign), empty when it found none.
+pub fn DateMode.push(m: DateMode, mut out: std.bytes.Bytes, digits: [u8], zone: [u8], now: i64)
+    needs { std.sys.Clock } fails { NeedsGit }
+{
+    let time = dates_number(digits)
+    let tz: i64 = 0
+    // What does not fit in a time_t is shown as the epoch, zone and all.
+    if time > std.i64.MAX.to_u64() {
+        time = 0
+    } else if zone.len() > 1 {
+        let n = dates_number(zone[1..])
+        // Only what lies strictly between INT_MIN and INT_MAX counts as a zone.
+        if zone[0] == '-' {
+            if n < 2147483648 { tz = -n.to_i64() }
+        } else if n < 2147483647 {
+            tz = n.to_i64()
+        }
+    }
+    dates_push(mut out, m, time.to_i64(), tz, now)?
+}
+
+/// strtoumax over digits: stops at the largest number.
+@overflow(wrap)
+priv fn dates_number(digits: [u8]) -> u64 {
+    let n: u64 = 0
+    for d in digits {
+        let v = (d - '0').to_u64()
+        if v > 9 { return n }
+        if n > (std.u64.MAX - v) / 10 { return std.u64.MAX }
+        n = n * 10 + v
+    }
+    n
+}
+
+/// git's show_date. `time` is never negative.
+priv fn dates_push(mut out: std.bytes.Bytes, m: DateMode, time: i64, zone: i64, now: i64)
+    needs { std.sys.Clock } fails { NeedsGit }
+{
+    if m.kind is .Unix { out.push_i64(time); return }
+    let tz = zone
+    let civil = Civil { year: 0, month: 0, day: 0, hour: 0, minute: 0, second: 0, weekday: 0, yearday: 0 }
+    if m.local {
+        let l = dates_local(time)?
+        tz = l.tz
+        civil = l.civil
+    }
+    match m.kind {
+        .Raw => { out.push_i64(time); out.push_byte(' '); dates_push_tz(mut out, tz); return }
+        .Relative => { dates_push_relative(mut out, time, now); return }
+        _ => {}
+    }
+    if !m.local {
+        let shift = dates_tz_minutes(tz) * 60
+        // git computes this in an int, and gives up on the whole log when the sum is out of range.
+        if shift > 2147483647 || shift < -2147483647 || time < -shift || shift > 0 && time > std.i64.MAX - shift {
+            fail NeedsGit { why: "timestamp and zone out of range" }
+        }
+        civil = dates_civil(time + shift)
+        // gmtime fails when the year leaves an int, and git falls back to the epoch.
+        if civil.year - 1900 > 2147483647 {
+            civil = dates_civil(0)
+            tz = 0
+        }
+        // Between the two git's sum overflows.
+        if civil.year > 2147483647 { fail NeedsGit { why: "year out of range" } }
+    }
+    match m.kind {
+        .Normal => dates_push_normal(mut out, civil, tz, m.local),
+        .Human => dates_push_human(mut out, time, civil, tz, m.local, now)?,
+        .Short => dates_push_day(mut out, civil),
+        .Iso => {
+            dates_push_day(mut out, civil)
+            out.push_byte(' ')
+            dates_push_clock(mut out, civil)
+            out.push_byte(' ')
+            dates_push_tz(mut out, tz)
+        }
+        .IsoStrict => {
+            dates_push_day(mut out, civil)
+            out.push_byte('T')
+            dates_push_clock(mut out, civil)
+            if tz == 0 { out.push_byte('Z'); return }
+            out.push_byte(if tz > 0 { '+' } else { '-' })
+            let size = if tz < 0 { -tz } else { tz }
+            dates_push_padded(mut out, size / 100, 2)
+            out.push_byte(':')
+            dates_push_padded(mut out, size % 100, 2)
+        }
+        .Rfc => {
+            out.push_bytes(DATES_DAY[civil.weekday * 3..civil.weekday * 3 + 3])
+            out.push_str(", ")
+            out.push_u64(civil.day)
+            out.push_byte(' ')
+            out.push_bytes(DATES_MON[civil.month * 3..civil.month * 3 + 3])
+            out.push_byte(' ')
+            out.push_i64(civil.year)
+            out.push_byte(' ')
+            dates_push_clock(mut out, civil)
+            out.push_byte(' ')
+            dates_push_tz(mut out, tz)
+        }
+        .Strftime => dates_push_strftime(mut out, m.format, civil, tz, true)?,
+        .Unix | .Raw | .Relative => {}
+    }
+}
+
+/// "Mon Sep 17 00:00:00 2001 +0000", put together in one piece because every medium header has one.
+@overflow(wrap)
+priv fn dates_push_normal(mut out: std.bytes.Bytes, c: Civil, tz: i64, local: bool) {
+    let b: [u8; 24] = [0; 24]
+    let d = c.weekday * 3
+    let m = c.month * 3
+    b[0] = DATES_DAY[d]
+    b[1] = DATES_DAY[d + 1]
+    b[2] = DATES_DAY[d + 2]
+    b[3] = ' '
+    b[4] = DATES_MON[m]
+    b[5] = DATES_MON[m + 1]
+    b[6] = DATES_MON[m + 2]
+    b[7] = ' '
+    let at: u64 = 8
+    if c.day >= 10 { b[at] = '0' + (c.day / 10).to_u8(); at += 1 }
+    b[at] = '0' + (c.day % 10).to_u8()
+    b[at + 1] = ' '
+    dates_put_two(mut b, at + 2, c.hour)
+    b[at + 4] = ':'
+    dates_put_two(mut b, at + 5, c.minute)
+    b[at + 7] = ':'
+    dates_put_two(mut b, at + 8, c.second)
+    b[at + 10] = ' '
+    out.push_bytes(b[0..at + 11])
+    out.push_i64(c.year)
+    // git compares the zone with that of an unset "now", -1, so -0001 is not shown either.
+    if !local && tz != -1 {
+        out.push_byte(' ')
+        dates_push_tz(mut out, tz)
+    }
+}
+
+@inline
+@overflow(wrap)
+priv fn dates_put_two(mut b: [u8], at: u64, n: u64) {
+    b[at] = '0' + (n / 10).to_u8()
+    b[at + 1] = '0' + (n % 10).to_u8()
+}
+
+/// Today as "3 hours ago", this week without the day, this year without the year.
+priv fn dates_push_human(mut out: std.bytes.Bytes, time: i64, c: Civil, tz: i64, local: bool, now: i64)
+    needs { std.sys.Clock } fails { NeedsGit }
+{
+    let here = dates_local(now)?
+    let today = here.civil
+    let hide_tz = local || tz == here.tz
+    let hide_year = c.year == today.year
+    let hide_date = false
+    if hide_year && c.month == today.month && c.day <= today.day {
+        if c.day == today.day { dates_push_relative(mut out, time, now); return }
+        hide_date = c.day + 5 > today.day
+    }
+    if today.year != 1900 { hide_tz = hide_tz || !hide_date }
+    let hide_time = !hide_year
+    if hide_year {
+        out.push_bytes(DATES_DAY[c.weekday * 3..c.weekday * 3 + 3])
+        out.push_byte(' ')
+    }
+    if !hide_date {
+        out.push_bytes(DATES_MON[c.month * 3..c.month * 3 + 3])
+        out.push_byte(' ')
+        out.push_u64(c.day)
+        if !hide_time { out.push_byte(' ') }
+    }
+    if !hide_time {
+        dates_push_padded(mut out, c.hour.to_i64(), 2)
+        out.push_byte(':')
+        dates_push_padded(mut out, c.minute.to_i64(), 2)
+    }
+    if !hide_year { out.push_byte(' '); out.push_i64(c.year) }
+    if !hide_tz { out.push_byte(' '); dates_push_tz(mut out, tz) }
+}
+
+priv fn dates_push_relative(mut out: std.bytes.Bytes, time: i64, now: i64) {
+    // git compares as unsigned numbers, so a clock before 1970 is far ahead.
+    if now >= 0 && now < time { out.push_str("in the future"); return }
+    let diff = now.to_u64().wrapping_sub(time.to_u64())
+    if diff < 90 { dates_push_ago(mut out, diff, " second"); return }
+    diff = (diff + 30) / 60
+    if diff < 90 { dates_push_ago(mut out, diff, " minute"); return }
+    diff = (diff + 30) / 60
+    if diff < 36 { dates_push_ago(mut out, diff, " hour"); return }
+    diff = (diff + 12) / 24
+    if diff < 14 { dates_push_ago(mut out, diff, " day"); return }
+    if diff < 70 { dates_push_ago(mut out, (diff + 3) / 7, " week"); return }
+    if diff < 365 { dates_push_ago(mut out, (diff + 15) / 30, " month"); return }
+    if diff < 1825 {
+        let total = (diff * 12 * 2 + 365) / (365 * 2)
+        let years = total / 12
+        let months = total % 12
+        if months > 0 {
+            out.push_u64(years)
+            out.push_str(if years == 1 { " year, " } else { " years, " })
+            dates_push_ago(mut out, months, " month")
+        } else {
+            dates_push_ago(mut out, years, " year")
+        }
+        return
+    }
+    dates_push_ago(mut out, (diff + 183) / 365, " year")
+}
+
+priv fn dates_push_ago(mut out: std.bytes.Bytes, n: u64, unit: str) {
+    out.push_u64(n)
+    out.push_str(unit)
+    out.push_str(if n == 1 { " ago" } else { "s ago" })
+}
+
+/// "%04d-%02d-%02d"
+priv fn dates_push_day(mut out: std.bytes.Bytes, c: Civil) {
+    dates_push_padded(mut out, c.year, 4)
+    out.push_byte('-')
+    dates_push_padded(mut out, c.month.to_i64() + 1, 2)
+    out.push_byte('-')
+    dates_push_padded(mut out, c.day.to_i64(), 2)
+}
+
+/// "%02d:%02d:%02d"
+@overflow(wrap)
+priv fn dates_push_clock(mut out: std.bytes.Bytes, c: Civil) {
+    let b: [u8; 8] = [':'; 8]
+    dates_put_two(mut b, 0, c.hour)
+    dates_put_two(mut b, 3, c.minute)
+    dates_put_two(mut b, 6, c.second)
+    out.push_bytes(b)
+}
+
+/// "%+05d"
+priv fn dates_push_tz(mut out: std.bytes.Bytes, tz: i64) {
+    out.push_byte(if tz < 0 { '-' } else { '+' })
+    dates_push_padded(mut out, if tz < 0 { -tz } else { tz }, 4)
+}
+
+/// `n`, at least 0, with zeros up to `width`.
+priv fn dates_push_padded(mut out: std.bytes.Bytes, n: i64, width: u64) {
+    let limit: i64 = 10
+    for _ in 1..width {
+        if n < limit { out.push_byte('0') }
+        limit *= 10
+    }
+    out.push_i64(n)
+}
+
+/// strftime in the C locale. `%Z` prints nothing: `parse` refuses it for local dates.
+priv fn dates_push_strftime(mut out: std.bytes.Bytes, f: [u8], c: Civil, tz: i64, top: bool) fails { NeedsGit } {
+    // How a five-digit year is padded differs between C libraries.
+    if c.year > 9999 { fail NeedsGit { why: "--date=format past the year 9999" } }
+    let i: u64 = 0
+    while i < f.len() {
+        if f[i] != '%' {
+            let end = std.bytes.find_byte(f, i, f.len(), '%')
+            out.push_bytes(f[i..end])
+            i = end
+            continue
+        }
+        let hour12 = (c.hour + 11) % 12 + 1
+        match f[i + 1] {
+            'a' => out.push_bytes(DATES_DAY[c.weekday * 3..c.weekday * 3 + 3]),
+            'A' => out.push_str(DATES_DAYS[c.weekday]),
+            'b' | 'h' => out.push_bytes(DATES_MON[c.month * 3..c.month * 3 + 3]),
+            'B' => out.push_str(DATES_MONTHS[c.month]),
+            'c' => dates_push_strftime(mut out, b"%a %b %e %H:%M:%S %Y", c, tz, false)?,
+            'C' => dates_push_padded(mut out, c.year / 100, 2),
+            'd' => dates_push_padded(mut out, c.day.to_i64(), 2),
+            'D' | 'x' => dates_push_strftime(mut out, b"%m/%d/%y", c, tz, false)?,
+            'e' => { if c.day < 10 { out.push_byte(' ') }; out.push_u64(c.day) }
+            'F' => dates_push_day(mut out, c),
+            'g' => dates_push_padded(mut out, dates_iso_week(c).0 % 100, 2),
+            'G' => out.push_i64(dates_iso_week(c).0),
+            'H' => dates_push_padded(mut out, c.hour.to_i64(), 2),
+            'I' => dates_push_padded(mut out, hour12.to_i64(), 2),
+            'j' => dates_push_padded(mut out, c.yearday.to_i64() + 1, 3),
+            'm' => dates_push_padded(mut out, c.month.to_i64() + 1, 2),
+            'M' => dates_push_padded(mut out, c.minute.to_i64(), 2),
+            'n' => out.push_byte('\n'),
+            'p' => out.push_str(if c.hour < 12 { "AM" } else { "PM" }),
+            'r' => dates_push_strftime(mut out, b"%I:%M:%S %p", c, tz, false)?,
+            'R' => dates_push_strftime(mut out, b"%H:%M", c, tz, false)?,
+            's' => out.push_u64(dates_from_civil(c).to_u64().wrapping_sub((60 * dates_tz_minutes(tz)).to_u64())),
+            'S' => dates_push_padded(mut out, c.second.to_i64(), 2),
+            't' => out.push_byte('\t'),
+            'T' | 'X' => dates_push_clock(mut out, c),
+            'u' => out.push_u64(if c.weekday == 0 { 7 } else { c.weekday }),
+            'U' => dates_push_padded(mut out, ((c.yearday + 7 - c.weekday) / 7).to_i64(), 2),
+            'V' => dates_push_padded(mut out, dates_iso_week(c).1, 2),
+            'w' => out.push_u64(c.weekday),
+            'W' => dates_push_padded(mut out, ((c.yearday + 7 - (c.weekday + 6) % 7) / 7).to_i64(), 2),
+            'y' => dates_push_padded(mut out, c.year % 100, 2),
+            'Y' => out.push_i64(c.year),
+            'z' => dates_push_tz(mut out, tz),
+            '%' => out.push_byte('%'),
+            _ => {}
+        }
+        i += 2
+    }
+}
+
+/// The ISO 8601 year and week, whose weeks belong to the year of their Thursday.
+priv fn dates_iso_week(c: Civil) -> (i64, i64) {
+    let monday_based = (c.weekday.to_i64() + 6) % 7
+    let thursday = c.yearday.to_i64() - monday_based + 3
+    let year = c.year
+    if thursday < 0 {
+        year -= 1
+        thursday += dates_year_days(year)
+    } else if thursday >= dates_year_days(year) {
+        thursday -= dates_year_days(year)
+        year += 1
+    }
+    (year, thursday / 7 + 1)
+}
+
+priv fn dates_year_days(year: i64) -> i64 {
+    if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 366 } else { 365 }
+}
+
+/// Whether git, if it was built with translations, still prints English for this environment.
+/// Pass each variable's value, or an empty string when it is unset.
+pub fn DateLocale.is_english(l: DateLocale, lc_all: str, lc_messages: str, lc_time: str, lang: str, language: str) -> bool {
+    match l {
+        .None => true,
+        .Messages => {
+            let v = if lc_all.len() > 0 { lc_all } else if lc_messages.len() > 0 { lc_messages } else { lang }
+            // LANGUAGE is read only outside the C locale. git has no English catalogue.
+            dates_is_c(v) || v.starts_with("en") && (language.len() == 0 || language == "en" || language == "en_US")
+        }
+        .Time => dates_is_c(if lc_all.len() > 0 { lc_all } else if lc_time.len() > 0 { lc_time } else { lang }),
+    }
+}
+
+priv fn dates_is_c(v: str) -> bool { v.len() == 0 || v == "C" || v == "POSIX" || v.starts_with("C.") }

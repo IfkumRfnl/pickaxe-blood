@@ -1,0 +1,444 @@
+/// One search from the arguments to the printed commits.
+namespace pickaxe
+
+/// Where we stand, worked out once.
+pub struct Place {
+    /// The directory to work in: the current one, or the one given with -C.
+    dir: str
+    repo: Repo
+    config: Config
+}
+
+/// Runs git and gives back what it prints. Anything on stderr or a failure is a `Handoff`: git
+/// had something to say that the user should hear from it.
+pub fn ask_git(dir: str, args: [str]) -> str needs { std.sys.Process } fails { Handoff } {
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, dir)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let out = try { std.sys.Process.run_status(cmd)? } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
+    if !(out.status == std.sys.Exit.Code { code: 0 }) || !out.stderr.is_empty() { fail Handoff { why: "git ${args[0]} did not answer" } }
+    out.stdout.clone()
+}
+
+/// Maps every pack that has an index.
+pub fn open_packs(dirs: [str], mut maps: std.Vec<std.ReadMap>, mut names: Vec<str>, mut from: Vec<u64>) needs { std.sys.Fs } fails { Handoff } {
+    for k in 0..dirs.len() {
+        let folder = "${dirs[k]}/pack"
+        let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => continue }
+        for e in entries {
+            if !e.name.ends_with(".idx") { continue }
+            let stem = e.name[0..e.name.len() - 4].clone()
+            let data = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str("$folder/$stem.pack"))? } catch { std.sys.IoError { .. } => continue }
+            maps.push_linear(move data)
+            let idx = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str("$folder/$stem.idx"))? } catch { std.sys.IoError { .. } => fail Handoff { why: "a pack index does not open" } }
+            maps.push_linear(move idx)
+            names.push(stem)
+            from.push(k)
+        }
+    }
+}
+
+/// Prints to stdout. A reader that went away ends the program quietly, as it would end git.
+pub struct Sink { out: std.bytes.Bytes, started: bool, closed: bool }
+
+pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio } {
+    if s.out.len() == 0 || s.closed { return }
+    s.started = true
+    try { std.sys.Stdio.write_out(s.out)? } catch { std.sys.IoError { .. } => { s.closed = true } }
+    s.out.clear()
+}
+
+priv fn hex_lines(h: History, commits: [u32]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for c in commits {
+        push_hex(mut b, h.commits.raw.view_of()[c.to_u64() * 20..c.to_u64() * 20 + 20], 40)
+        b.push_byte('\n')
+    }
+    b
+}
+
+/// Feeds commits to `git log`, which prints or filters them.
+priv fn git_log(dir: str, args: [str], commits: [u8]) -> std.sys.Output needs { std.sys.Process } fails { Handoff } {
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, dir)
+    for a in args { std.sys.arg(mut cmd, a) }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        child.write_all(commits) ?? ()
+        child.close_stdin()
+        std.sys.IoChild.close(move child)?
+    } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
+}
+
+pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [str], from: [u64], mut sink: Sink) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+    let workers = std.tasks.Tasks.width()
+    let repo = place.repo
+    let refs = Refs.open(repo)?
+    let r = Reader.new(16_000_000)
+
+    // Names to commits, and bare words to paths.
+    let paths: Vec<str> = q.paths.clone()
+    let tip_ids: Vec<u8> = []
+    let tip_flags: Vec<u8> = []
+    let bases_of: Vec<(u64, u64)> = []
+    let every: Vec<Ref> = []
+    let want_all = false
+    for a in q.revs { if a.kind != .Name { want_all = true } }
+    if want_all { every = refs.all()? }
+    for n in 0..q.revs.len() {
+        let a = q.revs[n]
+        let flags: u8 = if a.negated { UNINTERESTING | BOTTOM } else { 0 }
+        if a.kind == .Name {
+            let text = a.text.clone()
+            let word_is_path = !q.dashdash && path_exists(join(place.dir, text))
+            let as_rev = try { r.name_tips(st, refs, text, flags, mut tip_ids, mut tip_flags, mut bases_of)?; "" } catch { Handoff { why } => why.clone() }
+            if as_rev.is_empty() {
+                if word_is_path { fail Handoff { why: "$text is both a revision and a file" } }
+                continue
+            }
+            // Without `--`, everything from the first word that is no revision on is a path.
+            if q.dashdash || !word_is_path || text.starts_with("^") || as_rev.contains("ambiguous") { fail Handoff { why: as_rev } }
+            for k in n..q.revs.len() {
+                if q.revs[k].kind != .Name || !path_exists(join(place.dir, q.revs[k].text)) { fail Handoff { why: "${q.revs[k].text} is neither a revision nor a file" } }
+                paths.push(q.revs[k].text.clone())
+            }
+            break
+        }
+        let start = if a.kind == .Branches { "refs/heads/" } else if a.kind == .Tags { "refs/tags/" } else if a.kind == .Remotes { "refs/remotes/" } else { "refs/" }
+        for ref in every {
+            if !ref.name.starts_with(start) { continue }
+            if peel_to_commit(mut r, st, ref.oid)? is .Some(c) { tip_ids.push_bytes(c); tip_flags.push(flags) }
+            r.tidy()
+        }
+        if a.kind == .All {
+            if refs.resolve("HEAD")? is .Some(o) { tip_ids.push_bytes(o); tip_flags.push(flags) }
+            for ref in refs.other_heads()? { tip_ids.push_bytes(ref.oid); tip_flags.push(flags) }
+        }
+    }
+    if q.revs.len() == 0 || (paths.len() > 0 && q.paths.len() == 0 && q.revs.len() == paths.len()) {
+        let .Some(o) = refs.resolve("HEAD")? else { fail Handoff { why: "there are no commits yet" } }
+        tip_ids.push_bytes(o)
+        tip_flags.push(0)
+    }
+
+    // The limits.
+    let limits = PathSpec.none()
+    for p in paths {
+        let text: str = if std.os.target() is .Windows { p.replace("\\", "/") } else { p.clone() }
+        limits.add(text, repo.prefix)?
+    }
+    limits.finish()
+    if limits.is_empty() && !repo.prefix.is_empty() { limits = PathSpec.none() }
+    let walk = WalkOptions { ..q.walk }
+    if q.ages.len() > 0 {
+        let args: Vec<str> = ["rev-parse"]
+        for a in q.ages { args.push(a.clone()) }
+        for line in ask_git(place.dir, args)?.lines() {
+            let eq = line.find("=") ?? line.len()
+            let v = if eq < line.len() { std.num.parse_i64(line[eq + 1..line.len()]) ?? -1 } else { -1 }
+            if v < 0 { fail Handoff { why: "a date limit is unusual" } }
+            if line.starts_with("--max-age=") { walk.max_age = v } else if line.starts_with("--min-age=") { walk.min_age = v }
+        }
+    }
+
+    // History, and the commits git would look at.
+    let h = History.new()
+    h.extend(st, tip_ids, workers)?
+    let tips: Vec<Tip> = []
+    for i in 0..tip_flags.len() {
+        for m in bases_of { if m.0 == i {
+            let a = h.commits.find(tip_ids, i * 20)
+            for b in merge_bases(h, a, h.commits.find(tip_ids, m.1 * 20)) { tips.push(Tip { commit: b, flags: UNINTERESTING | BOTTOM }) }
+        } }
+        tips.push(Tip { commit: h.commits.find(tip_ids, i * 20), flags: tip_flags[i] })
+    }
+    let inside: Vec<u8> = Vec.filled<u8>(h.paths.len(), 1)
+    let sums: Vec<u64> = []
+    if !limits.is_empty() {
+        let link: Vec<bool> = Vec.filled<bool>(h.paths.len(), false)
+        let i: u64 = 0
+        while i < h.pairs.len() {
+            if (h.pairs[i + 1] >> BLOB_BITS) == MODE_GITLINK || (h.pairs[i + 2] >> BLOB_BITS) == MODE_GITLINK { link[h.pairs[i].to_u64()] = true }
+            i += 3
+        }
+        for p in 0..h.paths.len() {
+            let yes = limits.matches(h.paths.at(p), false)
+            if link[p] && limits.matches(h.paths.at(p), true) != yes { fail Handoff { why: "a path limit ends in a slash after a submodule" } }
+            inside[p] = if yes { 1 } else { 0 }
+        }
+        sums = path_sums(h, inside)
+    }
+    let (looked, walked) = walk_commits(h, tips, walk, move sums)
+    let left = walked.flags.clone()
+
+    q.paths = move paths
+
+    // Counting from the front, as git does: --skip first, then -n, which with --reverse counts
+    // every commit looked at and otherwise only those shown.
+    let commits: Vec<u32> = []
+    for i in 0..looked.len() {
+        if i.to_i64() < q.skip { continue }
+        if q.reverse && q.max_count >= 0 && commits.len().to_i64() >= q.max_count { break }
+        commits.push(looked[i])
+    }
+    if q.reverse { commits.reverse() }
+    if q.max_count == 0 { return 0 }
+
+    // Merges have no diff of their own, except with --first-parent.
+    commits.retain { c => walk.first_parent || h.parents_of(c.to_u64()).len() < 2 }
+
+    // Which versions have to be searched.
+    let bases: Vec<u32> = []
+    let homes: Vec<u32> = []
+    choose_bases(h, 0, mut bases, mut homes)
+    let want: Vec<u8> = Vec.filled<u8>(h.blobs.len(), 0)
+    for c in commits {
+        let ps = h.pairs_of(c.to_u64())
+        let i: u64 = 0
+        while i < ps.len() {
+            if inside[ps[i].to_u64()] != 0 {
+                if ps[i + 1] != 0 { want[(ps[i + 1] & BLOB_MASK).to_u64()] = 1 }
+                if ps[i + 2] != 0 { want[(ps[i + 2] & BLOB_MASK).to_u64()] = 1 }
+            }
+            i += 3
+        }
+    }
+    let probe = make_probe(q)?
+    let whole = (probe is .WholeText { .. }) || (probe is .WholeMatches { .. })
+    if !whole {
+        let b = want.len()
+        while b > 0 {
+            b -= 1
+            if want[b] != 0 && bases[b] < NONE - 1 { want[bases[b].to_u64()] = 1 }
+        }
+    }
+    let plan = Plan.new(h, want, homes)
+    let counts = if whole { count_whole(h, st, plan, probe, workers)? } else {
+        let job = BlockJob { probe: move probe }
+        let done = build_records(h, st, plan, bases, workers, job)?
+        probe = move job.probe
+        Counts.from_hits(bases, done)
+    }
+    let options = JudgeOptions {
+        lines: q.look is .Lines, as_text: q.as_text, renames: q.renames ?? place.config.renames()?, rename_limit: place.config.rename_limit()?, inside: move inside,
+    }
+    let verdicts = judge_all(h, st, counts, probe, options, commits, workers)?
+    let hits: Vec<u32> = []
+    let ask = false
+    for i in 0..commits.len() { if verdicts[i] != .No { hits.push(commits[i]); if verdicts[i] == .AskGit { ask = true } } }
+
+    // Printing.
+    if hits.len() == 0 { return 0 }
+    if !q.git_does.is_empty() { return git_shows(q, place, h, hits, mut sink)? }
+    if ask { hits = git_filters(q, place, h, hits)? }
+    show_hits(q, style, place, st, names, from, refs, h, hits, left, mut r, mut sink)?
+    0
+}
+
+/// `A..B`, `A...B`, `^A` and plain names.
+priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, text: str, flags: u8, mut ids: Vec<u8>, mut out: Vec<u8>, mut bases_of: Vec<(u64, u64)>) needs { std.sys.Fs } fails { Handoff } {
+    let dots = text.find("..") ?? text.len()
+    let against = flags ^ (UNINTERESTING | BOTTOM)
+    if dots < text.len() {
+        if text == ".." { fail Handoff { why: ".. is no revision" } }
+        let both = dots + 2 < text.len() && text.byte(dots + 2) == '.'
+        let a: str = text[0..dots].clone()
+        let b: str = text[(if both { dots + 3 } else { dots + 2 })..text.len()].clone()
+        let x = resolve_commit(mut r, st, refs, if a.is_empty() { "HEAD" } else { a })?
+        let y = resolve_commit(mut r, st, refs, if b.is_empty() { "HEAD" } else { b })?
+        if both && flags != 0 { fail Handoff { why: "a symmetric range is excluded" } }
+        if both { bases_of.push((out.len(), out.len() + 1)) }
+        ids.push_bytes(x)
+        out.push(if both { LEFT } else { against })
+        ids.push_bytes(y)
+        out.push(flags)
+        return
+    }
+    let not = text.starts_with("^")
+    let name: str = if not { text[1..text.len()].clone() } else { text.clone() }
+    let x = resolve_commit(mut r, st, refs, name)?
+    ids.push_bytes(x)
+    out.push(if not { against } else { flags })
+}
+
+/// Whether git's regular expressions work on UTF-8 characters here.
+priv fn locale_is_utf8() -> bool needs { std.sys.Env } {
+    for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
+        if std.sys.Env.var(name) is .Some(v) { if !v.is_empty() {
+            for i in 0..v.len() { if v.byte(i) == '.' { let e = v[i + 1..v.len()].clone(); return e.starts_with("UTF-8") || e.starts_with("utf8") || e.starts_with("UTF8") || e.starts_with("utf-8") } }
+            return false
+        } }
+    }
+    false
+}
+
+priv fn make_probe(q: Query) -> Probe needs { std.sys.Env } fails { Handoff } {
+    let text: [u8] = q.text
+    if (q.look is .Text) && !q.pickaxe_regex {
+        let ascii = true
+        for c in text { if c >= 128 { ascii = false } }
+        if q.fold && !ascii { fail Handoff { why: "-i with a text that is not ASCII" } }
+        let needle = Needle.new(text, q.fold)
+        return if std.bytes.find_byte(text, 0, text.len(), '\n') < text.len() { .WholeText { needle: move needle } } else { .Text { needle: move needle } }
+    }
+    let re = try { Regex.compile(text, q.fold, locale_is_utf8())? } catch { _ => fail Handoff { why: "the regular expression is not done here" } }
+    if q.look is .Lines { return .Lines { re: move re } }
+    if re.facts.line_local { .Matches { re: move re } } else { .WholeMatches { re: move re } }
+}
+
+priv fn with_paths(q: Query, mut args: Vec<str>) {
+    args.push("--")
+    for p in q.paths { args.push(p.clone()) }
+}
+
+/// Lets git print the commits we found, with the options we do not have.
+priv fn git_shows(q: Query, place: Place, h: History, hits: [u32], mut sink: Sink) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { Handoff } {
+    let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
+    for a in q.show_args { args.push(a.clone()) }
+    if !q.reverse && q.max_count >= 0 { args.push("--max-count=${q.max_count}") }
+    with_paths(q, mut args)
+    let out = git_log(place.dir, args, hex_lines(h, hits))?
+    if !(out.status == std.sys.Exit.Code { code: 0 }) || !out.stderr.is_empty() { fail Handoff { why: "git log did not take the commits" } }
+    sink.out.push_str(out.stdout)
+    sink.flush()
+    0
+}
+
+/// Lets git decide about commits that only it can judge.
+priv fn git_filters(q: Query, place: Place, h: History, hits: [u32]) -> Vec<u32> needs { std.sys.Process } fails { Handoff } {
+    let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
+    for a in q.show_args { args.push(a.clone()) }
+    args.push("--format=%H")
+    with_paths(q, mut args)
+    let out = git_log(place.dir, args, hex_lines(h, hits))?
+    if !(out.status == std.sys.Exit.Code { code: 0 }) || !out.stderr.is_empty() { fail Handoff { why: "git log did not take the commits" } }
+    let ids = Oids.new()
+    for line in out.stdout.lines() {
+        let raw: Vec<u8> = []
+        if push_unhex_oid(line, 0, mut raw) { let _ = ids.add(raw, 0) }
+    }
+    let kept: Vec<u32> = []
+    for c in hits { if ids.find(h.commits.raw, c.to_u64() * 20) != NONE { kept.push(c) } }
+    kept
+}
+
+priv fn env_or_empty(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
+
+/// A commit and one of the names on it, by number in the list of refs.
+@derive(Copy)
+struct Label { commit: u32, ref: u32, kind: RefKind }
+
+/// The names git puts on commits, in the order it finds them.
+priv fn label_commits(h: History, st: Store, refs: Refs, mut r: Reader, mut all: Vec<Ref>) -> Vec<Label> needs { std.sys.Fs } fails { Handoff } {
+    all = refs.all()?
+    if refs.resolve("HEAD")? is .Some(oid) { all.push(Ref { name: "HEAD", oid, target: "" }) }
+    let out: Vec<Label> = []
+    for i in 0..all.len() {
+        let name = all[i].name
+        let kind: RefKind = if name == "HEAD" { .Head } else if name.starts_with("refs/heads/") { .Branch } else if name.starts_with("refs/tags/") { .Tag }
+            else if name.starts_with("refs/remotes/") || name == "refs/stash" { .Other } else { continue }
+        let c = h.commits.find(all[i].oid, 0)
+        if c != NONE { out.push(Label { commit: c, ref: i.to_u32(), kind }); continue }
+        let slot = r.load_oid(st, all[i].oid)?
+        if r.kinds[slot] != KIND_TAG { continue }
+        if peel_to_commit(mut r, st, all[i].oid)? is .Some(oid) {
+            let p = h.commits.find(oid, 0)
+            if p != NONE { out.push(Label { commit: p, ref: i.to_u32(), kind: .Tag }) }
+        }
+        r.tidy()
+    }
+    out
+}
+
+priv fn load_mailmap(place: Place) -> Mailmap needs { std.sys.Fs } fails { Handoff } {
+    let m = Mailmap.new()
+    if place.config.get("mailmap.blob") is .Some(_) { fail Handoff { why: "mailmap.blob is set" } }
+    if place.repo.work_tree.is_empty() {
+        // There git reads HEAD:.mailmap.
+        fail Handoff { why: "a bare repository may hold a mailmap" }
+    }
+    let path = "${place.repo.work_tree}/.mailmap"
+    if read_file(path) is .Some(d) {
+        let plain = try { std.sys.Fs.stat_os(std.path.OsPath.from_str(path))?.kind is .File } catch { std.sys.IoError { .. } => false }
+        if !plain { fail Handoff { why: "the mailmap is a link" } }
+        try { m.add(d)? } catch { Unsupported { what } => fail Handoff { why: "$what" } }
+    }
+    if place.config.get("mailmap.file") is .Some(_) { fail Handoff { why: "mailmap.file is set" } }
+    m
+}
+
+priv fn show_hits(
+    q: Query, style: Style, place: Place, st: Store, names: [str], from: [u64], refs: Refs, h: History, hits: [u32], flags: [u8],
+    mut r: Reader, mut sink: Sink,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Handoff } {
+    let f = try { Format.compile(style)? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }
+    if f.shows_notes() && refs.lookup("refs/notes/commits")? is .Some(_) { fail Handoff { why: "there are notes to show" } }
+    if !f.locale().is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), env_or_empty("LC_TIME"), env_or_empty("LANG"), env_or_empty("LANGUAGE")) {
+        fail Handoff { why: "dates depend on the language" }
+    }
+    let people = if f.uses_mailmap() { load_mailmap(place)? } else { Mailmap.new() }
+    let want = f.wants()
+    let all: Vec<Ref> = []
+    let labels: Vec<Label> = if want.refs { label_commits(h, st, refs, mut r, mut all)? } else { [] }
+    let head_target = ""
+    if want.refs { if refs.lookup("HEAD")? is .Some(x) { head_target = x.target.clone() } }
+    let abbrev = Abbrev.new(st, names, from, place.config.flag("core.multipackindex", true)?)?
+    let least: Option<u64> = if q.abbrev is .Some(n) { .Some(n) } else { place.config.abbrev()? }
+    let printer = Printer.new(std.sys.Clock.wall().ns / 1_000_000_000)
+    let shown: i64 = 0
+    let parents: Vec<u8> = []
+    let shorts: Vec<u8> = []
+    for c in hits {
+        if q.max_count >= 0 && !q.reverse && shown >= q.max_count { break }
+        shown += 1
+        let k = c.to_u64()
+        let oid = h.commits.raw.view_of()[k * 20..k * 20 + 20]
+        let tree = h.trees.view_of()[k * 20..k * 20 + 20]
+        parents.clear()
+        shorts.clear()
+        if want.parents || want.parent_shorts {
+            for p in h.parents_of(k) {
+                let id = h.commits.raw.view_of()[p.to_u64() * 20..p.to_u64() * 20 + 20]
+                parents.push_bytes(id)
+                if want.parent_shorts { let n = abbrev.length(st, id, least); shorts.push(if n == 40 { 0 } else { n.to_u8() }) }
+            }
+        }
+        let here: Vec<RefLabel> = []
+        if want.refs {
+            let has_head = false
+            for l in labels { if l.commit == c && l.kind == .Head { has_head = true } }
+            // Git keeps adding to the front of its list.
+            let i = labels.len()
+            while i > 0 {
+                i -= 1
+                if labels[i].commit != c { continue }
+                let name = all[labels[i].ref.to_u64()].name
+                here.push(RefLabel { kind: labels[i].kind, current: has_head && labels[i].kind == .Branch && name == head_target, name: all[labels[i].ref.to_u64()].name })
+            }
+        }
+        r.tidy()
+        let short = if want.oid_short { abbrev.length(st, oid, least) } else { 0 }
+        let tree_short = if want.tree_short { abbrev.length(st, tree, least) } else { 0 }
+        let slot = r.load_oid(st, oid)?
+        let mark: u8 = if (flags[k] & LEFT) != 0 { '<' } else { '>' }
+        let why = try {
+            printer.commit(f, Commit {
+                oid, raw: r.data[slot], parents, oid_short: if short == 40 { 0 } else { short }, tree_short: if tree_short == 40 { 0 } else { tree_short },
+                parent_shorts: shorts, refs: here, mark,
+            }, people, false, mut sink.out)?
+            ""
+        } catch { NeedsGit { why } => why.clone() }
+        if !why.is_empty() {
+            if !sink.started { fail Handoff { why } }
+            // Something has been printed already: let git do this one commit.
+            let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
+            for a in q.show_args { args.push(a.clone()) }
+            with_paths(q, mut args)
+            let out = git_log(place.dir, args, hex_lines(h, [c]))?
+            printer.add_foreign(f, out.stdout, mut sink.out)
+        }
+        if sink.out.len() > 32_768 { sink.flush(); if sink.closed { return } }
+    }
+    sink.flush()
+}

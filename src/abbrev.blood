@@ -1,0 +1,111 @@
+/// How many digits of an object id git shows: the usual length for the size of the repository, and
+/// more when another object starts the same way.
+namespace pickaxe
+
+pub struct Abbrev {
+    usual: u64
+    /// The loose objects in directories already read, 20 bytes each, by first byte.
+    seen: Vec<bool>
+    loose: Vec<Vec<u8>>
+}
+
+/// A multi-pack-index counts its objects once, however many packs hold them.
+priv fn midx_count(d: [u8], mut packs: Vec<str>) -> u64 fails { Handoff } {
+    let bad = Handoff { why: "the multi-pack-index is not understood" }
+    if d.len() < 32 || !starts_with_at(d, 0, b"MIDX") || d[5] != 1 || (d[4] != 1 && d[4] != 2) { fail bad }
+    let chunks = d[6].to_u64()
+    if d.len() < 12 + (chunks + 1) * 12 { fail bad }
+    if d[7] != 0 { fail bad }
+    let count = std.u64.MAX
+    for k in 0..chunks {
+        let at = 12 + k * 12
+        let from = std.bytes.load_u64_be(d, at + 4)
+        let to = std.bytes.load_u64_be(d, at + 16)
+        if to > d.len() || from > to { fail bad }
+        if starts_with_at(d, at, b"OIDF") {
+            if to - from < 1024 { fail bad }
+            count = std.bytes.load_u32_be(d, from + 1020).to_u64()
+        }
+        if starts_with_at(d, at, b"PNAM") {
+            let i = from
+            while i < to && d[i] != 0 {
+                let e = std.bytes.find_byte(d, i, to, 0)
+                packs.push(lossy(d[i..e]))
+                i = e + 1
+            }
+        }
+    }
+    if count == std.u64.MAX { fail bad }
+    count
+}
+
+/// `names` are the pack names of `st.packs` (without folder and ending), `dirs_of` the index of the
+/// object directory each came from.
+pub fn Abbrev.new(st: Store, names: [str], dirs_of: [u64], use_midx: bool) -> Abbrev needs { std.sys.Fs } fails { Handoff } {
+    let count: u64 = 0
+    let covered: Vec<bool> = Vec.filled<bool>(names.len(), false)
+    for k in 0..st.dirs.len() {
+        let dir = st.dirs[k]
+        if !use_midx { continue }
+        if path_exists("$dir/pack/multi-pack-index.d") { fail Handoff { why: "the multi-pack-index has layers" } }
+        let .Some(d) = read_file("$dir/pack/multi-pack-index") else { continue }
+        let packs: Vec<str> = []
+        count += midx_count(d, mut packs)?
+        for i in 0..names.len() {
+            if dirs_of[i] == k && packs.contains("${names[i]}.idx") { covered[i] = true }
+        }
+    }
+    for i in 0..names.len() { if !covered[i] { count += st.packs[i].count } }
+    let bits: u64 = 1
+    while count > 1 { count /= 2; bits += 1 }
+    let loose: Vec<Vec<u8>> = []
+    for _ in 0u64..256 { loose.push([]) }
+    Abbrev { usual: std.num.max<u64>((bits + 1) / 2, 7), seen: Vec.filled<bool>(256, false), loose }
+}
+
+priv fn shared_digits(a: [u8], b: [u8]) -> u64 {
+    for i in 0u64..20 {
+        if a[i] != b[i] { return i * 2 + (if (a[i] >> 4) == (b[i] >> 4) { 1 } else { 0 }) }
+    }
+    40
+}
+
+/// The length for this id; `at_least` is what `--abbrev` or `core.abbrev` asks for.
+pub fn Abbrev.length(mut a: Abbrev, st: Store, oid: [u8], at_least: Option<u64>) -> u64 needs { std.sys.Fs } {
+    let len: u64 = at_least ?? a.usual
+    if len == 0 || len >= 40 { return 40 }
+    for p in st.packs {
+        let i = p.lower_bound(oid)
+        // The neighbours in the sorted index are the closest there are.
+        let from: u64 = if i == 0 { 0 } else { i - 1 }
+        for k in from..std.num.min<u64>(i + 2, p.count) {
+            let same = shared_digits(oid, p.idx[1032 + k * 20..1052 + k * 20])
+            if same < 40 && same >= len { len = same + 1 }
+        }
+    }
+    let first = oid[0].to_u64()
+    if !a.seen[first] {
+        a.seen[first] = true
+        let two = std.bytes.Bytes.new()
+        push_hex(mut two, oid, 2)
+        let folder = lossy(two)
+        for dir in st.dirs {
+            let entries = try { std.sys.Fs.list("$dir/$folder")? } catch { std.sys.IoError { .. } => continue }
+            for e in entries {
+                if e.name.len() != 38 { continue }
+                let full = "$folder${e.name}"
+                let raw = std.mem.take(mut a.loose[first])
+                let _ = push_unhex_oid(full, 0, mut raw)
+                a.loose[first] = move raw
+            }
+        }
+    }
+    let l: [u8] = a.loose[first]
+    let i: u64 = 0
+    while i < l.len() {
+        let same = shared_digits(oid, l[i..i + 20])
+        if same < 40 && same >= len { len = same + 1 }
+        i += 20
+    }
+    len
+}

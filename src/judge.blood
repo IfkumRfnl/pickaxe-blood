@@ -1,0 +1,264 @@
+/// Decides for each commit whether git would call it a hit, once the counts are known.
+///
+/// Most commits are settled by the counts alone. What is left needs what git needs: its rename
+/// detection, which pairs a file that went with one that came, and for -G its diff, because a line
+/// that merely moved is in both versions and still shows up as removed and added.
+namespace pickaxe
+
+pub struct JudgeOptions {
+    lines: bool
+    /// `--text`: binary files are searched with -G as well.
+    as_text: bool
+    renames: bool
+    rename_limit: i64
+    /// Which paths count, by path number.
+    inside: Vec<u8>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Verdict {
+    No
+    Yes
+    /// Git has to look at this commit itself.
+    AskGit
+}
+
+pub struct Judge {
+    reader: Reader
+    rename: RenameScratch
+    diff: XdiffScratch
+    regex: Vec<RegexScratch>
+    old: Vec<XdiffLine>
+    new: Vec<XdiffLine>
+    gone: Vec<RenameFile>
+    come: Vec<RenameFile>
+    gone_file: Vec<u32>
+    come_file: Vec<u32>
+    matches: Vec<RenameMatch>
+}
+
+pub fn Judge.new(probe: Probe) -> Judge {
+    let regex: Vec<RegexScratch> = []
+    if probe is .Lines { re } { regex.push(re.scratch()) }
+    Judge {
+        reader: Reader.new(32_000_000), rename: RenameScratch.new(), diff: XdiffScratch.new(), regex,
+        old: [], new: [], gone: [], come: [], gone_file: [], come_file: [], matches: [],
+    }
+}
+
+priv fn rename_file(h: History, path: u32, file: u32) -> RenameFile {
+    let p = path.to_u64()
+    let from: u32 = if p == 0 { 0 } else { h.paths.ends[p - 1] }
+    let b = (file & BLOB_MASK).to_u64()
+    let mode = file >> BLOB_BITS
+    let oid: [u8; 20] = [0u8; 20]
+    let _ = std.slice.copy_bytes(mut oid, h.blobs.raw.view_of()[b * 20..b * 20 + 20])
+    let git_mode: u32 = if mode == MODE_FILE { 0o100644 } else if mode == MODE_EXEC { 0o100755 } else if mode == MODE_LINK { 0o120000 } else { 0o160000 }
+    RenameFile { path_from: from, path_to: h.paths.ends[p], mode: git_mode, oid }
+}
+
+/// Appends a file's content the way git's diff sees it: a submodule is a line of text.
+priv fn load_file(mut r: Reader, h: History, st: Store, file: u32, mut out: Vec<u8>) needs { std.sys.Fs } fails { Handoff } {
+    if file == 0 { return }
+    let b = (file & BLOB_MASK).to_u64()
+    let oid = h.blobs.raw.view_of()[b * 20..b * 20 + 20]
+    if (file >> BLOB_BITS) == MODE_GITLINK {
+        let text = std.bytes.Bytes.new()
+        text.push_str("Subproject commit ")
+        push_hex(mut text, oid, 40)
+        text.push_byte('\n')
+        out.push_bytes(text)
+        return
+    }
+    let slot = r.load_oid(st, oid)?
+    out.push_bytes(r.data[slot])
+}
+
+/// Whether one pair of versions is a hit.
+priv fn Judge.pair(mut j: Judge, h: History, st: Store, c: Counts, probe: Probe, o: JudgeOptions, old: u32, new: u32) -> Verdict needs { std.sys.Fs } fails { Handoff } {
+    // Same content: git does not even look.
+    if old != 0 && new != 0 && (old & BLOB_MASK) == (new & BLOB_MASK) { return .No }
+    let a = (old & BLOB_MASK).to_u64()
+    let b = (new & BLOB_MASK).to_u64()
+    if o.lines && !o.as_text && ((old != 0 && c.binary[a]) || (new != 0 && c.binary[b])) { return .No }
+    if (old != 0 && c.unsure[a]) || (new != 0 && c.unsure[b]) { return .AskGit }
+    let x = c.value(old)
+    let y = c.value(new)
+    if x != y { return .Yes }
+    if x == 0 || !o.lines { return .No }
+    let .Lines { re } = probe else { return .No }
+    // The same matching lines on both sides. One that moved still counts.
+    let ta: Vec<u8> = []
+    let tb: Vec<u8> = []
+    load_file(mut j.reader, h, st, old, mut ta)?
+    load_file(mut j.reader, h, st, new, mut tb)?
+    j.reader.tidy()
+    if ta.len() > XDIFF_MAX_SIZE || tb.len() > XDIFF_MAX_SIZE { return .No }
+    j.old.clear()
+    j.new.clear()
+    xdiff_changed(ta, tb, false, mut j.diff, mut j.old, mut j.new)
+    for l in j.old {
+        let v = re.matches(mut j.regex[0], ta.view_of()[l.from.to_u64()..l.to.to_u64()])
+        if v == .Yes { return .Yes }
+        if v == .Unsure { return .AskGit }
+    }
+    for l in j.new {
+        let v = re.matches(mut j.regex[0], tb.view_of()[l.from.to_u64()..l.to.to_u64()])
+        if v == .Yes { return .Yes }
+        if v == .Unsure { return .AskGit }
+    }
+    .No
+}
+
+pub fn Judge.commit(mut j: Judge, h: History, st: Store, c: Counts, probe: Probe, o: JudgeOptions, commit: u64) -> Verdict needs { std.sys.Fs } fails { Handoff } {
+    let ps = h.pairs_of(commit)
+    // Files that came or went, and whether any of those holds the text.
+    let came: u64 = 0
+    let went: u64 = 0
+    let held = false
+    let later = false
+    let i: u64 = 0
+    while i < ps.len() {
+        let old = ps[i + 1]
+        let new = ps[i + 2]
+        if o.inside[ps[i].to_u64()] != 0 {
+            if old != 0 && new != 0 {
+                // The cheap half of `pair`; the rest waits until nothing cheap has decided.
+                let a = (old & BLOB_MASK).to_u64()
+                let b = (new & BLOB_MASK).to_u64()
+                if a != b {
+                    if c.unsure[a] || c.unsure[b] || (o.lines && !o.as_text && (c.binary[a] || c.binary[b])) { later = true }
+                    else {
+                        let x = c.value(old)
+                        let y = c.value(new)
+                        if x != y { return .Yes }
+                        if o.lines && x != 0 { later = true }
+                    }
+                }
+            } else {
+                if new != 0 { came += 1 } else { went += 1 }
+                let f = if new != 0 { new } else { old }
+                let b = (f & BLOB_MASK).to_u64()
+                if c.unsure[b] || (c.value(f) != 0 && !(o.lines && !o.as_text && c.binary[b])) { held = true }
+            }
+        }
+        i += 3
+    }
+    let ask = false
+    if later {
+        i = 0
+        while i < ps.len() {
+            if o.inside[ps[i].to_u64()] != 0 && ps[i + 1] != 0 && ps[i + 2] != 0 {
+                let v = j.pair(h, st, c, probe, o, ps[i + 1], ps[i + 2])?
+                if v == .Yes { return .Yes }
+                if v == .AskGit { ask = true }
+            }
+            i += 3
+        }
+    }
+    if held {
+        let v = j.moved(h, st, c, probe, o, ps, o.renames && came > 0 && went > 0)?
+        if v != .No { return v }
+    }
+    if ask { .AskGit } else { .No }
+}
+
+/// Files that came and went, paired up as renames where git would.
+priv fn Judge.moved(mut j: Judge, h: History, st: Store, c: Counts, probe: Probe, o: JudgeOptions, ps: [u32], pairing: bool) -> Verdict needs { std.sys.Fs } fails { Handoff } {
+    j.gone.clear()
+    j.come.clear()
+    j.gone_file.clear()
+    j.come_file.clear()
+    let i: u64 = 0
+    while i < ps.len() {
+        if o.inside[ps[i].to_u64()] != 0 {
+            if ps[i + 2] == 0 { j.gone.push(rename_file(h, ps[i], ps[i + 1])); j.gone_file.push(ps[i + 1]) }
+            else if ps[i + 1] == 0 { j.come.push(rename_file(h, ps[i], ps[i + 2])); j.come_file.push(ps[i + 2]) }
+        }
+        i += 3
+    }
+    // A file on one side is a sure hit if nothing on the other side could make up for it, whatever
+    // git pairs it with.
+    if pairing {
+        let blind = false
+        for f in j.gone_file { let b = (f & BLOB_MASK).to_u64(); if c.unsure[b] || c.binary[b] { blind = true } }
+        for f in j.come_file { let b = (f & BLOB_MASK).to_u64(); if c.unsure[b] || c.binary[b] { blind = true } }
+        if !blind {
+            let there: Set<u64> = Set.new()
+            for f in j.gone_file { let _ = there.insert(c.value(f)) }
+            for f in j.come_file { if c.value(f) != 0 && !there.contains(c.value(f)) { return .Yes } }
+            there.clear()
+            for f in j.come_file { let _ = there.insert(c.value(f)) }
+            for f in j.gone_file { if c.value(f) != 0 && !there.contains(c.value(f)) { return .Yes } }
+        }
+    }
+    let used: Vec<bool> = Vec.filled<bool>(j.gone.len(), false)
+    j.matches.clear()
+    if pairing {
+        let r = Reader.new(32_000_000)
+        std.mem.swap(mut r, mut j.reader)
+        let _ = rename_detect(mut j.rename, h.paths.text, j.gone, j.come, RenameOptions { limit: o.rename_limit }, mut j.matches, |f: RenameFile, want: RenameWant, mut out: Vec<u8>| -> u64 {
+            if f.mode == 0o160000 {
+                let text = std.bytes.Bytes.new()
+                text.push_str("Subproject commit ")
+                push_hex(mut text, f.oid, 40)
+                text.push_byte('\n')
+                if want == .Content { out.push_bytes(text) }
+                return text.len()
+            }
+            let slot = r.load_oid(st, f.oid)?
+            if want == .Content { out.push_bytes(r.data[slot]) }
+            let n = r.data[slot].len()
+            r.tidy()
+            n
+        })?
+        std.mem.swap(mut r, mut j.reader)
+    }
+    let ask = false
+    for k in 0..j.come.len() {
+        let from: u32 = if pairing { j.matches[k].from } else { RENAME_NONE }
+        let old: u32 = if from == RENAME_NONE { 0 } else { used[from.to_u64()] = true; j.gone_file[from.to_u64()] }
+        let v = j.pair(h, st, c, probe, o, old, j.come_file[k])?
+        if v == .Yes { return .Yes }
+        if v == .AskGit { ask = true }
+    }
+    for k in 0..j.gone.len() {
+        if used[k] { continue }
+        let v = j.pair(h, st, c, probe, o, j.gone_file[k], 0)?
+        if v == .Yes { return .Yes }
+        if v == .AskGit { ask = true }
+    }
+    if ask { .AskGit } else { .No }
+}
+
+/// Judges many commits on all cores, in order.
+pub fn judge_all(h: History, st: Store, c: Counts, probe: Probe, o: JudgeOptions, commits: [u32], workers: u64) -> Vec<Verdict> needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+    let step: u64 = 64
+    let chunks = (commits.len() + step - 1) / step
+    let next = std.sync.Atomic.new(0u64)
+    let few = if chunks < 8 { 1 } else { workers }
+    let parts: Vec<Result<Vec<(u64, Vec<Verdict>)>, Handoff>> = std.tasks.run_workers(few, |_w: u64| -> Result<Vec<(u64, Vec<Verdict>)>, Handoff> {
+        let done: Vec<(u64, Vec<Verdict>)> = []
+        let j = Judge.new(probe)
+        try {
+            while true {
+                let k = next.fetch_add(1, std.sync.Ordering.Relaxed)
+                if k >= chunks { break }
+                let part: Vec<Verdict> = []
+                for i in k * step..std.num.min<u64>((k + 1) * step, commits.len()) {
+                    part.push(j.commit(h, st, c, probe, o, commits[i].to_u64())?)
+                }
+                done.push((k, move part))
+            }
+            .Ok(move done)
+        } catch { e => .Err(e) }
+    })
+    let out: Vec<Verdict> = Vec.filled<Verdict>(commits.len(), .No)
+    for part in move parts {
+        match move part {
+            .Ok(list) => { for x in list { for n in 0..x.1.len() { out[x.0 * step + n] = x.1[n] } } },
+            .Err(e) => fail e,
+        }
+    }
+    out
+}

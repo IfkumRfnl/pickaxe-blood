@@ -1,0 +1,261 @@
+/// Finding the repository, reading its refs, and refusing what we do not understand.
+namespace pickaxe
+
+pub struct Repo {
+    /// This worktree's git directory, and the one all worktrees share.
+    git_dir: str
+    common_dir: str
+    /// The top of the working tree, or empty for a bare repository.
+    work_tree: str
+    /// The current directory below `work_tree`, ending in a slash, or empty.
+    prefix: str
+}
+
+pub fn read_file(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let b = std.bytes.Bytes.new()
+    let ok = try { std.sys.Fs.read_into(path, mut b)?; true } catch { std.sys.IoError { .. } => false }
+    if ok { .Some(b.into_vec()) } else { .None }
+}
+
+pub fn path_exists(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+}
+
+/// A file's text without the line break at its end.
+priv fn read_word(path: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(d) = read_file(path) else { return .None }
+    let n = d.len()
+    while n > 0 && (d[n - 1] == '\n' || d[n - 1] == '\r') { n -= 1 }
+    let text: Option<str> = try { .Some(std.text.from_utf8_slice(d.view_of()[0..n])?) } catch { _ => .None }
+    text
+}
+
+pub fn is_absolute(p: str) -> bool {
+    p.starts_with("/") || p.starts_with("\\") || (p.len() > 2 && p.byte(1) == ':' && (p.byte(2) == '/' || p.byte(2) == '\\'))
+}
+
+/// `p` as seen from `dir`.
+pub fn join(dir: str, p: str) -> str { if is_absolute(p) { "$p" } else { "$dir/$p" } }
+
+priv fn looks_like_git_dir(d: str) -> bool needs { std.sys.Fs } {
+    if !path_exists("$d/HEAD") { return false }
+    if path_exists("$d/commondir") { return true }
+    is_dir("$d/objects") && is_dir("$d/refs")
+}
+
+/// The variables that change what git would look at. With any of them set, git answers.
+const FOREIGN: [str; 22] = [
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_INDEX_FILE",
+    "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
+    "GIT_EXTERNAL_DIFF", "GIT_DIFF_OPTS", "GIT_ATTR_SOURCE", "GIT_CEILING_DIRECTORIES", "GIT_NOTES_REF",
+    "GIT_NOTES_DISPLAY_REF", "GIT_REF_PARANOIA", "GIT_TEST_DATE_NOW",
+]
+
+pub fn Repo.find(start: str) -> Repo needs { std.sys.Fs, std.sys.Env } fails { Handoff } {
+    for name in FOREIGN {
+        if std.sys.Env.var(name) is .Some(_) { fail Handoff { why: "$name is set" } }
+    }
+    let dir = start.clone()
+    while dir.len() > 1 && dir.ends_with("/") { dir = dir[0..dir.len() - 1].clone() }
+    let prefix = ""
+    while true {
+        let dot = if dir == "/" { "/.git" } else { "$dir/.git" }
+        let git_dir = ""
+        if is_dir(dot) { if looks_like_git_dir(dot) { git_dir = dot.clone() } }
+        else if read_word(dot) is .Some(word) {
+            if !word.starts_with("gitdir: ") { fail Handoff { why: "a .git file is not understood" } }
+            let to: str = word[8..word.len()].clone()
+            git_dir = join(dir, to)
+            if !looks_like_git_dir(git_dir) { fail Handoff { why: "a .git file points nowhere" } }
+        }
+        let work_tree = dir.clone()
+        if git_dir.is_empty() && looks_like_git_dir(dir) {
+            if !prefix.is_empty() { fail Handoff { why: "the current directory is inside a git directory" } }
+            git_dir = dir.clone()
+            work_tree = ""
+        }
+        if !git_dir.is_empty() {
+            let common_dir = if read_word("$git_dir/commondir") is .Some(c) { join(git_dir, c) } else { git_dir.clone() }
+            let r = Repo { git_dir, common_dir, work_tree, prefix }
+            r.refuse_special()?
+            return r
+        }
+        let cut = dir.len()
+        while cut > 0 && dir.byte(cut - 1) != '/' { cut -= 1 }
+        if cut == 0 || dir == "/" { fail Handoff { why: "this is not a git repository" } }
+        prefix = "${dir[cut..dir.len()]}/$prefix"
+        dir = if cut == 1 { "/" } else { dir[0..cut - 1].clone() }
+    }
+    fail Handoff { why: "this is not a git repository" }
+}
+
+/// Things that change what history looks like.
+priv fn Repo.refuse_special(r: Repo) needs { std.sys.Fs } fails { Handoff } {
+    let c = r.common_dir
+    if path_exists("$c/shallow") { fail Handoff { why: "the repository is a shallow clone" } }
+    if path_exists("$c/info/grafts") { fail Handoff { why: "the repository has grafts" } }
+    if path_exists("$c/reftable") { fail Handoff { why: "the repository keeps its refs in a reftable" } }
+    if is_dir("$c/refs/replace") {
+        let refs: Vec<Ref> = []
+        list_loose(c, "refs/replace", mut refs)?
+        if refs.len() > 0 { fail Handoff { why: "the repository has replacement refs" } }
+    }
+}
+
+/// A ref; `target` is the ref a symbolic one names, or empty.
+pub struct Ref { name: str, oid: [u8; 20], target: str }
+
+/// All loose refs below `dir`/`name`.
+priv fn list_loose(dir: str, name: str, mut out: Vec<Ref>) needs { std.sys.Fs } fails { Handoff } {
+    let entries = try { std.sys.Fs.list("$dir/$name")? } catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        let full = "$name/${e.name}"
+        if e.name.ends_with(".lock") || e.name.starts_with(".") { continue }
+        if (e.kind is .Dir) || (!(e.kind is .File) && is_dir("$dir/$full")) { list_loose(dir, full, mut out)?; continue }
+        let .Some(d) = read_file("$dir/$full") else { continue }
+        out.push(parse_ref(full, d)?)
+    }
+}
+
+priv fn parse_ref(name: str, d: [u8]) -> Ref fails { Handoff } {
+    if starts_with_at(d, 0, b"ref:") {
+        let at: u64 = 4
+        let end = d.len()
+        while at < end && is_space(d[at]) { at += 1 }
+        while end > at && is_space(d[end - 1]) { end -= 1 }
+        let target = try { std.text.from_utf8_slice(d[at..end])? } catch { _ => fail Handoff { why: "a ref has an odd name" } }
+        return Ref { name: name.clone(), oid: [0u8; 20], target }
+    }
+    let raw: Vec<u8> = []
+    if !push_unhex_oid(d, 0, mut raw) || (d.len() > 40 && !is_space(d[40])) { fail Handoff { why: "a ref is damaged" } }
+    let oid: [u8; 20] = [0u8; 20]
+    let _ = std.slice.copy_bytes(mut oid, raw)
+    Ref { name: name.clone(), oid, target: "" }
+}
+
+/// The packed-refs file, read once.
+pub struct Refs {
+    git_dir: str
+    common_dir: str
+    packed: Vec<u8>
+}
+
+pub fn Refs.open(r: Repo) -> Refs needs { std.sys.Fs } fails { Handoff } {
+    let packed: Vec<u8> = match read_file("${r.common_dir}/packed-refs") { .Some(d) => d, .None => [] }
+    if std.bytes.find(packed, 0, packed.len(), b" refs/replace/") < packed.len() { fail Handoff { why: "the repository has replacement refs" } }
+    Refs { git_dir: r.git_dir.clone(), common_dir: r.common_dir.clone(), packed }
+}
+
+priv fn is_per_worktree(name: str) -> bool {
+    !name.starts_with("refs/") || name.starts_with("refs/bisect/") || name.starts_with("refs/worktree/") || name.starts_with("refs/rewritten/")
+}
+
+/// Looks a full ref name up. `.None` when there is none.
+pub fn Refs.lookup(rs: Refs, name: str) -> Option<Ref> needs { std.sys.Fs } fails { Handoff } {
+    let dir = if is_per_worktree(name) { rs.git_dir.clone() } else { rs.common_dir.clone() }
+    if !is_dir("$dir/$name") && read_file("$dir/$name") is .Some(d) {
+        return .Some(parse_ref(name, d)?)
+    }
+    let what = std.bytes.Bytes.new()
+    what.push_byte(' ')
+    what.push_str(name)
+    what.push_byte('\n')
+    let p: [u8] = rs.packed
+    let at = std.bytes.find(p, 0, p.len(), what)
+    if at >= p.len() || at < 40 { return .None }
+    .Some(parse_ref(name, p[at - 40..at])?)
+}
+
+/// Follows symbolic refs to an object id; `.None` for a ref that is missing or not born yet.
+pub fn Refs.resolve(rs: Refs, name: str) -> Option<[u8; 20]> needs { std.sys.Fs } fails { Handoff } {
+    let at = name.clone()
+    for _ in 0u64..6 {
+        let .Some(r) = rs.lookup(at)? else { return .None }
+        if r.target.is_empty() { return .Some(r.oid) }
+        at = r.target.clone()
+    }
+    fail Handoff { why: "a symbolic ref goes round in circles" }
+}
+
+/// Every ref, in git's order, symbolic ones resolved. Refs that lead nowhere are left out.
+pub fn Refs.all(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
+    let loose: Vec<Ref> = []
+    list_loose(rs.common_dir, "refs", mut loose)?
+    if rs.git_dir != rs.common_dir {
+        loose.retain { r => !is_per_worktree(r.name) }
+        list_loose(rs.git_dir, "refs", mut loose)?
+    }
+    let p: [u8] = rs.packed
+    let at: u64 = 0
+    while at < p.len() {
+        let e = std.bytes.find_byte(p, at, p.len(), '\n')
+        if p[at] != '#' && p[at] != '^' {
+            if e < at + 42 { fail Handoff { why: "packed-refs is damaged" } }
+            let name = try { std.text.from_utf8_slice(p[at + 41..e])? } catch { _ => fail Handoff { why: "a ref has an odd name" } }
+            loose.push(parse_ref(name, p[at..at + 40])?)
+        }
+        at = e + 1
+    }
+    // A loose ref hides the packed one of the same name; the sort keeps it in front.
+    let order: Vec<u64> = []
+    for i in 0..loose.len() { order.push(i) }
+    order.sort_by(|x: u64, y: u64| -> std.Ordering {
+        let c = std.bytes.cmp(loose[x].name, loose[y].name)
+        if c is .Equal { x.cmp(y) } else { c }
+    })
+    let out: Vec<Ref> = []
+    for i in order {
+        let r = loose[i]
+        if out.len() > 0 && out[out.len() - 1].name == r.name { continue }
+        let oid = r.oid
+        if !r.target.is_empty() {
+            let .Some(o) = rs.resolve(r.target)? else { continue }
+            oid = o
+        }
+        out.push(Ref { name: r.name.clone(), oid, target: r.target.clone() })
+    }
+    out
+}
+
+/// The heads of the other linked worktrees, and of the main one when this is a linked one.
+pub fn Refs.other_heads(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
+    let out: Vec<Ref> = []
+    let entries = try { std.sys.Fs.list("${rs.common_dir}/worktrees")? } catch { std.sys.IoError { .. } => return out }
+    if entries.len() == 0 { return out }
+    let dirs: Vec<str> = [rs.common_dir.clone()]
+    let names: Vec<str> = []
+    for e in entries { names.push(e.name.clone()) }
+    names.sort()
+    for n in names { dirs.push("${rs.common_dir}/worktrees/$n") }
+    // Linked worktrees name their git directory in full, so the last parts are enough to tell.
+    for i in 0..dirs.len() {
+        let mine = if i == 0 { rs.git_dir == rs.common_dir } else { rs.git_dir.ends_with("/worktrees/${names[i - 1]}") }
+        if mine { continue }
+        let one = Refs { git_dir: dirs[i].clone(), common_dir: rs.common_dir.clone(), packed: rs.packed.clone() }
+        if one.resolve("HEAD")? is .Some(oid) { out.push(Ref { name: "HEAD", oid, target: "" }) }
+    }
+    out
+}
+
+/// Every object directory: the repository's own and its alternates, theirs included.
+pub fn object_dirs(r: Repo) -> Vec<str> needs { std.sys.Fs } fails { Handoff } {
+    let dirs: Vec<str> = ["${r.common_dir}/objects"]
+    let i: u64 = 0
+    while i < dirs.len() {
+        if i > 20 { fail Handoff { why: "there are too many alternates" } }
+        let dir = dirs[i].clone()
+        i += 1
+        let .Some(d) = read_file("$dir/info/alternates") else { continue }
+        let text = try { std.text.from_utf8_slice(d)? } catch { _ => fail Handoff { why: "an alternate has an odd name" } }
+        for line in text.lines() {
+            if line.is_empty() || line.starts_with("#") { continue }
+            if line.starts_with("\"") { fail Handoff { why: "an alternate has an odd name" } }
+            let full = join(dir, line)
+            if !dirs.contains(full) { dirs.push(full) }
+        }
+    }
+    dirs
+}

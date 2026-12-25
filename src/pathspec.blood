@@ -1,0 +1,318 @@
+/// Path limits: `-- src '*.c' ':!vendor'`, matched the way git's tree walk does.
+namespace pickaxe
+
+struct PathItem {
+    text: Vec<u8>
+    /// How much of `text` comes before the first wildcard.
+    plain: u64
+    /// How much of `text` is the current directory, which is always matched with its case.
+    prefix: u64
+    exclude: bool
+    fold: bool
+    /// `:(glob)`: `*` stops at slashes.
+    glob: bool
+    /// The only wildcard is one `*`.
+    one_star: bool
+}
+
+pub struct PathSpec { items: Vec<PathItem>, excludes: bool }
+
+pub fn PathSpec.none() -> PathSpec { PathSpec { items: [], excludes: false } }
+
+@inline
+pub fn PathSpec.is_empty(p: PathSpec) -> bool { p.items.len() == 0 }
+
+@inline
+pub fn is_glob_byte(c: u8) -> bool { c == '*' || c == '?' || c == '[' || c == '\\' }
+
+priv fn plain_len(d: [u8]) -> u64 {
+    let i: u64 = 0
+    while i < d.len() && !is_glob_byte(d[i]) { i += 1 }
+    i
+}
+
+/// Joins the current directory and a path, and works out `.` and `..`. The part of the prefix that
+/// is left is answered too. Fails for paths that lead out of the repository.
+priv fn normal_path(prefix: [u8], path: [u8], mut left: u64) -> Vec<u8> fails { Handoff } {
+    let out: Vec<u8> = []
+    let whole: Vec<u8> = []
+    whole.push_bytes(prefix)
+    whole.push_bytes(path)
+    left = prefix.len()
+    let d: [u8] = whole
+    let i: u64 = 0
+    while i < d.len() {
+        let e = std.bytes.find_byte(d, i, d.len(), '/')
+        let part = d[i..e]
+        let slash = e < d.len()
+        i = std.num.min<u64>(e + 1, d.len())
+        if part.len() == 0 { continue }
+        if part.len() == 1 && part[0] == '.' { continue }
+        if part.len() == 2 && part[0] == '.' && part[1] == '.' {
+            if out.len() == 0 { fail Handoff { why: "a path is outside the repository" } }
+            let _ = out.pop() ?? 0
+            while out.len() > 0 && out[out.len() - 1] != '/' { let _ = out.pop() ?? 0 }
+            left = std.num.min<u64>(left, out.len())
+            continue
+        }
+        out.push_bytes(part)
+        if slash { out.push('/') }
+    }
+    left = std.num.min<u64>(left, out.len())
+    out
+}
+
+pub fn PathSpec.add(mut p: PathSpec, arg: str, cwd: str) fails { Handoff } {
+    let text: [u8] = arg
+    if text.len() == 0 { fail Handoff { why: "a path is empty" } }
+    let item = PathItem { text: [], plain: 0, prefix: 0, exclude: false, fold: false, glob: false, one_star: false }
+    let top = false
+    let literal = false
+    let at: u64 = 0
+    if text[0] == ':' {
+        if text.len() > 1 && text[1] == '(' {
+            let close = std.bytes.find_byte(text, 0, text.len(), ')')
+            if close == text.len() { fail Handoff { why: "a path has unknown magic" } }
+            let words: str = arg[2..close].clone()
+            for word in words.split(",") {
+                if word == "top" { top = true }
+                else if word == "literal" { literal = true }
+                else if word == "glob" { item.glob = true }
+                else if word == "icase" { item.fold = true }
+                else if word == "exclude" { item.exclude = true }
+                else if !word.is_empty() { fail Handoff { why: "a path has unknown magic" } }
+            }
+            if literal && item.glob { fail Handoff { why: "a path has clashing magic" } }
+            at = close + 1
+        } else {
+            at = 1
+            while at < text.len() && text[at] != ':' {
+                if text[at] == '/' { top = true }
+                else if text[at] == '!' || text[at] == '^' { item.exclude = true }
+                else if text[at] == '"' || text[at] == '#' || text[at] == '%' || text[at] == '&' || text[at] == '\'' || text[at] == ','
+                    || text[at] == ';' || text[at] == '<' || text[at] == '=' || text[at] == '>' || text[at] == '@' || text[at] == '_'
+                    || text[at] == '`' || text[at] == '~' || text[at] == '-' { fail Handoff { why: "a path has unknown magic" } }
+                else { break }
+                at += 1
+            }
+            if at < text.len() && text[at] == ':' { at += 1 }
+        }
+    }
+    if at < text.len() && is_absolute(arg[at..arg.len()]) { fail Handoff { why: "a path is absolute" } }
+    if top { item.text.push_bytes(text[at..text.len()]) } else {
+        item.text = normal_path(cwd, text[at..text.len()], mut item.prefix)?
+    }
+    item.plain = if literal { item.text.len() } else { std.num.max<u64>(plain_len(item.text), item.prefix) }
+    if !item.glob && item.plain < item.text.len() && item.text[item.plain] == '*' {
+        item.one_star = plain_len(item.text.view_of()[item.plain + 1..item.text.len()]) == item.text.len() - item.plain - 1
+    }
+    if item.exclude { p.excludes = true }
+    p.items.push(move item)
+}
+
+/// When every limit takes something away, there has to be one that starts with everything.
+pub fn PathSpec.finish(mut p: PathSpec) {
+    for i in p.items { if !i.exclude { return } }
+    if p.items.len() > 0 {
+        p.items.push(PathItem { text: [], plain: 0, prefix: 0, exclude: false, fold: false, glob: false, one_star: false })
+    }
+}
+
+@inline
+priv fn same_text(a: [u8], b: [u8], fold: bool) -> bool {
+    if a.len() != b.len() { return false }
+    if !fold { return std.bytes.eq(a, b) }
+    for i in 0..a.len() { if lower_byte(a[i]) != lower_byte(b[i]) { return false } }
+    true
+}
+
+/// Whether the first `n` bytes agree, the current directory's part of them exactly.
+priv fn PathItem.same_base(i: PathItem, path: [u8], n: u64) -> bool {
+    let k = if i.fold { std.num.min<u64>(n, i.prefix) } else { n }
+    same_text(path[0..k], i.text.view_of()[0..k], false) && same_text(path[k..n], i.text.view_of()[k..n], i.fold)
+}
+
+/// git_fnmatch: `skip` bytes are compared plainly, the rest as a pattern.
+priv fn PathItem.fits(i: PathItem, pattern: [u8], text: [u8], skip: u64) -> bool {
+    if text.len() < skip || !same_text(pattern[0..skip], text[0..skip], i.fold) { return false }
+    let p = pattern[skip..pattern.len()]
+    let t = text[skip..text.len()]
+    if i.one_star {
+        let tail = p[1..p.len()]
+        return t.len() >= tail.len() && same_text(tail, t[t.len() - tail.len()..t.len()], i.fold)
+    }
+    wild_match(p, t, i.glob, i.fold)
+}
+
+/// Whether this one limit covers the file, as `do_match` in git's tree-walk.c decides it.
+priv fn PathItem.covers(i: PathItem, path: [u8], link: bool) -> bool {
+    let n = i.text.len()
+    let base = path.len()
+    while base > 0 && path[base - 1] != '/' { base -= 1 }
+    let name = path.len() - base
+    if base >= n {
+        if i.same_base(path, n) && (n == 0 || path[n] == '/' || i.text[n - 1] == '/') { return true }
+    } else if base == 0 || i.same_base(path, base) {
+        let rest = i.text.view_of()[base..n]
+        if name <= rest.len() {
+            let whole = name == rest.len() || (link && rest.len() == name + 1 && rest[name] == '/')
+            if whole && same_text(rest[0..name], path[base..path.len()], i.fold) { return true }
+        }
+        return i.plain < n && i.fits(rest, path[base..path.len()], if i.plain > base { i.plain - base } else { 0 })
+    }
+    if i.plain == n { return false }
+    if i.plain > 0 && base > 0 && !i.same_base(path, std.num.min<u64>(base, i.plain)) { return false }
+    i.fits(i.text, path, i.plain)
+}
+
+pub fn PathSpec.matches(p: PathSpec, path: [u8], link: bool) -> bool {
+    let inside = false
+    for i in p.items { if !i.exclude && i.covers(path, link) { inside = true; break } }
+    if !inside || !p.excludes { return inside }
+    for i in p.items { if i.exclude && i.covers(path, link) { return false } }
+    true
+}
+
+const WILD_YES: u8 = 0
+const WILD_NO: u8 = 1
+const WILD_END: u8 = 2
+const WILD_SLASH: u8 = 3
+
+/// Git's wildmatch(). `pathname`: only `**` crosses slashes.
+pub fn wild_match(p: [u8], t: [u8], pathname: bool, fold: bool) -> bool { wild(p, 0, t, 0, pathname, fold) == WILD_YES }
+
+@inline
+priv fn byte_or_nul(d: [u8], i: u64) -> u8 { if i < d.len() { d[i] } else { 0 } }
+
+priv fn in_class(name: [u8], c: u8, fold: bool) -> Option<bool> {
+    if c >= 128 && name.len() > 0 { return .Some(false) }
+    let upper = c >= 'A' && c <= 'Z'
+    let lower = c >= 'a' && c <= 'z'
+    let digit = c >= '0' && c <= '9'
+    let graph = c > 32 && c < 127
+    if name.len() == 6 && std.bytes.eq(name, b"xdigit") { return .Some(digit || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) }
+    if name.len() != 5 { return .None }
+    if std.bytes.eq(name, b"alnum") { return .Some(upper || lower || digit) }
+    if std.bytes.eq(name, b"alpha") { return .Some(upper || lower) }
+    if std.bytes.eq(name, b"blank") { return .Some(c == ' ' || c == '\t') }
+    if std.bytes.eq(name, b"cntrl") { return .Some(c < 32 || c == 127) }
+    if std.bytes.eq(name, b"digit") { return .Some(digit) }
+    if std.bytes.eq(name, b"graph") { return .Some(graph) }
+    if std.bytes.eq(name, b"lower") { return .Some(lower) }
+    if std.bytes.eq(name, b"print") { return .Some(graph || c == ' ') }
+    if std.bytes.eq(name, b"punct") { return .Some(graph && !upper && !lower && !digit) }
+    // Git's own isspace() knows only these four.
+    if std.bytes.eq(name, b"space") { return .Some(c == ' ' || c == '\t' || c == '\n' || c == '\r') }
+    if std.bytes.eq(name, b"upper") { return .Some(upper || (fold && lower)) }
+    .None
+}
+
+/// A direct port of `dowild`. Reading past the end gives a NUL, as in C.
+priv fn wild(p: [u8], pfrom: u64, t: [u8], tfrom: u64, pathname: bool, fold: bool) -> u8 {
+    let i = pfrom
+    let j = tfrom
+    while i < p.len() {
+        let pc = p[i]
+        let tc = byte_or_nul(t, j)
+        if j >= t.len() && pc != '*' { return WILD_END }
+        if fold { tc = lower_byte(tc); pc = lower_byte(pc) }
+        if pc == '?' {
+            if pathname && tc == '/' { return WILD_NO }
+        } else if pc == '*' {
+            let cross = !pathname
+            i += 1
+            if byte_or_nul(p, i) == '*' {
+                let second = i
+                while byte_or_nul(p, i) == '*' { i += 1 }
+                let next = byte_or_nul(p, i)
+                if !pathname { cross = true }
+                else if (second - pfrom < 2 || p[second - 2] == '/')
+                    && (next == 0 || next == '/' || (next == '\\' && byte_or_nul(p, i + 1) == '/')) {
+                    if next == '/' && wild(p, i + 1, t, j, pathname, fold) == WILD_YES { return WILD_YES }
+                    cross = true
+                } else { cross = false }
+            }
+            if i >= p.len() {
+                if !cross && std.bytes.find_byte(t, j, t.len(), '/') < t.len() { return WILD_SLASH }
+                return WILD_YES
+            }
+            if !cross && p[i] == '/' {
+                let slash = std.bytes.find_byte(t, j, t.len(), '/')
+                if slash == t.len() { return WILD_END }
+                j = slash + 1
+                i += 1
+                continue
+            }
+            while j < t.len() {
+                let c = t[j]
+                if !is_glob_byte(p[i]) {
+                    let want = if fold { lower_byte(p[i]) } else { p[i] }
+                    c = 0
+                    while j < t.len() {
+                        c = if fold { lower_byte(t[j]) } else { t[j] }
+                        if c == want || (!cross && t[j] == '/') { break }
+                        c = 0
+                        j += 1
+                    }
+                    if c != want { return if cross { WILD_END } else { WILD_SLASH } }
+                }
+                let got = wild(p, i, t, j, pathname, fold)
+                if got != WILD_NO {
+                    if !cross || got != WILD_SLASH { return got }
+                } else if !cross && c == '/' { return WILD_SLASH }
+                j += 1
+            }
+            return WILD_END
+        } else if pc == '[' {
+            i += 1
+            let c = byte_or_nul(p, i)
+            let negated = c == '!' || c == '^'
+            if negated { i += 1; c = byte_or_nul(p, i) }
+            let prev: u8 = 0
+            let hit = false
+            while true {
+                if c == 0 { return WILD_END }
+                if c == '\\' {
+                    i += 1
+                    c = byte_or_nul(p, i)
+                    if c == 0 { return WILD_END }
+                    if tc == c { hit = true }
+                } else if c == '-' && prev != 0 && byte_or_nul(p, i + 1) != 0 && byte_or_nul(p, i + 1) != ']' {
+                    i += 1
+                    c = p[i]
+                    if c == '\\' {
+                        i += 1
+                        c = byte_or_nul(p, i)
+                        if c == 0 { return WILD_END }
+                    }
+                    if tc <= c && tc >= prev { hit = true }
+                    else if fold && tc >= 'a' && tc <= 'z' && tc - 32 <= c && tc - 32 >= prev { hit = true }
+                    c = 0
+                } else if c == '[' && byte_or_nul(p, i + 1) == ':' {
+                    let from = i + 2
+                    let e = std.bytes.find_byte(p, std.num.min<u64>(from, p.len()), p.len(), ']')
+                    if e == p.len() { return WILD_END }
+                    if e < from + 1 || p[e - 1] != ':' {
+                        if tc == '[' { hit = true }
+                    } else {
+                        let .Some(yes) = in_class(p[from..e - 1], tc, fold) else { return WILD_END }
+                        if yes { hit = true }
+                        i = e
+                        c = 0
+                    }
+                } else if tc == c { hit = true }
+                prev = c
+                i += 1
+                c = byte_or_nul(p, i)
+                if c == ']' { break }
+            }
+            if hit == negated || (pathname && tc == '/') { return WILD_NO }
+        } else {
+            if pc == '\\' { i += 1; pc = byte_or_nul(p, i) }
+            if tc != pc { return WILD_NO }
+        }
+        i += 1
+        j += 1
+    }
+    if j < t.len() { WILD_NO } else { WILD_YES }
+}

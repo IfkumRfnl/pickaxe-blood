@@ -1,0 +1,198 @@
+/// Commit headers. tools/pretty_check.py compares millions of them with git; these are the rules one by one.
+namespace pickaxe
+
+priv const RAW: str = "tree 0123456789abcdef0123456789abcdef01234567\nparent 1111111111111111111111111111111111111111\nauthor A U Thor <author@example.com> 1112911993 -0700\ncommitter C O Mitter <committer@example.com> 1112912053 -0700\n\nsubject line\nfolded.\n\nbody\ta\n\n  more\n\n"
+
+/// Prints commits with the given objects, all with the same id and one parent.
+priv fn printed(options: Vec<str>, raws: Vec<str>, diff: bool, refs: [RefLabel], map: str) -> str {
+    let out = std.bytes.Bytes.new()
+    provide { std.sys.Clock.Fixed } {
+        try {
+            let style = Style.new(PrettyConfig {})?
+            for o in options { assert style.option(o)? }
+            let f = Format.compile(style)?
+            let people = Mailmap.new()
+            people.add(map)?
+            let p = Printer.new(1112915653)
+            let oid: [u8; 20] = [0xab; 20]
+            let parent: [u8; 40] = [0x11; 40]
+            for raw in raws {
+                let c = Commit {
+                    oid, raw, parents: parent[0..if diff { 40 } else { 20 }], oid_short: 7, tree_short: 8,
+                    parent_shorts: [9u8, 10][0..if diff { 2 } else { 1 }], refs, mark: '>',
+                }
+                p.commit(f, c, people, diff, mut out)?
+                if diff { out.push_str("FILE\n") }
+            }
+        } catch {
+            Unsupported { what } => { out.push_str("unsupported: $what") }
+            NeedsGit { why } => { out.push_str("git: $why") }
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn one(format: str) -> str { printed(["--format=format:$format"], [RAW], false, [], "") }
+
+/// The message `message` in a user format.
+priv fn of_message(format: str, message: str) -> str { printed(["--format=format:$format"], [with_message(message)], false, [], "") }
+
+priv fn with_message(message: str) -> str { "${RAW[0..RAW.find("\n\n") ?? 0]}\n\n$message" }
+
+priv const ID: str = "abababababababababababababababababababab"
+
+test "medium" {
+    assert printed([], [RAW], false, [], "")
+        == "commit $ID\nAuthor: A U Thor <author@example.com>\nDate:   Thu Apr 7 15:13:13 2005 -0700\n\n    subject line\n    folded.\n    \n    body    a\n    \n      more\n"
+}
+
+test "the other named formats" {
+    assert printed(["--oneline"], [RAW, RAW], false, [], "") == "abababa subject line folded.\nabababa subject line folded.\n"
+    assert printed(["--pretty=short"], [RAW], false, [], "") == "commit $ID\nAuthor: A U Thor <author@example.com>\n\n    subject line\n    folded.\n"
+    assert printed(["--pretty=full", "--abbrev-commit"], [with_message("s\n")], false, [], "")
+        == "commit abababa\nAuthor: A U Thor <author@example.com>\nCommit: C O Mitter <committer@example.com>\n\n    s\n"
+    assert printed(["--pretty=fuller", "--date=short"], [with_message("s\n")], false, [], "")
+        == "commit $ID\nAuthor:     A U Thor <author@example.com>\nAuthorDate: 2005-04-07\nCommit:     C O Mitter <committer@example.com>\nCommitDate: 2005-04-07\n\n    s\n"
+    assert printed(["--pretty=raw"], [with_message("\ts\n")], false, [], "") == "commit $ID\n${RAW[0..RAW.find("\n\n") ?? 0]}\n\n    \ts\n"
+    assert printed(["--pretty=reference"], [RAW], false, [], "") == "abababa (subject line folded., 2005-04-07)\n"
+}
+
+test "options act in the order given" {
+    assert printed(["--format=reference", "--format=%ad"], [RAW], false, [], "") == "2005-04-07\n"
+    assert printed(["--oneline", "--pretty"], [with_message("a\tb")], false, [], "").ends_with("\n\n    a\tb\n")
+    assert printed(["--oneline", "--no-abbrev-commit"], [with_message("a")], false, [], "") == "$ID a\n"
+    assert printed(["--abbrev-commit", "--pretty=raw"], [with_message("a")], false, [], "").starts_with("commit abababa\n")
+    assert printed(["--oneline", "--pretty=raw"], [with_message("a")], false, [], "").starts_with("commit $ID\n")
+}
+
+test "between commits" {
+    assert printed(["--format=format:%s"], [RAW, RAW], false, [], "") == "subject line folded.\nsubject line folded."
+    assert printed(["--format=%s"], [RAW, RAW], false, [], "") == "subject line folded.\nsubject line folded.\n"
+    assert printed(["--format=", "-z"], [RAW, RAW], false, [], "") == ""
+    assert printed(["--format=format:"], [RAW, RAW], false, [], "") == "\n"
+    assert printed(["--format=%m", "-z"], [RAW, RAW], false, [], "") == ">\0>\0"
+}
+
+test "before a list of files" {
+    assert printed(["--format=%m"], [RAW, RAW], true, [], "") == ">\n\nFILE\n>\n\nFILE\n"
+    assert printed(["--format=format:%m"], [RAW, RAW], true, [], "") == ">\nFILE\n\n>\nFILE\n"
+    assert printed(["--format="], [RAW, RAW], true, [], "") == "FILE\nFILE\n"
+    assert printed(["--oneline"], [with_message("s")], true, [], "") == "abababa s\nFILE\n"
+    assert printed([], [with_message("s"), with_message("s")], true, [], "").contains("\nMerge: 111111111 1111111111\nAuthor: ")
+    assert printed([], [with_message("s"), with_message("s")], true, [], "").contains("    s\n\nFILE\n\ncommit ")
+}
+
+test "placeholders" {
+    assert one("%H %h %T %t") == "$ID abababa 0123456789abcdef0123456789abcdef01234567 01234567"
+    assert one("%P %p %m") == "${"1111111111111111111111111111111111111111"} 111111111 >"
+    assert one("%an|%ae|%al|%at|%ai|%aI|%as") == "A U Thor|author@example.com|author|1112911993|2005-04-07 15:13:13 -0700|2005-04-07T15:13:13-07:00|2005-04-07"
+    assert one("%cn|%ce|%cl|%cr|%cD") == "C O Mitter|committer@example.com|committer|60 minutes ago|Thu, 7 Apr 2005 15:14:13 -0700"
+    assert one("%s|%f|%b") == "subject line folded.|subject-line|body\ta\n\n  more\n\n"
+    assert one("%x41%n%%%q%xzz%C(red)%Cred%Cyellow%C(always,bold red)x%C(always,reset)") == "A\n%%q%xzz%Cyellow\x1b[1;31mx\x1b[m"
+    assert one("%d%D%e%gd") == ""
+}
+
+test "magic" {
+    assert of_message("a%+b.", "s") == "a."
+    assert of_message("a%+b.", "s\n\nb") == "a\nb."
+    assert of_message("a%n%n%-b.", "s") == "a."
+    assert of_message("a% s% b.", "s") == "a s."
+    assert of_message("%+w(3)", "s") == "%+w(3)"
+}
+
+test "padding" {
+    assert of_message("[%<(6)%s][%>(6)%s][%><(6)%s]", "abc") == "[abc   ][   abc][ abc  ]"
+    assert of_message("[%<(6,trunc)%s][%<(6,ltrunc)%s][%<(6,mtrunc)%s]", "abcdefghi") == "[abcd..][..fghi][ab..hi]"
+    assert of_message("%<(6)%s|", "日本") == "日本  |"
+    assert of_message("%<(5,trunc)%s|", "日本語") == "日本..|"
+    assert of_message("ab  %>>(4)%s", "abcdef") == "ababcdef"
+    assert of_message("ab%<|(6)%s|", "x") == "abx   |"
+    assert of_message("%<(6)ab%s|", "x") == "abx     |"
+}
+
+test "wrapping" {
+    assert of_message("%w(10,1,2)%b", "s\n\naaa bbb ccc ddd\n") == " aaa bbb\n  ccc ddd\n"
+    assert of_message("%w(0,2,4)%B", "a\nb\n") == "  a\n    b\n"
+}
+
+test "decorations" {
+    let refs: [RefLabel; 4] = [
+        RefLabel { kind: .Head, name: b"HEAD" }, RefLabel { kind: .Tag, name: b"refs/tags/v1" },
+        RefLabel { kind: .Other, name: b"refs/remotes/o/x" }, RefLabel { kind: .Branch, current: true, name: b"refs/heads/main" },
+    ]
+    assert printed(["--format=format:%d|%D|%(decorate:prefix=<,suffix=>,separator=%x20,tag=)"], [RAW], false, refs, "")
+        == " (HEAD -> main, tag: v1, o/x)|HEAD -> main, tag: v1, o/x|<HEAD -> main v1 o/x>"
+    assert printed(["--oneline", "--decorate=full"], [with_message("s")], false, refs[1..], "") == "abababa (tag: refs/tags/v1, refs/remotes/o/x, refs/heads/main) s\n"
+    assert printed(["--oneline"], [with_message("s")], false, refs, "") == "abababa s\n"
+}
+
+test "mailmap" {
+    let map = "New <new@x.org> <AUTHOR@example.com>\nThe C <c@x.org> c o mitter <committer@example.com>\n"
+    assert printed(["--format=format:%aN %aE %an|%cN %cL"], [RAW], false, [], map) == "New new@x.org A U Thor|The C c"
+    assert printed([], [RAW], false, [], map).contains("Author: New <new@x.org>")
+    assert printed(["--no-mailmap"], [RAW], false, [], map).contains("Author: A U Thor <author@example.com>")
+    assert printed(["--pretty=raw"], [RAW], false, [], map).contains("author A U Thor <author@example.com>")
+}
+
+test "odd commits" {
+    let headless = RAW[0..46]
+    // Where git finds no person, some placeholders vanish and others are not placeholders at all.
+    assert printed(["--format=format:%an|%at|%aI|%as|%+as"], [headless.clone()], false, [], "") == "||%aI|%as|as"
+    assert printed([], [headless.clone()], false, [], "") == "commit $ID\n\n"
+    assert printed(["--format=format:%B"], [headless.clone()], false, [], "") == "git: %B without a message"
+    assert of_message("%s|%b", "\n \n\ts \r\nt\n\n\n b\0c") == "\ts t| b"
+    let latin = RAW.replace("\n\nsubject", "\nencoding ISO-8859-1\n\nsubject")
+    assert printed([], [latin.clone()], false, [], "").starts_with("git: ")
+    assert printed(["--format=%H"], [latin.clone()], false, [], "") == "$ID\n"
+    let utf8 = RAW.replace("\n\nsubject", "\nencoding utf8\n\nsubject")
+    assert printed(["--format=format:%e"], [utf8.clone()], false, [], "") == "utf8"
+    assert !printed(["--pretty=raw"], [utf8.clone()], false, [], "").contains("encoding")
+}
+
+test "refused" {
+    for f in ["%G?", "%N", "%S", "%(trailers)", "%(describe)", "%C(always,nonsense)", "%<(5)%w(3)", "email", "nonsense", "%<(5)%<(6)%s", "%<|(-5)%s"] {
+        assert printed(["--format=$f"], [RAW], false, [], "").starts_with("unsupported: ")
+    }
+    for o in ["--notes", "--graph", "--show-signature", "--date=%Y", "--color=always"] {
+        assert printed([o.clone()], [RAW], false, [], "").starts_with("unsupported: ")
+    }
+}
+
+test "what the caller has to provide" {
+    let s = Style.new(PrettyConfig {})?
+    assert Format.compile(s)?.shows_notes()
+    assert Format.compile(s)?.uses_mailmap()
+    let _ = s.option("--format=%H %aN")?
+    let f = Format.compile(s)?
+    assert !f.shows_notes() && f.uses_mailmap()
+    assert f.wants() == Wants { raw: true, oid_short: false, tree_short: false, parent_shorts: false, parents: false, refs: false }
+    assert f.ref_style() is .Off
+    let _ = s.option("--format=%d%h")?
+    let g = Format.compile(s)?
+    assert g.wants() == Wants { raw: false, oid_short: true, tree_short: false, parent_shorts: false, parents: false, refs: true }
+    assert g.ref_style() is .Short && !g.uses_mailmap()
+    assert !s.option("--name-only")?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn without_allocating(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut out: std.bytes.Bytes)
+    needs { std.sys.Clock } fails { NeedsGit }
+{
+    for _ in 0..50 { out.clear(); p.commit(f, c, people, false, mut out)? }
+}
+
+test "no commit allocates once the buffers have grown" {
+    let oid: [u8; 20] = [1; 20]
+    let c = Commit { oid, raw: RAW, parents: oid, oid_short: 7, tree_short: 7, parent_shorts: [7u8], refs: [], mark: '>' }
+    for o in ["--pretty=fuller", "--format=%h %an %ad %+s %ar%n%b", "--format=%<(20,trunc)%s%w(20)%n%b"] {
+        let s = Style.new(PrettyConfig {})?
+        let _ = s.option(o)?
+        let f = Format.compile(s)?
+        let p = Printer.new(1700000000)
+        let out = std.bytes.Bytes.with_capacity(65536)
+        provide { std.sys.Clock.Fixed } {
+            p.commit(f, c, Mailmap.new(), false, mut out)?
+            without_allocating(mut p, f, c, Mailmap.new(), mut out)?
+        }
+    }
+}

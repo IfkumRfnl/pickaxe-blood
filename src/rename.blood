@@ -1,0 +1,529 @@
+/// Which added files are renames of which deleted files, exactly as `git log` decides it.
+///
+/// A port of git's `diffcore-rename.c` and `diffcore-delta.c` as `git log` runs them by default: renames only, no
+/// copies, no break detection. Then only files that disappear and files that appear take part. A path that exists on
+/// both sides, changed or not, is neither a source nor a destination, even if its type changed, and does not
+/// influence the result: leave those pairs out.
+namespace pickaxe
+
+/// A deleted or added file. The order of the files must be that of git's diff queue, since it breaks ties.
+@derive(Copy) pub struct RenameFile {
+    /// Its path is `paths[path_from..path_to]`.
+    pub path_from: u32
+    pub path_to: u32
+    /// The mode as git canonicalises it: 100644, 100755, 120000 or 160000 (octal).
+    pub mode: u32
+    pub oid: [u8; 20]
+    pub text: RenameText = .Auto
+}
+
+/// Whether carriage returns before newlines count when contents are compared.
+@derive(Copy, Eq, Show) pub enum RenameText {
+    /// Text unless there is a NUL among the first 8000 bytes.
+    Auto
+    /// The `diff` attribute is set for the path.
+    Text
+    /// `-diff`, or the `binary` attribute, or a `diff` driver with `binary = true`.
+    Binary
+}
+
+/// What the reader is asked for.
+@derive(Copy, Eq, Show) pub enum RenameWant {
+    /// Return the size of the blob. Leave the buffer alone.
+    Size
+    /// Append the content to the (empty) buffer. The returned number is not used.
+    Content
+}
+
+pub struct RenameOptions {
+    /// The lowest score that counts, out of 60000. At 60000 only exact renames count and nothing is ever read.
+    /// Like git, takes 0 as the default.
+    pub min_score: u64 = 30000
+    /// `diff.renameLimit`. 0 or less means no limit.
+    pub limit: i64 = 1000
+}
+
+/// Where an added file came from.
+@derive(Copy, Eq, Show) pub struct RenameMatch {
+    /// The index of the deleted file, or `RENAME_NONE`.
+    pub from: u32
+    /// Out of 60000. git prints `score * 100 / 60000`.
+    pub score: u32
+}
+
+pub const RENAME_NONE: u32 = 0xffffffff
+pub const RENAME_MAX_SCORE: u64 = 60000
+
+/// Buffers reused from one set of files to the next.
+pub struct RenameScratch {
+    /// Chains of the deleted files that share a slot, for exact renames.
+    priv heads: Vec<u32>
+    priv next: Vec<u32>
+    priv used: Vec<bool>
+    /// The deleted files still without a match, in order.
+    priv left: Vec<u32>
+    priv names: Vec<RenameName>
+    /// What is known about each file: the deleted ones, then the added ones.
+    priv states: Vec<RenameState>
+    /// The chunk counts of all files, one after the other: hash in the upper half, bytes in the lower.
+    priv prints: Vec<u64>
+    /// Bytes per chunk hash, for the file being read and for the added file being compared. All zero in between.
+    priv counts: Vec<u32>
+    priv target: Vec<u32>
+    priv target_file: u64
+    priv content: Vec<u8>
+    priv scores: Vec<RenameScore>
+    priv order: Vec<u64>
+}
+
+@derive(Copy) priv struct RenameName {
+    /// The file that brought the name in, numbered like `states`. `RENAME_NONE` for an empty slot.
+    file: u32
+    deleted: u32
+    added: u32
+}
+
+@derive(Copy) priv struct RenameState {
+    sized: bool
+    printed: bool
+    size: u64
+    from: u64
+    to: u64
+}
+
+@derive(Copy) priv struct RenameScore {
+    /// `RENAME_NONE` while unused.
+    added: u32
+    deleted: u32
+    score: u32
+    same_name: u32
+}
+
+/// git's HASHBASE: chunk hashes are smaller than this.
+priv const RENAME_HASHES: u64 = 107927
+priv const RENAME_CANDIDATES: u64 = 4
+/// Marks a base name that several files share.
+priv const RENAME_MANY: u32 = 0xfffffffe
+priv const RENAME_NO_TARGET: u64 = 0xffffffffffffffff
+
+pub fn RenameScratch.new() -> RenameScratch {
+    RenameScratch {
+        heads: []
+        next: []
+        used: []
+        left: []
+        names: []
+        states: []
+        prints: []
+        counts: []
+        target: []
+        target_file: RENAME_NO_TARGET
+        content: []
+        scores: []
+        order: []
+    }
+}
+
+/// Fills `out` with one entry per added file. Returns 0, or, if there were too many files to compare contents, the
+/// limit git would ask for in its warning.
+///
+/// Exact renames are found first, from the ids alone; `read` is only called if files are left on both sides. It is
+/// asked for the content of a file at most once, and for its size at most once before that.
+pub fn rename_detect(
+    mut s: RenameScratch
+    paths: [u8]
+    deleted: [RenameFile]
+    added: [RenameFile]
+    options: RenameOptions
+    mut out: Vec<RenameMatch>
+    read: (RenameFile, RenameWant, mut Vec<u8>) -> u64 fails E
+) -> u64 fails E {
+    out.clear()
+    for _ in 0..added.len() { out.push(RenameMatch { from: RENAME_NONE, score: 0 }) }
+    if deleted.len() == 0 || added.len() == 0 { return 0 }
+    let min_score = if options.min_score == 0 { 30000u64 } else { options.min_score }
+    s.used.clear()
+    for _ in 0..deleted.len() { s.used.push(false) }
+    let found = rename_exact(mut s, paths, deleted, added, mut out)
+    if min_score >= RENAME_MAX_SCORE { return 0 }
+    rename_drop_used(mut s)
+    if found == added.len() || s.left.len() == 0 { return 0 }
+
+    rename_reset(mut s, deleted.len() + added.len())
+    // A file that kept its name while both sides have no other of that name only has to be half as different.
+    rename_pair_names(mut s, paths, deleted, added, out)
+    let name_score = min_score + (RENAME_MAX_SCORE - min_score) / 2
+    for i in 0..s.names.len() {
+        let name = s.names[i]
+        if name.deleted < RENAME_MANY && name.added < RENAME_MANY {
+            let src = name.deleted.to_u64()
+            let dst = name.added.to_u64()
+            let score = rename_score(mut s, deleted, added, src, dst, name_score, read)?
+            if score >= name_score {
+                s.used[src] = true
+                out[dst] = RenameMatch { from: name.deleted, score: score.to_u32() }
+                found += 1
+            }
+        }
+    }
+    rename_clear_target(mut s)
+    rename_drop_used(mut s)
+    let dst_left = added.len() - found
+    if dst_left == 0 || s.left.len() == 0 { return 0 }
+    if options.limit > 0 {
+        let limit = options.limit.to_u64()
+        if s.left.len().saturating_mul(dst_left) > limit.saturating_mul(limit) {
+            return std.num.max(s.left.len(), dst_left)
+        }
+    }
+    rename_matrix(mut s, paths, deleted, added, min_score, mut out, read)?
+    0
+}
+
+@inline
+priv fn rename_path(paths: [u8], f: RenameFile) -> [u8] { paths[f.path_from.to_u64()..f.path_to.to_u64()] }
+
+@inline
+priv fn rename_base(paths: [u8], f: RenameFile) -> [u8] {
+    let path = rename_path(paths, f)
+    let from: u64 = 0
+    if std.bytes.rfind_byte(path, '/') is .Some(at) { from = at + 1 }
+    path[from..]
+}
+
+@inline
+priv fn rename_regular(f: RenameFile) -> bool { f.mode & 0xf000 == 0x8000 }
+
+priv fn rename_drop_used(mut s: RenameScratch) {
+    s.left.clear()
+    for i in 0..s.used.len() { if !s.used[i] { s.left.push(i.to_u32()) } }
+}
+
+/// git's `find_exact_renames`. Returns how many it found.
+@overflow(wrap)
+priv fn rename_exact(
+    mut s: RenameScratch
+    paths: [u8]
+    deleted: [RenameFile]
+    added: [RenameFile]
+    mut out: Vec<RenameMatch>
+) -> u64 {
+    let size: u64 = 16
+    while size < deleted.len() * 2 { size *= 2 }
+    s.heads.clear()
+    for _ in 0..size { s.heads.push(RENAME_NONE) }
+    s.next.clear()
+    for _ in 0..deleted.len() { s.next.push(RENAME_NONE) }
+    // git looks at sources of equal content from the first to the last, except when its hash table happens to grow
+    // on the very last insertion, which turns every chain around.
+    let backwards = rename_table_grows(deleted.len())
+    for k in 0..deleted.len() {
+        let i = if backwards { k } else { deleted.len() - 1 - k }
+        let slot = rename_oid_slot(deleted[i].oid, size)
+        s.next[i] = s.heads[slot]
+        s.heads[slot] = i.to_u32()
+    }
+    let found: u64 = 0
+    for j in 0..added.len() {
+        let to = added[j]
+        let slot = rename_oid_slot(to.oid, size)
+        let best: u32 = RENAME_NONE
+        let tries: u64 = 100
+        let before: u32 = RENAME_NONE
+        let i = s.heads[slot]
+        while i != RENAME_NONE {
+            let at = i.to_u64()
+            let after = s.next[at]
+            if s.used[at] {
+                // Out of the chain, so that many equal files stay cheap.
+                if before == RENAME_NONE { s.heads[slot] = after } else { s.next[before.to_u64()] = after }
+                i = after
+                continue
+            }
+            before = i
+            i = after
+            let from = deleted[at]
+            if from.oid != to.oid { continue }
+            // Anything but a regular file only becomes the very same kind of thing.
+            if (!rename_regular(from) || !rename_regular(to)) && from.mode != to.mode { continue }
+            if std.bytes.eq(rename_base(paths, from), rename_base(paths, to)) {
+                best = at.to_u32()
+                break
+            }
+            if best == RENAME_NONE { best = at.to_u32() }
+            tries -= 1
+            if tries == 0 { break }
+        }
+        if best != RENAME_NONE {
+            s.used[best.to_u64()] = true
+            out[j] = RenameMatch { from: best, score: RENAME_MAX_SCORE.to_u32() }
+            found += 1
+        }
+    }
+    found
+}
+
+/// Whether git's `hashmap.c`, told to expect `n` entries, still grows its table when the last one goes in. It makes
+/// room for n / 0.8 rounded down and grows past 0.8 of its size rounded down, which clash at n = 205, 3277, ...
+@overflow(wrap)
+priv fn rename_table_grows(n: u64) -> bool {
+    let size: u64 = 64
+    while n * 100 / 80 > size { size *= 4 }
+    n > size * 80 / 100
+}
+
+@inline @overflow(wrap)
+priv fn rename_oid_slot(oid: [u8; 20], size: u64) -> u64 { std.bytes.load_u64_le(oid, 0) & (size - 1) }
+
+priv fn rename_reset(mut s: RenameScratch, files: u64) {
+    s.states.clear()
+    for _ in 0..files { s.states.push(RenameState { sized: false, printed: false, size: 0, from: 0, to: 0 }) }
+    s.prints.clear()
+    // Also mends what a failed read may have left behind.
+    if s.target_file != RENAME_NO_TARGET || s.target.len() == 0 {
+        s.target.clear()
+        for _ in 0..RENAME_HASHES { s.target.push(0) }
+        s.target_file = RENAME_NO_TARGET
+    }
+    if s.counts.len() == 0 { for _ in 0..RENAME_HASHES { s.counts.push(0) } }
+}
+
+/// Fills `names` with every base name among the files without a match, and the one deleted and the one added file
+/// that has it, if it is just one.
+@overflow(wrap)
+priv fn rename_pair_names(
+    mut s: RenameScratch
+    paths: [u8]
+    deleted: [RenameFile]
+    added: [RenameFile]
+    out: [RenameMatch]
+) {
+    let size: u64 = 16
+    while size < (s.left.len() + added.len()) * 2 { size *= 2 }
+    s.names.clear()
+    for _ in 0..size { s.names.push(RenameName { file: RENAME_NONE, deleted: RENAME_NONE, added: RENAME_NONE }) }
+    for i in s.left {
+        let slot = rename_name_slot(s.names, paths, deleted, added, rename_base(paths, deleted[i.to_u64()]))
+        if s.names[slot].file == RENAME_NONE { s.names[slot].file = i }
+        s.names[slot].deleted = if s.names[slot].deleted == RENAME_NONE { i } else { RENAME_MANY }
+    }
+    for j in 0..added.len() {
+        if out[j].from != RENAME_NONE { continue }
+        let slot = rename_name_slot(s.names, paths, deleted, added, rename_base(paths, added[j]))
+        if s.names[slot].file == RENAME_NONE { s.names[slot].file = (deleted.len() + j).to_u32() }
+        s.names[slot].added = if s.names[slot].added == RENAME_NONE { j.to_u32() } else { RENAME_MANY }
+    }
+}
+
+@overflow(wrap)
+priv fn rename_name_slot(
+    names: [RenameName]
+    paths: [u8]
+    deleted: [RenameFile]
+    added: [RenameFile]
+    base: [u8]
+) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for c in base { h = (h ^ c.to_u64()) * 0x100000001b3 }
+    let mask = names.len() - 1
+    let slot = (h ^ h >> 32) & mask
+    loop {
+        if names[slot].file == RENAME_NONE { return slot }
+        let file = names[slot].file.to_u64()
+        let other = if file < deleted.len() { deleted[file] } else { added[file - deleted.len()] }
+        if std.bytes.eq(rename_base(paths, other), base) { return slot }
+        slot = (slot + 1) & mask
+    }
+}
+
+/// git's `estimate_similarity`: the share of the larger file that is in both, out of 60000, or 0 if the sizes alone
+/// rule out `min_score`.
+@overflow(wrap)
+priv fn rename_score(
+    mut s: RenameScratch
+    deleted: [RenameFile]
+    added: [RenameFile]
+    src: u64
+    dst: u64
+    min_score: u64
+    read: (RenameFile, RenameWant, mut Vec<u8>) -> u64 fails E
+) -> u64 fails E {
+    if !rename_regular(deleted[src]) || !rename_regular(added[dst]) { return 0 }
+    let a = src
+    let b = deleted.len() + dst
+    rename_size(mut s, a, deleted[src], read)?
+    rename_size(mut s, b, added[dst], read)?
+    let larger = std.num.max(s.states[a].size, s.states[b].size)
+    let smaller = std.num.min(s.states[a].size, s.states[b].size)
+    if larger * (RENAME_MAX_SCORE - min_score) < (larger - smaller) * RENAME_MAX_SCORE { return 0 }
+    if larger == 0 { return 0 }
+    rename_print(mut s, a, deleted[src], read)?
+    rename_print(mut s, b, added[dst], read)?
+    if s.target_file != b {
+        rename_clear_target(mut s)
+        for k in s.states[b].from..s.states[b].to { s.target[s.prints[k] >> 32] = s.prints[k].to_u32() }
+        s.target_file = b
+    }
+    rename_shared(s.prints[s.states[a].from..s.states[a].to], s.target) * RENAME_MAX_SCORE / larger
+}
+
+/// How many bytes of the chunks in `print` the target has as well.
+@overflow(wrap)
+priv fn rename_shared(print: [u64], target: [u32]) -> u64 {
+    let copied: u64 = 0
+    for x in print { copied += std.num.min(x & 0xffffffff, target[x >> 32].to_u64()) }
+    copied
+}
+
+priv fn rename_clear_target(mut s: RenameScratch) {
+    if s.target_file == RENAME_NO_TARGET { return }
+    let old = s.states[s.target_file]
+    for k in old.from..old.to { s.target[s.prints[k] >> 32] = 0 }
+    s.target_file = RENAME_NO_TARGET
+}
+
+@inline
+priv fn rename_size(
+    mut s: RenameScratch
+    at: u64
+    file: RenameFile
+    read: (RenameFile, RenameWant, mut Vec<u8>) -> u64 fails E
+) fails E {
+    if s.states[at].sized { return }
+    s.content.clear()
+    s.states[at].size = read(file, .Size, mut s.content)?
+    s.states[at].sized = true
+}
+
+/// git's `hash_chars`: cuts the file into chunks that end at a newline or after 64 bytes, and adds up the bytes of
+/// the chunks with the same hash.
+priv fn rename_print(
+    mut s: RenameScratch
+    at: u64
+    file: RenameFile
+    read: (RenameFile, RenameWant, mut Vec<u8>) -> u64 fails E
+) fails E {
+    if s.states[at].printed { return }
+    s.content.clear()
+    let _ = read(file, .Content, mut s.content)?
+    let data: [u8] = s.content
+    let text = match file.text {
+        .Text => true
+        .Binary => false
+        .Auto => {
+            let look = std.num.min(data.len(), 8000)
+            std.bytes.find_byte(data, 0, look, 0) == look
+        }
+    }
+    let from = s.prints.len()
+    rename_chunks(data, text, mut s.counts, mut s.prints)
+    s.states[at].from = from
+    s.states[at].to = s.prints.len()
+    s.states[at].printed = true
+}
+
+@overflow(wrap)
+priv fn rename_chunks(data: [u8], text: bool, mut counts: Vec<u32>, mut prints: Vec<u64>) {
+    let from = prints.len()
+    let high: u32 = 0
+    let low: u32 = 0
+    let n: u32 = 0
+    for i in 0..data.len() {
+        let c = data[i]
+        if c == '\r' && text && i + 1 < data.len() && data[i + 1] == '\n' { continue }
+        let old = low
+        low = (low << 7 ^ high >> 25) + c.to_u32()
+        high = high << 7 ^ old >> 25
+        n += 1
+        if n < 64 && c != '\n' { continue }
+        let h = ((low + high * 0x61) % 107927).to_u64()
+        if counts[h] == 0 { prints.push(h << 32) }
+        counts[h] += n
+        n = 0
+        low = 0
+        high = 0
+    }
+    if n > 0 {
+        let h = ((low + high * 0x61) % 107927).to_u64()
+        if counts[h] == 0 { prints.push(h << 32) }
+        counts[h] += n
+    }
+    for k in from..prints.len() {
+        let h = prints[k] >> 32
+        prints[k] = prints[k] | counts[h].to_u64()
+        counts[h] = 0
+    }
+}
+
+/// Compares every file left with every other: the best four sources of each destination compete, best score first.
+@overflow(wrap)
+priv fn rename_matrix(
+    mut s: RenameScratch
+    paths: [u8]
+    deleted: [RenameFile]
+    added: [RenameFile]
+    min_score: u64
+    mut out: Vec<RenameMatch>
+    read: (RenameFile, RenameWant, mut Vec<u8>) -> u64 fails E
+) fails E {
+    s.scores.clear()
+    for j in 0..added.len() {
+        if out[j].from != RENAME_NONE { continue }
+        let first = s.scores.len()
+        for _ in 0..RENAME_CANDIDATES {
+            s.scores.push(RenameScore { added: RENAME_NONE, deleted: 0, score: 0, same_name: 0 })
+        }
+        let worst = first
+        for k in 0..s.left.len() {
+            let i = s.left[k].to_u64()
+            let same_name: u32 = if std.bytes.eq(rename_base(paths, deleted[i]), rename_base(paths, added[j])) {
+                1
+            } else {
+                0
+            }
+            let w = s.scores[worst]
+            if w.added != RENAME_NONE && w.score > 0 && rename_regular(deleted[i]) && rename_regular(added[j]) {
+                // Hopeless by size alone: skip it before reading or counting anything.
+                rename_size(mut s, i, deleted[i], read)?
+                let x = s.states[i].size
+                let y = s.states[deleted.len() + j].size
+                let most = std.num.min(x, y) * RENAME_MAX_SCORE / std.num.max(std.num.max(x, y), 1)
+                if most < w.score.to_u64() || most == w.score.to_u64() && same_name <= w.same_name { continue }
+            }
+            let score = rename_score(mut s, deleted, added, i, j, min_score, read)?
+            let mine = RenameScore { added: j.to_u32(), deleted: i.to_u32(), score: score.to_u32(), same_name }
+            if !rename_better(mine, w) { continue }
+            // Even hopeless scores take a place, as in git: which one falls out decides the order of equal ones.
+            s.scores[worst] = mine
+            worst = first
+            for c in first + 1..first + RENAME_CANDIDATES {
+                if rename_better(s.scores[worst], s.scores[c]) { worst = c }
+            }
+        }
+    }
+    rename_clear_target(mut s)
+    // git sorts stably; the position in the key does the same.
+    s.order.clear()
+    for k in 0..s.scores.len() {
+        let x = s.scores[k]
+        if x.added != RENAME_NONE && x.score.to_u64() >= min_score {
+            let rank = (RENAME_MAX_SCORE - x.score.to_u64()) * 2 + 1 - x.same_name.to_u64()
+            s.order.push(rank << 40 | k)
+        }
+    }
+    s.order.sort_u64()
+    for key in s.order {
+        let x = s.scores[key & 0xffffffffff]
+        if out[x.added.to_u64()].from != RENAME_NONE || s.used[x.deleted.to_u64()] { continue }
+        s.used[x.deleted.to_u64()] = true
+        out[x.added.to_u64()] = RenameMatch { from: x.deleted, score: x.score }
+    }
+}
+
+/// Whether git's `score_compare` puts `a` strictly before `b`.
+@inline
+priv fn rename_better(a: RenameScore, b: RenameScore) -> bool {
+    if a.added == RENAME_NONE { return false }
+    if b.added == RENAME_NONE { return true }
+    if a.score == b.score { a.same_name > b.same_name } else { a.score > b.score }
+}

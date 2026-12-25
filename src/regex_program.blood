@@ -1,0 +1,393 @@
+/// The compiled pattern: an automaton over symbols instead of bytes.
+///
+/// A symbol is a byte, or in a UTF-8 pattern that cares about whole characters also one of a few
+/// kinds of non-ASCII character. Symbols the pattern can't tell apart share a column of the
+/// transition table.
+namespace pickaxe
+
+// Kinds of non-ASCII text, after the 128 ASCII symbols. A byte that belongs to no character
+// matches nothing, but glibc takes it for the Latin-1 letter with its number when it looks for
+// words.
+priv const RX_BAD_PLAIN: u64 = 128
+priv const RX_BAD_WORD: u64 = 129
+priv const RX_LETTER: u64 = 130
+priv const RX_SYMBOL: u64 = 131
+priv const RX_SPACE: u64 = 132
+priv const RX_OTHER: u64 = 133
+/// Letters in some releases of glibc only: fine as long as that makes no difference.
+priv const RX_MAYBE: u64 = 134
+priv const RX_BAD_MAYBE: u64 = 135
+/// Can't be told.
+priv const RX_UNSURE_SYMBOL: u64 = 136
+/// The non-ASCII characters of the pattern itself.
+priv const RX_FIRST_CHAR: u64 = 137
+
+priv const RX_NO_SYMBOL: u16 = 0xffff
+
+// What is on one side of a position.
+priv const RX_AT_WORD: u32 = 1
+priv const RX_AT_NEWLINE: u32 = 2
+priv const RX_AT_BEGBUF: u32 = 4
+priv const RX_AT_ENDBUF: u32 = 8
+
+/// A node that consumes a symbol, or the end mark.
+@derive(Copy)
+priv struct RxNode {
+    end: bool
+    constraint: u32
+    accepts: [u64; 4]
+    /// Its successors: `closure[from..to]`, and with the nodes left out, `whole[all_from..all_to]`.
+    from: u64
+    to: u64
+    all_from: u64
+    all_to: u64
+    /// The first byte of the non-ASCII character this is, or 0.
+    lead: u8
+}
+
+/// What to do with a pattern, for callers that skip text without looking at it.
+pub struct RegexFacts {
+    /// Some match may include a newline.
+    pub can_match_newline: bool
+    /// Some match may be empty.
+    pub can_match_empty: bool
+    /// `Regex.count` over a file is the sum of `Regex.count` over its lines.
+    pub line_local: bool
+    /// Every match contains one of these; nothing is known when this is empty.
+    pub literals: Vec<Vec<u8>>
+    /// The literals are lowercase and stand for any ASCII case.
+    pub literals_ignore_case: bool
+    /// UTF-8 with ignored case: glibc gets confused by the few characters whose uppercase has
+    /// another length, so text with one is always `Unsure`, literals or not. See
+    /// `Regex.has_odd_case`.
+    pub odd_case: bool
+    /// The C locale and UTF-8 may give different answers for text that isn't ASCII.
+    pub mode_matters: bool
+    /// Asks which characters are letters, spaces and so on. In an 8-bit locale other than C, or on
+    /// Windows, that is unknown for text that isn't ASCII.
+    pub ctype_matters: bool
+}
+
+/// A compiled pattern. Never changes, so threads can share it; each brings a `RegexScratch`.
+pub struct Regex {
+    pub facts: pickaxe.RegexFacts
+    priv nodes: Vec<RxNode>
+    priv closure: Vec<u32>
+    priv start_from: u64
+    priv start_to: u64
+    /// For `rx_slip` only: closures with every node of glibc's automaton, and those with a
+    /// constraint.
+    priv whole: Vec<u32>
+    priv whole_start_from: u64
+    priv whole_start_to: u64
+    priv constrained: Vec<bool>
+    /// Byte to column; 0 for a byte that needs decoding.
+    priv byte_columns: [u16; 256]
+    priv symbol_columns: [u16; 256]
+    /// The symbols a column stands for: two when the answer must not depend on which.
+    priv column_a: Vec<u16>
+    priv column_b: Vec<u16>
+    /// The last column is the end of the text.
+    priv columns: u64
+    priv chars: Vec<u32>
+    /// Take surrogates for characters, as glibc's shortcut for `.` does.
+    priv lax: bool
+    priv icase: bool
+    /// Look up the category of characters.
+    priv ctype: bool
+    /// Every match contains one of the literals this finds. Searches nothing when it has none.
+    priv scan: RxScan
+    /// ... and a literal is a match.
+    priv scan_is_match: bool
+    /// The pattern is one literal, case and all.
+    priv plain: bool
+}
+
+pub fn Regex.compile(pattern: [u8], icase: bool, utf8: bool) -> pickaxe.Regex fails { pickaxe.RegexError } {
+    let p = rx_parser(pattern, icase, utf8)?
+    let root = rx_parse(mut p)?
+
+    // Everything about literals comes from the tree as parsed.
+    let text = rx_text_of(p, root, 0)
+    let anchored = false
+    for t in p.tree { if t.kind == .Anchor { anchored = true } }
+    let literals = rx_best(text)
+    let scanned = literals.clone()
+    let scan_is_match = text.known && !anchored && !scanned.is_empty()
+    if rx_score(scanned) < 9 && !scan_is_match { scanned = [] }
+
+    // Does UTF-8 need characters, or will bytes do?
+    let wide = p.uses != 0
+    for s in p.sets {
+        if s.wide { wide = true }
+    }
+    let by_char = utf8 && wide
+    let buffer_anchors = false
+    for t in p.tree { if t.kind == .Anchor && t.arg & (RX_PREV_BEGBUF | RX_NEXT_ENDBUF) != 0 { buffer_anchors = true } }
+
+    let chars: Vec<u32> = []
+    for s in p.sets {
+        for cp in s.chars { rx_insert(mut chars, cp) }
+    }
+    if chars.len() > 100 { rx_refuse("many different non-ASCII characters")? }
+    let accepts: Vec<[u64; 4]> = []
+    for s in p.sets { accepts.push(rx_accepts(s, chars, by_char, p.uses)?) }
+
+    let n = rx_build(mut p, root)?
+    let re = Regex {
+        facts: RegexFacts {
+            can_match_newline: false
+            can_match_empty: false
+            line_local: false
+            literals: move literals
+            literals_ignore_case: icase
+            odd_case: icase && utf8
+            mode_matters: icase || (p.mode_matters || p.uses != 0) && !(text.known && !anchored && text.exact.len() == 1 && std.bytes.eq(text.exact[0], pattern))
+            ctype_matters: p.uses != 0
+        }
+        nodes: [], closure: [], start_from: 0, start_to: 0, whole: [], whole_start_from: 0, whole_start_to: 0, constrained: []
+        byte_columns: [0; 256], symbol_columns: [0; 256], column_a: [], column_b: [], columns: 0
+        chars: move chars
+        lax: utf8 && !icase && !p.complex
+        icase
+        ctype: p.uses != 0
+        scan: rx_scan(scanned, icase)
+        scan_is_match
+        plain: scan_is_match && !icase && scanned.len() == 1
+    }
+    rx_nodes(mut re, n, p.sets, accepts)
+    rx_columns(mut re, p.uses, icase, by_char, accepts)
+    for x in re.nodes {
+        if !x.end && rx_bit(x.accepts, '\n') { re.facts.can_match_newline = true }
+    }
+    for i in re.start_from..re.start_to {
+        if re.nodes[re.closure[i].to_u64()].end { re.facts.can_match_empty = true }
+    }
+    re.facts.line_local = !re.facts.can_match_newline && !re.facts.can_match_empty && !buffer_anchors
+    re
+}
+
+/// A set as a set of symbols.
+priv fn rx_accepts(s: RxSet, chars: Vec<u32>, by_char: bool, uses: u32) -> [u64; 4] fails { pickaxe.RegexError } {
+    let out = s.bits
+    if !by_char { return out }
+    out[2] = 0
+    out[3] = 0
+    if !s.wide { return out }
+    for kind in RX_LETTER..=RX_OTHER {
+        if rx_in_classes(s.classes, kind) != s.negated { rx_set_bit(mut out, kind.to_u8()) }
+    }
+    for i in 0..chars.len() {
+        let kind = rx_symbol_kind(rx_cp_category(chars[i], false))
+        if uses != 0 && (kind >= RX_MAYBE || rx_unknown_kind(kind, uses)) { rx_refuse("a character whose class is uncertain")? }
+        let member = uses != 0 && rx_in_classes(s.classes, kind)
+        for c in s.chars { if c == chars[i] { member = true } }
+        if member != s.negated { rx_set_bit(mut out, (RX_FIRST_CHAR + i).to_u8()) }
+    }
+    out
+}
+
+priv fn rx_in_classes(classes: u32, kind: u64) -> bool {
+    let has = if kind == RX_LETTER {
+        RX_USES_ALNUM | RX_USES_PRINT
+    } else if kind == RX_SYMBOL {
+        RX_USES_PRINT | RX_USES_PUNCT
+    } else if kind == RX_SPACE {
+        RX_USES_SPACE
+    } else {
+        0
+    }
+    classes & has != 0
+}
+
+/// Do characters of this kind differ in one of the classes the pattern asks about?
+priv fn rx_unknown_kind(kind: u64, uses: u32) -> bool {
+    if kind == RX_LETTER { return uses & RX_USES_CASE != 0 }
+    if kind == RX_SPACE || kind == RX_OTHER { return uses & (RX_USES_PRINT | RX_USES_PUNCT | RX_USES_CTRL) != 0 }
+    if kind == RX_MAYBE { return uses & ~(RX_USES_ALNUM | RX_USES_SPACE) != 0 }
+    kind == RX_UNSURE_SYMBOL
+}
+
+priv fn rx_symbol_kind(category: u8) -> u64 {
+    match category {
+        RX_CP_LETTER => RX_LETTER,
+        RX_CP_SYMBOL => RX_SYMBOL,
+        RX_CP_SPACE => RX_SPACE,
+        RX_CP_OTHER => RX_OTHER,
+        RX_CP_MAYBE => RX_MAYBE,
+        _ => RX_UNSURE_SYMBOL,
+    }
+}
+
+/// Keeps the nodes that consume text or end it, with their closures flattened.
+priv fn rx_nodes(mut re: pickaxe.Regex, n: RxNfa, sets: Vec<RxSet>, accepts: Vec<[u64; 4]>) {
+    let ids: Vec<u32> = []
+    let kept: u32 = 0
+    for kind in n.kinds {
+        let keep = kind == .Set || kind == .End
+        ids.push(if keep { kept } else { RX_NONE })
+        if keep { kept += 1 }
+    }
+    // A closure is shared by all the nodes that lead to it.
+    let at: Vec<u64> = []
+    let end: Vec<u64> = []
+    let all_at: Vec<u64> = []
+    let all_end: Vec<u64> = []
+    for i in 0..n.kinds.len() {
+        re.constrained.push(n.constraints[i] != 0)
+        all_at.push(re.whole.len())
+        for x in n.closures[i] { re.whole.push(x) }
+        all_end.push(re.whole.len())
+        at.push(re.closure.len())
+        for x in n.closures[i] {
+            if ids[x.to_u64()] != RX_NONE { re.closure.push(ids[x.to_u64()]) }
+        }
+        end.push(re.closure.len())
+    }
+    for i in 0..n.kinds.len() {
+        if ids[i] == RX_NONE { continue }
+        if n.kinds[i] == .End {
+            re.nodes.push(RxNode { end: true, constraint: n.constraints[i], accepts: [0; 4], from: 0, to: 0, all_from: 0, all_to: 0, lead: 0 })
+        } else {
+            let next = n.nexts[i].to_u64()
+            let set = n.args[i].to_u64()
+            let lead = if sets[set].literal && !sets[set].chars.is_empty() { rx_encode(sets[set].chars[0])[0] } else { 0 }
+            re.nodes.push(RxNode { end: false, constraint: n.constraints[i], accepts: accepts[set], from: at[next], to: end[next], all_from: all_at[next], all_to: all_end[next], lead })
+        }
+    }
+    re.start_from = at[n.start.to_u64()]
+    re.start_to = end[n.start.to_u64()]
+    re.whole_start_from = all_at[n.start.to_u64()]
+    re.whole_start_to = all_end[n.start.to_u64()]
+}
+
+/// What a symbol means to the anchors next to it.
+priv fn rx_context(re: pickaxe.Regex, symbol: u64) -> u32 {
+    if symbol == '\n' { return RX_AT_NEWLINE }
+    if !re.ctype { return 0 }
+    let word = if symbol < 128 {
+        symbol >= '0' && symbol <= '9' || symbol >= 'A' && symbol <= 'Z' || symbol >= 'a' && symbol <= 'z' || symbol == '_'
+    } else if symbol >= RX_FIRST_CHAR && symbol - RX_FIRST_CHAR < re.chars.len() {
+        rx_symbol_kind(rx_cp_category(re.chars[symbol - RX_FIRST_CHAR], false)) == RX_LETTER
+    } else {
+        re.by_char() && (symbol == RX_LETTER || symbol == RX_BAD_WORD)
+    }
+    if word { RX_AT_WORD } else { 0 }
+}
+
+/// Are bytes from 0x80 on decoded to characters?
+@inline
+priv fn Regex.by_char(re: pickaxe.Regex) -> bool { re.byte_columns[255] == 0 }
+
+/// Groups the symbols that no node and no anchor can tell apart.
+priv fn rx_columns(mut re: pickaxe.Regex, uses: u32, icase: bool, by_char: bool, accepts: Vec<[u64; 4]>) {
+    let symbols = if by_char { RX_FIRST_CHAR + re.chars.len() } else { 256 }
+    // `rx_context` asks `by_char`, which goes by this table.
+    for b in 128..256 { re.byte_columns[b] = if by_char { 0 } else { 1 } }
+    let groups: Vec<u32> = Vec.filled<u32>(symbols, 0)
+    let count: u32 = 1
+    for pass in 0..accepts.len() + 2 {
+        let renamed: Vec<u32> = Vec.filled<u32>(count.to_u64() * 2, RX_NONE)
+        count = 0
+        for s in 0..symbols {
+            let bit = if pass < accepts.len() {
+                rx_bit(accepts[pass], s.to_u8())
+            } else if pass == accepts.len() {
+                rx_context(re, s) == RX_AT_WORD
+            } else {
+                s == '\n'
+            }
+            let key = groups[s].to_u64() * 2 + if bit { 1 } else { 0 }
+            if renamed[key] == RX_NONE {
+                renamed[key] = count
+                count += 1
+            }
+            groups[s] = renamed[key]
+        }
+    }
+    // Column 0 is never used, so a byte that needs decoding runs into an empty cell.
+    re.column_a = Vec.filled<u16>(count.to_u64() + 1, 0)
+    re.column_b = Vec.filled<u16>(count.to_u64() + 1, 0)
+    for s in 0..symbols {
+        let column = groups[s].to_u64() + 1
+        re.symbol_columns[s] = column.to_u16()
+        re.column_a[column] = s.to_u16()
+        re.column_b[column] = s.to_u16()
+    }
+    if by_char {
+        rx_odd_column(mut re, RX_UNSURE_SYMBOL, RX_NO_SYMBOL, RX_NO_SYMBOL)
+        rx_odd_column(mut re, RX_BAD_MAYBE, RX_BAD_PLAIN.to_u16(), RX_BAD_WORD.to_u16())
+        for kind in RX_LETTER..=RX_MAYBE {
+            if rx_unknown_kind(kind, uses) {
+                re.symbol_columns[kind] = re.symbol_columns[RX_UNSURE_SYMBOL]
+            } else if kind == RX_MAYBE {
+                rx_odd_column(mut re, kind, RX_LETTER.to_u16(), RX_OTHER.to_u16())
+            }
+        }
+    }
+    re.columns = re.column_a.len() + 1
+    for b in 0..256 {
+        let c = b.to_u8()
+        if b < 128 || !by_char { re.byte_columns[b] = re.symbol_columns[if icase { rx_upper(c).to_u64() } else { b }] }
+    }
+}
+
+priv fn rx_odd_column(mut re: pickaxe.Regex, symbol: u64, a: u16, b: u16) {
+    re.symbol_columns[symbol] = re.column_a.len().to_u16()
+    re.column_a.push(a)
+    re.column_b.push(b)
+}
+
+/// The column of the non-ASCII character at `at`, and its length.
+@overflow(wrap)
+priv fn rx_wide_column(re: pickaxe.Regex, d: [u8], at: u64) -> (u64, u64) {
+    let (cp, len) = rx_decode(d, at, re.lax)
+    let symbol = if len == 1 {
+        rx_stray_byte(re, d, at)
+    } else {
+        let known = RX_NONE.to_u64()
+        for i in 0..re.chars.len() { if re.chars[i] == cp { known = RX_FIRST_CHAR + i } }
+        if known != RX_NONE.to_u64() {
+            known
+        } else if cp > 0x10ffff && !re.lax {
+            RX_UNSURE_SYMBOL
+        } else if re.ctype {
+            rx_symbol_kind(rx_cp_category(cp, re.icase))
+        } else {
+            RX_OTHER
+        }
+    }
+    (re.symbol_columns[symbol].to_u64(), len)
+}
+
+/// The symbol of a byte that is no character.
+@overflow(wrap)
+priv fn rx_stray_byte(re: pickaxe.Regex, d: [u8], at: u64) -> u64 {
+    if !re.ctype { return RX_BAD_PLAIN }
+    match rx_cp_category(d[at].to_u32(), false) {
+        RX_CP_LETTER => RX_BAD_WORD,
+        RX_CP_SYMBOL | RX_CP_SPACE | RX_CP_OTHER => RX_BAD_PLAIN,
+        _ => RX_BAD_MAYBE,
+    }
+}
+
+/// The first character in `d[from..to]` that makes glibc's REG_ICASE unreliable, or `to`: one
+/// whose uppercase has another length, or one that the end of the text cuts off.
+@overflow(wrap)
+priv fn rx_odd_case(d: [u8], from: u64, to: u64) -> u64 {
+    let at = from
+    while true {
+        at = std.bytes.find_non_ascii(d, at, to)
+        if at >= to { return to }
+        let (cp, len) = rx_decode(d, at, false)
+        if len > 1 {
+            if cp > 0x10ffff || rx_cp_category(cp, true) == RX_CP_UNKNOWN { return at }
+        } else if d[at] >= 0xc2 {
+            let end = at + 1
+            while end < d.len() && d[end] & 0xc0 == 0x80 { end += 1 }
+            if end == d.len() { return at }
+        }
+        at += len
+    }
+    to
+}
