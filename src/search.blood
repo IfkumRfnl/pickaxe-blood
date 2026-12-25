@@ -68,6 +68,12 @@ pub fn Stopwatch.lap(mut w: Stopwatch, what: str) needs { std.sys.Stdio } {
     w.last = now
 }
 
+/// Where the index is kept, if there is to be one.
+pub struct IndexFiles { home: str, dir: str, names: Vec<str> }
+
+/// Raised when the index turns out to be damaged: the search starts over without it.
+pub const INDEX_DAMAGED: str = "the index is damaged"
+
 /// Prints to stdout. A reader that went away ends the program quietly, as it would end git.
 pub struct Sink { out: std.bytes.Bytes, started: bool, closed: bool }
 
@@ -87,7 +93,7 @@ priv fn hex_lines(h: History, commits: [u32]) -> std.bytes.Bytes {
     b
 }
 
-pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [str], from: [u64], mut sink: Sink) -> u8
+pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, files: [[u8]], mut sink: Sink) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let workers = std.tasks.Tasks.width()
     let watch = Stopwatch.start()
@@ -163,7 +169,13 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
     }
 
     // History, and the commits git would look at.
-    let h = History.new()
+    let loaded = Loaded { index: Index.none(store.dir), history: History.new(), records: Records.new() }
+    if files.len() > 0 {
+        let .Some(x) = Index.load(store.dir, store.names, files, workers) else { fail Handoff { why: INDEX_DAMAGED } }
+        loaded = move x
+        watch.lap("index")
+    }
+    let Loaded { index, history: h, records } = move loaded
     h.extend(st, tip_ids, place.config.flag("core.commitgraph", true)?, workers)?
     watch.lap("commits")
     let tips: Vec<Tip> = []
@@ -226,16 +238,26 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
     for a in q.show_args { if (a.starts_with("-M") && a.len() > 2) || a.starts_with("-U") || a.starts_with("--unified") || a.starts_with("--find-renames=") { loose = true } }
     let by_default = place.config.renames()?
     let finder = Finder {
-        records: Records.new(), counts: Counts.new(), job: BlockJob { probe: make_probe(q)? }, presence: [],
+        records: move records, whole_records: Records.new(), counts: Counts.new(),
+        job: BlockJob { probe: make_probe(q)?, pack: !store.home.is_empty() }, blocks: [], packed: 0, keep: 0, presence: [],
         options: JudgeOptions {
             lines: q.look is .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, inside: [], attrs: .None, loose,
         },
         converts: q.textconv && has_converters(place.config),
     }
+    let limit = index_limit()
+    finder.keep = finder.records.order.len()
+    if finder.keep > 0 && !finder.whole() {
+        let done = index.search(finder.job, finder.job.probe.texts(), workers)
+        let .Some(found) = done else { fail Handoff { why: INDEX_DAMAGED } }
+        finder.counts.add(finder.records.base, finder.records.order, found)
+        if q.look is .Lines { for b in index.binaries() { finder.counts.binary[b.to_u64()] = true } }
+        watch.lap("index search")
+    }
     // Small batches first, so that the newest hits are there at once, then larger and larger ones.
     let hits: Vec<u32> = []
     let at: u64 = 0
-    let size: u64 = 256
+    let size: u64 = if index.have.order > 0 { 8192 } else { 256 }
     while at < commits.len() {
         let batch = commits.view_of()[at..std.num.min<u64>(at + size, commits.len())]
         at += batch.len()
@@ -248,8 +270,14 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
             sink.flush()
             if done || sink.closed { break }
         } else { for c in found { hits.push(c) } }
+        if finder.packed > limit { finder.job.pack = false }
     }
     watch.lap("done")
+    if !store.home.is_empty() && (h.len() > index.have.commits || h.fresh.len() > 0 || finder.blocks.len() > 0) {
+        index.save(h, finder.records, h.fresh, finder.blocks, finder.keep, limit)
+        trim_home(store.home, store.dir, limit)
+        watch.lap("saving")
+    }
     if hits.len() == 0 && !q.git_does.is_empty() {
         // Nothing to show, but git should still get to complain about its options.
         hits.push(commits[0])
@@ -281,13 +309,30 @@ priv fn covered(h: History, limits: PathSpec) -> Vec<u8> fails { Handoff } {
 /// What a search has found out so far.
 struct Finder {
     records: Records
+    /// The same for searches that count in whole files, which leave nothing for the index.
+    whole_records: Records
     counts: Counts
     job: BlockJob
+    /// Blocks for the index, their size, and how many of the records they cover.
+    blocks: Vec<PackedBlock>
+    packed: u64
+    keep: u64
     options: JudgeOptions
     /// For snapshots: how many of their files hold the text, plus one; 0 while unknown.
     presence: Vec<u32>
     /// Some program converts files for git's diff.
     converts: bool
+}
+
+priv fn Finder.whole(f: Finder) -> bool { (f.job.probe is .WholeText { .. }) || (f.job.probe is .WholeMatches { .. }) }
+
+/// Texts of which every hit holds at least one; none when nothing is known.
+priv fn Probe.texts(p: Probe) -> Vec<Vec<u8>> {
+    match p {
+        .Text { needle } => [needle.text.clone()],
+        .Lines { re } | .Matches { re } => if re.facts.odd_case { [] } else { re.facts.literals.clone() },
+        _ => [],
+    }
 }
 
 priv fn has_converters(c: Config) -> bool {
@@ -353,16 +398,27 @@ priv fn Finder.batch(mut f: Finder, mut h: History, st: Store, q: Query, place: 
     let support = h.with_support(batch)
     let snapshots = support.len() > batch.len()
     for c in batch { if h.is_snapshot(c.to_u64()) { snapshots = true } }
-    let first = f.records.need(h, if snapshots { support.view_of() } else { batch }, f.options.inside)
-    let fresh = f.records.order.view_of()[first..f.records.order.len()]
-    let plan = Plan.new(h.paths.len(), fresh, f.records.home)
-    let whole = (f.job.probe is .WholeText { .. }) || (f.job.probe is .WholeMatches { .. })
-    if whole {
+    let these: [u32] = if snapshots { support.view_of() } else { batch }
+    if f.whole() {
+        let first = f.whole_records.need(h, these, f.options.inside)
+        let plan = Plan.new(h.paths.len(), f.whole_records.order.view_of()[first..f.whole_records.order.len()], f.whole_records.home)
         let done = count_whole(h, st, plan, f.job.probe, workers)?
-        f.counts.add(f.records.base, [], done)
+        f.counts.add(f.whole_records.base, [], done)
     } else {
-        let done = build_records(h, st, plan, f.records.base, workers, f.job)?
+        let first = f.records.need(h, these, f.options.inside)
+        let fresh = f.records.order.view_of()[first..f.records.order.len()]
+        let done: Vec<BlockDone> = []
+        if fresh.len() > 0 {
+            let plan = Plan.new(h.paths.len(), fresh, f.records.home)
+            done = build_records(h, st, plan, f.records.base, workers, f.job)?
+        }
         f.counts.add(f.records.base, fresh, done)
+        if f.job.pack {
+            for d in mut done {
+                if std.mem.replace(mut d.packed, .None) is .Some(p) { f.packed += p.data.len() + p.entries.len() * 4 + 8192; f.blocks.push(p) }
+            }
+            f.keep = f.records.order.len()
+        }
     }
     watch.lap("versions")
     f.learn_attributes(h, q, place, st, if snapshots { support.view_of() } else { batch })?

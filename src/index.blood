@@ -1,0 +1,532 @@
+/// What earlier searches found out, kept on disk: commits, changed files, and the line records,
+/// packed and with a filter. Everything in it is derived from objects that never change, so it can
+/// be out of date only by lacking something. It lives in the user's cache directory, never in the
+/// repository.
+///
+/// An index is a chain of segment files, each adding to those before it, and a small file `head`
+/// that names them. Files are written under a new name and never changed; `head` is replaced in one
+/// step. So readers never wait, two writers at once cost no more than one's work, and whatever is
+/// cut short or damaged fails its checksum and counts as not there.
+namespace pickaxe
+
+const MAGIC: str = "pickaxe-segment-1\n"
+const SECTIONS: u64 = 24
+const HEADER: u64 = 18 + 8 + 8 + 5 * 8 + 24 * 24 + 8
+
+const S_COMMITS: u64 = 0
+const S_TREES: u64 = 1
+const S_DATES: u64 = 2
+const S_PARENT_ENDS: u64 = 3
+const S_PARENTS: u64 = 4
+const S_AGAINST: u64 = 5
+const S_PAIRED: u64 = 6
+const S_PAIR_AT: u64 = 7
+const S_PAIR_N: u64 = 8
+const S_PAIR_AGAINST: u64 = 9
+const S_PAIRS: u64 = 10
+const S_PATHS: u64 = 11
+const S_PATH_ENDS: u64 = 12
+const S_PATH_HASHES: u64 = 13
+const S_BLOBS: u64 = 14
+const S_LINKS: u64 = 15
+const S_ORDER: u64 = 16
+const S_BASES: u64 = 17
+const S_HOMES: u64 = 18
+const S_BLOCKS: u64 = 19
+const S_ENTRIES: u64 = 20
+const S_ROWS: u64 = 21
+const S_ROW_SUMS: u64 = 22
+const S_TEXT: u64 = 23
+
+/// How much of each table there was at some point.
+@derive(Copy)
+pub struct Marks { commits: u64, pairs: u64, paths: u64, blobs: u64, order: u64 }
+
+/// A segment file as mapped.
+struct Segment { data: [u8], id: u64, before: Marks }
+
+@inline
+priv fn Segment.section(s: Segment, k: u64) -> [u8] {
+    let at = 18 + 8 + 8 + 40 + k * 24
+    let from = std.bytes.load_u64_le(s.data, at)
+    s.data[from..from + std.bytes.load_u64_le(s.data, at + 8)]
+}
+
+@inline
+priv fn Segment.sum(s: Segment, k: u64) -> u64 { std.bytes.load_u64_le(s.data, 18 + 8 + 8 + 40 + k * 24 + 16) }
+
+/// Checks the header; the sections are checked when they are read.
+priv fn Segment.open(data: [u8], id: u64, parent: u64) -> Option<Segment> {
+    if data.len() < HEADER || !starts_with_at(data, 0, MAGIC) { return .None }
+    if std.hash.wyhash(data[0..HEADER - 8], 1) != id || std.bytes.load_u64_le(data, HEADER - 8) != id { return .None }
+    if std.bytes.load_u64_le(data, 18) != data.len() || std.bytes.load_u64_le(data, 26) != parent { return .None }
+    for k in 0..SECTIONS {
+        let at = 74 + k * 24
+        let from = std.bytes.load_u64_le(data, at)
+        let n = std.bytes.load_u64_le(data, at + 8)
+        if from > data.len() || n > data.len() - from { return .None }
+    }
+    .Some(Segment { data, id, before: Marks {
+        commits: std.bytes.load_u64_le(data, 34), pairs: std.bytes.load_u64_le(data, 42), paths: std.bytes.load_u64_le(data, 50),
+        blobs: std.bytes.load_u64_le(data, 58), order: std.bytes.load_u64_le(data, 66),
+    } })
+}
+
+/// A packed block in a segment.
+@derive(Copy)
+pub struct BlockRef { segment: u32, number: u32, from: u64, len: u32, raw: u32, sum: u64, entry: u32, entries: u32 }
+
+/// A block made in this run.
+pub struct PackedBlock { data: Vec<u8>, raw: u64, sum: u64, entries: Vec<u32>, bits: Vec<u8> }
+
+pub struct Index {
+    dir: str
+    /// The segments in use, their names, and what there is of each table.
+    segments: Vec<Segment>
+    names: Vec<str>
+    blocks: Vec<BlockRef>
+    entries: Vec<u32>
+    /// Commits whose pairs each segment brought, one after the other, and where each one's end.
+    paired: Vec<u32>
+    paired_ends: Vec<u64>
+    have: Marks
+}
+
+pub fn Index.none(dir: str) -> Index {
+    Index { dir: dir.clone(), segments: [], names: [], blocks: [], entries: [], paired: [], paired_ends: [], have: Marks { commits: 0, pairs: 0, paths: 0, blobs: 0, order: 0 } }
+}
+
+/// The directory for all indexes.
+pub fn index_home() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("PICKAXE_NO_INDEX") is .Some(v) { if v != "" && v != "0" { return .None } }
+    if std.sys.Env.var("PICKAXE_CACHE_DIR") is .Some(v) { if v != "" { return .Some(v.clone()) } }
+    if std.os.target() is .Windows {
+        if std.sys.Env.var("LOCALAPPDATA") is .Some(v) { return .Some("$v/pickaxe") }
+        return .None
+    }
+    if std.sys.Env.var("XDG_CACHE_HOME") is .Some(v) { if v.starts_with("/") { return .Some("$v/pickaxe") } }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home == "" { return .None }
+    if std.os.target() is .MacOs { .Some("$home/Library/Caches/pickaxe") } else { .Some("$home/.cache/pickaxe") }
+}
+
+priv fn hex64(x: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_be(x)
+    let out = std.bytes.Bytes.new()
+    for c in b.view_of() { push_hex(mut out, [c], 2) }
+    lossy(out)
+}
+
+priv fn unhex64(s: str) -> Option<u64> {
+    if s.len() != 16 { return .None }
+    let x: u64 = 0
+    for i in 0u64..16 { let d = hex_digit(s.byte(i)); if d > 15 { return .None }; x = (x << 4) | d.to_u64() }
+    .Some(x)
+}
+
+/// One index for all worktrees of a repository.
+pub fn index_dir(home: str, repo: Repo) -> str needs { std.sys.Fs } {
+    let real = try { std.sys.Fs.resolve(repo.common_dir)? } catch { std.sys.IoError { .. } => repo.common_dir.clone() }
+    "$home/${hex64(std.hash.wyhash(real, 7))}"
+}
+
+/// Maps the files that `head` names, in order; none at all when anything is off.
+pub fn map_index(dir: str, mut maps: Vec<std.ReadMap>) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    let .Some(d) = read_file("$dir/head") else { return names }
+    let end = d.len()
+    if end < 18 || d[end - 1] != '\n' { return names }
+    let body = d.view_of()[0..end - 17]
+    if unhex64(lossy(d.view_of()[end - 17..end - 1])) != .Some(std.hash.wyhash(body, 3)) { return names }
+    for line in lossy(body).lines() {
+        if line.is_empty() { continue }
+        if line.len() != 24 || line.contains("/") { return [] }
+        match (try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str("$dir/$line"))) {
+            .Ok(m) => maps.push_linear(move m),
+            .Err(_) => return [],
+        }
+        names.push(line.clone())
+    }
+    names
+}
+
+/// `head` lists `ID` and `.segment`, 24 letters.
+priv fn segment_name(id: u64) -> str { "${hex64(id)}.segment" }
+
+struct Column { words: Vec<u32>, bytes: Vec<u8>, ok: bool }
+
+pub fn words_from(d: [u8], mut out: Vec<u32>) {
+    let n = d.len() / 4
+    let at = out.len()
+    out.reserve(n)
+    let i: u64 = 0
+    while i < n { out.push(std.bytes.load_u32_le(d, i * 4)); i += 1 }
+    let _ = at
+}
+
+pub fn bytes_of(words: [u32], mut out: Vec<u8>) {
+    out.reserve(words.len() * 4)
+    for w in words { out.push_u32_le(w) }
+}
+
+/// Reads one table from all segments and checks it.
+priv fn read_column(segments: [Segment], k: u64) -> Column {
+    let c = Column { words: [], bytes: [], ok: true }
+    let as_bytes = k == S_COMMITS || k == S_TREES || k == S_DATES || k == S_PATHS || k == S_BLOBS || k == S_LINKS || k == S_BLOCKS || k == S_ROW_SUMS
+    for s in segments {
+        let d = s.section(k)
+        if std.hash.wyhash(d, k) != s.sum(k) || (!as_bytes && d.len() % 4 != 0) { c.ok = false; return c }
+        if as_bytes { c.bytes.push_bytes(d) } else { words_from(d, mut c.words) }
+    }
+    c
+}
+
+pub struct Loaded { index: Index, history: History, records: Records }
+
+/// Everything the index holds, or `.None` when any of it is damaged.
+pub fn Index.load(dir: str, names: [str], files: [[u8]], workers: u64) -> Option<Loaded> needs { std.tasks.Tasks } {
+    let h = History.new()
+    let r = Records.new()
+    let x = Index.none(dir)
+    let parent: u64 = 0
+    for i in 0..files.len() {
+        let id = unhex64(names[i][0..16]) ?? 0
+        let .Some(s) = Segment.open(files[i], id, parent) else { return .None }
+        parent = id
+        x.segments.push(s)
+        x.names.push(names[i].clone())
+    }
+    let segments: [Segment] = x.segments
+    let next = std.sync.Atomic.new(0u64)
+    let parts: Vec<Vec<(u64, Column)>> = std.tasks.run_workers(workers, |_w: u64| -> Vec<(u64, Column)> {
+        let done: Vec<(u64, Column)> = []
+        while true {
+            let k = next.fetch_add(1, std.sync.Ordering.Relaxed)
+            if k >= S_ROWS { break }
+            done.push((k, read_column(segments, k)))
+        }
+        done
+    })
+    let columns: Vec<Column> = []
+    for _ in 0..S_ROWS { columns.push(Column { words: [], bytes: [], ok: false }) }
+    for p in move parts { for one in move p { let (k, c) = move one; columns[k] = move c } }
+    for c in columns { if !c.ok { return .None } }
+
+    let n = columns[S_COMMITS].bytes.len() / 20
+    let paths = columns[S_PATH_ENDS].words.len()
+    let blobs = columns[S_BLOBS].bytes.len() / 20
+    if columns[S_TREES].bytes.len() != n * 20 || columns[S_DATES].bytes.len() != n * 8 || columns[S_PARENT_ENDS].words.len() != n
+        || columns[S_AGAINST].words.len() != n || columns[S_PATH_HASHES].words.len() != paths || columns[S_LINKS].bytes.len() != blobs
+        || columns[S_PAIRED].words.len() != columns[S_PAIR_AT].words.len() || columns[S_PAIRED].words.len() != columns[S_PAIR_N].words.len()
+        || columns[S_PAIRED].words.len() != columns[S_PAIR_AGAINST].words.len()
+        || columns[S_BASES].words.len() != columns[S_ORDER].words.len() || columns[S_HOMES].words.len() != columns[S_ORDER].words.len() { return .None }
+    h.commits.raw = std.mem.take(mut columns[S_COMMITS].bytes)
+    h.trees = std.mem.take(mut columns[S_TREES].bytes)
+    h.dates.reserve(n)
+    for i in 0..n { h.dates.push(std.bytes.load_i64_le(columns[S_DATES].bytes, i * 8)) }
+    h.parent_ends = std.mem.take(mut columns[S_PARENT_ENDS].words)
+    h.parents = std.mem.take(mut columns[S_PARENTS].words)
+    h.against = std.mem.take(mut columns[S_AGAINST].words)
+    h.pair_at = Vec.filled<u32>(n, NONE)
+    h.pair_n = Vec.filled<u32>(n, 0)
+    for i in 0..columns[S_PAIRED].words.len() {
+        let c = columns[S_PAIRED].words[i].to_u64()
+        if c >= n { return .None }
+        h.pair_at[c] = columns[S_PAIR_AT].words[i]
+        h.pair_n[c] = columns[S_PAIR_N].words[i]
+        h.against[c] = columns[S_PAIR_AGAINST].words[i]
+    }
+    h.pairs = std.mem.take(mut columns[S_PAIRS].words)
+    h.paths.text = std.mem.take(mut columns[S_PATHS].bytes)
+    h.paths.ends = std.mem.take(mut columns[S_PATH_ENDS].words)
+    h.paths.hashes = std.mem.take(mut columns[S_PATH_HASHES].words)
+    h.blobs.raw = std.mem.take(mut columns[S_BLOBS].bytes)
+    h.links = std.mem.take(mut columns[S_LINKS].bytes)
+    r.base = Vec.filled<u32>(blobs, NO_RECORD)
+    r.home = Vec.filled<u32>(blobs, 0)
+    for i in 0..columns[S_ORDER].words.len() {
+        let b = columns[S_ORDER].words[i].to_u64()
+        if b >= blobs { return .None }
+        r.base[b] = columns[S_BASES].words[i]
+        r.home[b] = columns[S_HOMES].words[i]
+    }
+    r.order = std.mem.take(mut columns[S_ORDER].words)
+    x.entries = std.mem.take(mut columns[S_ENTRIES].words)
+    x.paired = std.mem.take(mut columns[S_PAIRED].words)
+
+    let entry: u64 = 0
+    let paired: u64 = 0
+    for i in 0..x.segments.len() {
+        let t = x.segments[i].section(S_BLOCKS)
+        let count = t.len() / 32
+        let end = entry
+        for k in 0..count {
+            let b = BlockRef {
+                segment: i.to_u32(), number: k.to_u32(), from: std.bytes.load_u64_le(t, k * 32), len: std.bytes.load_u32_le(t, k * 32 + 8),
+                raw: std.bytes.load_u32_le(t, k * 32 + 12), sum: std.bytes.load_u64_le(t, k * 32 + 16), entry: end.to_u32(), entries: std.bytes.load_u32_le(t, k * 32 + 24),
+            }
+            end += b.entries.to_u64() * 4
+            x.blocks.push(b)
+        }
+        entry += x.segments[i].section(S_ENTRIES).len() / 4
+        if end != entry || x.segments[i].section(S_ROWS).len() != ROWS * row_bytes(count) { return .None }
+        paired += x.segments[i].section(S_PAIRED).len() / 4
+        x.paired_ends.push(paired)
+    }
+    x.have = Marks { commits: n, pairs: h.pairs.len() / 3, paths, blobs, order: r.order.len() }
+    .Some(Loaded { index: move x, history: move h, records: move r })
+}
+
+/// Unpacks a block and checks it.
+priv fn Index.unpack(x: Index, b: BlockRef, mut scratch: std.compress.zstd.DecompressScratch, mut k: Block) -> bool {
+    let d = x.segments[b.segment.to_u64()].section(S_TEXT)
+    k.text.clear()
+    k.entries.clear()
+    if b.from > d.len() || b.len.to_u64() > d.len() - b.from { return false }
+    let packed = d[b.from..b.from + b.len.to_u64()]
+    if std.hash.wyhash(packed, 5) != b.sum { return false }
+    let n = try { std.compress.zstd.decompress_with_scratch_into(packed, b.raw.to_u64(), mut scratch, mut k.text)? } catch { _ => std.u64.MAX }
+    if n != b.raw.to_u64() { return false }
+    for i in b.entry.to_u64()..b.entry.to_u64() + b.entries.to_u64() * 4 { k.entries.push(x.entries[i]) }
+    true
+}
+
+/// Runs a probe over all blocks that may matter. `.None` when something turns out to be damaged.
+pub fn Index.search(x: Index, job: BlockJob, texts: [Vec<u8>], workers: u64) -> Option<Vec<BlockDone>> needs { std.tasks.Tasks } {
+    let may: Vec<bool> = []
+    for s in x.segments {
+        let blocks = s.section(S_BLOCKS).len() / 32
+        let sums = s.section(S_ROW_SUMS)
+        if std.hash.wyhash(sums, S_ROW_SUMS) != s.sum(S_ROW_SUMS) || sums.len() != 8192 { return .None }
+        if !blocks_with(s.section(S_ROWS), sums, blocks, texts, mut may) { return .None }
+    }
+    let todo: Vec<u32> = []
+    for i in 0..may.len() { if may[i] { todo.push(i.to_u32()) } }
+    let next = std.sync.Atomic.new(0u64)
+    let few = std.num.min<u64>(workers, (todo.len() + 1) / 2)
+    let parts: Vec<Option<Vec<BlockDone>>> = std.tasks.run_workers(std.num.max<u64>(few, 1), |_w: u64| -> Option<Vec<BlockDone>> {
+        let done: Vec<BlockDone> = []
+        if todo.len() == 0 { return .Some(done) }
+        let scratch = std.compress.zstd.DecompressScratch.new()
+        let k = Block.new()
+        while true {
+            let i = next.fetch_add(1, std.sync.Ordering.Relaxed)
+            if i >= todo.len() { break }
+            if !x.unpack(x.blocks[todo[i].to_u64()], mut scratch, mut k) { return .None }
+            done.push(job.finish(k))
+        }
+        .Some(done)
+    })
+    let all: Vec<BlockDone> = []
+    for p in move parts {
+        match move p {
+            .Some(list) => { for d in move list { all.push(move d) } },
+            .None => return .None,
+        }
+    }
+    .Some(all)
+}
+
+/// Marks the versions git calls binary.
+pub fn Index.binaries(x: Index) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let i: u64 = 0
+    while i < x.entries.len() {
+        if (x.entries[i + 3] & BINARY) != 0 { out.push(x.entries[i]) }
+        i += 4
+    }
+    out
+}
+
+/// Builds a segment file.
+struct Builder { data: Vec<u8>, table: Vec<u8> }
+
+priv fn Builder.add(mut b: Builder, k: u64, d: [u8]) {
+    b.table.push_u64_le(b.data.len())
+    b.table.push_u64_le(d.len())
+    // The packed text and the filter have checksums of their own, piece by piece.
+    b.table.push_u64_le(if k == S_TEXT || k == S_ROWS { 0 } else { std.hash.wyhash(d, k) })
+    b.data.push_bytes(d)
+}
+
+priv fn Builder.add_words(mut b: Builder, k: u64, w: [u32]) {
+    let d: Vec<u8> = []
+    bytes_of(w, mut d)
+    b.add(k, d)
+}
+
+/// Writes what this run has found out. `fresh_pairs` are the commits whose files were worked out,
+/// `blocks` the new blocks for all of `r.order` past what the index had, up to `keep`.
+pub fn Index.save(x: Index, h: History, r: Records, fresh_pairs: [u32], blocks: [PackedBlock], keep: u64, limit: u64) needs { std.sys.Fs, std.sys.Clock } {
+    let size: u64 = 0
+    for s in x.segments { size += s.data.len() }
+    let more: u64 = 0
+    for b in blocks { more += b.data.len() + b.entries.len() * 4 + 8192 }
+    if size + more + (h.commits.raw.len() - x.have.commits * 20) * 3 > limit { return }
+
+    // A long chain is shortened by writing its last, small segments anew together with the rest.
+    let from = x.segments.len()
+    if from >= 8 {
+        let tail: u64 = 0
+        while from > 0 && tail + x.segments[from - 1].data.len() < 64_000_000 { tail += x.segments[from - 1].data.len(); from -= 1 }
+        if x.segments.len() - from < 2 { if x.segments.len() > 40 { return }; from = x.segments.len() }
+    }
+    let m = if from < x.segments.len() { x.segments[from].before } else { x.have }
+    let parent: u64 = if from == 0 { 0 } else { x.segments[from - 1].id }
+
+    let b = Builder { data: Vec.filled<u8>(HEADER, 0), table: [] }
+    b.data.reserve(more + 1_000_000)
+    b.add(S_COMMITS, h.commits.raw.view_of()[m.commits * 20..h.commits.raw.len()])
+    b.add(S_TREES, h.trees.view_of()[m.commits * 20..h.trees.len()])
+    let dates: Vec<u8> = []
+    for i in m.commits..h.len() { dates.push_u64_le(h.dates[i].to_u64()) }
+    b.add(S_DATES, dates)
+    b.add_words(S_PARENT_ENDS, h.parent_ends.view_of()[m.commits..h.len()])
+    b.add_words(S_PARENTS, h.parents.view_of()[(if m.commits == 0 { 0 } else { h.parent_ends[m.commits - 1].to_u64() })..h.parents.len()])
+    b.add_words(S_AGAINST, h.against.view_of()[m.commits..h.len()])
+    let paired: Vec<u32> = []
+    for i in (if from == 0 { 0 } else { x.paired_ends[from - 1] })..x.paired.len() { paired.push(x.paired[i]) }
+    for c in fresh_pairs { paired.push(c) }
+    let at: Vec<u32> = []
+    let count: Vec<u32> = []
+    let against: Vec<u32> = []
+    for c in paired { at.push(h.pair_at[c.to_u64()]); count.push(h.pair_n[c.to_u64()]); against.push(h.against[c.to_u64()]) }
+    b.add_words(S_PAIRED, paired)
+    b.add_words(S_PAIR_AT, at)
+    b.add_words(S_PAIR_N, count)
+    b.add_words(S_PAIR_AGAINST, against)
+    b.add_words(S_PAIRS, h.pairs.view_of()[m.pairs * 3..h.pairs.len()])
+    b.add(S_PATHS, h.paths.text.view_of()[(if m.paths == 0 { 0 } else { h.paths.ends[m.paths - 1].to_u64() })..h.paths.text.len()])
+    b.add_words(S_PATH_ENDS, h.paths.ends.view_of()[m.paths..h.paths.len()])
+    b.add_words(S_PATH_HASHES, h.paths.hashes.view_of()[m.paths..h.paths.len()])
+    b.add(S_BLOBS, h.blobs.raw.view_of()[m.blobs * 20..h.blobs.raw.len()])
+    b.add(S_LINKS, h.links.view_of()[m.blobs..h.links.len()])
+    let order = r.order.view_of()[m.order..keep]
+    let bases: Vec<u32> = []
+    let homes: Vec<u32> = []
+    for o in order { bases.push(r.base[o.to_u64()]); homes.push(r.home[o.to_u64()]) }
+    b.add_words(S_ORDER, order)
+    b.add_words(S_BASES, bases)
+    b.add_words(S_HOMES, homes)
+
+    let table: Vec<u8> = []
+    let entries: Vec<u32> = []
+    let bits: Vec<Vec<u8>> = []
+    let text: u64 = 0
+    for old in x.blocks {
+        if old.segment.to_u64() < from { continue }
+        let s = x.segments[old.segment.to_u64()]
+        table.push_u64_le(text)
+        table.push_u32_le(old.len)
+        table.push_u32_le(old.raw)
+        table.push_u64_le(old.sum)
+        table.push_u32_le(old.entries)
+        table.push_u32_le(0)
+        for i in old.entry.to_u64()..old.entry.to_u64() + old.entries.to_u64() * 4 { entries.push(x.entries[i]) }
+        bits.push(bits_from_rows(s.section(S_ROWS), s.section(S_BLOCKS).len() / 32, old.number.to_u64()))
+        text += old.len.to_u64()
+    }
+    for new in blocks {
+        table.push_u64_le(text)
+        table.push_u32_le(new.data.len().to_u32())
+        table.push_u32_le(new.raw.to_u32())
+        table.push_u64_le(new.sum)
+        table.push_u32_le((new.entries.len() / 4).to_u32())
+        table.push_u32_le(0)
+        for e in new.entries { entries.push(e) }
+        bits.push(new.bits.clone())
+        text += new.data.len()
+    }
+    b.add(S_BLOCKS, table)
+    b.add_words(S_ENTRIES, entries)
+    let rows = rows_of(bits)
+    b.add(S_ROWS, rows)
+    b.add(S_ROW_SUMS, row_sums(rows, bits.len()))
+    b.table.push_u64_le(b.data.len())
+    b.table.push_u64_le(text)
+    b.table.push_u64_le(0)
+    for old in x.blocks {
+        if old.segment.to_u64() < from { continue }
+        let d = x.segments[old.segment.to_u64()].section(S_TEXT)
+        b.data.push_bytes(d[old.from..old.from + old.len.to_u64()])
+    }
+    for new in blocks { b.data.push_bytes(new.data) }
+
+    let head: Vec<u8> = []
+    head.push_bytes(MAGIC)
+    head.push_u64_le(b.data.len())
+    head.push_u64_le(parent)
+    for v in [m.commits, m.pairs, m.paths, m.blobs, m.order] { head.push_u64_le(v) }
+    head.push_bytes(b.table)
+    let id = std.hash.wyhash(head, 1)
+    head.push_u64_le(id)
+    let _ = std.slice.copy_bytes(mut b.data.items.slice_mut(0, HEADER), head)
+
+    let names: Vec<str> = []
+    for i in 0..from { names.push(x.names[i].clone()) }
+    names.push(segment_name(id))
+    try { write_index(x.dir, names, b.data)? } catch { std.sys.IoError { .. } => {} }
+}
+
+/// Puts a file in place under its final name in one step, or not at all.
+priv fn place_file(dir: str, name: str, data: [u8]) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let part = "$dir/$name.${hex64(std.hash.wyhash(name, std.perf.now_ns()))}.part"
+    let fd = std.sys.Fs.open(part, std.sys.OpenHow.CreateNew)?
+    let wrote = try { std.sys.Fs.write_all(fd, data)?; true } catch { std.sys.IoError { .. } => false }
+    std.sys.Fs.close_quiet(move fd)
+    let there = wrote && (try { std.sys.Fs.rename(part, "$dir/$name")?; true } catch { std.sys.IoError { .. } => false })
+    if !there { std.sys.Fs.remove(part) ?? (); fail std.sys.io(.Other { code: 0 }, name) }
+}
+
+priv fn write_index(dir: str, names: Vec<str>, data: [u8]) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    place_file(dir, names[names.len() - 1], data)?
+    let head = ""
+    for n in names { head.push(n); head.push("\n") }
+    let sum = hex64(std.hash.wyhash(head, 3))
+    head.push(sum)
+    head.push("\n")
+    place_file(dir, "head", head)?
+    // What no list names any more goes, unless another run may just be writing it.
+    let now = std.sys.Clock.wall().ns
+    for e in std.sys.Fs.list(dir)? {
+        if e.name == "head" || names.contains(e.name) || !(e.name.ends_with(".segment") || e.name.ends_with(".part")) { continue }
+        let age = try { now - std.sys.Fs.stat_os(std.path.OsPath.from_str("$dir/${e.name}"))?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+        if age > 600_000_000_000 { std.sys.Fs.remove("$dir/${e.name}") ?? () }
+    }
+}
+
+/// How large all indexes together may get, in bytes: PICKAXE_CACHE_MB, or 4 GB.
+pub fn index_limit() -> u64 needs { std.sys.Env } {
+    let n = std.num.parse_u64(std.sys.Env.var("PICKAXE_CACHE_MB") ?? "0") ?? 0
+    if n > 0 && n < 100_000_000 { return n * 1_000_000 }
+    4_000_000_000
+}
+
+/// Removes the indexes that were not added to for the longest time until the rest fits.
+pub fn trim_home(home: str, mine: str, limit: u64) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(home)? } catch { std.sys.IoError { .. } => return }
+    let sizes: Vec<(i64, u64, str)> = []
+    let total: u64 = 0
+    for e in entries {
+        if e.name.len() != 16 || !(e.kind is .Dir) { continue }
+        let dir = "$home/${e.name}"
+        let size: u64 = 0
+        for f in std.sys.Fs.list(dir) ?? [] {
+            size += try { std.sys.Fs.stat_os(std.path.OsPath.from_str("$dir/${f.name}"))?.len } catch { std.sys.IoError { .. } => 0 }
+        }
+        let used = try { std.sys.Fs.stat_os(std.path.OsPath.from_str("$dir/head"))?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+        total += size
+        if dir != mine { sizes.push((used, size, dir)) }
+    }
+    sizes.sort_by(|a: (i64, u64, str), b: (i64, u64, str)| -> std.Ordering { a.0.cmp(b.0) })
+    for s in sizes {
+        if total <= limit { break }
+        for f in std.sys.Fs.list(s.2) ?? [] {
+            if f.name == "head" || f.name.ends_with(".segment") || f.name.ends_with(".part") { std.sys.Fs.remove("${s.2}/${f.name}") ?? () }
+        }
+        std.sys.Fs.remove(s.2) ?? ()
+        total -= s.1
+    }
+}

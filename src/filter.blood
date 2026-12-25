@@ -1,0 +1,101 @@
+/// Which blocks can hold a text at all. Every run of three bytes in a block, letters in lower
+/// case, sets one of 65,536 bits; a text can only be where all of its runs are. The bits are
+/// stored by run and not by block: asking about eight runs reads eight short rows.
+namespace pickaxe
+
+pub const ROWS: u64 = 65_536
+/// Rows are checked in groups of this many.
+const ROW_GROUP: u64 = 64
+
+@inline
+@overflow(wrap)
+priv fn run_row(a: u8, b: u8, c: u8) -> u64 {
+    let x = a.to_u32() | (b.to_u32() << 8) | (c.to_u32() << 16)
+    ((x * 0x9E37_79B1) >> 16).to_u64()
+}
+
+/// The bits of one block, 8 KB.
+pub fn block_bits(text: [u8]) -> Vec<u8> {
+    let words: Vec<u64> = Vec.filled<u64>(ROWS / 64, 0)
+    if text.len() >= 3 {
+        let a = lower_byte(text[0])
+        let b = lower_byte(text[1])
+        for i in 2..text.len() {
+            let c = lower_byte(text[i])
+            let r = run_row(a, b, c)
+            words[r / 64] |= 1u64 << (r % 64)
+            a = b
+            b = c
+        }
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(ROWS / 8)
+    for w in words { out.push_u64_le(w) }
+    out
+}
+
+@inline
+pub fn row_bytes(blocks: u64) -> u64 { (blocks + 7) / 8 }
+
+/// Lays the bits of all blocks out by row.
+pub fn rows_of(blocks: [Vec<u8>]) -> Vec<u8> {
+    let width = row_bytes(blocks.len())
+    let out: Vec<u8> = Vec.filled<u8>(ROWS * width, 0)
+    for g in 0..width {
+        for at in 0..ROWS / 8 {
+            // Eight blocks, one byte of each: turn the square of bits over.
+            let x: u64 = 0
+            for k in 0u64..8 { if g * 8 + k < blocks.len() { x |= blocks[g * 8 + k][at].to_u64() << (k * 8) } }
+            if x == 0 { continue }
+            let t = (x ^ (x >> 7)) & 0x00AA_00AA_00AA_00AA
+            x = x ^ t ^ (t << 7)
+            t = (x ^ (x >> 14)) & 0x0000_CCCC_0000_CCCC
+            x = x ^ t ^ (t << 14)
+            t = (x ^ (x >> 28)) & 0x0000_0000_F0F0_F0F0
+            x = x ^ t ^ (t << 28)
+            for k in 0u64..8 { out[(at * 8 + k) * width + g] = ((x >> (k * 8)) & 255).to_u8() }
+        }
+    }
+    out
+}
+
+/// One block's bits out of rows, to put them together anew.
+pub fn bits_from_rows(rows: [u8], blocks: u64, block: u64) -> Vec<u8> {
+    let width = row_bytes(blocks)
+    let out: Vec<u8> = Vec.filled<u8>(ROWS / 8, 0)
+    for r in 0..ROWS {
+        let bit = (rows[r * width + block / 8] >> (block % 8).to_u8()) & 1
+        out[r / 8] |= bit << (r % 8).to_u8()
+    }
+    out
+}
+
+/// A checksum for every group of rows, so that a damaged filter is noticed without reading it all.
+pub fn row_sums(rows: [u8], blocks: u64) -> Vec<u8> {
+    let size = row_bytes(blocks) * ROW_GROUP
+    let out: Vec<u8> = []
+    for g in 0..ROWS / ROW_GROUP { out.push_u64_le(std.hash.wyhash(rows[g * size..(g + 1) * size], g)) }
+    out
+}
+
+/// Marks the blocks that may hold one of the texts; false when the filter is damaged. A text
+/// shorter than three bytes, or none at all, says nothing.
+pub fn blocks_with(rows: [u8], sums: [u8], blocks: u64, texts: [Vec<u8>], mut out: Vec<bool>) -> bool {
+    let first = out.len()
+    let width = row_bytes(blocks)
+    let blind = texts.len() == 0
+    for t in texts { if t.len() < 3 { blind = true } }
+    for _ in 0..blocks { out.push(blind) }
+    if blind { return true }
+    for t in texts {
+        let both: Vec<u8> = Vec.filled<u8>(width, 255)
+        for i in 2..t.len() {
+            let r = run_row(lower_byte(t[i - 2]), lower_byte(t[i - 1]), lower_byte(t[i]))
+            let g = r / ROW_GROUP
+            let size = width * ROW_GROUP
+            if std.hash.wyhash(rows[g * size..(g + 1) * size], g) != std.bytes.load_u64_le(sums, g * 8) { return false }
+            for k in 0..width { both[k] &= rows[r * width + k] }
+        }
+        for b in 0..blocks { if ((both[b / 8] >> (b % 8).to_u8()) & 1) != 0 { out[first + b] = true } }
+    }
+    true
+}

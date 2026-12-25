@@ -32,7 +32,7 @@ priv fn run_git(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Process, std.
 }
 
 /// Everything up to the search itself.
-priv fn search(args: [str], mut sink: Sink) -> u8
+priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let dir = "."
     let i: u64 = 0
@@ -59,6 +59,12 @@ priv fn search(args: [str], mut sink: Sink) -> u8
     let place = Place { dir: full, repo: move repo, config: move config }
 
     let dirs = object_dirs(place.repo)?
+    let store = IndexFiles { home: index_home() ?? "", dir: "", names: [] }
+    let index_maps = Vec.new_linear<std.ReadMap>()
+    if !store.home.is_empty() {
+        store.dir = index_dir(store.home, place.repo)
+        if !fresh_index { store.names = map_index(store.dir, mut index_maps) }
+    }
     let maps = Vec.new_linear<std.ReadMap>()
     let names: Vec<str> = []
     let from: Vec<u64> = []
@@ -66,17 +72,23 @@ priv fn search(args: [str], mut sink: Sink) -> u8
         open_packs(dirs, mut maps, mut names, mut from)?
         let packs: Vec<PackView> = []
         for k in 0..names.len() { packs.push(PackView.open(maps[k * 2].view_of(), maps[k * 2 + 1].view_of())?) }
+        let files: Vec<[u8]> = []
+        for k in 0..store.names.len() { files.push(index_maps[k].view_of()) }
         let st = Store { packs: move packs, dirs: dirs.clone() }
-        .Ok(run_search(mut q, style, place, st, names, from, mut sink)?)
+        .Ok(run_search(mut q, style, place, st, names, from, store, files, mut sink)?)
     } catch { e => .Err(e) }
     Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
+    Vec.drain_with(move index_maps) { move m => { std.ReadMap.close(move m) ?? () } }
     match answer { .Ok(code) => code, .Err(e) => fail e }
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let sink = Sink { out: std.bytes.Bytes.new(), started: false, closed: false }
-        try { search(std.os.args(), mut sink)? } catch {
+        let args = std.os.args()
+        let first = try search(args, false, mut sink)
+        if first is .Err(e) { if e.why == INDEX_DAMAGED && !sink.started { first = try search(args, true, mut sink) } }
+        try { match first { .Ok(code) => code, .Err(e) => fail e } } catch {
             Handoff { why } => {
                 if sink.started {
                     // Too late to start over. This takes a repository that changes while it is read.

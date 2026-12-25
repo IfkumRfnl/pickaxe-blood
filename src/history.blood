@@ -21,12 +21,14 @@ pub struct History {
     paths: Names
     blobs: Oids
     links: Vec<u8>
+    /// Commits whose pairs were worked out in this run.
+    fresh: Vec<u32>
 }
 
 pub fn History.new() -> History {
     History {
         commits: Oids.new(), trees: [], dates: [], parent_ends: [], parents: [], against: [],
-        pair_at: [], pair_n: [], pairs: [], paths: Names.new(), blobs: Oids.new(), links: [],
+        pair_at: [], pair_n: [], pairs: [], paths: Names.new(), blobs: Oids.new(), links: [], fresh: [],
     }
 }
 
@@ -197,6 +199,7 @@ priv fn Found.read(mut f: Found, st: Store, mut r: Reader, id: u64) needs { std.
 /// Adds `tips` and everything they reach. A few new commits are read one by one; for many, git's
 /// commit-graph is asked, and then all the packs.
 pub fn History.extend(mut h: History, st: Store, tips: [u8], use_graph: bool, workers: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+    h.commits.ready()
     let found = Found.new()
     let r = Reader.new(4_000_000)
     let read_one: u64 = 0
@@ -263,6 +266,8 @@ pub fn History.need_pairs(mut h: History, st: Store, commits: [u32], workers: u6
         if h.parents_of(c.to_u64()).len() == 0 { roots.push(c) }
     }
     if todo.len() == 0 { return }
+    h.paths.ready()
+    h.blobs.ready()
     // Neighbours in the tables have neighbouring trees.
     todo.sort()
     if roots.len() > 8 {
@@ -333,6 +338,7 @@ pub fn History.need_pairs(mut h: History, st: Store, commits: [u32], workers: u6
             let c = todo[at].to_u64()
             h.pair_at[c] = start + before
             h.pair_n[c] = e - before
+            h.fresh.push(todo[at])
             before = e
             at += 1
         }
@@ -345,6 +351,9 @@ pub fn History.need_pairs(mut h: History, st: Store, commits: [u32], workers: u6
 @overflow(wrap)
 pub fn History.edge_sums(mut h: History, st: Store, edge: [u32], limits: PathSpec) -> Vec<(u32, u64)> needs { std.sys.Fs } fails { Handoff } {
     let out: Vec<(u32, u64)> = []
+    if edge.len() == 0 { return out }
+    h.paths.ready()
+    h.blobs.ready()
     let r = Reader.new(48_000_000)
     let w = TreeWalker.new()
     let sum: u64 = 0

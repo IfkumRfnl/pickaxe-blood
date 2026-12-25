@@ -42,6 +42,14 @@ pub fn Oids.add(mut o: Oids, oid: [u8], at: u64) -> (u32, bool) {
     (n.to_u32(), true)
 }
 
+/// Makes the table for ids that were put in `raw` directly. Until then `find` and `add` do not work.
+pub fn Oids.ready(mut o: Oids) {
+    if o.table.len() >= o.len() * 2 { return }
+    let size = o.table.len()
+    while size < o.len() * 2 + 2 { size *= 2 }
+    o.rehash(size)
+}
+
 priv fn Oids.rehash(mut o: Oids, size: u64) {
     let table: Vec<u32> = Vec.filled<u32>(size, 0)
     for k in 0..o.len() {
@@ -82,15 +90,24 @@ pub fn Names.add(mut n: Names, name: [u8]) -> (u32, bool) {
     n.ends.push(n.text.len().to_u32())
     n.hashes.push(h)
     n.table[i] = (k + 1).to_u32()
-    if (k + 1) * 2 > n.table.len() {
-        let size = n.table.len() * 4
-        let table: Vec<u32> = Vec.filled<u32>(size, 0)
-        for j in 0..n.len() {
-            let i2 = n.hashes[j].to_u64() & (size - 1)
-            while table[i2] != 0 { i2 = (i2 + 1) & (size - 1) }
-            table[i2] = (j + 1).to_u32()
-        }
-        n.table = move table
-    }
+    if (k + 1) * 2 > n.table.len() { n.rehash(n.table.len() * 4) }
     (k.to_u32(), true)
+}
+
+/// See `Oids.ready`.
+pub fn Names.ready(mut n: Names) {
+    if n.table.len() >= n.len() * 2 { return }
+    let size = n.table.len()
+    while size < n.len() * 2 + 2 { size *= 2 }
+    n.rehash(size)
+}
+
+priv fn Names.rehash(mut n: Names, size: u64) {
+    let table: Vec<u32> = Vec.filled<u32>(size, 0)
+    for j in 0..n.len() {
+        let i = n.hashes[j].to_u64() & (size - 1)
+        while table[i] != 0 { i = (i + 1) & (size - 1) }
+        table[i] = (j + 1).to_u32()
+    }
+    n.table = move table
 }
