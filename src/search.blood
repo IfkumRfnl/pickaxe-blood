@@ -107,6 +107,7 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
     let tip_ids: Vec<u8> = []
     let tip_flags: Vec<u8> = []
     let bases_of: Vec<(u64, u64)> = []
+    let passed: Vec<u8> = []
     let every: Vec<Ref> = []
     let want_all = false
     for a in q.revs { if a.kind != .Name { want_all = true } }
@@ -118,7 +119,7 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
             let text = a.text.clone()
             let word: str = if text.starts_with("^") { text[1..text.len()].clone() } else { text.clone() }
             let word_is_path = !q.dashdash && path_exists(join(place.dir, word))
-            let as_rev = try { r.name_tips(st, refs, text, flags, mut tip_ids, mut tip_flags, mut bases_of)?; "" } catch { Handoff { why } => why.clone() }
+            let as_rev = try { r.name_tips(st, refs, text, flags, mut tip_ids, mut tip_flags, mut bases_of, mut passed)?; "" } catch { Handoff { why } => why.clone() }
             if as_rev.is_empty() {
                 if word_is_path { fail Handoff { why: "$text is both a revision and a file" } }
                 continue
@@ -186,15 +187,18 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
         } }
         tips.push(Tip { commit: h.commits.find(tip_ids, i * 20), flags: tip_flags[i] })
     }
+    if bases_of.len() > 0 && h.has_odd_dates() { fail Handoff { why: "a symmetric range in a history with odd dates" } }
+    let read: Vec<u32> = []
+    for i in 0..passed.len() / 20 { let c = h.commits.find(passed, i * 20); if c != NONE { read.push(c) } }
     let looked: Vec<u32> = []
     let flags: Vec<u8> = []
     if limits.is_empty() {
-        let (list, w) = walk_commits(h, tips, walk, [])
+        let (list, w) = walk_commits(h, tips, read, walk, [])
         looked = move list
         flags = move w.flags
     } else {
         // Which commits matter depends on the files of those a walk without limits passes.
-        let (_, wide) = walk_commits(h, tips, walk, [])
+        let (_, wide) = walk_commits(h, tips, read, walk, [])
         let visited = h.with_support(wide.visited())
         h.need_pairs(st, visited, workers)?
         visited = h.with_support(visited)
@@ -205,7 +209,7 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
         edge.sort()
         let edges = h.edge_sums(st, edge, limits)?
         let sums = path_sums(h, visited, edges, covered(h, limits)?)
-        let (list, w) = walk_commits(h, tips, walk, move sums)
+        let (list, w) = walk_commits(h, tips, read, walk, move sums)
         looked = move list
         flags = move w.flags
     }
@@ -239,7 +243,7 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
     let by_default = place.config.renames()?
     let finder = Finder {
         records: move records, whole_records: Records.new(), counts: Counts.new(),
-        job: BlockJob { probe: make_probe(q)?, pack: !store.home.is_empty() }, blocks: [], packed: 0, keep: 0, presence: [],
+        job: BlockJob { probe: make_probe(q)?, pack: !store.home.is_empty() }, blocks: [], packed: 0, keep: 0, presence: [], crowded: [],
         options: JudgeOptions {
             lines: q.look is .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, inside: [], attrs: .None, loose,
         },
@@ -256,6 +260,7 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
     }
     // Small batches first, so that the newest hits are there at once, then larger and larger ones.
     let hits: Vec<u32> = []
+    let needed: (u64, u64) = (0, 0)
     let at: u64 = 0
     let size: u64 = if index.have.order > 0 { 8192 } else { 256 }
     while at < commits.len() {
@@ -264,6 +269,9 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
         size *= 4
         let ask = false
         let found = finder.batch(mut h, st, q, place, limits, batch, workers, mut ask, mut watch)?
+        for m in finder.crowded { if m.1 > needed.1 { needed = (at - batch.len() + m.0, m.1) } }
+        if finder.crowded.len() > 0 && (!q.git_does.is_empty() || (q.max_count >= 0 && !q.reverse)) { fail_late(sink, "there are too many files to look for renames")? }
+        finder.crowded.clear()
         if ask && q.git_does.is_empty() { found = git_filters(q, place, h, found)? }
         if shower is .Some(_) {
             let done = show_batch(mut shower, q, place, st, h, found, mut r, mut sink)?
@@ -273,6 +281,10 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
         if finder.packed > limit { finder.job.pack = false }
     }
     watch.lap("done")
+    if needed.1 > 0 && !sink.closed {
+        std.sys.Stdio.eprintln("warning: exhaustive rename detection was skipped due to too many files.")
+        std.sys.Stdio.eprintln("warning: you may want to set your diff.renameLimit variable to at least ${needed.1} and retry the command.")
+    }
     if !store.home.is_empty() && (h.len() > index.have.commits || h.fresh.len() > 0 || finder.blocks.len() > 0) {
         index.save(h, finder.records, h.fresh, finder.blocks, finder.keep, limit)
         trim_home(store.home, store.dir, limit)
@@ -287,6 +299,9 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
     if hits.len() > 0 { return git_shows(q, place, h, hits, mut sink)? }
     0
 }
+
+/// Leaves the rest to git if nothing has been printed yet; if something has, git's remark is lost.
+priv fn fail_late(sink: Sink, why: str) fails { Handoff } { if !sink.started { fail Handoff { why: why.clone() } } }
 
 /// Which paths the limits cover, by number.
 priv fn covered(h: History, limits: PathSpec) -> Vec<u8> fails { Handoff } {
@@ -320,6 +335,8 @@ struct Finder {
     options: JudgeOptions
     /// For snapshots: how many of their files hold the text, plus one; 0 while unknown.
     presence: Vec<u32>
+    /// For the last batch: commits with too many files for renames, and the limit they needed.
+    crowded: Vec<(u64, u64)>
     /// Some program converts files for git's diff.
     converts: bool
 }
@@ -423,7 +440,7 @@ priv fn Finder.batch(mut f: Finder, mut h: History, st: Store, q: Query, place: 
     watch.lap("versions")
     f.learn_attributes(h, q, place, st, if snapshots { support.view_of() } else { batch })?
     if snapshots { f.count_snapshots(h, support) }
-    let verdicts = judge_all(h, st, f.counts, f.job.probe, f.options, batch, workers)?
+    let verdicts = judge_all(h, st, f.counts, f.job.probe, f.options, batch, workers, mut f.crowded)?
     let hits: Vec<u32> = []
     let doubt = snapshots && (f.converts || f.counts.unsure.contains(true))
     for i in 0..batch.len() {
@@ -461,7 +478,7 @@ priv fn Finder.count_snapshots(mut f: Finder, h: History, commits: [u32]) {
 priv fn Finder.holds(f: Finder, file: u32, kind: u8) -> bool { file != 0 && !f.options.skips(f.counts, file, kind) && f.counts.value(file) != 0 }
 
 /// `A..B`, `A...B`, `^A` and plain names.
-priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, text: str, flags: u8, mut ids: Vec<u8>, mut out: Vec<u8>, mut bases_of: Vec<(u64, u64)>) needs { std.sys.Fs } fails { Handoff } {
+priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, text: str, flags: u8, mut ids: Vec<u8>, mut out: Vec<u8>, mut bases_of: Vec<(u64, u64)>, mut passed: Vec<u8>) needs { std.sys.Fs } fails { Handoff } {
     let dots = text.find("..") ?? text.len()
     let against = flags ^ (UNINTERESTING | BOTTOM)
     if dots < text.len() {
@@ -469,8 +486,8 @@ priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, text: str, flags:
         let both = dots + 2 < text.len() && text.byte(dots + 2) == '.'
         let a: str = text[0..dots].clone()
         let b: str = text[(if both { dots + 3 } else { dots + 2 })..text.len()].clone()
-        let x = resolve_commit(mut r, st, refs, if a.is_empty() { "HEAD" } else { a })?
-        let y = resolve_commit(mut r, st, refs, if b.is_empty() { "HEAD" } else { b })?
+        let x = resolve_commit(mut r, st, refs, if a.is_empty() { "HEAD" } else { a }, mut passed)?
+        let y = resolve_commit(mut r, st, refs, if b.is_empty() { "HEAD" } else { b }, mut passed)?
         if both && flags != 0 { fail Handoff { why: "a symmetric range is excluded" } }
         if both { bases_of.push((out.len(), out.len() + 1)) }
         ids.push_bytes(x)
@@ -481,7 +498,7 @@ priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, text: str, flags:
     }
     let not = text.starts_with("^")
     let name: str = if not { text[1..text.len()].clone() } else { text.clone() }
-    let x = resolve_commit(mut r, st, refs, name)?
+    let x = resolve_commit(mut r, st, refs, name, mut passed)?
     ids.push_bytes(x)
     out.push(if not { against } else { flags })
 }

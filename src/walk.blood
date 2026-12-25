@@ -211,11 +211,13 @@ priv fn Walk.wanted(w: Walk, h: History, o: WalkOptions, c: u64) -> bool {
     !(w.sums.len() > 0 && w.has(c, TREESAME))
 }
 
-/// The commits git would look at, in git's order. `sums` is empty without path limits.
-pub fn walk_commits(h: History, tips: [Tip], o: WalkOptions, move sums: Vec<u64>) -> (Vec<u32>, Walk) {
+/// The commits git would look at, in git's order. `sums` is empty without path limits. `read` are
+/// commits that git has read before it starts.
+pub fn walk_commits(h: History, tips: [Tip], read: [u32], o: WalkOptions, move sums: Vec<u64>) -> (Vec<u32>, Walk) {
     let n = h.len()
     let w = Walk { flags: Vec.filled<u8>(n, 0), only: Vec.filled<u32>(n, NONE), sums: move sums, first_parent: o.first_parent, heap: [], counter: 0 }
     let limited = false
+    for c in read { w.set(c.to_u64(), PARSED) }
     for t in tips { w.set(t.commit.to_u64(), t.flags | PARSED) }
     let start: Vec<u32> = []
     for t in tips {

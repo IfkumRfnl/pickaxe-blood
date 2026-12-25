@@ -82,8 +82,9 @@ priv fn parents_in(d: [u8]) -> Vec<u8> {
 const PLACES: [str; 6] = ["", "refs/", "refs/tags/", "refs/heads/", "refs/remotes/", "refs/remotes/"]
 
 /// The commit that `name` stands for. Only what is certain is answered: a name that git would warn
-/// about, look for in the reflog or fail on is a `Handoff`.
-pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, name: str) -> Vec<u8> needs { std.sys.Fs } fails { Handoff } {
+/// about, look for in the reflog or fail on is a `Handoff`. `passed` gets the commits on the way there:
+/// git has read them, and that shows in histories with odd dates.
+pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, name: str, mut passed: Vec<u8>) -> Vec<u8> needs { std.sys.Fs } fails { Handoff } {
     let cut = name.len()
     for i in 0..name.len() { if name.byte(i) == '^' || name.byte(i) == '~' { cut = i; break } }
     let base: str = name[0..cut].clone()
@@ -129,6 +130,7 @@ pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, name: str) -> Vec<u8
         if digits == 0 { n = 1 }
         if op == '^' && n == 0 { continue }
         for step in 0..(if op == '~' { n } else { 1 }) {
+            passed.push_bytes(oid)
             let slot = r.load_oid(st, oid)?
             let ps = parents_in(r.data[slot])
             r.tidy()
