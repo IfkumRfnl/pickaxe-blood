@@ -1,0 +1,93 @@
+/// Git's changed-path filters. The commit-graph can hold one for each commit: a few bytes that
+/// answer "surely not" or "maybe" when asked whether the commit changes a path against its first
+/// parent. Most commits leave most paths alone, so most need no look at their trees.
+namespace pickaxe
+
+/// How the filters of a graph were made.
+@derive(Copy, Eq)
+pub struct FilterKind { version: u32, hashes: u32 }
+
+/// The path limits as the filters know them.
+pub struct PathFilter {
+    kind: FilterKind
+    /// For every limit, and for the path itself and each directory above it, the hashes that say
+    /// which bits must be set.
+    hashes: Vec<u32>
+    /// Where each limit's hashes end.
+    ends: Vec<u64>
+}
+
+pub fn GraphLayer.filter_kind(g: GraphLayer) -> Option<FilterKind> {
+    if g.filters == 0 { return .None }
+    let kind = FilterKind { version: std.bytes.load_u32_be(g.data, g.filters), hashes: std.bytes.load_u32_be(g.data, g.filters + 4) }
+    if (kind.version != 1 && kind.version != 2) || kind.hashes == 0 || kind.hashes > 64 { return .None }
+    .Some(kind)
+}
+
+@inline
+priv fn turn_left(x: u32, by: u32) -> u32 { (x << by) | (x >> (32 - by)) }
+
+/// Murmur3 with a seed, over bytes below 128.
+@overflow(wrap)
+priv fn murmur3(seed: u32, d: [u8]) -> u32 {
+    let h = seed
+    let i: u64 = 0
+    while i + 4 <= d.len() {
+        h = turn_left(h ^ (turn_left(std.bytes.load_u32_le(d, i) * 0xcc9e_2d51, 15) * 0x1b87_3593), 13) * 5 + 0xe654_6b64
+        i += 4
+    }
+    if i < d.len() {
+        let k: u32 = 0
+        for j in i..d.len() { k |= d[j].to_u32() << ((j - i) * 8).to_u32() }
+        h ^= turn_left(k * 0xcc9e_2d51, 15) * 0x1b87_3593
+    }
+    h ^= d.len().to_u32()
+    h = (h ^ (h >> 16)) * 0x85eb_ca6b
+    h = (h ^ (h >> 13)) * 0xc2b2_ae35
+    h ^ (h >> 16)
+}
+
+@overflow(wrap)
+priv fn PathFilter.add(mut f: PathFilter, path: [u8]) {
+    let a = murmur3(0x293a_e76f, path)
+    let b = murmur3(0x7e64_6e2c, path)
+    for i in 0..f.kind.hashes { f.hashes.push(a + i * b) }
+}
+
+/// `.None` when some limit is of a kind that the filters know nothing about.
+pub fn PathFilter.new(limits: PathSpec, kind: FilterKind) -> Option<PathFilter> {
+    let f = PathFilter { kind, hashes: [], ends: [] }
+    if limits.excludes { return .None }
+    for item in limits.items {
+        if item.fold { return .None }
+        let n = item.plain
+        // Of `dir/file*` only `dir` is a path.
+        if n < item.text.len() { while n > 0 && item.text[n - 1] != '/' { n -= 1 } }
+        if n > 0 && item.text[n - 1] == '/' { n -= 1 }
+        if n == 0 { return .None }
+        let path = item.text.view_of()[0..n]
+        // Version 1 took such bytes for negative numbers on some machines and not on others.
+        for c in path { if c >= 128 { return .None } }
+        f.add(path)
+        for i in 1..n { if path[n - i] == '/' { f.add(path[0..n - i]) } }
+        f.ends.push(f.hashes.len())
+    }
+    .Some(move f)
+}
+
+/// Whether a commit with this filter may change anything under the limits.
+pub fn PathFilter.may_change(f: PathFilter, filter: [u8]) -> bool {
+    let bits = filter.len() * 8
+    if bits == 0 { return true }
+    let from: u64 = 0
+    for end in f.ends {
+        let all = true
+        for i in from..end {
+            let bit = f.hashes[i].to_u64() % bits
+            if (filter[bit / 8] & (1u8 << (bit % 8).to_u8())) == 0 { all = false; break }
+        }
+        if all { return true }
+        from = end
+    }
+    false
+}

@@ -79,6 +79,8 @@ pub struct Sink {
     out: std.bytes.Bytes
     started: bool
     closed: bool
+    /// How much of what comes next has been printed already, see `start_over`.
+    known: u64
     /// How much has been printed, and a hash of it, to go on from there if git has to take over.
     sent: u64
     sum: u64
@@ -86,7 +88,7 @@ pub struct Sink {
     failed: u8
 }
 
-pub fn Sink.new() -> Sink { Sink { out: std.bytes.Bytes.new(), started: false, closed: false, sent: 0, sum: 0, failed: 0 } }
+pub fn Sink.new() -> Sink { Sink { out: std.bytes.Bytes.new(), started: false, closed: false, known: 0, sent: 0, sum: 0, failed: 0 } }
 
 /// A hash that does not depend on how the bytes were cut into pieces.
 @overflow(wrap)
@@ -97,11 +99,13 @@ pub fn add_to_sum(sum: u64, d: [u8]) -> u64 {
 }
 
 pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio } {
-    if s.out.len() == 0 || s.closed { return }
+    let skip = std.num.min<u64>(s.known, s.out.len())
+    s.known -= skip
+    if s.out.len() == skip || s.closed { s.out.clear(); return }
     s.started = true
-    s.sent += s.out.len()
-    s.sum = add_to_sum(s.sum, s.out)
-    try { std.sys.Stdio.write_out(s.out)? } catch {
+    s.sent += s.out.len() - skip
+    s.sum = add_to_sum(s.sum, s.out.view_of()[skip..s.out.len()])
+    try { std.sys.Stdio.write_out(s.out.view_of()[skip..s.out.len()])? } catch {
         std.sys.IoError { kind, .. } => {
             s.closed = true
             // Git puts /dev/null in the place of a stdout that is closed.
@@ -115,6 +119,12 @@ pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio } {
     s.out.clear()
 }
 
+/// The same answer will be given again from its beginning: what is out already is left out.
+pub fn Sink.start_over(mut s: Sink) {
+    s.out.clear()
+    s.known = s.sent
+}
+
 priv fn hex_lines(h: History, commits: [u32]) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
     for c in commits {
@@ -124,15 +134,25 @@ priv fn hex_lines(h: History, commits: [u32]) -> std.bytes.Bytes {
     b
 }
 
-pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, files: [[u8]], mut sink: Sink) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
-    let workers = std.tasks.Tasks.width()
+/// What the command line asks, once the refs have been read: from which commits, under which limits.
+pub struct Question {
+    refs: Refs
+    /// The commits to start from, 20 bytes each, with their flags for the walk.
+    tip_ids: Vec<u8>
+    tip_flags: Vec<u8>
+    /// Pairs of them whose merge bases are excluded.
+    bases_of: Vec<(u64, u64)>
+    /// Commits that were read on the way to these.
+    passed: Vec<u8>
+    limits: PathSpec
+    walk: WalkOptions
+}
+
+pub fn Question.read(mut q: Query, place: Place, st: Store, mut r: Reader) -> Question
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { Handoff } {
     let watch = Stopwatch.start()
     let repo = place.repo
     let refs = Refs.open(repo)?
-    let r = Reader.new(16_000_000)
-    watch.lap("refs open")
-
     refuse_modules(place, refs, st, mut r)?
 
     // Names to commits, and bare words to paths.
@@ -216,8 +236,17 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
             if line.starts_with("--max-age=") { walk.max_age = v } else if line.starts_with("--min-age=") { walk.min_age = v }
         }
     }
+    q.paths = move paths
+    watch.lap("question")
+    Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, bases_of: move bases_of, passed: move passed, limits: move limits, walk }
+}
 
-    // History, and the commits git would look at.
+/// Answers a question with the index, and with the history of the whole repository.
+pub fn run_search(q: Query, move question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, files: [[u8]], mut r: Reader, mut sink: Sink) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+    let workers = std.tasks.Tasks.width()
+    let watch = Stopwatch.start()
+    let Question { refs, tip_ids, tip_flags, bases_of, passed, limits, walk } = move question
     let loaded = Loaded { index: Index.none(store.dir), history: History.new(), records: Records.new() }
     if files.len() > 0 {
         let .Some(x) = Index.load(store.dir, store.names, files, workers) else { fail Handoff { why: INDEX_DAMAGED } }
@@ -262,7 +291,7 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
             edge.sort()
             let edges = h.edge_sums(st, edge, limits)?
             let sums = path_sums(h, visited, edges, covered(h, limits)?)
-            let (list, w) = walk_commits(h, tips, read, walk, move sums)
+            let (list, w) = walk_commits(h, tips, read, walk, sums)
             let more = false
             let within: Vec<bool> = Vec.filled<bool>(h.len(), false)
             for c in visited { within[c.to_u64()] = true }
@@ -274,7 +303,6 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
         }
     }
     watch.lap("walk")
-    q.paths = move paths
 
     // Counting from the front, as git does: --skip first, then -n, which with --reverse counts
     // every commit looked at and otherwise only those shown.
@@ -292,23 +320,9 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
     if commits.len() == 0 && q.git_does.is_empty() { return 0 }
     if commits.len() == 0 { fail Handoff { why: "there is no commit to look at" } }
 
-    if !q.git_does.is_empty() {
-        for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } }
-        if place.config.get("format.pretty") is .Some(v) { if tells_the_way(v) { fail Handoff { why: "a format asks how a commit was reached" } } }
-    }
-    let shower: Option<Shower> = if q.git_does.is_empty() { .Some(Shower.new(q, style, place, st, names, from, refs, h, move flags, mut r)?) } else { .None }
-    // Options that make git pair or diff files differently: then it gets every commit that could count.
-    let loose = place.config.get("diff.context") is .Some(_) && (q.look is .Lines) && !q.git_does.is_empty()
-    for a in q.show_args { if (a.starts_with("-M") && a.len() > 2) || a.starts_with("-U") || a.starts_with("--unified") || a.starts_with("--find-renames=") { loose = true } }
-    let by_default = place.config.renames()?
-    let finder = Finder {
-        records: move records, whole_records: Records.new(), counts: Counts.new(),
-        job: BlockJob { probe: make_probe(q)?, pack: !store.home.is_empty() }, blocks: [], packed: 0, keep: 0, presence: [], crowded: [],
-        options: JudgeOptions {
-            lines: q.look is .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, inside: [], attrs: .None, loose,
-        },
-        converts: q.textconv && has_converters(place.config),
-    }
+    refuse_ways(q, place)?
+    let shower: Option<Shower> = if q.git_does.is_empty() { .Some(Shower.new(q, style, place, st, names, from, refs, move flags, mut r)?) } else { .None }
+    let finder = Finder.new(q, place, move records, !store.home.is_empty())?
     let limit = index_limit()
     finder.keep = finder.records.order.len()
     if finder.keep > 0 && !finder.whole() {
@@ -320,40 +334,63 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
     }
     if q.full_diff { limits = PathSpec.none() }
     // Small batches first, so that the newest hits are there at once, then larger and larger ones.
-    let hits: Vec<u32> = []
-    let needed: (u64, u64) = (0, 0)
+    let tally = Tally { hits: [], needed: 0 }
     let at: u64 = 0
     let size: u64 = if index.have.order > 0 { 8192 } else { 256 }
     while at < commits.len() {
         let batch = commits.view_of()[at..std.num.min<u64>(at + size, commits.len())]
         at += batch.len()
         size *= 4
-        let ask = false
-        let found = finder.batch(mut h, st, q, place, limits, batch, workers, mut ask, mut watch)?
-        for m in finder.crowded { if m.1 > needed.1 { needed = (at - batch.len() + m.0, m.1) } }
-        if finder.crowded.len() > 0 && (!q.git_does.is_empty() || (q.max_count >= 0 && !q.reverse)) { fail Handoff { why: "there are too many files to look for renames" } }
-        finder.crowded.clear()
-        if ask && q.git_does.is_empty() { found = git_filters(q, place, h, found)? }
-        if shower is .Some(_) {
-            let done = show_batch(mut shower, q, place, st, h, found, mut r, mut sink)?
-            sink.flush()
-            if done || sink.closed { break }
-        } else { for c in found { hits.push(c) } }
+        if find_and_show(mut finder, mut h, st, q, place, limits, batch, workers, mut shower, mut r, mut sink, mut tally, mut watch)? { break }
         if finder.packed > limit { finder.job.pack = false }
     }
     watch.lap("done")
-    if needed.1 > 0 && !sink.closed {
-        std.sys.Stdio.eprintln("warning: exhaustive rename detection was skipped due to too many files.")
-        std.sys.Stdio.eprintln("warning: you may want to set your diff.renameLimit variable to at least ${needed.1} and retry the command.")
-    }
+    tally.warn(sink)
     if !store.home.is_empty() && (h.len() > index.have.commits || h.fresh.len() > 0 || finder.blocks.len() > 0) {
         index.save(h, finder.records, h.fresh, finder.blocks, finder.keep, limit)
         trim_home(store.home, store.dir, limit)
         watch.lap("saving")
     }
+    finish(q, place, st, h, commits[0], move tally.hits, mut sink)?
+}
+
+/// What came of a search so far.
+pub struct Tally {
+    /// Commits for git to print.
+    hits: Vec<u32>
+    /// The limit for renames that would have been enough.
+    needed: u64
+}
+
+/// Searches a batch of commits and prints the hits, or keeps them for git to print. True when no
+/// more are wanted.
+pub fn find_and_show(
+    mut finder: Finder, mut h: History, st: Store, q: Query, place: Place, limits: PathSpec, batch: [u32], workers: u64,
+    mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut tally: Tally, mut watch: Stopwatch,
+) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+    let ask = false
+    let found = finder.batch(mut h, st, q, place, limits, batch, workers, mut ask, mut watch)?
+    for m in finder.crowded { tally.needed = std.num.max<u64>(tally.needed, m.1) }
+    if finder.crowded.len() > 0 && (!q.git_does.is_empty() || (q.max_count >= 0 && !q.reverse)) { fail Handoff { why: "there are too many files to look for renames" } }
+    finder.crowded.clear()
+    if ask && q.git_does.is_empty() { found = git_filters(q, place, h, found)? }
+    if shower is .None { for c in found { tally.hits.push(c) }; return false }
+    let done = show_batch(mut shower, q, place, st, h, found, mut r, mut sink)?
+    sink.flush()
+    done || sink.closed
+}
+
+pub fn Tally.warn(t: Tally, sink: Sink) needs { std.sys.Stdio } {
+    if t.needed == 0 || sink.closed { return }
+    std.sys.Stdio.eprintln("warning: exhaustive rename detection was skipped due to too many files.")
+    std.sys.Stdio.eprintln("warning: you may want to set your diff.renameLimit variable to at least ${t.needed} and retry the command.")
+}
+
+/// The end of a search: whatever git is to print. `any` is one of the commits that were looked at.
+pub fn finish(q: Query, place: Place, st: Store, h: History, any: u32, move hits: Vec<u32>, mut sink: Sink) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Handoff } {
     if hits.len() == 0 && !q.git_does.is_empty() {
         // Nothing to show, but git should still get to complain about its options.
-        hits.push(commits[0])
+        hits.push(any)
         let nothing = Sink.new()
         nothing.closed = true
         return git_shows(q, place, h, hits, mut nothing)?
@@ -378,7 +415,7 @@ priv fn covered(h: History, limits: PathSpec) -> Vec<u8> fails { Handoff } {
     let inside: Vec<u8> = Vec.with_capacity<u8>(h.paths.len())
     for p in 0..h.paths.len() {
         let yes = limits.matches(h.paths.at(p), false)
-        if link[p] && limits.matches(h.paths.at(p), true) != yes { fail Handoff { why: "a path limit ends in a slash after a submodule" } }
+        if link[p] && limits.matches(h.paths.at(p), true) != yes { fail Handoff { why: SLASH_AFTER_LINK } }
         inside.push(if yes { 1 } else { 0 })
     }
     inside
@@ -402,6 +439,22 @@ struct Finder {
     crowded: Vec<(u64, u64)>
     /// Some program converts files for git's diff.
     converts: bool
+}
+
+/// `pack`: keep what is made for the index.
+pub fn Finder.new(q: Query, place: Place, move records: Records, pack: bool) -> Finder needs { std.sys.Env } fails { Handoff } {
+    // Options that make git pair or diff files differently: then it gets every commit that could count.
+    let loose = place.config.get("diff.context") is .Some(_) && (q.look is .Lines) && !q.git_does.is_empty()
+    for a in q.show_args { if (a.starts_with("-M") && a.len() > 2) || a.starts_with("-U") || a.starts_with("--unified") || a.starts_with("--find-renames=") { loose = true } }
+    let by_default = place.config.renames()?
+    Finder {
+        records, whole_records: Records.new(), counts: Counts.new(),
+        job: BlockJob { probe: make_probe(q)?, pack: pack }, blocks: [], packed: 0, keep: 0, presence: [], crowded: [],
+        options: JudgeOptions {
+            lines: q.look is .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, inside: [], attrs: .None, loose,
+        },
+        converts: q.textconv && has_converters(place.config),
+    }
 }
 
 priv fn Finder.whole(f: Finder) -> bool { (f.job.probe is .WholeText { .. }) || (f.job.probe is .WholeMatches { .. }) }
@@ -622,6 +675,13 @@ priv fn tells_the_way(format: [u8]) -> bool {
     false
 }
 
+pub fn refuse_ways(q: Query, place: Place) fails { Handoff } {
+    if !q.git_does.is_empty() {
+        for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } }
+        if place.config.get("format.pretty") is .Some(v) { if tells_the_way(v) { fail Handoff { why: "a format asks how a commit was reached" } } }
+    }
+}
+
 /// For a commit without any message git's `%B` prints what is left over from the commits before.
 /// The same may happen with a NUL in one.
 priv fn all_have_messages(h: History, st: Store, hits: [u32], raw_body: bool) -> bool needs { std.sys.Fs } fails { Handoff } {
@@ -723,12 +783,12 @@ priv fn git_filters(q: Query, place: Place, h: History, hits: [u32]) -> Vec<u32>
 
 priv fn env_or_empty(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
 
-/// A commit and one of the names on it, by number in the list of refs.
+/// A commit, by its number among those with names, and one of its names, by number in the list of refs.
 @derive(Copy)
 struct Label { commit: u32, ref: u32, kind: RefKind }
 
 /// The names git puts on commits, in the order it finds them.
-priv fn label_commits(h: History, st: Store, refs: Refs, mut r: Reader, mut all: Vec<Ref>) -> Vec<Label> needs { std.sys.Fs } fails { Handoff } {
+priv fn label_commits(st: Store, refs: Refs, mut r: Reader, mut all: Vec<Ref>, mut named: Oids) -> Vec<Label> needs { std.sys.Fs } fails { Handoff } {
     all = refs.all()?
     if refs.resolve("HEAD")? is .Some(oid) { all.push(Ref { name: "HEAD", oid, target: "" }) }
     let out: Vec<Label> = []
@@ -736,13 +796,11 @@ priv fn label_commits(h: History, st: Store, refs: Refs, mut r: Reader, mut all:
         let name = all[i].name
         let kind: RefKind = if name == "HEAD" { .Head } else if name.starts_with("refs/heads/") { .Branch } else if name.starts_with("refs/tags/") { .Tag }
             else if name.starts_with("refs/remotes/") || name == "refs/stash" { .Other } else { continue }
-        let c = h.commits.find(all[i].oid, 0)
-        if c != NONE { out.push(Label { commit: c, ref: i.to_u32(), kind }); continue }
-        let slot = r.load_oid(st, all[i].oid)?
-        if r.kinds[slot] != KIND_TAG { continue }
-        if peel_to_commit(mut r, st, all[i].oid)? is .Some(oid) {
-            let p = h.commits.find(oid, 0)
-            if p != NONE { out.push(Label { commit: p, ref: i.to_u32(), kind: .Tag }) }
+        let what = st.kind(all[i].oid)?
+        if what == 0 { what = r.kinds[r.load_oid(st, all[i].oid)?] }
+        if what == KIND_COMMIT { out.push(Label { commit: named.add(all[i].oid, 0).0, ref: i.to_u32(), kind }) }
+        if what == KIND_TAG {
+            if peel_to_commit(mut r, st, all[i].oid)? is .Some(oid) { out.push(Label { commit: named.add(oid, 0).0, ref: i.to_u32(), kind: .Tag }) }
         }
         r.tidy()
     }
@@ -783,16 +841,18 @@ struct Shower {
     printer: Printer
     people: Mailmap
     all: Vec<Ref>
+    named: Oids
     labels: Vec<Label>
     head_target: str
     abbrev: Abbrev
     least: Option<u64>
+    /// The flags of the walk per commit; none when nothing was on the left of `A...B`.
     flags: Vec<u8>
     shown: i64
 }
 
-priv fn Shower.new(
-    q: Query, style: Style, place: Place, st: Store, names: [str], from: [u64], refs: Refs, h: History, move flags: Vec<u8>, mut r: Reader,
+pub fn Shower.new(
+    q: Query, style: Style, place: Place, st: Store, names: [str], from: [u64], refs: Refs, move flags: Vec<u8>, mut r: Reader,
 ) -> Shower needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Handoff } {
     let f = try { Format.compile(style)? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }
     if f.shows_notes() && refs.lookup("refs/notes/commits")? is .Some(_) { fail Handoff { why: "there are notes to show" } }
@@ -802,13 +862,14 @@ priv fn Shower.new(
     let people = if f.uses_mailmap() { load_mailmap(place, st, refs, mut r)? } else { Mailmap.new() }
     let want = f.wants()
     let all: Vec<Ref> = []
-    let labels: Vec<Label> = if want.refs { label_commits(h, st, refs, mut r, mut all)? } else { [] }
+    let named = Oids.new()
+    let labels: Vec<Label> = if want.refs { label_commits(st, refs, mut r, mut all, mut named)? } else { [] }
     let head_target = ""
     if want.refs { if refs.lookup("HEAD")? is .Some(x) { head_target = x.target.clone() } }
     let abbrev = Abbrev.new(st, names, from, place.config.flag("core.multipackindex", true)?)?
     let least: Option<u64> = if q.abbrev is .Some(n) { .Some(n) } else { place.config.abbrev()? }
     let printer = Printer.new(std.sys.Clock.wall().ns / 1_000_000_000)
-    Shower { format: move f, printer: move printer, people: move people, all: move all, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, shown: 0 }
+    Shower { format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, shown: 0 }
 }
 
 /// Prints hits; true once there have been as many as asked for.
@@ -843,12 +904,13 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         let here: Vec<RefLabel> = []
         if want.refs {
             let has_head = false
-            for l in s.labels { if l.commit == c && l.kind == .Head { has_head = true } }
+            let me = s.named.find(oid, 0)
+            for l in s.labels { if l.commit == me && l.kind == .Head { has_head = true } }
             // Git keeps adding to the front of its list.
-            let i = s.labels.len()
+            let i: u64 = if me == NONE { 0 } else { s.labels.len() }
             while i > 0 {
                 i -= 1
-                if s.labels[i].commit != c { continue }
+                if s.labels[i].commit != me { continue }
                 let name = s.all[s.labels[i].ref.to_u64()].name
                 here.push(RefLabel { kind: s.labels[i].kind, current: has_head && s.labels[i].kind == .Branch && name == s.head_target, name: s.all[s.labels[i].ref.to_u64()].name })
             }
@@ -857,7 +919,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         let short = if want.oid_short { s.abbrev.length(st, oid, s.least) } else { 0 }
         let tree_short = if want.tree_short { s.abbrev.length(st, tree, s.least) } else { 0 }
         let slot = r.load_oid(st, oid)?
-        let mark: u8 = if (s.flags[k] & LEFT) != 0 { '<' } else { '>' }
+        let mark: u8 = if k < s.flags.len() && (s.flags[k] & LEFT) != 0 { '<' } else { '>' }
         let why = try {
             s.printer.commit(s.format, Commit {
                 oid, raw: r.data[slot], parents, oid_short: if short == 40 { 0 } else { short }, tree_short: if tree_short == 40 { 0 } else { tree_short },

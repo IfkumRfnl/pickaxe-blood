@@ -119,7 +119,6 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
     let index_maps = Vec.new_linear<std.ReadMap>()
     if !store.home.is_empty() {
         store.dir = index_dir(store.home, place.repo)
-        if !fresh_index { store.names = map_index(store.dir, mut index_maps) }
     }
     let maps = Vec.new_linear<std.ReadMap>()
     let names: Vec<str> = []
@@ -128,10 +127,15 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
         open_packs(dirs, mut maps, mut names, mut from)?
         let packs: Vec<PackView> = []
         for k in 0..names.len() { packs.push(PackView.open(maps[k * 2].view_of(), maps[k * 2 + 1].view_of())?) }
-        let files: Vec<[u8]> = []
-        for k in 0..store.names.len() { files.push(index_maps[k].view_of()) }
         let st = Store { packs: move packs, dirs: dirs.clone() }
-        .Ok(run_search(mut q, style, place, st, names, from, store, files, mut sink)?)
+        let r = Reader.new(16_000_000)
+        let question = Question.read(mut q, place, st, mut r)?
+        if run_direct(q, question, style, place, st, names, from, store, mut r, mut sink)? is .Some(code) { .Ok(code) } else {
+            if !store.home.is_empty() && !fresh_index { store.names = map_index(store.dir, mut index_maps) }
+            let files: Vec<[u8]> = []
+            for k in 0..store.names.len() { files.push(index_maps[k].view_of()) }
+            .Ok(run_search(q, move question, style, place, st, names, from, store, files, mut r, mut sink)?)
+        }
     } catch { e => .Err(e) }
     Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
     Vec.drain_with(move index_maps) { move m => { std.ReadMap.close(move m) ?? () } }

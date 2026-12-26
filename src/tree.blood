@@ -100,6 +100,8 @@ pub fn TreeWalker.new() -> TreeWalker { TreeWalker { frames: [], path: [] } }
 
 const NO_TREE: u64 = 0xFFFF_FFFF
 
+pub const SLASH_AFTER_LINK: str = "a path limit ends in a slash after a submodule"
+
 priv fn TreeDiffs.file(mut out: TreeDiffs, d: [u8], e: TreeEntry) -> u32 {
     let (id, fresh) = out.blobs.add(d, e.id)
     if fresh { out.links.push(if e.mode == MODE_GITLINK { 1 } else { 0 }) }
@@ -107,7 +109,7 @@ priv fn TreeDiffs.file(mut out: TreeDiffs, d: [u8], e: TreeEntry) -> u32 {
 }
 
 /// Appends the differences between two trees as one commit's. Without an old tree, everything is new.
-/// Directories that `limits` rule out are passed over.
+/// Only files that `limits` cover count, and only directories that may hold such are opened.
 pub fn diff_trees(
     mut r: Reader, st: Store, mut w: TreeWalker, old_tree: Option<[u8]>, new_tree: [u8], limits: PathSpec, mut out: TreeDiffs,
 ) needs { std.sys.Fs } fails { Handoff } {
@@ -170,6 +172,12 @@ pub fn diff_trees(
                     if dir_b { let _ = std.slice.copy_bytes(mut idb, y[eb.id..eb.id + 20]) }
                     down = .Some((ida, idb, dir_a, dir_b))
                     break
+                }
+                if !limits.is_empty() {
+                    let yes = limits.matches(w.path, false)
+                    let link = (use_a && ea.mode == MODE_GITLINK) || (use_b && eb.mode == MODE_GITLINK)
+                    if link && limits.matches(w.path, true) != yes { fail Handoff { why: SLASH_AFTER_LINK } }
+                    if !yes { continue }
                 }
                 let was: u32 = if use_a { out.file(x, ea) } else { 0 }
                 let is: u32 = if use_b { out.file(y, eb) } else { 0 }

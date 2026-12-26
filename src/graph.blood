@@ -1,21 +1,38 @@
-/// Git's commit-graph file: parents, dates and trees of most commits, ready to use.
+/// Git's commit-graph file: parents, dates and trees of most commits, ready to use, and for many of
+/// them a filter that says which paths they do not change.
 namespace pickaxe
 
 const GRAPH_NO_PARENT: u32 = 0x7000_0000
 
-/// One layer of the graph, mapped or read. Positions count on from the layers below.
-struct GraphLayer { data: Vec<u8>, count: u64, first: u64, ids: u64, commits: u64, edges: u64, edges_end: u64 }
+const GRAPH_DAMAGED: str = "the commit-graph is damaged"
 
-priv fn graph_layer(move data: Vec<u8>, first: u64, layers: u64) -> GraphLayer fails { Handoff } {
-    let bad = "the commit-graph is damaged"
+/// One layer of the graph. Positions count on from the layers below.
+@derive(Copy)
+pub struct GraphLayer {
+    data: [u8]
+    count: u64
+    first: u64
+    fan: u64
+    ids: u64
+    commits: u64
+    edges: u64
+    edges_end: u64
+    /// Where the filters end, one number per commit, and where they are; 0 when there are none.
+    filter_ends: u64
+    filters: u64
+    filters_end: u64
+}
+
+pub fn GraphLayer.open(data: [u8], first: u64, layers: u64) -> GraphLayer fails { Handoff } {
+    let bad = GRAPH_DAMAGED
     let n = data.len()
     if n < 8 + 12 + 1024 + 20 || !starts_with_at(data, 0, b"CGPH") || data[4] != 1 || data[5] != 1 || data[7].to_u64() != layers { fail Handoff { why: bad } }
-    let g = GraphLayer { data: [], count: 0, first, ids: 0, commits: 0, edges: 0, edges_end: 0 }
+    let g = GraphLayer { data, count: 0, first, fan: 0, ids: 0, commits: 0, edges: 0, edges_end: 0, filter_ends: 0, filters: 0, filters_end: 0 }
     let chunks = data[6].to_u64()
     if n < 8 + (chunks + 1) * 12 + 20 { fail Handoff { why: bad } }
     let ids_end: u64 = 0
     let commits_end: u64 = 0
-    let fan: u64 = 0
+    let ends_end: u64 = 0
     let before: u64 = 0
     for k in 0..chunks {
         let at = 8 + k * 12
@@ -23,22 +40,107 @@ priv fn graph_layer(move data: Vec<u8>, first: u64, layers: u64) -> GraphLayer f
         let to = std.bytes.load_u64_be(data, at + 16)
         if to > n - 20 || from > to || from < before || from < 8 + (chunks + 1) * 12 { fail Handoff { why: bad } }
         before = from
-        if starts_with_at(data, at, b"OIDF") { if to - from != 1024 || fan != 0 { fail Handoff { why: bad } }; fan = from }
+        if starts_with_at(data, at, b"OIDF") { if to - from != 1024 || g.fan != 0 { fail Handoff { why: bad } }; g.fan = from }
         if starts_with_at(data, at, b"OIDL") { g.ids = from; ids_end = to }
         if starts_with_at(data, at, b"CDAT") { g.commits = from; commits_end = to }
         if starts_with_at(data, at, b"EDGE") { g.edges = from; g.edges_end = to }
+        if starts_with_at(data, at, b"BIDX") { g.filter_ends = from; ends_end = to }
+        if starts_with_at(data, at, b"BDAT") { g.filters = from; g.filters_end = to }
     }
-    if fan == 0 || g.ids == 0 || g.commits == 0 { fail Handoff { why: bad } }
+    if g.fan == 0 || g.ids == 0 || g.commits == 0 { fail Handoff { why: bad } }
     let last: u32 = 0
     for k in 0u64..256 {
-        let v = std.bytes.load_u32_be(data, fan + k * 4)
+        let v = std.bytes.load_u32_be(data, g.fan + k * 4)
         if v < last { fail Handoff { why: bad } }
         last = v
     }
     g.count = last.to_u64()
     if ids_end - g.ids != g.count * 20 || commits_end - g.commits != g.count * 36 { fail Handoff { why: bad } }
-    g.data = move data
+    if g.filter_ends == 0 || g.filters == 0 || ends_end - g.filter_ends != g.count * 4 || g.filters_end - g.filters < 12 { g.filter_ends = 0; g.filters = 0 }
     g
+}
+
+/// The position within the layer of a commit, or `NONE`.
+pub fn GraphLayer.find(g: GraphLayer, oid: [u8], at: u64) -> u32 {
+    let lo: u64 = if oid[at] == 0 { 0 } else { std.bytes.load_u32_be(g.data, g.fan + (oid[at].to_u64() - 1) * 4).to_u64() }
+    let hi = std.bytes.load_u32_be(g.data, g.fan + oid[at].to_u64() * 4).to_u64()
+    let want = std.bytes.load_u64_be(oid, at)
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let got = std.bytes.load_u64_be(g.data, g.ids + mid * 20)
+        // Ids that share eight bytes are told apart below.
+        if got < want { lo = mid + 1 } else { hi = mid }
+    }
+    while lo < g.count && std.bytes.load_u64_be(g.data, g.ids + lo * 20) == want {
+        if same_oid(g.data, g.ids + lo * 20, oid, at) { return lo.to_u32() }
+        lo += 1
+    }
+    NONE
+}
+
+@inline
+pub fn GraphLayer.id(g: GraphLayer, i: u64) -> [u8] { g.data[g.ids + i * 20..g.ids + i * 20 + 20] }
+
+@inline
+pub fn GraphLayer.tree(g: GraphLayer, i: u64) -> [u8] { g.data[g.commits + i * 36..g.commits + i * 36 + 20] }
+
+@inline
+pub fn GraphLayer.date(g: GraphLayer, i: u64) -> i64 {
+    let at = g.commits + i * 36
+    ((std.bytes.load_u32_be(g.data, at + 28) & 3).to_i64() << 32) | std.bytes.load_u32_be(g.data, at + 32).to_i64()
+}
+
+/// Makes sure that the parents of a commit are where they should be. `total` counts the commits of
+/// all layers.
+pub fn GraphLayer.check(g: GraphLayer, i: u64, total: u64) fails { Handoff } {
+    let at = g.commits + i * 36
+    let p1 = std.bytes.load_u32_be(g.data, at + 20)
+    let p2 = std.bytes.load_u32_be(g.data, at + 24)
+    let ok = (p1 == GRAPH_NO_PARENT && p2 == GRAPH_NO_PARENT) || p1.to_u64() < total
+    if p2 >= 0x8000_0000 {
+        let e = g.edges + (p2 & 0x7FFF_FFFF).to_u64() * 4
+        while ok {
+            if e + 4 > g.edges_end { ok = false; break }
+            let p = std.bytes.load_u32_be(g.data, e)
+            if (p & 0x7FFF_FFFF).to_u64() >= total { ok = false }
+            if p >= 0x8000_0000 { break }
+            e += 4
+        }
+    } else if p2 != GRAPH_NO_PARENT && p2.to_u64() >= total { ok = false }
+    if !ok { fail Handoff { why: GRAPH_DAMAGED } }
+}
+
+pub fn GraphLayer.parent_count(g: GraphLayer, i: u64) -> u64 {
+    let at = g.commits + i * 36
+    if std.bytes.load_u32_be(g.data, at + 20) == GRAPH_NO_PARENT { return 0 }
+    let p2 = std.bytes.load_u32_be(g.data, at + 24)
+    if p2 == GRAPH_NO_PARENT { return 1 }
+    if p2 < 0x8000_0000 { return 2 }
+    let e = g.edges + (p2 & 0x7FFF_FFFF).to_u64() * 4
+    let n: u64 = 2
+    while std.bytes.load_u32_be(g.data, e) < 0x8000_0000 { e += 4; n += 1 }
+    n
+}
+
+/// Where in the whole graph the parent number `n` is.
+@inline
+pub fn GraphLayer.parent(g: GraphLayer, i: u64, n: u64) -> u32 {
+    let at = g.commits + i * 36
+    if n == 0 { return std.bytes.load_u32_be(g.data, at + 20) }
+    let p2 = std.bytes.load_u32_be(g.data, at + 24)
+    if p2 < 0x8000_0000 { return p2 }
+    std.bytes.load_u32_be(g.data, g.edges + ((p2 & 0x7FFF_FFFF).to_u64() + n - 1) * 4) & 0x7FFF_FFFF
+}
+
+/// The filter of a commit: which paths differ from its first parent. Empty when there is none.
+pub fn GraphLayer.filter(g: GraphLayer, i: u64) -> [u8] {
+    let none: [u8] = []
+    if g.filters == 0 { return none }
+    let from: u64 = if i == 0 { 0 } else { std.bytes.load_u32_be(g.data, g.filter_ends + (i - 1) * 4).to_u64() }
+    let to = std.bytes.load_u32_be(g.data, g.filter_ends + i * 4).to_u64()
+    let start = g.filters + 12
+    if from > to || start + to > g.filters_end { return none }
+    g.data[start + from..start + to]
 }
 
 /// Not worth thinking about: read it at once.
@@ -47,28 +149,13 @@ pub fn graph_is_small(dirs: [str]) -> bool needs { std.sys.Fs } {
     size < 1_000_000
 }
 
-/// All layers, lowest first. Empty when there is no graph.
-priv fn read_graph(dirs: [str]) -> Vec<GraphLayer> needs { std.sys.Fs } fails { Handoff } {
-    let out: Vec<GraphLayer> = []
+/// The files of all layers, lowest first. Empty when there is no graph.
+pub fn graph_files(dirs: [str]) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
     for dir in dirs {
-        match read_file("$dir/info/commit-graph") {
-            .Some(d) => { out.push(graph_layer(d, 0, 0)?); return out },
-            .None => {},
-        }
+        if path_exists("$dir/info/commit-graph") { out.push("$dir/info/commit-graph"); return out }
         let .Some(chain) = read_file("$dir/info/commit-graphs/commit-graph-chain") else { continue }
-        let first: u64 = 0
-        for line in lossy(chain).lines() {
-            if line.is_empty() { continue }
-            match read_file("$dir/info/commit-graphs/graph-$line.graph") {
-                .Some(d) => {
-                    let layer = graph_layer(d, first, out.len())?
-                    first += layer.count
-                    out.push(move layer)
-                },
-                // A layer may live with an alternate, or be gone: leave it all be.
-                .None => fail Handoff { why: "the commit-graph is damaged" },
-            }
-        }
+        for line in lossy(chain).lines() { if !line.is_empty() { out.push("$dir/info/commit-graphs/graph-$line.graph") } }
         return out
     }
     out
@@ -76,42 +163,30 @@ priv fn read_graph(dirs: [str]) -> Vec<GraphLayer> needs { std.sys.Fs } fails { 
 
 /// Takes all commits of the graph in, if this is the first that `found` hears of.
 pub fn Found.take_graph(mut found: Found, dirs: [str]) -> bool needs { std.sys.Fs } fails { Handoff } {
-    let layers = read_graph(dirs)?
-    if layers.len() == 0 { return false }
+    let files: Vec<Vec<u8>> = []
+    for name in graph_files(dirs) {
+        // A layer may live with an alternate, or be gone: leave it all be.
+        let .Some(d) = read_file(name) else { fail Handoff { why: GRAPH_DAMAGED } }
+        files.push(d)
+    }
+    if files.len() == 0 { return false }
+    let layers: Vec<GraphLayer> = []
+    let total: u64 = 0
+    for k in 0..files.len() {
+        let g = GraphLayer.open(files[k], total, k)?
+        total += g.count
+        layers.push(g)
+    }
     let place: Vec<u32> = []
     for g in layers {
-        let d: [u8] = g.data
-        for i in 0..g.count { place.push(found.name(d, g.ids + i * 20)) }
+        for i in 0..g.count { place.push(found.name(g.data, g.ids + i * 20)) }
         for i in 0..g.count {
             let id = place[g.first + i].to_u64()
-            let at = g.commits + i * 36
-            let p1 = std.bytes.load_u32_be(d, at + 20)
-            let p2 = std.bytes.load_u32_be(d, at + 24)
-            let high = std.bytes.load_u32_be(d, at + 28)
-            let date = ((high & 3).to_i64() << 32) | std.bytes.load_u32_be(d, at + 32).to_i64()
             if found.known(id) { continue }
+            g.check(i, place.len())?
             let start = found.parents.len()
-            if p1 != GRAPH_NO_PARENT {
-                if p1.to_u64() >= place.len() { fail Handoff { why: "the commit-graph is damaged" } }
-                found.parents.push(place[p1.to_u64()])
-            }
-            if p2 != GRAPH_NO_PARENT {
-                if p2 < 0x8000_0000 {
-                    if p2.to_u64() >= place.len() { fail Handoff { why: "the commit-graph is damaged" } }
-                    found.parents.push(place[p2.to_u64()])
-                } else {
-                    let e = g.edges + (p2 & 0x7FFF_FFFF).to_u64() * 4
-                    while true {
-                        if e + 4 > g.edges_end { fail Handoff { why: "the commit-graph is damaged" } }
-                        let p = std.bytes.load_u32_be(d, e)
-                        if (p & 0x7FFF_FFFF).to_u64() >= place.len() { fail Handoff { why: "the commit-graph is damaged" } }
-                        found.parents.push(place[(p & 0x7FFF_FFFF).to_u64()])
-                        if p >= 0x8000_0000 { break }
-                        e += 4
-                    }
-                }
-            }
-            found.fill(id, d[at..at + 20], date, start)
+            for n in 0..g.parent_count(i) { found.parents.push(place[g.parent(i, n).to_u64()]) }
+            found.fill(id, g.tree(i), g.date(i), start)
         }
     }
     true

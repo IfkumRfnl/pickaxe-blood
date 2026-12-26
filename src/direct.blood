@@ -1,0 +1,172 @@
+/// The way for a search that is limited to a file or a small folder. Such a search needs few of the
+/// commits and nearly none of the files, so it reads those from the repository as git does and
+/// leaves the index alone. It must not cost more in a large repository than in a small one.
+namespace pickaxe
+
+/// Limits that cover more files than this are for the index, and so are those that it takes too many
+/// directories to find out about.
+const FEW_FILES: u64 = 64
+const FEW_TREES: u64 = 256
+
+/// When there turns out to be more to do than this, the index is the better way after all: commits
+/// to look at, commits to compare, and bytes in the versions of the files. These count work and not
+/// time, so the same search always goes the same way.
+@derive(Copy)
+struct Budget { commits: u64, compared: u64, bytes: u64 }
+
+const WITH_INDEX: Budget = Budget { commits: 4_000, compared: 40_000, bytes: 1_000_000_000 }
+
+/// The files under the limits in one tree, or `.None` when there are many.
+priv fn few_files(mut r: Reader, st: Store, tree: [u8], limits: PathSpec) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handoff } {
+    let files: Vec<u8> = []
+    let count: u64 = 0
+    let trees: Vec<u8> = tree.to_vec()
+    let names: Vec<Vec<u8>> = [[]]
+    let at: u64 = 0
+    while at < names.len() {
+        if at >= FEW_TREES { return .None }
+        r.tidy()
+        let slot = r.load_oid(st, trees.view_of()[at * 20..at * 20 + 20])?
+        if r.kinds[slot] != KIND_TREE { fail Handoff { why: "a tree is not a tree" } }
+        let d: [u8] = r.data[slot]
+        let i: u64 = 0
+        while i < d.len() {
+            let e = tree_entry(d, i)?
+            i = e.id + 20
+            let path = names[at].clone()
+            path.push_bytes(d[e.name..e.id - 1])
+            if e.mode == MODE_DIR {
+                path.push('/')
+                if limits.may_hold(path) { names.push(move path); trees.push_bytes(d[e.id..e.id + 20]) }
+            } else if limits.matches(path, false) {
+                count += 1
+                if count > FEW_FILES { return .None }
+                if e.mode != MODE_GITLINK { files.push_bytes(d[e.id..e.id + 20]) }
+            }
+        }
+        at += 1
+    }
+    .Some(move files)
+}
+
+/// Answers the question, or `.None` when that is for the index to do. Then `sink` is ready to be
+/// told the whole answer from its beginning.
+pub fn run_direct(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, mut r: Reader, mut sink: Sink) -> Option<u8>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+    // For tests: `direct` forces this way, `index` forbids it.
+    let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
+    if way == "index" || question.limits.is_empty() || q.full_diff || question.bases_of.len() > 0 || question.tip_flags.len() == 0 { return .None }
+    let budget = if way == "direct" || store.home.is_empty() { Option<Budget>.None } else { Option<Budget>.Some(WITH_INDEX) }
+
+    let maps = Vec.new_linear<std.ReadMap>()
+    let answer: Result<Option<u8>, Handoff> = try {
+        if place.config.flag("core.commitgraph", true)? {
+            for name in graph_files(st.dirs) {
+                let m = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(name))? } catch { std.sys.IoError { .. } => fail Handoff { why: GRAPH_DAMAGED } }
+                maps.push_linear(move m)
+            }
+        }
+        let graph: Vec<[u8]> = []
+        for k in 0..maps.len() { graph.push(maps[k].view_of()) }
+        .Ok(search_directly(q, question, style, place, st, names, from, graph, budget, mut r, mut sink)?)
+    } catch { e => .Err(e) }
+    Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
+    match move answer {
+        .Ok(.Some(code)) => { return .Some(code) },
+        .Ok(.None) => {},
+        // The index may have seen it.
+        .Err(e) => { if e.why != OBJECT_MISSING { fail Handoff { why: e.why.clone() } } },
+    }
+    sink.start_over()
+    .None
+}
+
+priv fn search_directly(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], graph: [[u8]], budget: Option<Budget>, mut r: Reader, mut sink: Sink) -> Option<u8>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+    let workers = std.tasks.Tasks.width()
+    let watch = Stopwatch.start()
+    let o = question.walk
+    let commits = LazyCommits.new(st, question.limits, o.first_parent, graph, workers)?
+    let tips: Vec<Tip> = []
+    let read: Vec<u32> = []
+    for i in 0..question.tip_flags.len() {
+        let c = commits.name(question.tip_ids, i * 20)
+        commits.read(c.to_u64())?
+        tips.push(Tip { commit: c, flags: question.tip_flags[i] })
+    }
+    for i in 0..question.passed.len() / 20 {
+        let c = commits.name(question.passed, i * 20)
+        commits.read(c.to_u64())?
+        read.push(c)
+    }
+
+    // How much there is to look at in the first few tips, and how large those files are.
+    let bytes: u64 = 0
+    if budget is .Some(_) {
+        let looked: u64 = 0
+        for t in tips {
+            if t.flags != 0 || looked == 4 { continue }
+            looked += 1
+            let .Some(files) = few_files(mut r, st, commits.tree(t.commit.to_u64()), question.limits)? else { return .None }
+            let sum: u64 = 0
+            for k in 0..files.len() / 20 {
+                r.tidy()
+                let slot = r.load_oid(st, files.view_of()[k * 20..k * 20 + 20])?
+                sum += r.data[slot].len()
+            }
+            if files.len() > 0 { bytes = std.num.max<u64>(bytes, sum / (files.len() / 20)) }
+        }
+        watch.lap("size of the limits")
+    }
+
+    refuse_ways(q, place)?
+    let shower: Option<Shower> = if q.git_does.is_empty() { .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?) } else { .None }
+    let finder = Finder.new(q, place, Records.new(), false)?
+    let tally = Tally { hits: [], needed: 0 }
+    let walk = Walk.start(commits, tips, read, o)
+    // The newest hits first, as soon as they are known, unless the end of the list has to be known too.
+    let at_once = q.git_does.is_empty() && !q.reverse
+    let size: u64 = if at_once { 256 } else { std.u64.MAX }
+    let used: u64 = 0
+    let more = true
+    let any = false
+    while more {
+        while walk.out.len() - used < size {
+            let c = walk.upcoming()
+            if c != NONE { commits.prepare(mut walk, o, c.to_u64())? }
+            more = walk.step(commits, o)
+            if budget is .Some(b) { if walk.out.len() > b.commits || commits.compared > b.compared { return .None } }
+            if !more { break }
+        }
+        size *= if at_once { 4 } else { 1 }
+        // --skip counts from the front, and with --reverse so does -n. Merges have no diff of their
+        // own, except with --first-parent.
+        let list: Vec<u32> = []
+        let counted: i64 = 0
+        while used < walk.out.len() {
+            let c = walk.out[used]
+            used += 1
+            if (used - 1).to_i64() < q.skip { continue }
+            if q.reverse && q.max_count >= 0 && counted >= q.max_count { continue }
+            counted += 1
+            if o.first_parent || commits.parent_count(c.to_u64()) < 2 { list.push(c) }
+        }
+        if q.max_count == 0 && q.git_does.is_empty() { return .Some(0) }
+        if list.len() == 0 { continue }
+        if q.reverse { list.reverse() }
+        any = true
+        commits.show_only(list)?
+        if budget is .Some(b) { if commits.files.blobs.len() * bytes > b.bytes { return .None } }
+        watch.lap("walk")
+        let batch: Vec<u32> = []
+        for i in 0..list.len() { batch.push(i.to_u32()) }
+        if find_and_show(mut finder, mut commits.files, st, q, place, question.limits, batch, workers, mut shower, mut r, mut sink, mut tally, mut watch)? { break }
+    }
+    watch.lap("done")
+    if !any {
+        if q.git_does.is_empty() { return .Some(0) }
+        fail Handoff { why: "there is no commit to look at" }
+    }
+    tally.warn(sink)
+    .Some(finish(q, place, st, commits.files, 0, move tally.hits, mut sink)?)
+}

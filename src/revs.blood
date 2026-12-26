@@ -61,6 +61,7 @@ priv fn short_matches(st: Store, digits: str, mut found: Vec<u8>) -> u64 needs {
 pub fn peel_to_commit(mut r: Reader, st: Store, oid: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handoff } {
     let at: Vec<u8> = oid.to_vec()
     for _ in 0u64..1000 {
+        if st.kind(at)? == KIND_COMMIT { return .Some(move at) }
         let slot = r.load_oid(st, at)?
         if r.kinds[slot] == KIND_COMMIT { return .Some(move at) }
         if r.kinds[slot] != KIND_TAG { return .None }

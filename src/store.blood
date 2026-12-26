@@ -139,6 +139,18 @@ pub fn Store.entry(st: Store, loc: u64) -> Entry fails { Handoff } {
     Entry { kind, size, body: at, base: 0 }
 }
 
+/// What kind of object this is, without unpacking it; 0 when it is in no pack.
+pub fn Store.kind(st: Store, oid: [u8]) -> u8 fails { Handoff } {
+    let loc = st.locate(oid)
+    for _ in 0u64..10_000 {
+        if loc == 0 { return 0 }
+        let e = st.entry(loc)?
+        if e.kind <= KIND_TAG { return e.kind }
+        loc = e.base
+    }
+    fail Handoff { why: "a delta chain has no end" }
+}
+
 /// Reads objects for one thread, and keeps what it unpacked for a while: the base of the next
 /// object is usually one of the last few.
 pub struct Reader {
