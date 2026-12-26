@@ -33,74 +33,100 @@ pub struct Plan {
     ends: Vec<u32>
 }
 
-/// Which blobs have a record, and against which other version. A record may only build on one
-/// that was made before it, so adding up in the order of `order` gives every count.
+/// Which blobs have a record, and against which other version. Bases never go round in a circle: a
+/// record builds on one that was planned before it.
 pub struct Records {
     /// Per blob: the base, `NONE` for a whole text, `NO_RECORD` for none yet.
-    base: Vec<u32>
-    order: Vec<u32>
-    /// The path a blob was met at, to keep versions of one file together.
-    home: Vec<u32>
-    /// Per path: the blob last recorded there, or `NONE`.
+    base: Table
+    /// Per blob: `BINARY` and `WHOLE`, once its record is made.
+    flags: Table
+    /// The blobs planned in this run, and the path each was met at, to keep versions of one file together.
+    fresh: Vec<u32>
+    homes: Vec<u32>
+    /// Per path: the blob last recorded there, or `NONE`. Made when it is first needed.
     last: Vec<u32>
 }
 
 pub const NO_RECORD: u32 = 0xFFFF_FFFE
 
-pub fn Records.new() -> Records { Records { base: [], order: [], home: [], last: [] } }
+pub fn Records.new() -> Records { Records { base: Table.new(), flags: Table.new(), fresh: [], homes: [], last: [] } }
 
 @inline
+pub fn Records.has(r: Records, file: u32, flag: u32) -> bool { (r.flags.byte((file & BLOB_MASK).to_u64()).to_u32() & flag) != 0 }
+
+priv fn Records.find_last(mut r: Records, h: History) {
+    if r.last.len() == 0 {
+        r.last = Vec.filled<u32>(h.paths.len(), NONE)
+        for c in 0..h.len() {
+            if !h.has_pairs(c) { continue }
+            let list = h.list_of(c)
+            for i in 0..list.len() / 12 {
+                let new = nth(list, i * 3 + 2)
+                if new != 0 && r.base.at((new & BLOB_MASK).to_u64()) != NO_RECORD { r.last[nth(list, i * 3).to_u64()] = new & BLOB_MASK }
+            }
+        }
+    }
+    while r.last.len() < h.paths.len() { r.last.push(NONE) }
+}
+
 priv fn Records.plan_one(mut r: Records, h: History, blob: u64, other: u32, path: u32) {
+    if r.last.len() < h.paths.len() { r.find_last(h) }
     let o = (other & BLOB_MASK).to_u64()
     // Merges bring versions whose neighbours in history are not looked at. Then any version of the
     // same file is better than none.
-    let base: u32 = if other != 0 && r.base[o] != NO_RECORD { o.to_u32() } else { r.last[path.to_u64()] }
-    if base != NONE && (h.links[base.to_u64()] != 0 || h.links[blob] != 0) { base = NONE }
-    r.base[blob] = base
+    let base: u32 = if other != 0 && r.base.at(o) != NO_RECORD { o.to_u32() } else { r.last[path.to_u64()] }
+    if base != NONE && (h.links.byte(base.to_u64()) != 0 || h.links.byte(blob) != 0) { base = NONE }
+    r.base.set(blob, base)
     r.last[path.to_u64()] = blob.to_u32()
-    r.home[blob] = path
-    r.order.push(blob.to_u32())
+    r.fresh.push(blob.to_u32())
+    r.homes.push(path)
+}
+
+/// Makes room for this many blobs.
+pub fn Records.cover(mut r: Records, blobs: u64) {
+    r.base.pad(blobs, NO_RECORD)
+    r.flags.pad_bytes(blobs)
 }
 
 /// Plans records for all files these commits change (under the path limits) that have none. A
 /// version is described against its neighbour in history, whichever of the two was there first.
-/// Answers where the new ones start in `order`.
-pub fn Records.need(mut r: Records, h: History, commits: [u32], inside: [u8]) -> u64 {
-    while r.base.len() < h.blobs.len() { r.base.push(NO_RECORD); r.home.push(0) }
-    if r.last.len() == 0 {
-        for _ in 0..h.paths.len() { r.last.push(NONE) }
-        for b in r.order { r.last[r.home[b.to_u64()].to_u64()] = b }
-    }
-    while r.last.len() < h.paths.len() { r.last.push(NONE) }
-    let first = r.order.len()
+/// Answers where the new ones start in `fresh`. `skip` passes over the commits that the index says
+/// are done.
+pub fn Records.need(mut r: Records, h: History, commits: [u32], inside: [u8], skip: bool) -> u64 {
+    r.cover(h.blobs.len())
+    let first = r.fresh.len()
     for c in commits {
-        let ps = h.pairs_of(c.to_u64())
-        let i: u64 = 0
-        while i < ps.len() {
-            if inside[ps[i].to_u64()] != 0 {
-                let old = ps[i + 1]
-                let new = ps[i + 2]
-                if new != 0 && r.base[(new & BLOB_MASK).to_u64()] == NO_RECORD { r.plan_one(h, (new & BLOB_MASK).to_u64(), old, ps[i]) }
-                if old != 0 && r.base[(old & BLOB_MASK).to_u64()] == NO_RECORD { r.plan_one(h, (old & BLOB_MASK).to_u64(), new, ps[i]) }
-            }
-            i += 3
+        if skip && h.done.byte(c.to_u64()) != 0 { continue }
+        let list = h.list_of(c.to_u64())
+        for i in 0..list.len() / 12 {
+            let path = nth(list, i * 3)
+            if inside[path.to_u64()] == 0 { continue }
+            let old = nth(list, i * 3 + 1)
+            let new = nth(list, i * 3 + 2)
+            if new != 0 && r.base.at((new & BLOB_MASK).to_u64()) == NO_RECORD { r.plan_one(h, (new & BLOB_MASK).to_u64(), old, path) }
+            if old != 0 && r.base.at((old & BLOB_MASK).to_u64()) == NO_RECORD { r.plan_one(h, (old & BLOB_MASK).to_u64(), new, path) }
         }
     }
     first
 }
 
+/// Keeps what finished blocks say about the versions themselves.
+pub fn Records.note(mut r: Records, done: [BlockDone]) {
+    for d in done { for f in d.flags { r.flags.d[f.0.to_u64()] = f.1 } }
+}
+
 const GROUP: u64 = 96
 
-/// Groups blobs by the file they first appeared as, newest first as they come.
+/// Groups blobs by the file they first appeared as, given in `homes`, newest first as they come.
 pub fn Plan.new(paths: u64, blobs: [u32], homes: [u32]) -> Plan {
     let starts: Vec<u32> = Vec.filled<u32>(paths + 1, 0)
-    for b in blobs { starts[homes[b.to_u64()].to_u64() + 1] += 1 }
+    for p in homes { starts[p.to_u64() + 1] += 1 }
     for p in 1..starts.len() { starts[p] += starts[p - 1] }
     let order: Vec<u32> = Vec.filled<u32>(blobs.len(), 0)
     let fill: Vec<u32> = starts.clone()
-    for b in blobs {
-        let p = homes[b.to_u64()].to_u64()
-        order[fill[p].to_u64()] = b
+    for i in 0..blobs.len() {
+        let p = homes[i].to_u64()
+        order[fill[p].to_u64()] = blobs[i]
         fill[p] += 1
     }
     let ends: Vec<u32> = []
@@ -174,13 +200,6 @@ pub enum Probe {
     WholeMatches { re: Regex }
 }
 
-/// What to do with every finished block.
-pub struct BlockJob {
-    probe: Probe
-    /// Pack the block for the index too.
-    pack: bool
-}
-
 /// One place where a blob's count changes against its base.
 @derive(Copy)
 pub struct Hit {
@@ -193,97 +212,117 @@ pub struct Hit {
     unsure: bool
 }
 
-/// What became of a block.
-pub struct BlockDone {
-    bytes: u64
-    hits: Vec<Hit>
-    /// Blobs that git calls binary.
-    binary: Vec<u32>
-    /// Blobs whose record has `WHOLE`.
-    whole: Vec<u32>
-    packed: Option<PackedBlock>
+/// What became of the blocks of one worker: the hits, and the blobs that are `BINARY` or `WHOLE`.
+pub struct BlockDone { hits: Vec<Hit>, flags: Vec<(u32, u8)> }
+
+pub fn BlockDone.new() -> BlockDone { BlockDone { hits: [], flags: [] } }
+
+pub fn any_hits(done: [BlockDone]) -> bool {
+    for d in done { if d.hits.len() > 0 { return true } }
+    false
 }
 
-pub fn BlockJob.finish(job: BlockJob, k: Block, pack: bool) -> BlockDone {
-    let hits: Vec<Hit> = []
-    match job.probe {
-        .Text { needle } => k.count_text(needle, mut hits),
-        .Lines { re } => k.match_lines(re, true, mut hits),
-        .Matches { re } => k.match_lines(re, false, mut hits),
+/// Searches a block.
+pub fn BlockDone.take(mut d: BlockDone, k: Block, probe: Probe) {
+    match probe {
+        .Text { needle } => k.count_text(needle, mut d.hits),
+        .Lines { re } => k.match_lines(re, true, mut d.hits),
+        .Matches { re } => k.match_lines(re, false, mut d.hits),
         .WholeText { .. } => {},
         .WholeMatches { .. } => {},
     }
-    let binary: Vec<u32> = []
-    let whole: Vec<u32> = []
-    for i in 0..k.entries.len() / 4 {
-        if (k.entries[i * 4 + 3] & BINARY) != 0 { binary.push(k.entries[i * 4]) }
-        if (k.entries[i * 4 + 3] & WHOLE) != 0 { whole.push(k.entries[i * 4]) }
-    }
-    let packed: Option<PackedBlock> = .None
-    if pack {
-        let data = std.compress.zstd.compress(k.text)
-        let sum = std.hash.wyhash(data, 5)
-        packed = .Some(PackedBlock { data: move data, raw: k.text.len(), sum, entries: k.entries.clone(), bits: block_bits(k.text) })
-    }
-    BlockDone { bytes: k.text.len(), hits, binary, whole, packed: move packed }
 }
 
-/// Reads the planned blobs on all cores and finishes every block of differences. The results
-/// come back in no particular order.
+/// How much each of the workers may keep unpacked, of what they may keep together.
+pub fn memory_share(total: u64, workers: u64) -> u64 { std.num.clamp(total / std.num.max<u64>(workers, 1), 6_000_000, 48_000_000) }
+
+/// Reads a version and the one it is described against, and appends its record.
+pub fn Block.read(mut k: Block, h: History, st: Store, mut r: Reader, mut s: LineDiff, blob: u32, base: u32) needs { std.sys.Fs } fails { Handoff } {
+    let id = h.blobs.id(blob.to_u64())
+    if h.links.byte(blob.to_u64()) == 1 {
+        let text = std.bytes.Bytes.new()
+        text.push_str("Subproject commit ")
+        push_hex(mut text, id, 40)
+        text.push_byte('\n')
+        k.add(mut s, blob, .None, text)
+        return
+    }
+    let b = r.load_oid(st, id)?
+    if base >= NO_RECORD { k.add(mut s, blob, .None, r.data[b]) } else {
+        let a = r.load_oid(st, h.blobs.id(base.to_u64()))?
+        k.add(mut s, blob, .Some(r.data[a]), r.data[b])
+    }
+    r.tidy()
+}
+
+/// Takes the last record out into a block of its own when it is `big` bytes or more.
+priv fn Block.split(mut k: Block, big: u64) -> Option<Block> {
+    let e = k.entries.len() - 4
+    let from = k.entries[e + 1].to_u64()
+    if k.text.len() - from < big { return .None }
+    let own = Block { text: std.slice.to_vec(k.text.view_of()[from..k.text.len()]), entries: [k.entries[e], 0, k.entries[e + 2] - k.entries[e + 1], k.entries[e + 3]] }
+    k.text.truncate(from)
+    k.entries.truncate(e)
+    // One huge file should not cost its size for the rest of the search.
+    if k.text.cap() > 8_000_000 { let small = Block.new(); small.text.push_bytes(k.text); k.text = move small.text }
+    .Some(move own)
+}
+
+/// Reads the planned blobs on all cores, searches every block of differences, and hands it to the
+/// writer if there is to be an index.
 pub fn build_records(
-    h: History, st: Store, plan: Plan, bases: [u32], workers: u64, job: BlockJob,
-) -> Vec<BlockDone> needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+    h: History, st: Store, plan: Plan, bases: Table, workers: u64, probe: Probe, mut writer: Writer,
+) -> Vec<BlockDone> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let next = std.sync.Atomic.new(0u64)
     let groups = plan.ends.len()
-    let parts: Vec<Result<Vec<BlockDone>, Handoff>> = std.tasks.run_workers(workers, |_w: u64| -> Result<Vec<BlockDone>, Handoff> {
-        let done: Vec<BlockDone> = []
-        let r = Reader.new(96_000_000)
-        let s = LineDiff.new()
-        let k = Block.new()
-        try {
-            while true {
-                let g = next.fetch_add(1, std.sync.Ordering.Relaxed)
-                if g >= groups { break }
-                let from: u64 = if g == 0 { 0 } else { plan.ends[g - 1].to_u64() }
-                for i in from..plan.ends[g].to_u64() {
-                    let blob = plan.order[i].to_u64()
-                    let raw: [u8] = h.blobs.raw
-                    if h.links[blob] == 1 {
-                        let text = std.bytes.Bytes.new()
-                        text.push_str("Subproject commit ")
-                        push_hex(mut text, raw[blob * 20..blob * 20 + 20], 40)
-                        text.push_byte('\n')
-                        k.add(mut s, blob.to_u32(), .None, text)
-                    } else {
-                        let b = r.load_oid(st, raw[blob * 20..blob * 20 + 20])?
-                        let base = bases[blob]
-                        if base >= NO_RECORD { k.add(mut s, blob.to_u32(), .None, r.data[b]) } else {
-                            let o = base.to_u64()
-                            let a = r.load_oid(st, raw[o * 20..o * 20 + 20])?
-                            k.add(mut s, blob.to_u32(), .Some(r.data[a]), r.data[b])
+    let budget = memory_share(192_000_000, workers)
+    let big = writer.big
+    writer.during() { desk => {
+        let parts: Vec<Result<BlockDone, Handoff>> = std.tasks.run_workers(std.num.min<u64>(workers, groups), |_w: u64| -> Result<BlockDone, Handoff> {
+            let done = BlockDone.new()
+            let r = Reader.new(budget)
+            let s = LineDiff.new()
+            let k = Block.new()
+            let pen = Pen.new()
+            try {
+                while true {
+                    let g = next.fetch_add(1, std.sync.Ordering.Relaxed)
+                    if g >= groups { break }
+                    let from: u64 = if g == 0 { 0 } else { plan.ends[g - 1].to_u64() }
+                    for i in from..plan.ends[g].to_u64() {
+                        let blob = plan.order[i]
+                        k.read(h, st, mut r, mut s, blob, bases.at(blob.to_u64()))?
+                        let flags = (k.entries[k.entries.len() - 1] & (BINARY | WHOLE)).to_u8()
+                        if flags != 0 { done.flags.push((blob, flags)) }
+                        if k.split(big) is .Some(own) {
+                            if own.text.len() >= 0xFFFF_FFFF { fail Handoff { why: "a file is too large" } }
+                            done.take(own, probe)
+                            desk.put(mut pen, own, true)
                         }
-                        r.tidy()
-                    }
-                    if k.text.len() >= BLOCK {
-                        if k.text.len() >= 0xFFFF_FFFF { fail Handoff { why: "a file is too large" } }
-                        done.push(job.finish(k, job.pack))
-                        k.text.clear()
-                        k.entries.clear()
+                        if k.text.len() >= BLOCK {
+                            done.take(k, probe)
+                            desk.put(mut pen, k, false)
+                            k.text.clear()
+                            k.entries.clear()
+                        }
                     }
                 }
+                if k.entries.len() > 0 {
+                    done.take(k, probe)
+                    desk.put(mut pen, k, false)
+                }
+                .Ok(move done)
+            } catch { e => .Err(e) }
+        })
+        let all: Vec<BlockDone> = []
+        for part in move parts {
+            match move part {
+                .Ok(d) => all.push(move d),
+                .Err(e) => return .Err(e),
             }
-            if k.entries.len() > 0 { done.push(job.finish(k, job.pack)) }
-            .Ok(move done)
-        } catch { e => .Err(e) }
-    })
-    let all: Vec<BlockDone> = []
-    for part in move parts {
-        match move part {
-            .Ok(list) => { for x in move list { all.push(move x) } },
-            .Err(e) => fail e,
         }
-    }
-    all
+        .Ok(move all)
+    } }?
 }
 
 /// Every occurrence of the text in a block.
@@ -345,34 +384,35 @@ priv fn Block.match_lines(k: Block, re: Regex, whole_lines: bool, mut out: Vec<H
     }
 }
 
-/// What a search found out about every blob it looked at.
+/// What a search found out about every blob. While there are no hits at all, nothing is filled in.
 pub struct Counts {
+    any: bool
     count: Vec<i64>
     sum: Vec<u64>
     unsure: Vec<bool>
-    binary: Vec<bool>
     /// The blob's record holds a match, and it holds all that differs from its base.
     touched: Vec<bool>
-    whole: Vec<bool>
+    /// The differences are added up along the bases.
+    summed: Vec<bool>
 }
 
-pub fn Counts.new() -> Counts { Counts { count: [], sum: [], unsure: [], binary: [], touched: [], whole: [] } }
+pub fn Counts.new() -> Counts { Counts { any: false, count: [], sum: [], unsure: [], touched: [], summed: [] } }
 
-/// Takes in what was found in new blocks, and adds the differences up along the chains of bases
-/// for `fresh`, the blobs those blocks are about, in the order their records were planned.
+/// Takes in what was found in the blocks about all versions that have a base by now, and adds the
+/// differences up along the bases.
 @overflow(wrap)
-pub fn Counts.add(mut c: Counts, bases: [u32], fresh: [u32], done: [BlockDone]) {
-    while c.count.len() < bases.len() {
+pub fn Counts.add(mut c: Counts, bases: Table, done: [BlockDone]) {
+    for d in done { if d.hits.len() > 0 { c.any = true } }
+    if !c.any { return }
+    let n = bases.size() / 4
+    while c.count.len() < n {
         c.count.push(0)
         c.sum.push(0)
         c.unsure.push(false)
-        c.binary.push(false)
         c.touched.push(false)
-        c.whole.push(false)
+        c.summed.push(false)
     }
     for d in done {
-        for b in d.binary { c.binary[b.to_u64()] = true }
-        for b in d.whole { c.whole[b.to_u64()] = true }
         for h in d.hits {
             let b = h.blob.to_u64()
             c.count[b] += h.count.to_i64()
@@ -381,23 +421,42 @@ pub fn Counts.add(mut c: Counts, bases: [u32], fresh: [u32], done: [BlockDone]) 
             if h.unsure { c.unsure[b] = true }
         }
     }
-    for f in fresh {
-        let b = f.to_u64()
-        if bases[b] >= NO_RECORD { continue }
-        let o = bases[b].to_u64()
-        c.count[b] += c.count[o]
-        c.sum[b] += c.sum[o]
-        if c.unsure[o] { c.unsure[b] = true }
+    let chain: Vec<u32> = []
+    for first in 0..n {
+        let b = first
+        while !c.summed[b] {
+            let base = bases.at(b)
+            // One without a record may get it later.
+            if base == NO_RECORD { break }
+            c.summed[b] = true
+            if base == NONE { break }
+            chain.push(b.to_u32())
+            b = base.to_u64()
+        }
+        while chain.len() > 0 {
+            let x = chain[chain.len() - 1].to_u64()
+            chain.truncate(chain.len() - 1)
+            let o = bases.at(x).to_u64()
+            c.count[x] += c.count[o]
+            c.sum[x] += c.sum[o]
+            if c.unsure[o] { c.unsure[x] = true }
+        }
     }
 }
 
 /// Two versions with the same value cannot be told apart; 0 means that nothing was found.
 @inline
 pub fn Counts.value(c: Counts, file: u32) -> u64 {
-    if file == 0 { return 0 }
+    if file == 0 || !c.any { return 0 }
     let b = (file & BLOB_MASK).to_u64()
     if c.count[b] == 0 { 0 } else if c.sum[b] != 0 { c.sum[b] } else { c.count[b].to_u64() }
 }
+
+@inline
+pub fn Counts.is_unsure(c: Counts, file: u32) -> bool { c.any && file != 0 && c.unsure[(file & BLOB_MASK).to_u64()] }
+
+@inline
+pub fn Counts.is_touched(c: Counts, file: u32) -> bool { c.any && c.touched[(file & BLOB_MASK).to_u64()] }
 
 /// Counts in whole files, for texts and patterns that may cross a line break.
 pub fn count_whole(h: History, st: Store, plan: Plan, probe: Probe, workers: u64) -> Vec<BlockDone> needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
@@ -405,7 +464,7 @@ pub fn count_whole(h: History, st: Store, plan: Plan, probe: Probe, workers: u64
     let groups = plan.ends.len()
     let parts: Vec<Result<Vec<Hit>, Handoff>> = std.tasks.run_workers(workers, |_w: u64| -> Result<Vec<Hit>, Handoff> {
         let hits: Vec<Hit> = []
-        let r = Reader.new(96_000_000)
+        let r = Reader.new(memory_share(192_000_000, workers))
         let scratch: Vec<RegexScratch> = []
         if probe is .WholeMatches { re } { scratch.push(re.scratch()) }
         let link = std.bytes.Bytes.new()
@@ -416,10 +475,10 @@ pub fn count_whole(h: History, st: Store, plan: Plan, probe: Probe, workers: u64
                 let from: u64 = if g == 0 { 0 } else { plan.ends[g - 1].to_u64() }
                 for i in from..plan.ends[g].to_u64() {
                     let blob = plan.order[i].to_u64()
-                    let oid = h.blobs.raw.view_of()[blob * 20..blob * 20 + 20]
+                    let oid = h.blobs.id(blob)
                     link.clear()
                     let slot: u64 = 0
-                    let is_link = h.links[blob] == 1
+                    let is_link = h.links.byte(blob) == 1
                     if is_link {
                         link.push_str("Subproject commit ")
                         push_hex(mut link, oid, 40)
@@ -443,7 +502,7 @@ pub fn count_whole(h: History, st: Store, plan: Plan, probe: Probe, workers: u64
     let done: Vec<BlockDone> = []
     for part in move parts {
         match move part {
-            .Ok(hits) => done.push(BlockDone { bytes: 0, hits, binary: [], whole: [], packed: .None }),
+            .Ok(hits) => done.push(BlockDone { hits, flags: [] }),
             .Err(e) => fail e,
         }
     }

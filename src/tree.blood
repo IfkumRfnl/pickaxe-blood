@@ -113,8 +113,16 @@ priv fn TreeDiffs.file(mut out: TreeDiffs, d: [u8], e: TreeEntry) -> u32 {
 pub fn diff_trees(
     mut r: Reader, st: Store, mut w: TreeWalker, old_tree: Option<[u8]>, new_tree: [u8], limits: PathSpec, mut out: TreeDiffs,
 ) needs { std.sys.Fs } fails { Handoff } {
+    let _ = diff_trees_within(mut r, st, mut w, old_tree, .Some(new_tree), limits, std.u64.MAX, mut out)?
+}
+
+/// The same, but gives up with nothing appended, and answers false, once there are more than `cap`.
+pub fn diff_trees_within(
+    mut r: Reader, st: Store, mut w: TreeWalker, old_tree: Option<[u8]>, new_tree: Option<[u8]>, limits: PathSpec, cap: u64, mut out: TreeDiffs,
+) -> bool needs { std.sys.Fs } fails { Handoff } {
+    let first = out.pairs.len()
     let a = if old_tree is .Some(t) { r.load_oid(st, t)? } else { NO_TREE }
-    let b = r.load_oid(st, new_tree)?
+    let b = if new_tree is .Some(t) { r.load_oid(st, t)? } else { NO_TREE }
     w.frames.clear()
     w.path.clear()
     if a != b { w.frames.push(TreeFrame { a, b, i: 0, j: 0, base: 0 }) }
@@ -179,6 +187,7 @@ pub fn diff_trees(
                     if link && limits.matches(w.path, true) != yes { fail Handoff { why: SLASH_AFTER_LINK } }
                     if !yes { continue }
                 }
+                if (out.pairs.len() - first) / 3 >= cap { out.pairs.truncate(first); return false }
                 let was: u32 = if use_a { out.file(x, ea) } else { 0 }
                 let is: u32 = if use_b { out.file(y, eb) } else { 0 }
                 let (p, _) = out.paths.add(w.path)
@@ -201,4 +210,5 @@ pub fn diff_trees(
         }
     }
     out.ends.push((out.pairs.len() / 3).to_u32())
+    true
 }

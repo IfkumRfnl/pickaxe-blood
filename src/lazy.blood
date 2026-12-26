@@ -141,7 +141,7 @@ impl Commits for LazyCommits {
 
 pub fn LazyCommits.id(s: LazyCommits, c: u64) -> [u8] {
     let at = (s.from[c] & ~OTHER).to_u64()
-    if s.from[c] >= OTHER { return s.others.raw.view_of()[at * 20..at * 20 + 20] }
+    if s.from[c] >= OTHER { return s.others.id(at) }
     let k = s.layer(at)
     s.layers[k].id(at - s.layers[k].first)
 }
@@ -224,7 +224,7 @@ pub fn LazyCommits.read(mut s: LazyCommits, c: u64) needs { std.sys.Fs } fails {
     }
     let id = (s.from[c] & ~OTHER).to_u64()
     let oid: [u8; 20] = [0u8; 20]
-    let _ = std.slice.copy_bytes(mut oid, s.others.raw.view_of()[id * 20..id * 20 + 20])
+    let _ = std.slice.copy_bytes(mut oid, s.others.id(id))
     s.reader.tidy()
     let slot = s.reader.load_oid(s.st, oid)?
     if s.reader.kinds[slot] != KIND_COMMIT { fail Handoff { why: "a commit is not a commit" } }
@@ -601,12 +601,6 @@ priv fn LazyCommits.take_in(mut s: LazyCommits, k: u64, tasks: [Task]) fails { H
     s.scouts[k].trouble = .None
     let path_no: Vec<u32> = []
     for i in 0..d.paths.len() { path_no.push(s.files.paths.add(d.paths.at(i)).0) }
-    let blob_no: Vec<u32> = []
-    for i in 0..d.blobs.len() {
-        let (id, fresh) = s.files.blobs.add(d.blobs.raw, i * 20)
-        if fresh { s.files.links.push(d.links[i]) }
-        blob_no.push(id)
-    }
     if s.files.blobs.len() >= BLOB_MASK.to_u64() { fail Handoff { why: "there are too many files to number" } }
     let before: u64 = 0
     let i: u64 = 0
@@ -622,13 +616,13 @@ priv fn LazyCommits.take_in(mut s: LazyCommits, k: u64, tasks: [Task]) fails { H
         s.state[c] |= if to == before { FIRST_SAME } else { FIRST_DIFFERS }
         // The files of a merge do not matter, unless it is compared like any other commit.
         if to > before && (s.first_parent || s.parent_count(c) < 2) {
-            s.changed.insert(t.commit, ((s.files.pairs.len() / 3).to_u32(), (to - before).to_u32()))
+            s.changed.insert(t.commit, ((s.files.pairs.size() / 12).to_u32(), (to - before).to_u32()))
             for j in before..to {
                 s.files.pairs.push(path_no[d.pairs[j * 3].to_u64()])
-                for side in 1u64..3 {
-                    let x = d.pairs[j * 3 + side]
-                    s.files.pairs.push(if x == 0 { 0 } else { blob_no[(x & BLOB_MASK).to_u64()] | (x & (15 << BLOB_BITS)) })
-                }
+                let old = s.files.take_file(d, d.pairs[j * 3 + 1])
+                let new = s.files.take_file(d, d.pairs[j * 3 + 2])
+                s.files.pairs.push(old)
+                s.files.pairs.push(new)
             }
         }
         before = to
@@ -639,13 +633,13 @@ priv fn LazyCommits.take_in(mut s: LazyCommits, k: u64, tasks: [Task]) fails { H
 pub fn LazyCommits.show_only(mut s: LazyCommits, list: [u32]) fails { Handoff } {
     let h = std.mem.replace(mut s.files, History.new())
     h.commits = Oids.new()
-    h.trees.clear()
-    h.dates.clear()
-    h.parent_ends.clear()
-    h.parents.clear()
-    h.against.clear()
-    h.pair_at.clear()
-    h.pair_n.clear()
+    h.trees = Table.new()
+    h.dates = Table.new()
+    h.parent_ends = Table.new()
+    h.parents = Table.new()
+    h.pair_at = Table.new()
+    h.pair_n = Table.new()
+    h.done = Table.new()
     let known: Vec<u32> = []
     for c in list { let _ = h.commits.add(s.id(c.to_u64()), 0); known.push(c) }
     for c in list {
@@ -655,20 +649,19 @@ pub fn LazyCommits.show_only(mut s: LazyCommits, list: [u32]) fails { Handoff } 
             if fresh { known.push(p) }
             h.parents.push(id)
         }
-        h.parent_ends.push(h.parents.len().to_u32())
+        h.parent_ends.push((h.parents.size() / 4).to_u32())
     }
     for i in 0..known.len() {
         let c = known[i].to_u64()
-        h.trees.push_bytes(s.tree(c))
-        h.dates.push(s.date(c))
-        if i >= list.len() { h.parent_ends.push(h.parents.len().to_u32()) }
-        let first: u64 = if i == 0 { 0 } else { h.parent_ends[i - 1].to_u64() }
-        h.against.push(if i < list.len() && h.parent_ends[i].to_u64() > first { h.parents[first] } else { NONE })
-        let files = s.changed.get_cloned(known[i])
+        h.trees.d.push_bytes(s.tree(c))
+        h.dates.d.push_u64_le(s.date(c).to_u64())
+        if i >= list.len() { h.parent_ends.push((h.parents.size() / 4).to_u32()) }
+        let files: Option<(u32, u32)> = if i < list.len() { s.changed.get_cloned(known[i]) } else { .None }
         if files is .None && i < list.len() { fail Handoff { why: "a commit was never compared" } }
-        let (at, n) = files ?? (0, 0)
+        let (at, n) = files ?? (NONE, 0)
         h.pair_at.push(at)
         h.pair_n.push(n)
+        h.done.d.push(0)
     }
     s.files = move h
 }

@@ -6,7 +6,7 @@ namespace pickaxe
 pub const AS_AUTO: u8 = 0
 pub const AS_TEXT: u8 = 1
 pub const AS_BINARY: u8 = 2
-/// Through a textconv program: only git can tell.
+/// Through a textconv program. Inside this file, the number of the program is added.
 pub const AS_CONVERTED: u8 = 3
 
 const SET: str = "\u{1}set"
@@ -133,18 +133,23 @@ pub fn Attributes.open(place_dir: str, repo: Repo, config: Config, textconv: boo
     for i in 0..config.keys.len() {
         let k = config.keys[i]
         if !k.starts_with("diff.") || k.len() < 6 { continue }
-        if k.ends_with(".textconv") { a.converts.push(k[5..k.len() - 9].clone()) }
+        if k.ends_with(".textconv") && !a.converts.contains(k[5..k.len() - 9].clone()) { a.converts.push(k[5..k.len() - 9].clone()) }
+        if a.converts.len() > 200 { fail Handoff { why: "there are too many converters" } }
         if k.ends_with(".binary") && k.len() > 12 {
             let v = config.values[i].clone()
             if v != "auto" { a.binary.push((k[5..k.len() - 7].clone(), config.flag(k, false)?)) }
         }
     }
-    for line in lossy(ask_git(place_dir, ["var", "-l"])?).lines() {
-        if line.starts_with("GIT_ATTR_SYSTEM=") || line.starts_with("GIT_ATTR_GLOBAL=") {
-            let path: str = line[16..line.len()].clone()
-            if !path.is_empty() && !is_absolute(path) { fail Handoff { why: "core.attributesFile is a relative path" } }
-            if read_file(path) is .Some(d) { a.below.push(AttrFile.parse(b"", d, true)?) }
+    let files: Vec<str> = []
+    if config.attributes is .Some(known) { files = known.clone() }
+    else {
+        for line in lossy(ask_git(place_dir, ["var", "-l"])?).lines() {
+            if line.starts_with("GIT_ATTR_SYSTEM=") || line.starts_with("GIT_ATTR_GLOBAL=") { files.push(line[16..line.len()].clone()) }
         }
+    }
+    for path in files {
+        if !path.is_empty() && !is_absolute(path) { fail Handoff { why: "core.attributesFile is a relative path" } }
+        if read_file(path) is .Some(d) { a.below.push(AttrFile.parse(b"", d, true)?) }
     }
     if read_file("${repo.common_dir}/info/attributes") is .Some(d) { a.info = AttrFile.parse(b"", d, true)? }
     a
@@ -184,7 +189,15 @@ pub fn Attributes.learn(mut a: Attributes, h: History, paths: [u32]) needs { std
 }
 
 @inline
-pub fn Attributes.of(a: Attributes, path: u32) -> u8 { if path.to_u64() < a.known.len() && a.known[path.to_u64()] != 0 { a.known[path.to_u64()] - 1 } else { AS_AUTO } }
+pub fn Attributes.of(a: Attributes, path: u32) -> u8 {
+    if path.to_u64() >= a.known.len() || a.known[path.to_u64()] == 0 { return AS_AUTO }
+    std.num.min<u8>(a.known[path.to_u64()] - 1, AS_CONVERTED)
+}
+
+/// The driver that converts the files at a path.
+pub fn Attributes.driver(a: Attributes, path: u32) -> str {
+    if a.of(path) == AS_CONVERTED { a.converts[(a.known[path.to_u64()] - 1 - AS_CONVERTED).to_u64()].clone() } else { "" }
+}
 
 struct AttrFound { names: Vec<str>, values: Vec<str> }
 
@@ -242,7 +255,7 @@ priv fn Attributes.look_up(a: Attributes, path: [u8], base: u64) -> u8 {
     if v == SET { return AS_TEXT }
     if v == UNSET { return AS_BINARY }
     if v == UNSPECIFIED { return AS_AUTO }
-    if a.textconv && a.converts.contains(v) { return AS_CONVERTED }
+    if a.textconv { for i in 0..a.converts.len() { if a.converts[i] == v { return AS_CONVERTED + i.to_u8() } } }
     let answer = AS_AUTO
     for b in a.binary { if b.0 == v { answer = if b.1 { AS_BINARY } else { AS_TEXT } } }
     answer

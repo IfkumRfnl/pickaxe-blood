@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
-  <img src="assets/banner-light.svg" alt="pickaxe: finds the commits where a text appeared or vanished, in Blood" width="100%">
+  <img src="assets/banner-light.svg" alt="A pickaxe strikes the word pickaxe, a vein of blood running through layers of rock, and it bursts. The vein begins at the commit where a text appeared and ends at the one where it vanished" width="100%">
 </picture>
 
 [`git log -S`](https://git-scm.com/docs/git-log#Documentation/git-log.txt--Sstring) and `-G` tell you when a text appeared in a repository or vanished from it, and take their time. This is that search rebuilt in [Blood](https://blood-lang.org): the same options, the same bytes, and hardly any wait.

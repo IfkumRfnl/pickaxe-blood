@@ -1,0 +1,137 @@
+/// Files that a program turns into text before git compares them (`diff.*.textconv`; Git for Windows
+/// comes with one for PDF and Word files). Only that program knows the text, and running it for every
+/// search is what makes such a search slow. So git is asked for the text of each version once, and it
+/// is kept beside the index.
+///
+/// A text is found again by the version, the end of its path, the name of the driver and its command,
+/// and all are forgotten when git itself changes. That is a little stricter than git's own cache for
+/// this, `diff.*.cachetextconv`.
+namespace pickaxe
+
+const TEXTS_HEAD: str = "pickaxe-converted-1\n"
+/// Together the texts stay below this, unpacked.
+const TEXTS_MOST: u64 = 64_000_000
+
+/// A version at a path.
+@derive(Copy)
+pub struct FileAt { file: u32, path: u32 }
+
+pub struct Converted {
+    /// By id and `mark_of`, as 28 bytes.
+    texts: Map<Vec<u8>, Vec<u8>>
+    /// Which git made them, 0 when that cannot be told.
+    git: u64
+    size: u64
+    read: bool
+}
+
+pub fn Converted.new() -> Converted { Converted { texts: Map.new(), git: 0, size: 0, read: false } }
+
+/// What the text of a version depends on besides its content.
+priv fn key_of(oid: [u8], path: [u8], driver: str, config: Config) -> Vec<u8> {
+    let from = path.len()
+    while from > 0 && path[from - 1] != '/' { from -= 1 }
+    let b = std.bytes.Bytes.new()
+    b.push_str(driver)
+    b.push_byte(0)
+    b.push_str(config.get("diff.$driver.textconv") ?? "")
+    b.push_byte(0)
+    b.push_bytes(path[from..path.len()])
+    let key: Vec<u8> = std.slice.to_vec(oid)
+    key.push_u64_le(std.hash.wyhash(b, 11))
+    key
+}
+
+/// The text of a version, if it is there.
+pub fn Converted.text(c: Converted, h: History, a: Attributes, config: Config, file: u32, path: u32) -> Option<Vec<u8>> {
+    let name = h.paths.at(path.to_u64())
+    c.texts.lookup(key_of(h.blobs.id((file & BLOB_MASK).to_u64()), name, a.driver(path), config))
+}
+
+priv fn Converted.load(mut c: Converted, dir: str) needs { std.sys.Env, std.sys.Fs } {
+    c.read = true
+    if dir.is_empty() { return }
+    let key = Git.find(cache_home() ?? "").key
+    if key.is_empty() { return }
+    c.git = std.hash.wyhash(key, 13)
+    let .Some(d) = read_file("$dir/converted") else { return }
+    let n = d.len()
+    if n < TEXTS_HEAD.len() + 24 || !starts_with_at(d, 0, TEXTS_HEAD) { return }
+    let body = d.view_of()[0..n - 8]
+    if std.hash.wyhash(body, 17) != std.bytes.load_u64_le(d, n - 8) || std.bytes.load_u64_le(d, TEXTS_HEAD.len()) != c.git { return }
+    let size = std.bytes.load_u64_le(d, TEXTS_HEAD.len() + 8)
+    if size > TEXTS_MOST * 2 { return }
+    let all: Vec<u8> = []
+    let scratch = std.compress.zstd.DecompressScratch.new()
+    let got = match try std.compress.zstd.decompress_with_scratch_into(body[TEXTS_HEAD.len() + 16..body.len()], size, mut scratch, mut all) { .Ok(x) => x, .Err(_) => return }
+    if got != size { return }
+    let at: u64 = 0
+    while at + 32 <= all.len() {
+        let len = std.bytes.load_u32_le(all, at + 28).to_u64()
+        if at + 32 + len > all.len() { return }
+        c.texts.insert(std.slice.to_vec(all.view_of()[at..at + 28]), std.slice.to_vec(all.view_of()[at + 32..at + 32 + len]))
+        c.size += len + 32
+        at += 32 + len
+    }
+}
+
+priv fn Converted.save(c: Converted, dir: str) needs { std.sys.Fs, std.sys.Clock } {
+    if dir.is_empty() || c.git == 0 || c.size > TEXTS_MOST { return }
+    let all: Vec<u8> = []
+    for key in c.texts.keys_view() {
+        let .Some(text) = c.texts.get_view(key) else { continue }
+        all.push_bytes(key)
+        all.push_u32_le(text.len().to_u32())
+        all.push_bytes(text.view_of())
+    }
+    let out: Vec<u8> = []
+    out.push_bytes(TEXTS_HEAD)
+    out.push_u64_le(c.git)
+    out.push_u64_le(all.len())
+    out.push_bytes(std.compress.zstd.compress(all))
+    out.push_u64_le(std.hash.wyhash(out, 17))
+    if (try std.sys.Fs.make_dir_all(dir)) is .Ok(_) { let _ = try place_file(dir, "converted", out) }
+}
+
+/// Makes sure that the texts of these versions are there. False when git had something to say about
+/// it; then it has to judge the commits itself. `dir` is where the texts are kept, or empty.
+pub fn Converted.fetch(mut c: Converted, h: History, a: Attributes, place: Place, wanted: [FileAt], dir: str) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if wanted.len() == 0 { return true }
+    if !c.read { c.load(dir) }
+    let missing: Vec<Vec<u8>> = []
+    let asked: Set<Vec<u8>> = Set.new()
+    let input = std.bytes.Bytes.new()
+    for w in wanted {
+        let path = h.paths.at(w.path.to_u64())
+        let oid = h.blobs.id((w.file & BLOB_MASK).to_u64())
+        let key = key_of(oid, path, a.driver(w.path), place.config)
+        if c.texts.contains(key) || !asked.insert(key.clone()) { continue }
+        push_hex(mut input, oid, 40)
+        input.push_byte(' ')
+        input.push_bytes(path)
+        input.push_byte(0)
+        missing.push(move key)
+    }
+    if missing.len() == 0 { return true }
+    // The size in git's answer is that of the file and not of its text, so a mark that no text can
+    // know of tells where one ends.
+    let mark = hex64(std.hash.wyhash(input, std.perf.now_ns() ^ std.sys.Clock.wall().ns.to_u64()))
+    let said = try { run_and_read(place.dir, ["cat-file", "--batch=$mark", "--textconv", "-z"], input)? } catch { Handoff { .. } => return false }
+    if !said.ok || !said.quiet { return false }
+    let out: [u8] = said.out
+    let line = "$mark\n"
+    let between = "\n$mark\n"
+    let at: u64 = 0
+    for i in 0..missing.len() {
+        if !starts_with_at(out, at, line) { return false }
+        at += line.len()
+        let end = std.bytes.find(out, at, out.len(), between)
+        if i + 1 == missing.len() { if end < out.len() || out.len() <= at - 1 { return false }; end = out.len() - 1 } else if end >= out.len() { return false }
+        c.size += end - at + 32
+        c.texts.insert(missing[i].clone(), std.slice.to_vec(out[at..end]))
+        at = end + 1
+    }
+    c.save(dir)
+    true
+}

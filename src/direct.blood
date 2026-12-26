@@ -77,7 +77,7 @@ pub fn run_direct(q: Query, question: Question, style: Style, place: Place, st: 
         // Whichever way it is, git looks into the graph and may have something to say about it.
         let graph = open_graph(files)?
         if !question.limits.is_empty() { for g in graph { if !g.filters_are_sound() { fail Handoff { why: "the filters of the commit-graph are damaged" } } } }
-        .Ok(if possible { search_directly(q, question, style, place, st, names, from, move graph, budget, mut r, mut sink)? } else { .None })
+        .Ok(if possible { search_directly(q, question, style, place, st, names, from, store, move graph, budget, mut r, mut sink)? } else { .None })
     } catch { e => .Err(e) }
     Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
     match move answer {
@@ -90,7 +90,7 @@ pub fn run_direct(q: Query, question: Question, style: Style, place: Place, st: 
     .None
 }
 
-priv fn search_directly(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], move graph: Vec<GraphLayer>, budget: Option<Budget>, mut r: Reader, mut sink: Sink) -> Option<u8>
+priv fn search_directly(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, move graph: Vec<GraphLayer>, budget: Option<Budget>, mut r: Reader, mut sink: Sink) -> Option<u8>
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let workers = std.tasks.Tasks.width()
     let watch = Stopwatch.start()
@@ -134,8 +134,9 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
 
     refuse_ways(q, place)?
     let shower: Option<Shower> = if q.git_does.is_empty() { .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?) } else { .None }
-    let finder = Finder.new(q, place, Records.new(), false)?
-    let tally = Tally { hits: [], needed: 0 }
+    let finder = Finder.new(q, place, Records.new(), std.u64.MAX, if store.home.is_empty() { "" } else { store.dir }, false)?
+    let index = Index.none(store.dir)
+    let hits: Vec<u32> = []
     let walk = Walk.start(commits, tips, read, o)
     commits.begin(walk, o)
     // The newest hits first, as soon as they are known, unless the end of the list has to be known too.
@@ -175,13 +176,13 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         watch.lap("walk")
         let batch: Vec<u32> = []
         for i in 0..list.len() { batch.push(i.to_u32()) }
-        if find_and_show(mut finder, mut commits.files, st, q, place, question.limits, batch, workers, mut shower, mut r, mut sink, mut tally, mut watch)? { break }
+        if finder.show_some(mut commits.files, mut index, st, q, place, question.limits, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)? { break }
     }
     watch.lap("done")
     if !any {
         if q.git_does.is_empty() { return .Some(0) }
         fail Handoff { why: "there is no commit to look at" }
     }
-    tally.warn(sink)
-    .Some(finish(q, place, st, commits.files, 0, move tally.hits, mut sink)?)
+    finder.warn(sink)
+    .Some(finish(q, place, st, commits.files, 0, move hits, mut sink)?)
 }

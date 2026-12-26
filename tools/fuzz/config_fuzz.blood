@@ -1,0 +1,53 @@
+/// Reads the configuration of one repository after another, for `config_fuzz.py`.
+namespace pickaxe_fuzz.config
+
+priv fn environment(d: [u8]) -> std.sys.EnvMap fails { std.Malformed } {
+    let map = std.sys.EnvMap.empty()
+    let at: u64 = 0
+    while at < d.len() {
+        let end = std.bytes.find_byte(d, at, d.len(), 0)
+        let eq = std.bytes.find_byte(d, at, end, '=')
+        map = std.sys.EnvMap.set_bytes(move map, d[at..eq], d[eq + 1..end])?
+        at = end + 1
+    }
+    map
+}
+
+/// The settings, or why git has to be asked.
+priv fn answer(dir: str, system: str) -> Result<std.bytes.Bytes, str> needs { std.sys.Fs, std.sys.Env } {
+    try {
+        let repo = pickaxe.Repo.find(dir)?
+        let s = pickaxe.read_settings(pickaxe.Sources.find(dir, repo, system)?)?
+        .Ok(move s.listing)
+    } catch {
+        pickaxe.Handoff { why } => .Err("no repository: $why"),
+        pickaxe.Unusual { what } => .Err(what),
+    }
+}
+
+/// Each line of stdin is a directory, a file with an environment (`NAME=value`, each ended by a
+/// zero byte) and the system's configuration file, with tabs between them. The answer to each is a
+/// line with the length of the listing, and the listing; or a line with `-` and the reason.
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let given = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut given)? > 0 {
+        let from: u64 = 0
+        while true {
+            let end = std.bytes.find_byte(given, from, given.len(), '\n')
+            if end == given.len() { break }
+            let words = std.text.from_utf8_slice(given.view_of()[from..end])?.split("\t")
+            from = end + 1
+            let map = environment(std.sys.Fs.read(words[1])?)?
+            let said = provide { std.sys.Env.Fixed(map) } { answer(words[0], words[2]) }
+            let out = std.bytes.Bytes.new()
+            match said {
+                .Ok(listing) => { out.push_str("${listing.len()}\n"); out.push_bytes(listing) },
+                .Err(why) => out.push_str("- $why\n"),
+            }
+            std.sys.Stdio.write_out(out)?
+        }
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(given.view_of()[from..given.len()])
+        given = move rest
+    }
+}
