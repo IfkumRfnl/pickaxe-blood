@@ -410,9 +410,11 @@ priv fn Builder.add(mut b: Builder, d: Desk, k: u64, bytes: [u8]) needs { std.sy
     b.table.push_u64_le(std.hash.wyhash(bytes, k))
 }
 
-/// Marks the commits of which every file has its record by now. Answers those that are new.
-priv fn finish_commits(mut h: History, r: Records) -> Vec<u32> {
+/// Marks the commits of which every file has its record by now: for a patch, those of the list it
+/// builds on as well. Answers the commits that are new among them.
+pub fn finish_commits(mut h: History, r: Records) -> Vec<u32> {
     let out: Vec<u32> = []
+    let waiting: Vec<u32> = []
     for c in 0..h.len() {
         if h.done.byte(c) != 0 || !h.has_pairs(c) { continue }
         let list = h.list_of(c)
@@ -424,7 +426,20 @@ priv fn finish_commits(mut h: History, r: Records) -> Vec<u32> {
             }
             if !all { break }
         }
-        if all { out.push(c.to_u32()) }
+        if all { waiting.push(c.to_u32()) }
+    }
+    // Bases mostly come before what builds on them, so this takes few rounds.
+    while true {
+        let before = out.len()
+        let still: Vec<u32> = []
+        for c in waiting {
+            let base = h.base_of(c.to_u64())
+            if base != NONE && h.done.byte(base.to_u64()) == 0 { still.push(c); continue }
+            h.done.d[c.to_u64()] = 1
+            out.push(c)
+        }
+        waiting = move still
+        if out.len() == before || waiting.len() == 0 { break }
     }
     let known: Map<u32, (u32, u32)> = Map.new()
     for c in out {
