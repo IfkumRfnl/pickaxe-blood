@@ -106,6 +106,11 @@ pub fn Index.none(dir: str) -> Index {
 /// The directory for all indexes.
 pub fn index_home() -> Option<str> needs { std.sys.Env } {
     if std.sys.Env.var("PICKAXE_NO_INDEX") is .Some(v) { if v != "" && v != "0" { return .None } }
+    cache_home()
+}
+
+/// The user's cache folder for this program, whether or not an index may be kept there.
+pub fn cache_home() -> Option<str> needs { std.sys.Env } {
     if std.sys.Env.var("PICKAXE_CACHE_DIR") is .Some(v) { if v != "" { return .Some(v.clone()) } }
     if std.os.target() is .Windows {
         if std.sys.Env.var("LOCALAPPDATA") is .Some(v) { return .Some("$v/pickaxe") }

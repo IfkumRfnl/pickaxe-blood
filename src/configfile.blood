@@ -1,0 +1,470 @@
+/// Reads git's configuration files the way git does, so that a search need not start git to know
+/// them: which files there are and in which order, what they include, and how their text is read.
+/// The result is, byte for byte, what `git config --list -z --show-scope` prints. Wherever that
+/// would take a guess, a rule that git may change, or an error message, the answer is [[Unusual]],
+/// and git is asked.
+namespace pickaxe
+
+/// Something in the settings that only git itself should judge.
+pub struct Unusual { what: str }
+
+/// One setting as a file gives it. Without a `=` there is no value, which is not the same as an empty one.
+struct Setting { key: Vec<u8>, value: Vec<u8>, has_value: bool }
+
+/// Where the settings of a search come from.
+pub struct Sources {
+    /// The system's file, or empty when it is not to be read.
+    system: str
+    /// GIT_CONFIG_GLOBAL, which stands for both files of the user.
+    global: Option<str>
+    home: Option<str>
+    /// XDG_CONFIG_HOME, or empty.
+    xdg: str
+    pwd: str
+    /// GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n.
+    given: Vec<(Vec<u8>, Vec<u8>)>
+    git_dir: str
+    common_dir: str
+    /// The directory git works in once it has found the repository.
+    top: str
+}
+
+/// What was read.
+pub struct Settings {
+    /// As `git config --list -z --show-scope` prints it.
+    listing: std.bytes.Bytes
+    /// `safe.directory` from the places a repository has no say in. `.None` is one without a value.
+    safe: Vec<Option<str>>
+    /// `safe.bareRepository` from the same places.
+    bare: str
+}
+
+@inline
+priv fn is_letter(c: u8) -> bool { let l = lower_byte(c); l >= 'a' && l <= 'z' }
+
+@inline
+priv fn is_key_byte(c: u8) -> bool { is_letter(c) || (c >= '0' && c <= '9') || c == '-' }
+
+/// A file's bytes as git's parser gets them: CRLF is one line break, and one more comes at the end.
+struct ConfigText { data: [u8], at: u64, ended: bool }
+
+priv fn ConfigText.next(mut t: ConfigText) -> u8 {
+    if t.at >= t.data.len() { t.ended = true; return '\n' }
+    let c = t.data[t.at]
+    t.at += 1
+    if c == '\r' && t.at < t.data.len() && t.data[t.at] == '\n' { t.at += 1; return '\n' }
+    c
+}
+
+/// What stands after a `=`; false when git would call it an error.
+priv fn ConfigText.value(mut t: ConfigText, mut out: Vec<u8>) -> bool {
+    let quoted = false
+    let comment = false
+    // Where the white space began that is dropped if nothing follows it. Zero means there is none.
+    let keep: u64 = 0
+    while true {
+        let c = t.next()
+        if c == '\n' {
+            if quoted { return false }
+            if keep > 0 { out.truncate(keep) }
+            return true
+        }
+        if comment { continue }
+        if is_space(c) && !quoted {
+            if keep == 0 { keep = out.len() }
+            if out.len() > 0 { out.push(c) }
+            continue
+        }
+        if !quoted && (c == ';' || c == '#') { comment = true; continue }
+        keep = 0
+        if c == '\\' {
+            let e = t.next()
+            if e == '\n' { continue }
+            if e == 't' { out.push('\t') }
+            else if e == 'b' { out.push(8) }
+            else if e == 'n' { out.push('\n') }
+            else if e == '\\' || e == '"' { out.push(e) }
+            else { return false }
+            continue
+        }
+        if c == '"' { quoted = !quoted; continue }
+        out.push(c)
+    }
+    false
+}
+
+/// `[name]` or `[name "part"]`, after the bracket.
+priv fn ConfigText.section(mut t: ConfigText, mut name: Vec<u8>) -> bool {
+    while true {
+        let c = t.next()
+        if t.ended { return false }
+        if c == ']' { return name.len() > 0 }
+        if is_space(c) {
+            while is_space(c) {
+                if c == '\n' { return false }
+                c = t.next()
+            }
+            if c != '"' { return false }
+            name.push('.')
+            while true {
+                c = t.next()
+                if c == '\n' { return false }
+                if c == '"' { break }
+                if c == '\\' { c = t.next(); if c == '\n' { return false } }
+                name.push(c)
+            }
+            return t.next() == ']'
+        }
+        if !is_key_byte(c) && c != '.' { return false }
+        name.push(lower_byte(c))
+    }
+    false
+}
+
+/// The settings in a file; `.None` when git would stop at a mistake in it.
+priv fn parse_config(data: [u8]) -> Option<Vec<Setting>> {
+    // Git's own strings end at a zero byte, wherever it stands.
+    if std.bytes.find_byte(data, 0, data.len(), 0) < data.len() || data.len() > 100_000_000 { return .None }
+    let t = ConfigText { data, at: if starts_with_at(data, 0, b"\xEF\xBB\xBF") { 3 } else { 0 }, ended: false }
+    let out: Vec<Setting> = []
+    let stem: Vec<u8> = []
+    let comment = false
+    while true {
+        let c = t.next()
+        if c == '\n' {
+            if t.ended { return .Some(out) }
+            comment = false
+            continue
+        }
+        if comment || is_space(c) { continue }
+        if c == '#' || c == ';' { comment = true; continue }
+        if c == '[' {
+            stem.clear()
+            if !t.section(mut stem) { return .None }
+            stem.push('.')
+            continue
+        }
+        if !is_letter(c) { return .None }
+        let key = stem.clone()
+        while !t.ended && is_key_byte(c) {
+            key.push(lower_byte(c))
+            c = t.next()
+        }
+        while c == ' ' || c == '\t' { c = t.next() }
+        let value: Vec<u8> = []
+        let has_value = c != '\n'
+        if has_value && (c != '=' || !t.value(mut value)) { return .None }
+        // A setting outside any section is one that git lists here and refuses elsewhere.
+        if stem.len() == 0 { return .None }
+        out.push(Setting { key: move key, value: move value, has_value })
+    }
+    .None
+}
+
+/// A key from the environment as git stores it: all but the middle in lower case.
+priv fn config_key(k: [u8]) -> Option<Vec<u8>> {
+    let first = std.bytes.find_byte(k, 0, k.len(), '.')
+    let last = k.len()
+    while last > 0 && k[last - 1] != '.' { last -= 1 }
+    if last < 2 || last == k.len() || !is_letter(k[last]) { return .None }
+    let out: Vec<u8> = []
+    for i in 0..k.len() {
+        let c = k[i]
+        if i < first || i >= last {
+            if !is_key_byte(c) { return .None }
+            out.push(lower_byte(c))
+        } else {
+            if c == '\n' { return .None }
+            out.push(c)
+        }
+    }
+    .Some(out)
+}
+
+/// A file's bytes, `.None` when it is not there.
+priv fn read_config(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Unusual } {
+    if path.is_empty() || path == "/dev/null" { return .None }
+    let s = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound || kind is .NotDir { return .None }
+            fail Unusual { what: "a configuration file does not open" }
+        },
+    }
+    if !(s.kind is .File) { fail Unusual { what: "a configuration file is no plain file" } }
+    let .Some(d) = read_file(path) else { fail Unusual { what: "a configuration file does not open" } }
+    .Some(d)
+}
+
+priv fn config_text(b: [u8]) -> str fails { Unusual } {
+    match try std.text.from_utf8_slice(b) { .Ok(s) => s, .Err(_) => fail Unusual { what: "a setting is not UTF-8" } }
+}
+
+/// With the slashes of git, on every system.
+priv fn real_path(p: str) -> str needs { std.sys.Fs } fails { Unusual } {
+    let r = try { std.sys.Fs.resolve(p)? } catch { std.sys.IoError { .. } => fail Unusual { what: "a path does not resolve" } }
+    if !(std.os.target() is .Windows) { return r }
+    let s = r.replace("\\", "/")
+    if s.starts_with("//") { fail Unusual { what: "a path has an unusual form" } }
+    s
+}
+
+priv fn starts_with_dir(p: str) -> bool { p.starts_with("/") || (std.os.target() is .Windows && is_absolute(p)) }
+
+/// Up to and with the last slash.
+priv fn folder_of(p: str) -> str {
+    let n = p.len()
+    while n > 0 && p.byte(n - 1) != '/' && !(std.os.target() is .Windows && p.byte(n - 1) == '\\') { n -= 1 }
+    p[0..n].clone()
+}
+
+struct ConfigReader {
+    from: Sources
+    /// Without one, no condition about a repository holds.
+    in_repo: bool
+    /// `core.worktree` changes under which name git knows the repository.
+    moved: bool
+    out: std.bytes.Bytes
+    safe: Vec<Option<str>>
+    bare: str
+    /// Whether anything was included because of the repository.
+    by_condition: bool
+}
+
+priv fn ConfigReader.home(r: ConfigReader) -> str fails { Unusual } {
+    let .Some(h) = r.from.home else { fail Unusual { what: "HOME is not set" } }
+    h.clone()
+}
+
+/// The path after `include.path` or `includeIf`, seen from the file it stands in.
+priv fn ConfigReader.included(r: ConfigReader, value: [u8], file: str) -> str fails { Unusual } {
+    let p = config_text(value)?
+    if p.is_empty() || p.starts_with("%(") || p.starts_with(":(") { fail Unusual { what: "an included path is unusual" } }
+    if p.starts_with("~") {
+        if p.len() > 1 && p.byte(1) != '/' { fail Unusual { what: "an included path names a user" } }
+        p = "${r.home()?}${p[1..p.len()]}"
+    }
+    if starts_with_dir(p) { return p }
+    if file.is_empty() { fail Unusual { what: "a relative include comes from no file" } }
+    "${folder_of(file)}$p"
+}
+
+/// Whether a path fits a pattern whose first `plain` bytes stand for themselves. `.None` when it
+/// already differs from those: then git gives up at once.
+priv fn fits(pattern: [u8], plain: u64, text: [u8], fold: bool) -> Option<bool> {
+    if text.len() < plain || !same_text(text[0..plain], pattern[0..plain], fold) { return .None }
+    .Some(wild_match(pattern[plain..pattern.len()], text[plain..text.len()], true, fold))
+}
+
+/// `gitdir:` and `gitdir/i:`, as git's include_by_path().
+priv fn ConfigReader.in_place(r: ConfigReader, condition: str, file: str, fold: bool) -> bool needs { std.sys.Fs } fails { Unusual } {
+    if !r.in_repo { return false }
+    let p = condition.clone()
+    if std.os.target() is .Windows && p.contains("\\") { fail Unusual { what: "a condition has a backslash" } }
+    if p.starts_with("%(") { fail Unusual { what: "a condition is unusual" } }
+    if p.starts_with("~") {
+        if p.len() > 1 && p.byte(1) != '/' { fail Unusual { what: "a condition names a user" } }
+        let home = r.home()?
+        if !is_dir(home) { fail Unusual { what: "HOME is no directory" } }
+        p = "${real_path(home)?}${p[1..p.len()]}"
+    }
+    // What comes from the file's own path is no pattern.
+    let plain: u64 = 0
+    if p.starts_with("./") {
+        if file.is_empty() { fail Unusual { what: "a relative condition comes from no file" } }
+        let folder = folder_of(real_path(file)?)
+        plain = folder.len()
+        p = "${folder}${p[2..p.len()]}"
+    } else if !starts_with_dir(p) { p = "**/$p" }
+    if p.ends_with("/") { p.push("**") }
+    if r.moved { fail Unusual { what: "core.worktree is set and a condition asks for the place" } }
+
+    let names: Vec<str> = [real_path(r.from.git_dir)?]
+    // Git tries the path as the shell sees it as well, links and all.
+    if r.from.git_dir == r.from.top || r.from.git_dir == (if r.from.top == "/" { "/.git" } else { "${r.from.top}/.git" }) {
+        let seen = r.from.top.clone()
+        let pwd = r.from.pwd
+        if !pwd.is_empty() && pwd != seen && same_file(pwd, seen) { seen = pwd.clone() }
+        if !seen.ends_with("/") { seen.push("/") }
+        names.push(if r.from.git_dir == r.from.top { "$seen." } else { "$seen.git" })
+    }
+    for n in names {
+        let hit = fits(p, plain, n, fold)
+        // Only on Linux do we know that paths are spelled here as git spells them.
+        if !fold && !(std.os.target() is .Linux) && hit != fits(p, plain, n, true) { fail Unusual { what: "a condition depends on upper and lower case" } }
+        let .Some(yes) = hit else { return false }
+        if yes { return true }
+    }
+    false
+}
+
+priv fn same_file(a: str, b: str) -> bool needs { std.sys.Fs } {
+    try {
+        let x = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(a))?
+        let y = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(b))?
+        x.file_id() == y.file_id()
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// `onbranch:`, as git's include_by_branch().
+priv fn ConfigReader.on_branch(r: ConfigReader, condition: str) -> bool needs { std.sys.Fs } fails { Unusual } {
+    if !r.in_repo { return false }
+    let path = "${r.from.git_dir}/HEAD"
+    let plain = try { std.sys.Fs.stat(path)?.kind is .File } catch { std.sys.IoError { .. } => false }
+    if !plain { fail Unusual { what: "HEAD is no plain file" } }
+    let .Some(d) = read_file(path) else { fail Unusual { what: "HEAD does not open" } }
+    let head = try { parse_ref("HEAD", d)? } catch { Handoff { .. } => fail Unusual { what: "HEAD is not understood" } }
+    if head.target.is_empty() { return false }
+    if !is_ref_name(head.target) { fail Unusual { what: "HEAD names an odd ref" } }
+    if read_file("${r.from.common_dir}/${head.target}") is .Some(t) {
+        if starts_with_at(t, 0, b"ref:") { fail Unusual { what: "HEAD names a symbolic ref" } }
+    }
+    if !head.target.starts_with("refs/heads/") { return false }
+    let p = condition.clone()
+    if p.ends_with("/") { p.push("**") }
+    wild_match(p, head.target[11..head.target.len()], true, false)
+}
+
+priv fn ConfigReader.holds(r: ConfigReader, condition: str, file: str) -> bool needs { std.sys.Fs } fails { Unusual } {
+    if condition.starts_with("gitdir:") { return r.in_place(condition[7..condition.len()], file, false)? }
+    if condition.starts_with("gitdir/i:") { return r.in_place(condition[9..condition.len()], file, true)? }
+    if condition.starts_with("onbranch:") { return r.on_branch(condition[9..condition.len()])? }
+    // Git takes conditions it does not know for false, and every few years it learns a new one.
+    fail Unusual { what: "a condition is of another kind" }
+}
+
+/// Takes one setting, and what it includes.
+priv fn ConfigReader.take(mut r: ConfigReader, s: Setting, scope: str, file: str, depth: u64) needs { std.sys.Fs } fails { Unusual } {
+    r.out.push_str(scope)
+    r.out.push_byte(0)
+    r.out.push_bytes(s.key)
+    if s.has_value { r.out.push_byte('\n'); r.out.push_bytes(s.value) }
+    r.out.push_byte(0)
+    if scope != "local" && scope != "worktree" {
+        if std.bytes.eq(s.key, b"safe.directory") { r.safe.push(if s.has_value { .Some(config_text(s.value)?) } else { .None }) }
+        if std.bytes.eq(s.key, b"safe.barerepository") {
+            r.bare = config_text(s.value)?
+            if r.bare != "all" && r.bare != "explicit" { fail Unusual { what: "safe.bareRepository is unusual" } }
+        }
+    }
+    let more = std.bytes.eq(s.key, b"include.path")
+    if !more && s.key.len() > 15 && starts_with_at(s.key, 0, b"includeif.") && starts_with_at(s.key, s.key.len() - 5, b".path") {
+        more = r.holds(config_text(s.key.view_of()[10..s.key.len() - 5])?, file)?
+        if more { r.by_condition = true }
+    }
+    if !more { return }
+    if !s.has_value { fail Unusual { what: "an include has no path" } }
+    if depth == 10 { fail Unusual { what: "includes go too deep" } }
+    r.read(r.included(s.value, file)?, scope, depth + 1)?
+}
+
+priv fn ConfigReader.read(mut r: ConfigReader, path: str, scope: str, depth: u64) needs { std.sys.Fs } fails { Unusual } {
+    let .Some(d) = read_config(path)? else { return }
+    let .Some(all) = parse_config(d) else { fail Unusual { what: "a configuration file has a mistake" } }
+    for s in all { r.take(s, scope, path, depth)? }
+}
+
+/// The places a repository has no say in.
+priv fn ConfigReader.read_outer(mut r: ConfigReader) needs { std.sys.Fs } fails { Unusual } {
+    r.read(r.from.system.clone(), "system", 0)?
+    if r.from.global is .Some(g) { r.read(g.clone(), "global", 0)?; return }
+    if !r.from.xdg.is_empty() { r.read("${r.from.xdg}/git/config", "global", 0)? }
+    else if r.from.home is .Some(h) { r.read("$h/.config/git/config", "global", 0)? }
+    if r.from.home is .Some(h) { r.read("$h/.gitconfig", "global", 0)? }
+}
+
+priv fn ConfigReader.read_given(mut r: ConfigReader) needs { std.sys.Fs } fails { Unusual } {
+    for i in 0..r.from.given.len() {
+        let .Some(key) = config_key(r.from.given[i].0) else { fail Unusual { what: "a key in the environment is unusual" } }
+        r.take(Setting { key: move key, value: r.from.given[i].1.clone(), has_value: true }, "command", "", 0)?
+    }
+}
+
+/// What the repository says about itself in its own file, includes left out, as git reads it
+/// before anything else.
+@derive(Copy)
+struct OwnWords { per_worktree: bool, moved: bool, bare: bool }
+
+/// Whether git reads this as yes or no without a question.
+priv fn plain_flag(s: Setting) -> Option<bool> {
+    if !s.has_value { return .Some(true) }
+    let v: Vec<u8> = []
+    for c in s.value { v.push(lower_byte(c)) }
+    for w in ["true", "yes", "on", "1"] { if std.bytes.eq(v, w) { return .Some(true) } }
+    for w in ["false", "no", "off", "0", ""] { if std.bytes.eq(v, w) { return .Some(false) } }
+    .None
+}
+
+priv fn own_words(all: [Setting]) -> OwnWords fails { Unusual } {
+    let version: Vec<u8> = []
+    let newer = false
+    let w = OwnWords { per_worktree: false, moved: false, bare: false }
+    for s in all {
+        let flag = plain_flag(s)
+        let k: [u8] = s.key
+        if std.bytes.eq(k, "core.repositoryformatversion") {
+            if s.value.len() != 1 || (s.value[0] != '0' && s.value[0] != '1') { fail Unusual { what: "the version of the repository is unusual" } }
+            version = s.value.clone()
+        } else if std.bytes.eq(k, "core.bare") {
+            let .Some(on) = flag else { fail Unusual { what: "core.bare is unusual" } }
+            if on { w.bare = true }
+        } else if std.bytes.eq(k, "core.worktree") {
+            if !s.has_value { fail Unusual { what: "core.worktree is unusual" } }
+            w.moved = true
+        } else if starts_with_at(s.key, 0, b"extensions.") {
+            let .Some(on) = flag else { fail Unusual { what: "the repository uses an extension" } }
+            if std.bytes.eq(k, "extensions.worktreeconfig") { w.per_worktree = on }
+            else if std.bytes.eq(k, "extensions.relativeworktrees") { newer = true }
+            else if !std.bytes.eq(k, "extensions.noop") && !std.bytes.eq(k, "extensions.preciousobjects") { fail Unusual { what: "the repository uses an extension" } }
+        }
+    }
+    // Without a version git forgets the extensions. With an old one it refuses the newer of them.
+    if version.len() == 0 { w.per_worktree = false }
+    if newer && (version.len() == 0 || version[0] == '0') { fail Unusual { what: "the repository uses an extension" } }
+    w
+}
+
+/// Everything `git config --list -z --show-scope` would print in this repository, if git trusts it.
+pub fn read_settings(from: Sources) -> Settings needs { std.sys.Fs } fails { Unusual } {
+    let path = "${from.common_dir}/config"
+    let own: Vec<Setting> = []
+    if read_config(path)? is .Some(d) {
+        let .Some(all) = parse_config(d) else { fail Unusual { what: "a configuration file has a mistake" } }
+        own = move all
+    }
+    let words = own_words(own)?
+    let r = ConfigReader {
+        from: from.clone(), in_repo: true, moved: words.moved, out: std.bytes.Bytes.new(), safe: [], bare: "", by_condition: false,
+    }
+    let extra: Vec<Setting> = []
+    let extra_path = "${from.git_dir}/config.worktree"
+    if words.per_worktree {
+        if read_config(extra_path)? is .Some(d) {
+            let .Some(all) = parse_config(d) else { fail Unusual { what: "a configuration file has a mistake" } }
+            extra = move all
+        }
+        for s in extra {
+            if std.bytes.eq(s.key, b"core.worktree") {
+                if !s.has_value { fail Unusual { what: "core.worktree is unusual" } }
+                r.moved = true
+            }
+            if std.bytes.eq(s.key, b"core.bare") {
+                let .Some(on) = plain_flag(s) else { fail Unusual { what: "core.bare is unusual" } }
+                if on { words.bare = true }
+            }
+        }
+    }
+    if words.bare && r.moved { fail Unusual { what: "core.bare and core.worktree are both set" } }
+    r.read_outer()?
+    for s in own { r.take(s, "local", path, 0)? }
+    for s in extra { r.take(s, "worktree", extra_path, 0)? }
+    r.read_given()?
+    if r.by_condition {
+        // Whom git trusts is decided before it is in the repository, where no such condition holds.
+        let alone = ConfigReader { from: from.clone(), in_repo: false, moved: false, out: std.bytes.Bytes.new(), safe: [], bare: "", by_condition: false }
+        alone.read_outer()?
+        alone.read_given()?
+        r.safe = alone.safe.clone()
+        r.bare = alone.bare.clone()
+    }
+    Settings { listing: move r.out, safe: move r.safe, bare: move r.bare }
+}

@@ -1,0 +1,117 @@
+/// Whether git trusts a repository. Git reads one only if its directories belong to the user, or if
+/// `safe.directory` names it. Who owns a directory cannot be asked from here without foreign code.
+/// So git decides once per repository, and a note in the user's cache folder remembers that it
+/// said yes, together with all that could change the answer.
+///
+/// A change of owner shows in the time of the last change of a directory's entry, which nothing
+/// else moves without also moving the time of its content; and mostly in the repository's `config`,
+/// which rarely changes at all. What this can miss is an owner given to the directories alone,
+/// and hidden again by a file made or removed right in them before the next search.
+namespace pickaxe
+
+const TRUST_NOTE: str = "trusted"
+const TRUST_NOTE_HEAD: str = "pickaxe-trusted-1"
+/// How many repositories are remembered.
+const TRUST_NOTE_LIMIT: u64 = 500
+
+/// A repository, as far as trust goes.
+pub struct Standing {
+    /// A hash of everything that must be as it was; empty when that cannot be known.
+    id: str
+    /// For each directory git looks at: when its entry changed, and whether its content did then.
+    times: Vec<(i64, bool)>
+}
+
+/// Whether `safe.directory` names `place` beyond doubt. A value we cannot judge only ever adds
+/// trust, so leaving it out is safe; an empty one takes back all before it.
+pub fn is_named_safe(values: [Option<str>], place: str) -> bool {
+    let safe = false
+    for v in values {
+        let w = v ?? ""
+        if w.is_empty() { safe = false }
+        else if w == "*" || w == place { safe = true }
+        else if w.starts_with("/") && w.ends_with("/*") && place.starts_with(w[0..w.len() - 1]) { safe = true }
+    }
+    safe
+}
+
+priv fn put(mut b: std.bytes.Bytes, s: str) { b.push_u64_le(s.len()); b.push_str(s) }
+
+pub fn Standing.none() -> Standing { Standing { id: "", times: [] } }
+
+/// Looks at what git would look at.
+pub fn Standing.of(repo: Repo, git: Git, safe: [Option<str>]) -> Standing needs { std.sys.Fs, std.sys.Env } {
+    let b = std.bytes.Bytes.new()
+    put(mut b, git.key)
+    b.push_u64_le(if std.os.current_euid() is .Some(u) { u.to_u64() } else { std.u64.MAX })
+    for name in ["SUDO_UID", "HOME", "USERNAME", "USERDOMAIN"] { put(mut b, std.sys.Env.var(name) ?? "") }
+    for v in safe { put(mut b, v ?? "") }
+    let places: Vec<str> = [repo.git_dir.clone()]
+    if !repo.work_tree.is_empty() {
+        places.push(repo.work_tree.clone())
+        let dot = "${repo.work_tree}/.git"
+        if dot != repo.git_dir { places.push(dot) }
+    }
+    let times: Vec<(i64, bool)> = []
+    for i in 0..places.len() {
+        let p = places[i]
+        // Of `.git` git looks at the link, if it is one, and we also at where it leads.
+        let s = try { std.sys.Fs.stat(p)? } catch { std.sys.IoError { .. } => return Standing.none() }
+        put(mut b, p)
+        put(mut b, "${s.dev} ${s.inode} ${s.inode_hi} ${s.mode}")
+        times.push((s.changed.ns, s.changed.ns == s.modified.ns))
+        if s.kind is .Symlink {
+            let t = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(p))? } catch { std.sys.IoError { .. } => return Standing.none() }
+            put(mut b, "${t.dev} ${t.inode} ${t.inode_hi}")
+            times.push((t.changed.ns, t.changed.ns == t.modified.ns))
+        }
+    }
+    let c = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("${repo.common_dir}/config"))? } catch { std.sys.IoError { .. } => return Standing.none() }
+    put(mut b, "${c.dev} ${c.inode} ${c.inode_hi} ${c.changed.ns}")
+    Standing { id: "${hex64(std.hash.wyhash(b, 11))}${hex64(std.hash.wyhash(b, 12))}", times }
+}
+
+priv fn read_trust(home: str) -> Vec<str> needs { std.sys.Fs } {
+    if home.is_empty() { return [] }
+    let .Some(d) = read_file("$home/$TRUST_NOTE") else { return [] }
+    let lines = lossy(d).split("\n")
+    if lines[0] != TRUST_NOTE_HEAD { return [] }
+    let out: Vec<str> = []
+    // The last line is whole only if a line break follows it.
+    for i in 1..lines.len() - 1 { out.push(lines[i].clone()) }
+    out
+}
+
+/// Whether git has said yes to this repository, and nothing speaks for a new owner since.
+pub fn Standing.is_known(s: Standing, home: str) -> bool needs { std.sys.Fs } {
+    if s.id.is_empty() { return false }
+    for l in read_trust(home) {
+        if !l.starts_with(s.id) { continue }
+        let words = l.split(" ")
+        if words.len() != s.times.len() + 1 { return false }
+        for i in 0..s.times.len() {
+            let (at, with_content) = s.times[i]
+            if !with_content && words[i + 1] != "$at" { return false }
+        }
+        return true
+    }
+    false
+}
+
+/// Git has said yes.
+pub fn Standing.remember(s: Standing, home: str) needs { std.sys.Fs, std.sys.Clock } {
+    if s.id.is_empty() || home.is_empty() { return }
+    let text = std.bytes.Bytes.new()
+    text.push_str("$TRUST_NOTE_HEAD\n${s.id}")
+    for t in s.times { text.push_str(" ${t.0}") }
+    text.push_byte('\n')
+    let left = TRUST_NOTE_LIMIT - 1
+    for l in read_trust(home) {
+        if left == 0 { break }
+        if l.starts_with(s.id) { continue }
+        text.push_str(l)
+        text.push_byte('\n')
+        left -= 1
+    }
+    if (try std.sys.Fs.make_dir_all(home)) is .Ok(_) { let _ = try place_file(home, TRUST_NOTE, text) }
+}

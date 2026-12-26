@@ -139,12 +139,16 @@ pub fn Attributes.open(place_dir: str, repo: Repo, config: Config, textconv: boo
             if v != "auto" { a.binary.push((k[5..k.len() - 7].clone(), config.flag(k, false)?)) }
         }
     }
-    for line in lossy(ask_git(place_dir, ["var", "-l"])?).lines() {
-        if line.starts_with("GIT_ATTR_SYSTEM=") || line.starts_with("GIT_ATTR_GLOBAL=") {
-            let path: str = line[16..line.len()].clone()
-            if !path.is_empty() && !is_absolute(path) { fail Handoff { why: "core.attributesFile is a relative path" } }
-            if read_file(path) is .Some(d) { a.below.push(AttrFile.parse(b"", d, true)?) }
+    let files: Vec<str> = []
+    if config.attributes is .Some(known) { files = known.clone() }
+    else {
+        for line in lossy(ask_git(place_dir, ["var", "-l"])?).lines() {
+            if line.starts_with("GIT_ATTR_SYSTEM=") || line.starts_with("GIT_ATTR_GLOBAL=") { files.push(line[16..line.len()].clone()) }
         }
+    }
+    for path in files {
+        if !path.is_empty() && !is_absolute(path) { fail Handoff { why: "core.attributesFile is a relative path" } }
+        if read_file(path) is .Some(d) { a.below.push(AttrFile.parse(b"", d, true)?) }
     }
     if read_file("${repo.common_dir}/info/attributes") is .Some(d) { a.info = AttrFile.parse(b"", d, true)? }
     a

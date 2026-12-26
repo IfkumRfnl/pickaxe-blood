@@ -1,0 +1,123 @@
+/// Settings, the note about the installed git, and trust. `tools/fuzz/config_fuzz.py` compares
+/// the reading with git itself.
+namespace pickaxe
+
+/// The settings of a text as `key=value` or `key`, one a line; `broken` when git would stop.
+priv fn listed(text: str) -> str {
+    let .Some(all) = parse_config(text) else { return "broken" }
+    let out = std.bytes.Bytes.new()
+    for s in all {
+        out.push_bytes(s.key)
+        if s.has_value { out.push_byte('='); out.push_bytes(s.value) }
+        out.push_byte('\n')
+    }
+    lossy(out)
+}
+
+test "config: sections and keys" {
+    assert listed("[User]\n\tName = A B\n") == "user.name=A B\n"
+    assert listed("[a \"B.c\"]x=1\n[A.B]Y\n") == "a.B.c.x=1\na.b.y\n"
+    assert listed("[a \"q\\\"\\\\\"]\nx=") == "a.q\"\\.x=\n"
+    assert listed("\u{FEFF}[a]\r\nx = 1\r\n") == "a.x=1\n"
+    for bad in ["[a", "[]", "[a b]", "[a \"b\" ]", "[a_b]", "x = 1", "[a]\nx y", "[a]\n1x = 2", "[a]\nx = \"y", "[a]\nx = \\q", "[a]\n\0"] { assert listed(bad) == "broken" }
+}
+
+test "config: values" {
+    assert listed("[a]\nx =  b  c  # d\n") == "a.x=b  c\n"
+    assert listed("[a]\nx = \" b \"  ;\n") == "a.x= b \n"
+    assert listed("[a]\nx = \"b;c\"#d\n") == "a.x=b;c\n"
+    assert listed("[a]\nx = b \\\n  c\\t\\\\\n") == "a.x=b   c\t\\\n"
+    assert listed("[a]\nx = b\ry\r\n") == "a.x=b\ry\n"
+}
+
+test "config: a key from the environment" {
+    assert lossy(config_key(b"URL.https://X.y/.InsteadOf") ?? []) == "url.https://X.y/.insteadof"
+    for bad in ["", "a", ".a", "a.", "a.1", "a_b.c", "a.b\nc.d"] { assert config_key(bad) is .None }
+}
+
+test "trust: safe.directory" {
+    assert is_named_safe([.Some("*")], "/a/b")
+    assert is_named_safe([.Some("/a/*")], "/a/b")
+    assert is_named_safe([.Some(""), .Some("/a/b")], "/a/b")
+    assert !is_named_safe([], "/a/b")
+    assert !is_named_safe([.Some("*"), .None], "/a/b")
+    assert !is_named_safe([.Some("/a"), .Some("/a/b/"), .Some("/ab/*"), .Some(".")], "/a/b")
+}
+
+test "trust: a new owner shows, a new file does not matter" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("trust")?
+        let at = home.path()
+        Standing { id: "abc", times: [(5, false), (6, true)] }.remember(at)
+        assert Standing { id: "abc", times: [(5, false), (6, false)] }.is_known(at)
+        assert Standing { id: "abc", times: [(5, false), (9, true)] }.is_known(at)
+        assert !Standing { id: "abc", times: [(5, false), (9, false)] }.is_known(at)
+        assert !Standing { id: "abd", times: [(5, false), (6, false)] }.is_known(at)
+        assert !Standing { id: "", times: [] }.is_known(at)
+        for i in 0u64..600 { Standing { id: "n$i", times: [(1, false)] }.remember(at) }
+        assert read_trust(at).len() == TRUST_NOTE_LIMIT
+        assert Standing { id: "n599", times: [(1, false)] }.is_known(at)
+        std.r#test.TempDir.close(move home)?
+    }
+}
+
+priv fn make_file(path: str, len: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let d: Vec<u8> = Vec.filled(len, 'x')
+    std.sys.Fs.write(path, d)?
+}
+
+priv fn check_wrappers(at: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for d in ["Git/cmd", "Git/mingw64/bin", "Shims", "Big"] { std.sys.Fs.make_dir_all("$at/$d")? }
+    make_file("$at/Git/cmd/git.exe", 45_000)?
+    make_file("$at/Shims/git.exe", 1_000)?
+    make_file("$at/Big/git.exe", 300_000)?
+    assert git_files("$at/Git/cmd;$at/Big", true) == ""
+    make_file("$at/Git/mingw64/bin/git.exe", 300_000)?
+    let mark = git_files("$at/None;relative;$at/Git/cmd;$at/Big", true)
+    assert mark.contains("/Git/cmd/git.exe 45000 ") && mark.contains("/mingw64/bin/git.exe 300000 ")
+    make_file("$at/Git/mingw64/bin/git.exe", 300_001)?
+    assert git_files("$at/Git/cmd", true) != mark
+    assert git_files("$at/Shims;$at/Big", true) == ""
+    assert git_files("$at/Big;$at/Shims", true).starts_with("$at/Big/git.exe 300000 ")
+    assert git_files("", true) == ""
+}
+
+test "git: the small program in Git for Windows leads to the real one" {
+    provide { std.sys.Host } {
+        let top = std.r#test.TempDir.with_prefix("git")?
+        let done = try check_wrappers(top.path())
+        std.r#test.TempDir.close(move top)?
+        done?
+    }
+}
+
+priv fn check_note(at: str) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let g = Git.find(at)
+    // Where no git is installed, or only a script, there is nothing to note.
+    if !g.key.is_empty() {
+        assert !g.known
+        let told = Git { known: true, system_config: "/etc/gitconfig", system_attributes: "/etc/gitattributes", ..g }
+        told.note(at, "2.98.0")
+        let back = Git.find(at)
+        assert back.known && back.alike && back.system_config == "/etc/gitconfig" && back.system_attributes == "/etc/gitattributes"
+        told.note(at, "2.45.9")
+        assert !Git.find(at).known
+        std.sys.write_text("$at/$GIT_NOTE", "${told.key}\ngit version 2.98.0\n")?
+        assert !Git.find(at).known
+    }
+}
+
+test "git: what is noted comes back whole or not at all" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("note")?
+        let done = try check_note(home.path())
+        std.r#test.TempDir.close(move home)?
+        done?
+    }
+}
+
+test "git: versions" {
+    assert version_number("git version 2.56.1.windows.1") == 2_056
+    assert version_number("2.39.5 (Apple Git-154)") == 2_039
+    assert version_number("") == 0
+}
