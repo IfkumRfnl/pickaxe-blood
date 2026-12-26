@@ -9,12 +9,14 @@ const FEW_FILES: u64 = 64
 const FEW_TREES: u64 = 256
 
 /// When there turns out to be more to do than this, the index is the better way after all: commits
-/// to look at, commits to compare, and bytes in the versions of the files. These count work and not
-/// time, so the same search always goes the same way.
+/// that change something under the limits, commits to compare, and bytes in the versions of the
+/// files. These count work and not time, so the same search always goes the same way.
 @derive(Copy)
 struct Budget { commits: u64, compared: u64, bytes: u64 }
 
-const WITH_INDEX: Budget = Budget { commits: 4_000, compared: 40_000, bytes: 1_000_000_000 }
+/// With an index that is there already, and with one that would have to be made first.
+const INDEX_IS_THERE: Budget = Budget { commits: 4_000, compared: 150_000, bytes: 1_000_000_000 }
+const INDEX_TO_MAKE: Budget = Budget { commits: 16_000, compared: 600_000, bytes: 4_000_000_000 }
 
 /// The files under the limits in one tree, or `.None` when there are many.
 priv fn few_files(mut r: Reader, st: Store, tree: [u8], limits: PathSpec) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handoff } {
@@ -56,7 +58,9 @@ pub fn run_direct(q: Query, question: Question, style: Style, place: Place, st: 
     // For tests: `direct` forces this way, `index` forbids it.
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
     if way == "index" || question.limits.is_empty() || q.full_diff || question.bases_of.len() > 0 || question.tip_flags.len() == 0 { return .None }
-    let budget = if way == "direct" || store.home.is_empty() { Option<Budget>.None } else { Option<Budget>.Some(WITH_INDEX) }
+    let budget = if way == "direct" || store.home.is_empty() { Option<Budget>.None }
+        else if path_exists("${store.dir}/head") { Option<Budget>.Some(INDEX_IS_THERE) }
+        else { Option<Budget>.Some(INDEX_TO_MAKE) }
 
     let maps = Vec.new_linear<std.ReadMap>()
     let answer: Result<Option<u8>, Handoff> = try {
@@ -86,7 +90,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let workers = std.tasks.Tasks.width()
     let watch = Stopwatch.start()
     let o = question.walk
-    let commits = LazyCommits.new(st, question.limits, o.first_parent, graph, workers)?
+    let commits = LazyCommits.new(st, question.limits, o.first_parent, graph, if budget is .Some(b) { b.commits } else { std.u64.MAX }, workers)?
     let tips: Vec<Tip> = []
     let read: Vec<u32> = []
     for i in 0..question.tip_flags.len() {
@@ -134,6 +138,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         while walk.out.len() - used < size {
             let c = walk.upcoming()
             if c != NONE { commits.prepare(mut walk, o, c.to_u64())? }
+            if commits.too_many { return .None }
             more = walk.step(commits, o)
             if budget is .Some(b) { if walk.out.len() > b.commits || commits.compared > b.compared { return .None } }
             if !more { break }

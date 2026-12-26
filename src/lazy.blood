@@ -62,6 +62,9 @@ pub struct LazyCommits {
     /// How many commits to compare in the next round, and how many have been so far.
     ahead: u64
     compared: u64
+    /// Nobody wants to know more once this many commits have been found to change something.
+    most: u64
+    too_many: bool
     surveyed: bool
     /// Where the changed files of a commit are, in `files`: start and number.
     changed: Map<u32, (u32, u32)>
@@ -73,7 +76,7 @@ const AHEAD: u64 = 1024
 const OTHER: u32 = 0x8000_0000
 
 /// `graph` holds the layers of the commit-graph, lowest first.
-pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool, graph: [[u8]], workers: u64) -> LazyCommits fails { Handoff } {
+pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool, graph: [[u8]], most: u64, workers: u64) -> LazyCommits fails { Handoff } {
     let layers: Vec<GraphLayer> = []
     let total: u64 = 0
     let filter: Option<PathFilter> = .None
@@ -85,11 +88,11 @@ pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool
     }
     let scouts: Vec<Scout> = []
     for _ in 0..std.num.max<u64>(workers, 1) {
-        scouts.push(Scout { reader: Reader.new(48_000_000), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(), commits: [], same: [], tasks: [], done: [], trouble: .None })
+        scouts.push(Scout { reader: Reader.new(5_000_000), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(), commits: [], same: [], tasks: [], done: [], trouble: .None })
     }
     LazyCommits {
         st, limits, first_parent, layers, total, place: Vec.filled<u32>(total, 0), others: Oids.new(), trees: [], other_place: [],
-        from: [], dates: [], parent_at: [], parent_n: [], parents: [], state: [], later: Map.new(), filter, reader: Reader.new(4_000_000), scouts, ahead: 16, compared: 0, surveyed: false, changed: Map.new(), files: History.new(),
+        from: [], dates: [], parent_at: [], parent_n: [], parents: [], state: [], later: Map.new(), filter, reader: Reader.new(4_000_000), scouts, ahead: 16, compared: 0, most, too_many: false, surveyed: false, changed: Map.new(), files: History.new(),
     }
 }
 
@@ -288,10 +291,10 @@ priv fn LazyCommits.read_far(mut s: LazyCommits, newest: i64, oldest: i64) needs
 }
 
 /// Compares everything ahead of the walk: the whole line of first parents in one go, then in the
-/// same way the branches that the merges on it lead to, and so on.
-priv fn LazyCommits.survey(mut s: LazyCommits, c: u64, oldest: i64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
-    if s.total == 0 { s.read_far(s.date(c), oldest)? }
-    let starts: Vec<u32> = [c.to_u32()]
+/// same way the branches that the merges on it lead to, and so on. `starts` are the commits that wait
+/// for their turn, the next one first.
+priv fn LazyCommits.survey(mut s: LazyCommits, move starts: Vec<u32>, oldest: i64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+    if s.total == 0 { s.read_far(s.date(starts[0].to_u64()), oldest)? }
     let line: Vec<u32> = []
     let first = true
     while starts.len() > 0 {
@@ -300,7 +303,7 @@ priv fn LazyCommits.survey(mut s: LazyCommits, c: u64, oldest: i64) needs { std.
             let at = x.to_u64()
             while s.date(at) > oldest && (s.state[at] & LISTED) == 0 {
                 let known = (s.state[at] & FIRST_KNOWN) != 0
-                // Parts of the line may be known already, but not all that comes after.
+                // Parts of the main line may be known already, but not all that comes after.
                 if known && !first { break }
                 let count = s.parent_count(at)
                 let p: u64 = if count == 0 { at } else { s.parent(at, 0).to_u64() }
@@ -310,9 +313,10 @@ priv fn LazyCommits.survey(mut s: LazyCommits, c: u64, oldest: i64) needs { std.
                 if count == 0 { break }
                 at = p
             }
+            first = false
         }
-        first = false
         let tasks = s.compare_line(line)?
+        if s.too_many { return }
         s.compare_merges(tasks)?
         starts.clear()
         for t in tasks {
@@ -332,20 +336,28 @@ priv fn LazyCommits.compare_line(mut s: LazyCommits, line: [u32]) -> Vec<Task> n
     let all: Vec<Task> = []
     if line.len() == 0 { return all }
     let next = std.sync.Atomic.new(0u64)
+    let differ = std.sync.Atomic.new(0u64)
     let step: u64 = std.num.clamp(line.len() / (s.scouts.len() * 8), 4, 128)
     let busy = std.num.min<u64>(s.scouts.len(), (line.len() + step - 1) / step)
     let scouts = std.mem.take(mut s.scouts)
     {
         let known: view LazyCommits = s
         std.tasks.par_for_chunks_mut(mut scouts[0..busy], 1) { (_k: u64, mut one: [Scout]) -> () =>
-            while true {
+            while differ.load(std.sync.Ordering.Relaxed) <= known.most {
                 let from = next.fetch_add(step, std.sync.Ordering.Relaxed)
                 if from >= line.len() { break }
-                for i in from..std.num.min<u64>(from + step, line.len()) { one[0].look_at(known, line[i].to_u64()) }
+                let before = one[0].found.pairs.len()
+                let n: u64 = 0
+                for i in from..std.num.min<u64>(from + step, line.len()) {
+                    one[0].look_at(known, line[i].to_u64())
+                    if one[0].found.pairs.len() > before { n += 1; before = one[0].found.pairs.len() }
+                }
+                let _ = differ.fetch_add(n, std.sync.Ordering.Relaxed)
             }
         }
     }
     s.scouts = move scouts
+    if differ.load(std.sync.Ordering.Relaxed) > s.most { s.too_many = true; return all }
     for k in 0..busy {
         let tasks = std.mem.take(mut s.scouts[k].tasks)
         s.compared += tasks.len()
@@ -429,7 +441,9 @@ priv fn LazyCommits.look_ahead(mut s: LazyCommits, w: Walk, o: WalkOptions, c: u
         s.surveyed = true
         let oldest = o.max_age
         for t in w.bottoms { if oldest == -1 || s.date(t.to_u64()) < oldest { oldest = s.date(t.to_u64()) } }
-        s.survey(c, oldest)?
+        let starts: Vec<u32> = [c.to_u32()]
+        for i in w.heap { if !w.has(i.2.to_u64(), UNINTERESTING) { starts.push(i.2) } }
+        s.survey(starts, oldest)?
         if (s.state[c] & FIRST_KNOWN) != 0 { return }
     }
     let tasks: Vec<Task> = []

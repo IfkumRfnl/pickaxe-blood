@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Searches limited to random files, folders and patterns of real repositories, compared with git byte for byte.
+
+    python3 tools/fuzz/limits.py --program ./pickaxe --git /path/to/git --repo DIR --time 60 [--seed N] [--ways direct,default,index]
+
+Each question is asked with PICKAXE_WAY=direct (without the index), as usual (with an index), and with
+PICKAXE_WAY=index, or with those named in --ways.
+"""
+import argparse, collections, os, random, subprocess, sys, tempfile, time
+
+p = argparse.ArgumentParser()
+p.add_argument("--program", required=True)
+p.add_argument("--git", required=True)
+p.add_argument("--repo", required=True)
+p.add_argument("--time", type=float, default=60)
+p.add_argument("--seed", type=int, default=1)
+p.add_argument("--ways", default="direct,default,index")
+p.add_argument("--cache")
+o = p.parse_args()
+program, git = os.path.abspath(o.program), os.path.abspath(o.git)
+cache = os.path.abspath(o.cache) if o.cache else tempfile.mkdtemp(prefix="limits-")
+env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PICKAXE_", "LC_", "LANG"))}
+env.update(PATH=os.path.dirname(git) + ":" + env["PATH"], LC_ALL="C", TZ="UTC", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", PICKAXE_NO_GIT="1", PICKAXE_CACHE_DIR=cache)
+ways = {"direct": {"PICKAXE_WAY": "direct", "PICKAXE_NO_INDEX": "1"}, "default": {}, "index": {"PICKAXE_WAY": "index"}, "noindex": {"PICKAXE_NO_INDEX": "1"}}
+
+
+def ask(*args):
+    return subprocess.run([git, "-C", o.repo] + list(args), env=env, capture_output=True).stdout
+
+
+rng = random.Random(o.seed)
+commits = ask("rev-list", "--all").split()
+line = ask("rev-list", "--first-parent", "HEAD").split()
+dates = [int(x) for x in ask("log", "--format=%ct", "HEAD").split()]
+refs = ask("for-each-ref", "--format=%(refname:short)").split()
+trees = {}
+
+
+def files_of(c):
+    if c not in trees:
+        trees[c] = ask("ls-tree", "-r", "-z", "--name-only", c).split(b"\0")[:-1]
+        if len(trees) > 30:
+            trees.pop(next(iter(trees)))
+    return trees[c]
+
+
+def path():
+    files = files_of(rng.choice([b"HEAD", b"HEAD", rng.choice(commits)])) or [b"none"]
+    f = rng.choice(files)
+    kind = rng.random()
+    if kind < 0.5:
+        return f
+    parts = f.split(b"/")
+    if kind < 0.8:
+        d = b"/".join(parts[:rng.randrange(1, len(parts) + 1)])
+        return d + rng.choice([b"", b"", b"/"])
+    if kind < 0.9:
+        return rng.choice([b"*" + parts[-1], b"/".join(parts[:-1] + [parts[-1][:3] + b"*"]), b":(glob)**/" + parts[-1], b":(icase)" + f.upper(), b":(literal)" + f])
+    if kind < 0.95:
+        return b":!" + f
+    return rng.choice([b"none", f + b"/x", f[:-1] or b"x"])
+
+
+def tip():
+    return rng.choice([b"HEAD", rng.choice(line), rng.choice(commits), b"HEAD~%d" % rng.randrange(min(len(line) - 1, 3000)), rng.choice(refs)])
+
+
+def question():
+    r = rng.random()
+    if r < 0.35:
+        revs = [b"HEAD"]
+    elif r < 0.5:
+        revs = [b"--all"]
+    elif r < 0.75:
+        k = rng.randrange(len(line) - 1)
+        revs = [line[max(0, k - rng.randrange(1, 2000))], b"^" + line[k]] if rng.random() < 0.6 else [tip() + b".." + tip()]
+    elif r < 0.8:
+        revs = [tip() + b"..." + tip()]
+    else:
+        revs = [tip() for _ in range(rng.randrange(1, 4))]
+    more = []
+    for _ in range(rng.choice([0, 0, 1, 1, 2])):
+        more += rng.choice([[b"--first-parent"], [b"--no-merges"], [b"--merges"], [b"--reverse"], [b"-n%d" % rng.choice([1, 2, 5, 30])], [b"--skip=%d" % rng.randrange(40)],
+                            [b"--since=%d" % rng.choice(dates)], [b"--until=%d" % rng.choice(dates)], [b"--no-renames"], [b"--stat"], [b"--full-diff"], [b"-i"], [b"--pickaxe-regex"]])
+    word = rng.choice([b"the", b"if", b"return", b"int", b"TODO", b"self", b"static", b"x", b"error", b"=", b"zq_no_such_word", b"2011", b"function", b"struct"])
+    look = [rng.choice([b"-S", b"-S", b"-G"]) + word]
+    if look[0].startswith(b"-G") and b"--pickaxe-regex" in more:
+        more = [x for x in more if x != b"--pickaxe-regex"]
+    shape = rng.choice([[b"--format=%h %ct %p"], [b"--oneline"], [], [b"--format=%H%d"], [b"--decorate=short"]])
+    return look + more + shape + revs + [b"--"] + [path() for _ in range(rng.choice([1, 1, 1, 1, 2, 3]))]
+
+
+stop = time.time() + o.time
+asked = compared = failed = 0
+handed = collections.Counter()
+while time.time() < stop:
+    q = question()
+    cmd = [os.fsencode(x) for x in ("-C", o.repo, "log")] + q
+    try:
+        want = subprocess.run([git] + cmd, env=env, capture_output=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        continue
+    asked += 1
+    for way in o.ways.split(","):
+        got = subprocess.run([program] + cmd, env=dict(env, **ways[way]), capture_output=True)
+        compared += 1
+        if got.returncode == 125:
+            handed[got.stderr.decode(errors="replace").strip()] += 1
+            if got.stdout:
+                failed += 1
+                print("OUTPUT BEFORE HAND-OVER", way, q, flush=True)
+        elif (got.returncode, got.stdout, got.stderr) != (want.returncode, want.stdout, want.stderr):
+            failed += 1
+            print("DIFFERENCE", way, b" ".join(q).decode(errors="replace"), got.returncode, got.stderr[:200], flush=True)
+print("limits: %d questions, %d comparisons, %d handed to git, %d differences" % (asked, compared, sum(handed.values()), failed))
+for why, n in handed.most_common(8):
+    print("  %5d %s" % (n, why))
+sys.exit(1 if failed else 0)
