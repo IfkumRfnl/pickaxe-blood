@@ -3,30 +3,29 @@
 /// leaves the index alone. It must not cost more in a large repository than in a small one.
 namespace pickaxe
 
-/// Limits that cover more files than this are for the index, and so are those that it takes too many
-/// directories to find out about.
-const FEW_FILES: u64 = 64
-const FEW_TREES: u64 = 256
-
-/// When there turns out to be more to do than this, the index is the better way after all: commits
-/// that change something under the limits, commits to compare, and bytes in the versions of the
-/// files. These count work and not time, so the same search always goes the same way.
+/// When there is more to do than this, the other way is the better one after all: files under the
+/// limits at the start, commits that change some of them, commits to compare, and bytes in all
+/// versions of those files. These count work and not time, so the same search always goes the same way.
 @derive(Copy)
-struct Budget { commits: u64, compared: u64, bytes: u64 }
+struct Budget { files: u64, commits: u64, compared: u64, bytes: u64 }
 
-/// With an index that is there already, and with one that would have to be made first.
-const INDEX_IS_THERE: Budget = Budget { commits: 4_000, compared: 150_000, bytes: 1_000_000_000 }
-const INDEX_TO_MAKE: Budget = Budget { commits: 16_000, compared: 600_000, bytes: 4_000_000_000 }
+/// With an index that is there already.
+const INDEX_IS_THERE: Budget = Budget { files: 64, commits: 4_000, compared: 150_000, bytes: 1_000_000_000 }
+/// With one that would have to be made first, for later searches to profit from.
+const INDEX_TO_MAKE: Budget = Budget { files: 64, commits: 16_000, compared: 600_000, bytes: 4_000_000_000 }
+/// When there may be none.
+const NO_INDEX: Budget = Budget { files: 512, commits: 24_000, compared: 1_000_000, bytes: std.u64.MAX }
 
-/// The files under the limits in one tree, or `.None` when there are many.
-priv fn few_files(mut r: Reader, st: Store, tree: [u8], limits: PathSpec) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handoff } {
+/// The files under the limits in one tree, or `.None` when there are many, or many directories to
+/// look into for them.
+priv fn few_files(mut r: Reader, st: Store, tree: [u8], limits: PathSpec, few: u64) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handoff } {
     let files: Vec<u8> = []
     let count: u64 = 0
     let trees: Vec<u8> = tree.to_vec()
     let names: Vec<Vec<u8>> = [[]]
     let at: u64 = 0
     while at < names.len() {
-        if at >= FEW_TREES { return .None }
+        if at >= few * 4 { return .None }
         r.tidy()
         let slot = r.load_oid(st, trees.view_of()[at * 20..at * 20 + 20])?
         if r.kinds[slot] != KIND_TREE { fail Handoff { why: "a tree is not a tree" } }
@@ -42,7 +41,7 @@ priv fn few_files(mut r: Reader, st: Store, tree: [u8], limits: PathSpec) -> Opt
                 if limits.may_hold(path) { names.push(move path); trees.push_bytes(d[e.id..e.id + 20]) }
             } else if limits.matches(path, false) {
                 count += 1
-                if count > FEW_FILES { return .None }
+                if count > few { return .None }
                 if e.mode != MODE_GITLINK { files.push_bytes(d[e.id..e.id + 20]) }
             }
         }
@@ -55,10 +54,13 @@ priv fn few_files(mut r: Reader, st: Store, tree: [u8], limits: PathSpec) -> Opt
 /// told the whole answer from its beginning.
 pub fn run_direct(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, mut r: Reader, mut sink: Sink) -> Option<u8>
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
-    // For tests: `direct` forces this way, `index` forbids it.
+    // For tests: `direct` forces this way, `index` forbids it. `far` compares everything ahead at once,
+    // and `short` gives up early on.
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
     if way == "index" || question.limits.is_empty() || q.full_diff || question.bases_of.len() > 0 || question.tip_flags.len() == 0 { return .None }
-    let budget = if way == "direct" || store.home.is_empty() { Option<Budget>.None }
+    let budget = if way == "short" { Option<Budget>.Some(Budget { files: 4, commits: 5, compared: 1000, bytes: 1000 }) }
+        else if way == "direct" || way == "far" { Option<Budget>.None }
+        else if store.home.is_empty() { Option<Budget>.Some(NO_INDEX) }
         else if path_exists("${store.dir}/head") { Option<Budget>.Some(INDEX_IS_THERE) }
         else { Option<Budget>.Some(INDEX_TO_MAKE) }
 
@@ -90,7 +92,9 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let workers = std.tasks.Tasks.width()
     let watch = Stopwatch.start()
     let o = question.walk
+    let far = (std.sys.Env.var("PICKAXE_WAY") ?? "") == "far"
     let commits = LazyCommits.new(st, question.limits, o.first_parent, graph, if budget is .Some(b) { b.commits } else { std.u64.MAX }, workers)?
+    if far { commits.steps = STEPS }
     let tips: Vec<Tip> = []
     let read: Vec<u32> = []
     for i in 0..question.tip_flags.len() {
@@ -106,12 +110,12 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
 
     // How much there is to look at in the first few tips, and how large those files are.
     let bytes: u64 = 0
-    if budget is .Some(_) {
+    if budget is .Some(b) {
         let looked: u64 = 0
         for t in tips {
             if t.flags != 0 || looked == 4 { continue }
             looked += 1
-            let .Some(files) = few_files(mut r, st, commits.tree(t.commit.to_u64()), question.limits)? else { return .None }
+            let .Some(files) = few_files(mut r, st, commits.tree(t.commit.to_u64()), question.limits, b.files)? else { return .None }
             let sum: u64 = 0
             for k in 0..files.len() / 20 {
                 r.tidy()
@@ -130,7 +134,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let walk = Walk.start(commits, tips, read, o)
     // The newest hits first, as soon as they are known, unless the end of the list has to be known too.
     let at_once = q.git_does.is_empty() && !q.reverse
-    let size: u64 = if !at_once { std.u64.MAX } else if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64() * 2, 4, 256) } else { 256 }
+    let size: u64 = if !at_once { std.u64.MAX } else if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64() * 2, 4, 256) } else if budget is .Some(b) { std.num.min<u64>(256, b.commits / 2) } else { 256 }
     let used: u64 = 0
     let more = true
     let any = false
@@ -161,7 +165,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         if q.reverse { list.reverse() }
         any = true
         commits.show_only(list)?
-        if budget is .Some(b) { if commits.files.blobs.len() * bytes > b.bytes { return .None } }
+        if budget is .Some(b) { if bytes > 0 && commits.files.blobs.len() > b.bytes / bytes { return .None } }
         watch.lap("walk")
         let batch: Vec<u32> = []
         for i in 0..list.len() { batch.push(i.to_u32()) }

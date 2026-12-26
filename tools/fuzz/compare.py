@@ -83,7 +83,7 @@ class Asker:
     def program_env(self, index, no_git=True, cache=None):
         env = dict(self.env)
         env["PICKAXE_CACHE_DIR"] = cache or self.cache
-        if "PICKAXE_WAY" in os.environ:   # direct or index: how searches with path limits are done
+        if "PICKAXE_WAY" in os.environ:   # see src/direct.blood: how searches with path limits are done
             env["PICKAXE_WAY"] = os.environ["PICKAXE_WAY"]
         if not index:
             env["PICKAXE_NO_INDEX"] = "1"

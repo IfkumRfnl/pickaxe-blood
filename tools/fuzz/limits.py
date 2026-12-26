@@ -21,7 +21,7 @@ program, git = os.path.abspath(o.program), os.path.abspath(o.git)
 cache = os.path.abspath(o.cache) if o.cache else tempfile.mkdtemp(prefix="limits-")
 env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PICKAXE_", "LC_", "LANG"))}
 env.update(PATH=os.path.dirname(git) + ":" + env["PATH"], LC_ALL="C", TZ="UTC", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", PICKAXE_NO_GIT="1", PICKAXE_CACHE_DIR=cache)
-ways = {"direct": {"PICKAXE_WAY": "direct", "PICKAXE_NO_INDEX": "1"}, "default": {}, "index": {"PICKAXE_WAY": "index"}, "noindex": {"PICKAXE_NO_INDEX": "1"}}
+ways = {"direct": {"PICKAXE_WAY": "direct", "PICKAXE_NO_INDEX": "1"}, "far": {"PICKAXE_WAY": "far"}, "short": {"PICKAXE_WAY": "short"}, "default": {}, "index": {"PICKAXE_WAY": "index"}, "noindex": {"PICKAXE_NO_INDEX": "1"}}
 
 
 def ask(*args):

@@ -68,6 +68,7 @@ pub struct LazyCommits {
     /// Nobody wants to know more once this many commits have been found to change something.
     most: u64
     too_many: bool
+    /// The whole way has been compared.
     surveyed: bool
     /// Where the changed files of a commit are, in `files`: start and number.
     changed: Map<u32, (u32, u32)>
@@ -76,6 +77,7 @@ pub struct LazyCommits {
 }
 
 const AHEAD: u64 = 1024
+/// A walk that has asked this often, or come this far, is likely to go all the way.
 const ROUNDS: u64 = 200
 const STEPS: u64 = 3000
 const OTHER: u32 = 0x8000_0000
@@ -440,8 +442,7 @@ pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u
 /// Follows first parents from `c` on, which is where the walk is most likely to go, and compares
 /// the commits on the way.
 priv fn LazyCommits.look_ahead(mut s: LazyCommits, w: Walk, o: WalkOptions, c: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
-    // A walk that has come this far is likely to go all the way, or to where the oldest excluded
-    // commit is.
+    // Beyond the oldest commit that is excluded nothing is of interest.
     let oldest = o.max_age
     for t in w.bottoms { if oldest == -1 || s.date(t.to_u64()) < oldest { oldest = s.date(t.to_u64()) } }
     s.rounds += 1

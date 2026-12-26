@@ -82,11 +82,10 @@ pub fn PathFilter.may_change(f: PathFilter, filter: [u8]) -> bool {
     if bits == 0 { return true }
     let from: u64 = 0
     for end in f.ends {
-        let all = true
-        for i in from..end {
+        let all = for i in from..end {
             let bit = f.hashes[i].to_u64() % bits
-            if (filter[bit / 8] & (1u8 << (bit % 8).to_u8())) == 0 { all = false; break }
-        }
+            if (filter[bit / 8] & (1u8 << (bit % 8).to_u8())) == 0 { break false }
+        } else { true }
         if all { return true }
         from = end
     }
