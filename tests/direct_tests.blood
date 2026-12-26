@@ -1,0 +1,43 @@
+/// The parts that searches with path limits use. `tools/fuzz/limits.py` compares whole searches.
+namespace pickaxe
+
+const GIT_FILTERS: FilterKind = FilterKind { version: 2, hashes: 7 }
+
+priv fn limits_of(args: Vec<str>) -> PathSpec fails { Handoff } {
+    let p = PathSpec.none()
+    for a in args { p.add(a, "")? }
+    p.finish()
+    p
+}
+
+test "bloom: hashes as in git's t0095" {
+    assert murmur3(0, b"") == 0
+    assert murmur3(0, b"Hello world!") == 0x627b_0c2c
+    assert murmur3(0, b"The quick brown fox jumps over the lazy dog") == 0x2e4f_f723
+    let .Some(f) = PathFilter.new(limits_of(["Hello world!"])?, GIT_FILTERS) else { assert false; return }
+    assert f.hashes == [0xb270_de9bu32, 0x1bb6_f26e, 0x84fd_0641, 0xee43_1a14, 0x5789_2de7, 0xc0cf_41ba, 0x2a15_558d]
+    assert f.may_change([0x92, 0x6c])
+    assert !f.may_change([0x92, 0x4c])
+}
+
+test "bloom: a path counts only with all its directories, a limit is enough" {
+    let .Some(deep) = PathFilter.new(limits_of(["a/b/c"])?, GIT_FILTERS) else { assert false; return }
+    let .Some(slash) = PathFilter.new(limits_of(["a/b/c/"])?, GIT_FILTERS) else { assert false; return }
+    let .Some(wild) = PathFilter.new(limits_of(["a/b/c/x*"])?, GIT_FILTERS) else { assert false; return }
+    assert deep.hashes.len() == 21
+    assert deep.hashes == slash.hashes && deep.hashes == wild.hashes
+    let .Some(two) = PathFilter.new(limits_of(["a/b/c", "Hello world!"])?, GIT_FILTERS) else { assert false; return }
+    assert two.may_change([0x92, 0x6c]) && !deep.may_change([0x92, 0x6c])
+    // A commit with too many files has a filter that fits everything, and one that is missing says nothing.
+    assert deep.may_change([0xFF]) && deep.may_change([])
+}
+
+test "bloom: limits the filters know nothing about" {
+    for a in ["*.c", ":!a", ":(icase)a", "\u{e4}"] { assert PathFilter.new(limits_of([a.clone()])?, GIT_FILTERS) is .None }
+}
+
+test "graph: a file that is no graph is damaged" {
+    let d: Vec<u8> = Vec.filled<u8>(5000, 0)
+    assert (try GraphLayer.open(d, 0, 0)) is .Err(_)
+    assert (try GraphLayer.open([], 0, 0)) is .Err(_)
+}
