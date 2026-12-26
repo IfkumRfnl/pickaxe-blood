@@ -76,7 +76,7 @@ test "lines: what is left on both sides is the same" {
     }
 }
 
-test "filter: a block that holds the text is never ruled out" {
+test "filter: a column that holds the text is never ruled out, and damage is noticed" {
     let dice = Dice { at: 13 }
     let texts: Vec<Vec<u8>> = []
     let bits: Vec<Vec<u8>> = []
@@ -85,21 +85,75 @@ test "filter: a block that holds the text is never ruled out" {
         bits.push(block_bits(t))
         texts.push(move t)
     }
-    let rows = rows_of(bits)
-    let sums = row_sums(rows, 21)
+    let scratch = std.compress.zstd.CompressScratch.new()
+    let chunk: Vec<u8> = []
+    let place = make_chunk(bits, mut scratch, mut chunk)
     let ruled_out: u64 = 0
     for k in 0..21 {
         for _ in 0..40 {
             let from = dice.roll(380)
             let word = std.slice.to_vec(texts[k][from..from + 3 + dice.roll(12)])
             let can: Vec<bool> = []
-            if !blocks_with(rows, sums, 21, [move word], mut can) { continue }
+            assert columns_with(place, chunk, [move word], mut can)
             assert can[k]
             for c in can { if !c { ruled_out += 1 } }
         }
-        assert std.bytes.eq(bits_from_rows(rows, 21, k), bits[k])
     }
     assert ruled_out > 10_000
+    let again = unpack_chunk(place, chunk)
+    for k in 0..21 { assert std.bytes.eq(again[k], bits[k]) }
+    for _ in 0..200 {
+        let at = dice.roll(chunk.len())
+        chunk[at] ^= 4
+        assert unpack_chunk(place, chunk).len() == 0
+        chunk[at] ^= 4
+    }
+    assert unpack_chunk(place, chunk.view_of()[0..chunk.len() - 1]).len() == 0
+}
+
+test "filter: large texts get a column for each slice, and lose nothing at the cuts" {
+    let dice = Dice { at: 17 }
+    let text = dice.text(1_000_000, "abcdefghijklmnopqrstuvwxyz\n")
+    let columns = slices_of(text)
+    assert columns.len() > 2 && columns.len() < 6
+    assert slices_of(b"").len() == 1
+    let scratch = std.compress.zstd.CompressScratch.new()
+    let chunk: Vec<u8> = []
+    let place = make_chunk(columns, mut scratch, mut chunk)
+    for k in 1u64..4 {
+        for back in 0u64..6 {
+            let from = k * 262_144 - back
+            let can: Vec<bool> = []
+            assert columns_with(place, chunk, [std.slice.to_vec(text.view_of()[from..from + 3])], mut can)
+            assert can[k - 1] || can[k]
+        }
+    }
+}
+
+test "index: a block comes back as it was packed" {
+    let dice = Dice { at: 19 }
+    for _ in 0..200 {
+        let k = Block { text: [], entries: [] }
+        for _ in 0..dice.roll(9) {
+            let gone = dice.roll(300)
+            let start = k.text.len()
+            k.text.push_bytes(dice.text(gone + dice.roll(300), "ab\n"))
+            k.entries.push(dice.roll(1_000_000).to_u32())
+            k.entries.push(start.to_u32())
+            k.entries.push((start + std.num.min<u64>(gone, k.text.len() - start)).to_u32())
+            k.entries.push(dice.roll(16).to_u32())
+        }
+        let packed: Vec<u8> = []
+        pack_block(k, mut packed)
+        let back = Block { text: std.slice.to_vec(packed), entries: [] }
+        assert back.unpack(k.text.len(), 1_000_000)
+        assert std.bytes.eq(back.text, k.text)
+        assert std.slice.eq<u32>(back.entries, k.entries)
+        if k.entries.len() > 0 {
+            let cut = Block { text: std.slice.to_vec(packed.view_of()[0..packed.len() - 1]), entries: [] }
+            assert !cut.unpack(k.text.len(), 1_000_000)
+        }
+    }
 }
 
 test "store: a delta copies and inserts, and refuses nonsense" {

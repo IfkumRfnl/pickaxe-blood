@@ -118,7 +118,7 @@ pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio } {
 priv fn hex_lines(h: History, commits: [u32]) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
     for c in commits {
-        push_hex(mut b, h.commits.raw.view_of()[c.to_u64() * 20..c.to_u64() * 20 + 20], 40)
+        push_hex(mut b, h.commits.id(c.to_u64()), 40)
         b.push_byte('\n')
     }
     b
@@ -127,6 +127,7 @@ priv fn hex_lines(h: History, commits: [u32]) -> std.bytes.Bytes {
 pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, files: [[u8]], mut sink: Sink) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let workers = std.tasks.Tasks.width()
+    let near = setting("PICKAXE_NEIGHBOUR", NEIGHBOUR)
     let watch = Stopwatch.start()
     let repo = place.repo
     let refs = Refs.open(repo)?
@@ -251,21 +252,23 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
         let (_, wide) = walk_commits(h, tips, read, walk, [])
         let passes = wide.asked.clone()
         passes.sort()
+        index.rest(mut h, mut records, workers)?
         while true {
-            let visited = h.with_support(passes)
-            h.need_pairs(st, visited, workers)?
-            visited = h.with_support(visited)
+            h.need_pairs(st, passes, near, workers)?
             let known: Vec<bool> = Vec.filled<bool>(h.len(), false)
-            for c in visited { known[c.to_u64()] = true }
+            for c in passes { known[c.to_u64()] = true }
             let edge: Vec<u32> = []
-            for c in visited { for p in h.parents_of(c.to_u64()) { if !known[p.to_u64()] { known[p.to_u64()] = true; edge.push(p) } } }
+            for c in passes {
+                let ps = h.parents_of(c.to_u64())
+                for n in 0..ps.len() / 4 { let p = nth(ps, n); if !known[p.to_u64()] { known[p.to_u64()] = true; edge.push(p) } }
+            }
             edge.sort()
             let edges = h.edge_sums(st, edge, limits)?
-            let sums = path_sums(h, visited, edges, covered(h, limits)?)
+            let sums = path_sums(h, passes, edges, covered(h, limits)?)
             let (list, w) = walk_commits(h, tips, read, walk, move sums)
             let more = false
             let within: Vec<bool> = Vec.filled<bool>(h.len(), false)
-            for c in visited { within[c.to_u64()] = true }
+            for c in passes { within[c.to_u64()] = true }
             for c in w.asked { if !within[c.to_u64()] { passes.push(c); more = true } }
             if more { passes.sort(); continue }
             looked = move list
@@ -288,7 +291,7 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
     if q.max_count == 0 && q.git_does.is_empty() { return 0 }
 
     // Merges have no diff of their own, except with --first-parent.
-    commits.retain { c => walk.first_parent || h.parents_of(c.to_u64()).len() < 2 }
+    commits.retain { c => walk.first_parent || h.parent_count(c.to_u64()) < 2 }
     if commits.len() == 0 && q.git_does.is_empty() { return 0 }
     if commits.len() == 0 { fail Handoff { why: "there is no commit to look at" } }
 
@@ -302,52 +305,26 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
     for a in q.show_args { if (a.starts_with("-M") && a.len() > 2) || a.starts_with("-U") || a.starts_with("--unified") || a.starts_with("--find-renames=") { loose = true } }
     let by_default = place.config.renames()?
     let finder = Finder {
-        records: move records, whole_records: Records.new(), counts: Counts.new(),
-        job: BlockJob { probe: make_probe(q)?, pack: !store.home.is_empty() }, blocks: [], packed: 0, keep: 0, presence: [], crowded: [],
-        options: JudgeOptions {
-            lines: q.look is .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, inside: [], attrs: .None, loose,
+        case: Case {
+            counts: Counts.new(), records: move records, probe: make_probe(q)?,
+            options: JudgeOptions {
+                lines: q.look is .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, inside: [], attrs: .None, loose,
+            },
         },
-        converts: q.textconv && has_converters(place.config),
-    }
-    let limit = index_limit()
-    finder.keep = finder.records.order.len()
-    if finder.keep > 0 && !finder.whole() {
-        let done = index.search(finder.job, finder.job.probe.texts(), workers)
-        let .Some(found) = done else { fail Handoff { why: INDEX_DAMAGED } }
-        finder.counts.add(finder.records.base, finder.records.order, found)
-        if q.look is .Lines { index.mark(mut finder.counts) }
-        watch.lap("index search")
+        whole_records: Records.new(), keep: 0, near, crowded: [], converts: q.textconv && has_converters(place.config),
+        writer: Writer.new(store.dir, if store.home.is_empty() { "" } else { part_file(store.dir) }, setting("PICKAXE_BIG_FILE", BIG)),
     }
     if q.full_diff { limits = PathSpec.none() }
-    // Small batches first, so that the newest hits are there at once, then larger and larger ones.
     let hits: Vec<u32> = []
-    let needed: (u64, u64) = (0, 0)
-    let at: u64 = 0
-    let size: u64 = if index.have.order > 0 { 8192 } else { 256 }
-    while at < commits.len() {
-        let batch = commits.view_of()[at..std.num.min<u64>(at + size, commits.len())]
-        at += batch.len()
-        size *= 4
-        let ask = false
-        let found = finder.batch(mut h, st, q, place, limits, batch, workers, mut ask, mut watch)?
-        for m in finder.crowded { if m.1 > needed.1 { needed = (at - batch.len() + m.0, m.1) } }
-        if finder.crowded.len() > 0 && (!q.git_does.is_empty() || (q.max_count >= 0 && !q.reverse)) { fail Handoff { why: "there are too many files to look for renames" } }
-        finder.crowded.clear()
-        if ask && q.git_does.is_empty() { found = git_filters(q, place, h, found)? }
-        if shower is .Some(_) {
-            let done = show_batch(mut shower, q, place, st, h, found, mut r, mut sink)?
-            sink.flush()
-            if done || sink.closed { break }
-        } else { for c in found { hits.push(c) } }
-        if finder.packed > limit { finder.job.pack = false }
-    }
-    watch.lap("done")
-    if needed.1 > 0 && !sink.closed {
-        std.sys.Stdio.eprintln("warning: exhaustive rename detection was skipped due to too many files.")
-        std.sys.Stdio.eprintln("warning: you may want to set your diff.renameLimit variable to at least ${needed.1} and retry the command.")
-    }
-    if !store.home.is_empty() && (h.len() > index.have.commits || h.fresh.len() > 0 || finder.blocks.len() > 0) {
-        index.save(h, finder.records, h.fresh, finder.blocks, finder.keep, limit)
+    let searched = try finder.go(mut h, mut index, st, q, place, limits, commits, workers, mut shower, mut r, mut sink, mut hits, mut watch)
+    if searched is .Err(e) { finder.writer.drop_file(); fail e }
+    let news = h.len() > index.have.commits || h.fresh.len() > 0 || finder.case.records.fresh.len() > 0
+    if news && !store.home.is_empty() {
+        let packs: u64 = 0
+        for p in st.packs { packs += p.data.len() }
+        let limit = index_limit()
+        let room = Room { limit, wanted: if finder.writer.big == BIG { packs * 2 / 5 } else { 0 } }
+        index.save(mut h, mut finder.case.records, st, mut finder.writer, finder.keep, room, workers)
         trim_home(store.home, store.dir, limit)
         watch.lap("saving")
     }
@@ -366,14 +343,26 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
     0
 }
 
+/// A number from the environment, to try out other limits than the usual ones.
+priv fn setting(name: str, usual: u64) -> u64 needs { std.sys.Env } {
+    let n = std.num.parse_u64(std.sys.Env.var(name) ?? "0") ?? 0
+    if n == 0 { usual } else { n }
+}
+
 /// Which paths the limits cover, by number.
 priv fn covered(h: History, limits: PathSpec) -> Vec<u8> fails { Handoff } {
     if limits.is_empty() { return Vec.filled<u8>(h.paths.len(), 1) }
     let link: Vec<bool> = Vec.filled<bool>(h.paths.len(), false)
-    let i: u64 = 0
-    while i < h.pairs.len() {
-        if (h.pairs[i + 1] >> BLOB_BITS) == MODE_GITLINK || (h.pairs[i + 2] >> BLOB_BITS) == MODE_GITLINK { link[h.pairs[i].to_u64()] = true }
-        i += 3
+    let some = false
+    for b in 0..h.links.size() { if h.links.byte(b) != 0 { some = true; break } }
+    if some {
+        for c in 0..h.len() {
+            if !h.has_pairs(c) { continue }
+            let list = h.list_of(c)
+            for i in 0..list.len() / 12 {
+                if (nth(list, i * 3 + 1) >> BLOB_BITS) == MODE_GITLINK || (nth(list, i * 3 + 2) >> BLOB_BITS) == MODE_GITLINK { link[nth(list, i * 3).to_u64()] = true }
+            }
+        }
     }
     let inside: Vec<u8> = Vec.with_capacity<u8>(h.paths.len())
     for p in 0..h.paths.len() {
@@ -386,25 +375,66 @@ priv fn covered(h: History, limits: PathSpec) -> Vec<u8> fails { Handoff } {
 
 /// What a search has found out so far.
 struct Finder {
-    records: Records
-    /// The same for searches that count in whole files, which leave nothing for the index.
+    case: Case
+    /// Records for searches that count in whole files, which leave nothing for the index.
     whole_records: Records
-    counts: Counts
-    job: BlockJob
-    /// Blocks for the index, their size, and how many of the records they cover.
-    blocks: Vec<PackedBlock>
-    packed: u64
+    /// The new part of the index, and how many of the records planned in this run it has.
+    writer: Writer
     keep: u64
-    options: JudgeOptions
-    /// For snapshots: how many of their files hold the text, plus one; 0 while unknown.
-    presence: Vec<u32>
+    /// How many changed files make a long list, see `History.need_pairs`.
+    near: u64
     /// For the last batch: commits with too many files for renames, and the limit they needed.
     crowded: Vec<(u64, u64)>
     /// Some program converts files for git's diff.
     converts: bool
 }
 
-priv fn Finder.whole(f: Finder) -> bool { (f.job.probe is .WholeText { .. }) || (f.job.probe is .WholeMatches { .. }) }
+priv fn Finder.whole(f: Finder) -> bool { (f.case.probe is .WholeText { .. }) || (f.case.probe is .WholeMatches { .. }) }
+
+/// Searches the commits in batches and shows the hits, or collects them in `hits` when git is to show them.
+priv fn Finder.go(
+    mut f: Finder, mut h: History, mut index: Index, st: Store, q: Query, place: Place, limits: PathSpec, commits: [u32], workers: u64,
+    mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut hits: Vec<u32>, mut watch: Stopwatch,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+    let limit = index_limit()
+    if index.have.blobs > 0 && !f.whole() {
+        let texts = f.case.probe.texts()
+        let found: Vec<BlockDone> = []
+        while true {
+            if index.search(h, f.case.records, st, f.case.probe, texts, workers)? is .Some(x) { found = move x; break }
+            index.rest(mut h, mut f.case.records, workers)?
+        }
+        if any_hits(found) { index.rest(mut h, mut f.case.records, workers)? }
+        f.case.counts.add(f.case.records.base, found)
+        watch.lap("index search")
+    }
+    // Small batches first, so that the newest hits are there at once, then larger and larger ones.
+    let needed: (u64, u64) = (0, 0)
+    let at: u64 = 0
+    let size: u64 = if index.have.blobs > 0 { 8192 } else { 256 }
+    while at < commits.len() {
+        let batch = commits[at..std.num.min<u64>(at + size, commits.len())]
+        at += batch.len()
+        size *= 4
+        let ask = false
+        let found = f.batch(mut h, mut index, st, q, place, limits, batch, workers, mut ask, mut watch)?
+        for m in f.crowded { if m.1 > needed.1 { needed = (at - batch.len() + m.0, m.1) } }
+        if f.crowded.len() > 0 && (!q.git_does.is_empty() || (q.max_count >= 0 && !q.reverse)) { fail Handoff { why: "there are too many files to look for renames" } }
+        f.crowded.clear()
+        if ask && q.git_does.is_empty() { found = git_filters(q, place, h, found)?; watch.lap("asking git") }
+        if shower is .Some(_) {
+            let done = show_batch(mut shower, q, place, st, h, found, mut r, mut sink)?
+            sink.flush()
+            if done || sink.closed { break }
+        } else { for c in found { hits.push(c) } }
+        if f.writer.at > limit { f.writer.drop_file() }
+    }
+    watch.lap("done")
+    if needed.1 > 0 && !sink.closed {
+        std.sys.Stdio.eprintln("warning: exhaustive rename detection was skipped due to too many files.")
+        std.sys.Stdio.eprintln("warning: you may want to set your diff.renameLimit variable to at least ${needed.1} and retry the command.")
+    }
+}
 
 /// Texts of which every hit holds at least one; none when nothing is known.
 priv fn Probe.texts(p: Probe) -> Vec<Vec<u8>> {
@@ -421,109 +451,82 @@ priv fn has_converters(c: Config) -> bool {
 }
 
 /// Looks up the attributes of the files where they could change the answer.
-priv fn Finder.learn_attributes(mut f: Finder, h: History, q: Query, place: Place, st: Store, batch: [u32]) needs { std.sys.Fs, std.sys.Process } fails { Handoff } {
+priv fn Finder.learn_attributes(mut f: Finder, h: History, q: Query, place: Place, st: Store, commits: [u32]) needs { std.sys.Fs, std.sys.Process } fails { Handoff } {
     let paths: Vec<u32> = []
-    for c in batch {
-        let ps = h.pairs_of(c.to_u64())
+    let seen: Vec<bool> = Vec.filled<bool>(h.paths.len(), false)
+    for c in commits {
+        let list = h.list_of(c.to_u64())
         let held = f.converts
         let came = false
         let went = false
-        let i: u64 = 0
-        while i < ps.len() {
-            if f.options.inside[ps[i].to_u64()] != 0 {
-                if ps[i + 1] == 0 { came = true }
-                if ps[i + 2] == 0 { went = true }
-                for x in [ps[i + 1], ps[i + 2]] {
-                    if x != 0 && (f.counts.value(x) != 0 || f.counts.unsure[(x & BLOB_MASK).to_u64()]) { held = true }
-                }
-            }
-            i += 3
+        for i in 0..list.len() / 12 {
+            if f.case.options.inside[nth(list, i * 3).to_u64()] == 0 { continue }
+            let old = nth(list, i * 3 + 1)
+            let new = nth(list, i * 3 + 2)
+            if old == 0 { came = true }
+            if new == 0 { went = true }
+            if f.case.counts.value(old) != 0 || f.case.counts.value(new) != 0 || f.case.counts.is_unsure(old) || f.case.counts.is_unsure(new) { held = true }
         }
-        if !held || !(f.converts || f.options.lines || (came && went)) { continue }
-        i = 0
-        while i < ps.len() { if f.options.inside[ps[i].to_u64()] != 0 { paths.push(ps[i]) }; i += 3 }
+        // A patch does not show all that came and went.
+        if !held || !(f.converts || f.case.options.lines || (came && went) || h.is_patch(c.to_u64())) { continue }
+        for i in 0..list.len() / 12 {
+            let p = nth(list, i * 3)
+            if f.case.options.inside[p.to_u64()] != 0 && !seen[p.to_u64()] { seen[p.to_u64()] = true; paths.push(p) }
+        }
     }
     if paths.len() == 0 { return }
-    if f.options.attrs is .None {
-        f.options.attrs = .Some(Attributes.open(place.dir, place.repo, place.config, q.textconv)?)
+    if f.case.options.attrs is .None {
+        f.case.options.attrs = .Some(Attributes.open(place.dir, place.repo, place.config, q.textconv)?)
     }
-    let .Some(a) = std.mem.replace(mut f.options.attrs, .None) else { return }
+    let .Some(a) = std.mem.replace(mut f.case.options.attrs, .None) else { return }
     a.learn(h, paths)?
-    f.options.attrs = .Some(move a)
+    f.case.options.attrs = .Some(move a)
 }
 
 /// The hits among these commits, in the same order.
-priv fn Finder.batch(mut f: Finder, mut h: History, st: Store, q: Query, place: Place, limits: PathSpec, batch: [u32], workers: u64, mut ask: bool, mut watch: Stopwatch) -> Vec<u32>
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
-    h.need_pairs(st, batch, workers)?
+priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store, q: Query, place: Place, limits: PathSpec, all: [u32], workers: u64, mut ask: bool, mut watch: Stopwatch) -> Vec<u32>
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+    let some: Vec<u32> = []
+    let quiet = !f.case.counts.any && !f.converts && !f.whole()
+    if quiet {
+        // The index has every file of nearly all commits, and none holds the text.
+        for c in all { if !f.case.options.is_easy(h, c.to_u64()) { some.push(c) } }
+        if some.len() == 0 { return some }
+    }
+    let batch: [u32] = if quiet { some.view_of() } else { all }
+    index.rest(mut h, mut f.case.records, workers)?
+    h.need_pairs(st, batch, f.near, workers)?
     watch.lap("changed files")
-    f.options.inside = covered(h, limits)?
-    let support = h.with_support(batch)
-    let snapshots = support.len() > batch.len()
-    for c in batch { if h.is_snapshot(c.to_u64()) { snapshots = true } }
-    let these: [u32] = if snapshots { support.view_of() } else { batch }
+    f.case.options.inside = covered(h, limits)?
+    let these = h.with_bases(batch)
     if f.whole() {
-        let first = f.whole_records.need(h, these, f.options.inside)
-        let plan = Plan.new(h.paths.len(), f.whole_records.order.view_of()[first..f.whole_records.order.len()], f.whole_records.home)
-        let done = count_whole(h, st, plan, f.job.probe, workers)?
-        f.counts.add(f.whole_records.base, [], done)
+        let first = f.whole_records.need(h, these, f.case.options.inside, false)
+        let plan = Plan.new(h.paths.len(), f.whole_records.fresh.view_of()[first..f.whole_records.fresh.len()], f.whole_records.homes.view_of()[first..f.whole_records.homes.len()])
+        let done = count_whole(h, st, plan, f.case.probe, workers)?
+        for b in plan.order { f.whole_records.base.set(b.to_u64(), NONE) }
+        f.case.counts.add(f.whole_records.base, done)
+        f.case.records.cover(h.blobs.len())
     } else {
-        let first = f.records.need(h, these, f.options.inside)
-        let fresh = f.records.order.view_of()[first..f.records.order.len()]
-        let done: Vec<BlockDone> = []
-        if fresh.len() > 0 {
-            let plan = Plan.new(h.paths.len(), fresh, f.records.home)
-            done = build_records(h, st, plan, f.records.base, workers, f.job)?
-        }
-        f.counts.add(f.records.base, fresh, done)
-        if f.job.pack {
-            for d in mut done {
-                if std.mem.replace(mut d.packed, .None) is .Some(p) { f.packed += p.data.len() + p.entries.len() * 4 + 8192; f.blocks.push(p) }
-            }
-            f.keep = f.records.order.len()
-        }
+        let first = f.case.records.need(h, these, f.case.options.inside, true)
+        if first < f.case.records.fresh.len() {
+            let plan = Plan.new(h.paths.len(), f.case.records.fresh.view_of()[first..f.case.records.fresh.len()], f.case.records.homes.view_of()[first..f.case.records.homes.len()])
+            let done = build_records(h, st, plan, f.case.records.base, workers, f.case.probe, mut f.writer)?
+            f.case.records.note(done)
+            f.case.counts.add(f.case.records.base, done)
+            if f.writer.is_on() { f.keep = f.case.records.fresh.len() }
+        } else { f.case.counts.add(f.case.records.base, []) }
     }
     watch.lap("versions")
-    f.learn_attributes(h, q, place, st, if snapshots { support.view_of() } else { batch })?
-    if snapshots { f.count_snapshots(h, support) }
-    let settled = settle_pairs(h, st, f.counts, f.records, f.job.probe, f.options, batch, workers)?
-    watch.lap("diffs")
-    let verdicts = judge_all(h, st, f.counts, f.job.probe, f.options, settled, batch, workers, mut f.crowded)?
+    f.learn_attributes(h, q, place, st, these)?
+    let verdicts = judge_all(h, st, f.case, batch, workers, mut f.crowded)?
     let hits: Vec<u32> = []
-    let doubt = snapshots && (f.converts || f.counts.unsure.contains(true))
     for i in 0..batch.len() {
-        let c = batch[i].to_u64()
-        let v = if h.is_snapshot(c) { if doubt { Verdict.AskGit } else if f.presence[c] > 1 { Verdict.Yes } else { Verdict.No } } else { verdicts[i] }
-        if v != .No { hits.push(batch[i]) }
-        if v == .AskGit { ask = true }
+        if verdicts[i] != .No { hits.push(batch[i]) }
+        if verdicts[i] == .AskGit { ask = true }
     }
     watch.lap("judging")
     hits
 }
-
-/// A commit without parents is a hit when any of its files holds the text. For snapshots that is
-/// worked out from the one before.
-priv fn Finder.count_snapshots(mut f: Finder, h: History, commits: [u32]) {
-    while f.presence.len() < h.len() { f.presence.push(0) }
-    for x in commits {
-        let c = x.to_u64()
-        if f.presence[c] != 0 || h.parents_of(c).len() > 0 { continue }
-        let n: u32 = if h.against[c] == NONE { 1 } else { f.presence[h.against[c].to_u64()] }
-        let ps = h.pairs_of(c)
-        let i: u64 = 0
-        while i < ps.len() {
-            if f.options.inside[ps[i].to_u64()] != 0 {
-                let kind = f.options.kind(ps[i])
-                if f.holds(ps[i + 2], kind) { n += 1 }
-                if f.holds(ps[i + 1], kind) { n -= 1 }
-            }
-            i += 3
-        }
-        f.presence[c] = n
-    }
-}
-
-priv fn Finder.holds(f: Finder, file: u32, kind: u8) -> bool { file != 0 && !f.options.skips(f.counts, file, kind) && f.counts.value(file) != 0 }
 
 /// `A..B`, `A...B`, `^A` and plain names.
 priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, text: str, flags: u8, mut ids: Vec<u8>, mut out: Vec<u8>, mut bases_of: Vec<(u64, u64)>, mut passed: Vec<u8>) needs { std.sys.Fs } fails { Handoff } {
@@ -627,7 +630,7 @@ priv fn tells_the_way(format: [u8]) -> bool {
 priv fn all_have_messages(h: History, st: Store, hits: [u32], raw_body: bool) -> bool needs { std.sys.Fs } fails { Handoff } {
     let r = Reader.new(1_000_000)
     for c in hits {
-        let slot = r.load_oid(st, h.commits.raw.view_of()[c.to_u64() * 20..c.to_u64() * 20 + 20])?
+        let slot = r.load_oid(st, h.commits.id(c.to_u64()))?
         let d: [u8] = r.data[slot]
         if raw_body && std.bytes.find(d, 0, d.len(), b"\n\n") + 2 >= d.len() { return false }
         if std.bytes.find_byte(d, 0, d.len(), 0) < d.len() { return false }
@@ -717,7 +720,7 @@ priv fn git_filters(q: Query, place: Place, h: History, hits: [u32]) -> Vec<u32>
         if push_unhex_oid(line, 0, mut raw) { let _ = ids.add(raw, 0) }
     }
     let kept: Vec<u32> = []
-    for c in hits { if ids.find(h.commits.raw, c.to_u64() * 20) != NONE { kept.push(c) } }
+    for c in hits { if ids.find(h.commits.id(c.to_u64()), 0) != NONE { kept.push(c) } }
     kept
 }
 
@@ -829,13 +832,13 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         if q.max_count >= 0 && !q.reverse && s.shown >= q.max_count { return true }
         s.shown += 1
         let k = c.to_u64()
-        let oid = h.commits.raw.view_of()[k * 20..k * 20 + 20]
-        let tree = h.trees.view_of()[k * 20..k * 20 + 20]
+        let oid = h.commits.id(k)
+        let tree = h.trees.oid(k)
         parents.clear()
         shorts.clear()
         if want.parents || want.parent_shorts {
-            for p in h.parents_of(k) {
-                let id = h.commits.raw.view_of()[p.to_u64() * 20..p.to_u64() * 20 + 20]
+            for n in 0..h.parent_count(k) {
+                let id = h.commits.id(nth(h.parents_of(k), n).to_u64())
                 parents.push_bytes(id)
                 if want.parent_shorts { let n = s.abbrev.length(st, id, s.least); shorts.push(if n == 40 { 0 } else { n.to_u8() }) }
             }

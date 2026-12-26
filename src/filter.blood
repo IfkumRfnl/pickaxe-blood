@@ -1,11 +1,19 @@
 /// Which blocks can hold a text at all. Every run of three bytes in a block, letters in lower
 /// case, sets one of 65,536 bits; a text can only be where all of its runs are. The bits are
 /// stored by run and not by block: asking about eight runs reads eight short rows.
+///
+/// The index holds the filter in chunks of up to 512 columns. Large blocks have several columns, one
+/// for each slice of their text. Rows are packed in groups of a few kilobytes, each with a checksum,
+/// so a question unpacks a group per run, and stops as soon as no column is left.
 namespace pickaxe
 
 pub const ROWS: u64 = 65_536
-/// Rows are checked in groups of this many.
-const ROW_GROUP: u64 = 64
+/// The most columns in a chunk.
+pub const COLUMNS: u64 = 512
+/// How much text one column speaks for, unless a text needs too many of them.
+const SLICE: u64 = 262_144
+/// More runs than this do not make a text any rarer.
+const ENOUGH: u64 = 32
 
 @inline
 @overflow(wrap)
@@ -14,7 +22,7 @@ priv fn run_row(a: u8, b: u8, c: u8) -> u64 {
     ((x * 0x9E37_79B1) >> 16).to_u64()
 }
 
-/// The bits of one block, 8 KB.
+/// The bits of one text, 8 KB.
 pub fn block_bits(text: [u8]) -> Vec<u8> {
     let words: Vec<u64> = Vec.filled<u64>(ROWS / 64, 0)
     if text.len() >= 3 {
@@ -69,33 +77,113 @@ pub fn bits_from_rows(rows: [u8], blocks: u64, block: u64) -> Vec<u8> {
     out
 }
 
-/// A checksum for every group of rows, so that a damaged filter is noticed without reading it all.
-pub fn row_sums(rows: [u8], blocks: u64) -> Vec<u8> {
-    let size = row_bytes(blocks) * ROW_GROUP
-    let out: Vec<u8> = []
-    for g in 0..ROWS / ROW_GROUP { out.push_u64_le(std.hash.wyhash(rows[g * size..(g + 1) * size], g)) }
+/// The columns for a text of any length. A run across two slices is in the first.
+pub fn slices_of(text: [u8]) -> Vec<Vec<u8>> {
+    let step = std.num.max<u64>(SLICE, text.len() / (COLUMNS / 2) + 1)
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at == 0 || at < text.len() {
+        // A last piece much shorter than the others does not get a column of its own.
+        let to = if text.len() - at < step + step / 4 { text.len() } else { at + step }
+        out.push(block_bits(text[at..std.num.min<u64>(to + 2, text.len())]))
+        at = to
+        if at >= text.len() { break }
+    }
     out
 }
 
-/// Marks the blocks that may hold one of the texts; false when the filter is damaged. A text
-/// shorter than three bytes, or none at all, says nothing.
-pub fn blocks_with(rows: [u8], sums: [u8], blocks: u64, texts: [Vec<u8>], mut out: Vec<bool>) -> bool {
+/// Where a chunk is, how many columns and rows per group it has, and the checksum of its head.
+@derive(Copy)
+pub struct ChunkRef { from: u64, len: u32, columns: u16, rows: u16, sum: u64 }
+
+/// Packs columns: for each group of rows where it ends and a checksum, then the packed groups.
+pub fn make_chunk(columns: [Vec<u8>], mut scratch: std.compress.zstd.CompressScratch, mut out: Vec<u8>) -> ChunkRef {
+    let width = row_bytes(columns.len())
+    let group: u64 = 64
+    while group * width < 4096 && group < 4096 { group *= 2 }
+    let rows = rows_of(columns)
+    let packed: Vec<u8> = []
+    let sums: Vec<u8> = []
+    out.clear()
+    for g in 0..ROWS / group {
+        let from = packed.len()
+        let _ = std.compress.zstd.compress_with_scratch_into(rows[g * group * width..(g + 1) * group * width], mut scratch, mut packed)
+        out.push_u32_le(packed.len().to_u32())
+        sums.push_u32_le(std.hash.wyhash(packed[from..packed.len()], g).to_u32())
+    }
+    out.push_bytes(sums)
+    let sum = std.hash.wyhash(out, 9)
+    out.push_bytes(packed)
+    ChunkRef { from: 0, len: out.len().to_u32(), columns: columns.len().to_u16(), rows: group.to_u16(), sum }
+}
+
+/// A chunk that is being read: the groups unpacked last stay for the next question.
+pub struct ChunkReader { scratch: std.compress.zstd.DecompressScratch, group: u64, rows: Vec<u8> }
+
+pub fn ChunkReader.new() -> ChunkReader { ChunkReader { scratch: std.compress.zstd.DecompressScratch.new(), group: NONE.to_u64(), rows: [] } }
+
+/// Whether the head of a chunk is as it was written.
+pub fn ChunkRef.is_sound(c: ChunkRef, d: [u8]) -> bool {
+    let groups = ROWS / std.num.max<u64>(c.rows.to_u64(), 1)
+    c.rows > 0 && c.columns > 0 && c.columns.to_u64() <= COLUMNS && d.len() == c.len.to_u64() && d.len() >= groups * 8 && std.hash.wyhash(d[0..groups * 8], 9) == c.sum
+}
+
+/// Unpacks a group of rows into `rows`; false when it is damaged.
+priv fn ChunkReader.open(mut r: ChunkReader, c: ChunkRef, d: [u8], g: u64) -> bool {
+    if r.group == g { return true }
+    let groups = ROWS / c.rows.to_u64()
+    let head = groups * 8
+    let from: u64 = if g == 0 { 0 } else { std.bytes.load_u32_le(d, g * 4 - 4).to_u64() }
+    let to = std.bytes.load_u32_le(d, g * 4).to_u64()
+    if from > to || head + to > d.len() { return false }
+    let packed = d[head + from..head + to]
+    if std.hash.wyhash(packed, g).to_u32() != std.bytes.load_u32_le(d, groups * 4 + g * 4) { return false }
+    let size = c.rows.to_u64() * row_bytes(c.columns.to_u64())
+    r.group = NONE.to_u64()
+    r.rows.clear()
+    let n = match try std.compress.zstd.decompress_with_scratch_into(packed, size, mut r.scratch, mut r.rows) { .Ok(n) => n, .Err(_) => std.u64.MAX }
+    if n != size { return false }
+    r.group = g
+    true
+}
+
+/// All columns of a chunk, to put them together anew; none when it is damaged.
+pub fn unpack_chunk(c: ChunkRef, d: [u8]) -> Vec<Vec<u8>> {
+    if !c.is_sound(d) { return [] }
+    let r = ChunkReader.new()
+    let rows: Vec<u8> = []
+    for g in 0..ROWS / c.rows.to_u64() {
+        if !r.open(c, d, g) { return [] }
+        rows.push_bytes(r.rows)
+    }
+    let out: Vec<Vec<u8>> = []
+    for k in 0..c.columns.to_u64() { out.push(bits_from_rows(rows, c.columns.to_u64(), k)) }
+    out
+}
+
+/// Adds for every column whether its text may hold one of the texts; false when the filter is
+/// damaged. A text shorter than three bytes, or none at all, says nothing.
+pub fn columns_with(c: ChunkRef, d: [u8], texts: [Vec<u8>], mut out: Vec<bool>) -> bool {
     let first = out.len()
-    let width = row_bytes(blocks)
+    let count = c.columns.to_u64()
     let blind = texts.len() == 0
     for t in texts { if t.len() < 3 { blind = true } }
-    for _ in 0..blocks { out.push(blind) }
+    for _ in 0..count { out.push(blind) }
     if blind { return true }
+    if !c.is_sound(d) { return false }
+    let width = row_bytes(count)
+    let r = ChunkReader.new()
     for t in texts {
         let both: Vec<u8> = Vec.filled<u8>(width, 255)
-        for i in 2..t.len() {
-            let r = run_row(lower_byte(t[i - 2]), lower_byte(t[i - 1]), lower_byte(t[i]))
-            let g = r / ROW_GROUP
-            let size = width * ROW_GROUP
-            if std.hash.wyhash(rows[g * size..(g + 1) * size], g) != std.bytes.load_u64_le(sums, g * 8) { return false }
-            for k in 0..width { both[k] &= rows[r * width + k] }
+        for i in 2..std.num.min<u64>(t.len(), ENOUGH + 2) {
+            let row = run_row(lower_byte(t[i - 2]), lower_byte(t[i - 1]), lower_byte(t[i]))
+            if !r.open(c, d, row / c.rows.to_u64()) { return false }
+            let at = (row % c.rows.to_u64()) * width
+            let left: u8 = 0
+            for k in 0..width { both[k] &= r.rows[at + k]; left |= both[k] }
+            if left == 0 { break }
         }
-        for b in 0..blocks { if ((both[b / 8] >> (b % 8).to_u8()) & 1) != 0 { out[first + b] = true } }
+        for b in 0..count { if ((both[b / 8] >> (b % 8).to_u8()) & 1) != 0 { out[first + b] = true } }
     }
     true
 }

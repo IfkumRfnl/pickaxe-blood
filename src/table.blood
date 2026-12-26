@@ -1,0 +1,46 @@
+/// One table of the history: numbers of a fixed size, one after the other, as the index has them on
+/// disk. What the index knows comes first, and what this run adds goes behind it.
+namespace pickaxe
+
+pub struct Table { d: Vec<u8> }
+
+pub fn Table.new() -> Table { Table { d: [] } }
+
+/// Bytes in all.
+@inline
+pub fn Table.size(t: Table) -> u64 { t.d.len() }
+
+@inline
+pub fn Table.at(t: Table, i: u64) -> u32 { std.bytes.load_u32_le(t.d, i * 4) }
+
+@inline
+pub fn Table.byte(t: Table, i: u64) -> u8 { t.d[i] }
+
+@inline
+pub fn Table.time(t: Table, i: u64) -> i64 { std.bytes.load_i64_le(t.d, i * 8) }
+
+@inline
+pub fn Table.run(t: Table, from: u64, to: u64) -> [u8] { t.d.view_of()[from..to] }
+
+/// The 20 bytes of entry `i` in a table of object ids.
+@inline
+pub fn Table.oid(t: Table, i: u64) -> [u8] { t.d.view_of()[i * 20..i * 20 + 20] }
+
+@inline
+pub fn Table.push(mut t: Table, x: u32) { t.d.push_u32_le(x) }
+
+/// Fills up to `count` entries of four bytes.
+pub fn Table.pad(mut t: Table, count: u64, x: u32) { while t.d.len() < count * 4 { t.d.push_u32_le(x) } }
+
+/// Fills up to `count` bytes with zeros.
+pub fn Table.pad_bytes(mut t: Table, count: u64) { while t.d.len() < count { t.d.push(0) } }
+
+@inline
+pub fn Table.set(mut t: Table, i: u64, x: u32) { std.bytes.store_u32_le_slice(mut t.d[0..t.d.len()], i * 4, x) }
+
+/// Everything from byte `from` on.
+pub fn Table.from(t: Table, from: u64) -> [u8] { t.d.view_of()[from..t.d.len()] }
+
+/// The number at place `i` of a run of numbers.
+@inline
+pub fn nth(d: [u8], i: u64) -> u32 { std.bytes.load_u32_le(d, i * 4) }

@@ -46,7 +46,7 @@ pub struct Walk {
 priv fn sooner(a: (i64, u64, u32), b: (i64, u64, u32)) -> bool { if a.0 != b.0 { a.0 > b.0 } else { a.1 < b.1 } }
 
 priv fn Walk.put(mut w: Walk, h: History, c: u32) {
-    let item = (h.dates[c.to_u64()], w.counter, c)
+    let item = (h.date(c.to_u64()), w.counter, c)
     w.counter += 1
     w.heap.push(item)
     let i = w.heap.len() - 1
@@ -90,11 +90,11 @@ priv fn Walk.relevant(w: Walk, c: u64) -> bool { (w.flags[c] & (UNINTERESTING | 
 
 /// The parents as they stand after simplification.
 @inline
-priv fn Walk.parent_count(w: Walk, h: History, c: u64) -> u64 { if w.only[c] != NONE { 1 } else { h.parents_of(c).len() } }
+priv fn Walk.parent_count(w: Walk, h: History, c: u64) -> u64 { if w.only[c] != NONE { 1 } else { h.parent_count(c) } }
 
 @inline
 priv fn Walk.parent(w: Walk, h: History, c: u64, n: u64) -> u64 {
-    if w.only[c] != NONE { w.only[c].to_u64() } else { h.parents_of(c)[n].to_u64() }
+    if w.only[c] != NONE { w.only[c].to_u64() } else { nth(h.parents_of(c), n).to_u64() }
 }
 
 /// Marks the ancestors as far as git has read them by now.
@@ -118,22 +118,23 @@ priv fn Walk.spread(mut w: Walk, h: History, c: u64) {
 priv fn Walk.simplify(mut w: Walk, h: History, c: u64) {
     if w.sums.len() == 0 { return }
     let ps = h.parents_of(c)
-    if ps.len() == 0 {
+    let count = ps.len() / 4
+    if count == 0 {
         if w.sums[c] == 0 { w.set(c, TREESAME) }
         return
     }
     let relevant: u64 = 0
     let changed = false
     let changed_other = false
-    for n in 0..ps.len() {
-        let p = ps[n].to_u64()
+    for n in 0..count {
+        let p = nth(ps, n).to_u64()
         let r = w.relevant(p)
         if r { relevant += 1 }
         if n == 1 && w.first_parent { break }
         w.set(p, PARSED)
         if w.sums[p] == w.sums[c] {
             if !r { continue }
-            if ps.len() > 1 { w.only[c] = p.to_u32() }
+            if count > 1 { w.only[c] = p.to_u32() }
             w.set(c, TREESAME)
             return
         }
@@ -182,7 +183,7 @@ priv fn Walk.limit(mut w: Walk, h: History, o: WalkOptions) -> Vec<u32> {
         if next == NONE { break }
         let c = next.to_u64()
         if cached == next { cached = NONE }
-        if o.max_age != -1 && h.dates[c] < o.max_age { w.set(c, UNINTERESTING) }
+        if o.max_age != -1 && h.date(c) < o.max_age { w.set(c, UNINTERESTING) }
         w.process(h, c)
         if w.has(c, UNINTERESTING) {
             w.spread(h, c)
@@ -198,8 +199,8 @@ priv fn Walk.limit(mut w: Walk, h: History, o: WalkOptions) -> Vec<u32> {
             if slop > 0 { continue }
             break
         }
-        if o.min_age != -1 && h.dates[c] > o.min_age { continue }
-        date = h.dates[c]
+        if o.min_age != -1 && h.date(c) > o.min_age { continue }
+        date = h.date(c)
         list.push(next)
     }
     list
@@ -208,7 +209,7 @@ priv fn Walk.limit(mut w: Walk, h: History, o: WalkOptions) -> Vec<u32> {
 /// `get_commit_action`, for what can be told without the message.
 priv fn Walk.wanted(w: Walk, h: History, o: WalkOptions, c: u64) -> bool {
     if w.has(c, UNINTERESTING) { return false }
-    if o.min_age != -1 && h.dates[c] > o.min_age { return false }
+    if o.min_age != -1 && h.date(c) > o.min_age { return false }
     let n = w.parent_count(h, c)
     if n < o.min_parents || n > o.max_parents { return false }
     !(w.sums.len() > 0 && w.has(c, TREESAME))
@@ -243,7 +244,7 @@ pub fn walk_commits(h: History, tips: [Tip], read: [u32], o: WalkOptions, move s
     while true {
         let c = w.get()
         if c == NONE { break }
-        if o.max_age != -1 && h.dates[c.to_u64()] < o.max_age { continue }
+        if o.max_age != -1 && h.date(c.to_u64()) < o.max_age { continue }
         w.process(h, c.to_u64())
         if w.wanted(h, o, c.to_u64()) { out.push(c) }
     }
@@ -260,13 +261,35 @@ pub fn file_mark(path: u32, file: u32) -> u64 {
     x ^ (x >> 32)
 }
 
+/// What a commit's pairs add to the sum of its parent. For a patch, that is what they add for the
+/// commit it builds on, less what is taken away and plus what is put in.
 @overflow(wrap)
-priv fn pair_sum(ps: [u32], inside: [u8]) -> u64 {
+priv fn pair_sum(h: History, commit: u64, inside: [u8], mut known: Map<u32, u64>) -> u64 {
+    let chain: Vec<u32> = []
+    let c = commit
+    while h.is_patch(c) && !known.contains(c.to_u32()) { chain.push(c.to_u32()); c = h.base_of(c).to_u64() }
+    let sum: u64 = known.lookup(c.to_u32()) ?? 0
+    if !known.contains(c.to_u32()) {
+        sum = list_sum(h.list_of(c), inside)
+        if chain.len() > 0 { known.insert(c.to_u32(), sum) }
+    }
+    while chain.len() > 0 {
+        let x = chain[chain.len() - 1]
+        chain.truncate(chain.len() - 1)
+        let list = h.list_of(x.to_u64())
+        let gone = h.gone_of(x.to_u64()) * 12
+        sum = sum - list_sum(list[0..gone], inside) + list_sum(list[gone..list.len()], inside)
+        known.insert(x, sum)
+    }
+    sum
+}
+
+@overflow(wrap)
+priv fn list_sum(list: [u8], inside: [u8]) -> u64 {
     let sum: u64 = 0
-    let i: u64 = 0
-    while i < ps.len() {
-        if inside[ps[i].to_u64()] != 0 { sum = sum - file_mark(ps[i], ps[i + 1]) + file_mark(ps[i], ps[i + 2]) }
-        i += 3
+    for i in 0..list.len() / 12 {
+        let path = nth(list, i * 3)
+        if inside[path.to_u64()] != 0 { sum = sum - file_mark(path, nth(list, i * 3 + 1)) + file_mark(path, nth(list, i * 3 + 2)) }
     }
     sum
 }
@@ -276,11 +299,12 @@ priv fn pair_sum(ps: [u32], inside: [u8]) -> u64 {
 @overflow(wrap)
 pub fn path_sums(h: History, visited: [u32], edge: [(u32, u64)], inside: [u8]) -> Vec<u64> {
     let sums: Vec<u64> = Vec.filled<u64>(h.len(), 0)
+    let known: Map<u32, u64> = Map.new()
     for e in edge { sums[e.0.to_u64()] = e.1 }
     for v in visited {
         let c = v.to_u64()
-        let from = h.against[c]
-        sums[c] = (if from == NONE { 0 } else { sums[from.to_u64()] }) + pair_sum(h.pairs_of(c), inside)
+        let from = h.first_parent(c)
+        sums[c] = (if from == NONE { 0 } else { sums[from.to_u64()] }) + pair_sum(h, c, inside, mut known)
     }
     sums
 }
@@ -297,7 +321,8 @@ pub fn merge_bases(h: History, a: u32, b: u32) -> Vec<u32> {
         if mark[c] == 0 { continue }
         if mark[c] == 3 { out.push(c.to_u32()) }
         let down: u8 = if mark[c] >= 3 { 7 } else { mark[c] }
-        for p in h.parents_of(c) { mark[p.to_u64()] |= down }
+        let ps = h.parents_of(c)
+        for n in 0..ps.len() / 4 { mark[nth(ps, n).to_u64()] |= down }
     }
     out
 }
