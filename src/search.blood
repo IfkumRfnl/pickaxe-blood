@@ -661,6 +661,16 @@ pub fn plain_operators(p: [u8]) -> bool {
     true
 }
 
+/// Whether a sign that repeats stands somewhere behind a character beyond ASCII, bracket or group.
+pub fn repeats_bytes(p: [u8]) -> bool {
+    let wide = false
+    for c in p {
+        if c >= 128 { wide = true }
+        if wide && (c == '*' || c == '+' || c == '?' || c == '{') { return true }
+    }
+    false
+}
+
 priv fn make_probe(q: Query) -> Probe needs { std.sys.Env } fails { Handoff } {
     let text: [u8] = q.text
     if (q.look is .Text) && !q.pickaxe_regex {
@@ -673,6 +683,8 @@ priv fn make_probe(q: Query) -> Probe needs { std.sys.Env } fails { Handoff } {
     if std.os.target() is .MacOs { if !plain_operators(text) { fail Handoff { why: "a regular expression that macOS reads in its own way" } } }
     let characters = locale()
     let re = try { Regex.compile(text, q.fold, !(characters is .Bytes))? } catch { _ => fail Handoff { why: "the regular expression is not done here" } }
+    // A repeat after a character of several bytes is about all of them, or about the last alone.
+    if characters is .Unknown && repeats_bytes(text) { fail Handoff { why: "a repeated character that depends on the locale" } }
     if characters is .Unknown { re.distrust() }
     if q.look is .Lines { return .Lines { re: move re } }
     if re.facts.line_local { .Matches { re: move re } } else { .WholeMatches { re: move re } }

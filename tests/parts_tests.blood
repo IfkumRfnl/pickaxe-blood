@@ -232,3 +232,8 @@ test "printing: the sum does not depend on the pieces" {
     assert add_to_sum(add_to_sum(0, b"ab"), b"cd") == add_to_sum(0, b"abcd")
     assert add_to_sum(0, b"abcd") != add_to_sum(0, b"abdc")
 }
+
+test "regex: a repeat behind a character beyond ASCII depends on the locale" {
+    for p in ["\u{e9}?", "x\u{e9}*", "(\u{e9}|a)+", "[\u{e9}]{2}"] { assert repeats_bytes(p) }
+    for p in ["a?\u{e9}", "a+b*", "\u{e9}", ""] { assert !repeats_bytes(p) }
+}
