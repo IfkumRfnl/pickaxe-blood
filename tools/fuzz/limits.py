@@ -66,14 +66,17 @@ def tip():
 
 
 def question():
-    r = rng.random()
+    paths = [path() for _ in range(rng.choice([1, 1, 1, 1, 2, 3]))]
+    # What makes git compare whole trees takes it minutes in a large repository.
+    wide = len(commits) > 10000 and any(p[:1] in b"*:" or p.count(b"/") < 1 for p in paths)
+    r = 0.6 if wide else rng.random()
     if r < 0.35:
         revs = [b"HEAD"]
     elif r < 0.5:
         revs = [b"--all"]
     elif r < 0.75:
         k = rng.randrange(len(line) - 1)
-        revs = [line[max(0, k - rng.randrange(1, 2000))], b"^" + line[k]] if rng.random() < 0.6 else [tip() + b".." + tip()]
+        revs = [line[max(0, k - rng.randrange(1, 200 if wide else 2000))], b"^" + line[k]] if wide or rng.random() < 0.6 else [tip() + b".." + tip()]
     elif r < 0.8:
         revs = [tip() + b"..." + tip()]
     else:
@@ -87,7 +90,7 @@ def question():
     if look[0].startswith(b"-G") and b"--pickaxe-regex" in more:
         more = [x for x in more if x != b"--pickaxe-regex"]
     shape = rng.choice([[b"--format=%h %ct %p"], [b"--oneline"], [], [b"--format=%H%d"], [b"--decorate=short"]])
-    return look + more + shape + revs + [b"--"] + [path() for _ in range(rng.choice([1, 1, 1, 1, 2, 3]))]
+    return look + more + shape + revs + [b"--"] + paths
 
 
 stop = time.time() + o.time

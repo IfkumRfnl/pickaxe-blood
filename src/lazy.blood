@@ -70,6 +70,9 @@ pub struct LazyCommits {
     too_many: bool
     /// The whole way has been compared.
     surveyed: bool
+    /// Commits before this date are hardly of interest: the walk does not get there, or only to
+    /// find out what is excluded.
+    oldest: i64
     /// Where the changed files of a commit are, in `files`: start and number.
     changed: Map<u32, (u32, u32)>
     /// The tables for files are the ones a search works with; those for commits are filled later.
@@ -95,13 +98,22 @@ pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool
     }
     let scouts: Vec<Scout> = []
     for _ in 0..std.num.max<u64>(workers, 1) {
-        scouts.push(Scout { reader: Reader.new(5_000_000), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(), commits: [], same: [], tasks: [], done: [], trouble: .None })
+        scouts.push(Scout {
+            // Little, so that it stays in the cache.
+            reader: Reader.new(5_000_000), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(),
+            commits: [], same: [], tasks: [], done: [], trouble: .None,
+        })
     }
     LazyCommits {
         st, limits, first_parent, layers, total, place: Vec.filled<u32>(total, 0), others: Oids.new(), trees: [], other_place: [],
-        from: [], dates: [], parent_at: [], parent_n: [], parents: [], state: [], later: Map.new(), filter, reader: Reader.new(4_000_000), scouts, ahead: 16, rounds: 0, steps: 0, compared: 0, most, too_many: false, surveyed: false, changed: Map.new(), files: History.new(),
+        from: [], dates: [], parent_at: [], parent_n: [], parents: [], state: [], later: Map.new(), filter,
+        reader: Reader.new(4_000_000), scouts, ahead: 16, rounds: 0, steps: 0, compared: 0, most, too_many: false,
+        surveyed: false, oldest: -1, changed: Map.new(), files: History.new(),
     }
 }
+
+@inline
+priv fn later_key(c: u64, n: u64) -> u64 { (c << 24) | n }
 
 /// Which layer holds this position.
 @inline
@@ -124,7 +136,7 @@ impl Commits for LazyCommits {
     fn has_limits(_s: LazyCommits) -> bool { true }
     @inline
     fn same(s: LazyCommits, c: u64, n: u64) -> bool {
-        if n == 0 { (s.state[c] & FIRST_KNOWN) == FIRST_SAME } else { s.later.get_cloned((c << 16) | n) ?? false }
+        if n == 0 { (s.state[c] & FIRST_KNOWN) == FIRST_SAME } else { s.later.get_cloned(later_key(c, n)) ?? false }
     }
     @inline
     fn has_nothing(s: LazyCommits, c: u64) -> bool { (s.state[c] & FIRST_KNOWN) == FIRST_SAME }
@@ -256,10 +268,9 @@ priv fn LazyCommits.read_far(mut s: LazyCommits, newest: i64, oldest: i64) needs
             if off + 20 < p.data.len() && ((p.data[off] >> 4) & 7) == KIND_COMMIT {
                 let oid: [u8; 20] = [0u8; 20]
                 let _ = std.slice.copy_bytes(mut oid, p.idx[1032 + i * 20..1052 + i * 20])
-                let slot = s.reader.load(s.st, ((k + 1) << 48) | off)?
+                let slot = match try s.reader.load(s.st, ((k + 1) << 48) | off) { .Ok(x) => x, .Err(_) => { i += every; continue } }
                 raw.clear()
-                let date = commit_links(s.reader.data[slot], mut raw)?
-                if date < newest && date > oldest { starts.push((date, oid)) }
+                if (try commit_links(s.reader.data[slot], mut raw)) is .Ok(date) { if date < newest && date > oldest { starts.push((date, oid)) } }
                 s.reader.tidy()
             }
             i += every
@@ -418,6 +429,12 @@ priv fn LazyCommits.may_change(s: LazyCommits, c: u64) -> bool {
     f.may_change(s.layers[k].filter(at - s.layers[k].first))
 }
 
+/// To be called once, when the walk has started.
+pub fn LazyCommits.begin(mut s: LazyCommits, w: Walk, o: WalkOptions) {
+    s.oldest = o.max_age
+    for t in w.bottoms { if s.oldest == -1 || s.date(t.to_u64()) < s.oldest { s.oldest = s.date(t.to_u64()) } }
+}
+
 /// Gets ready for the walk's next step, which is about `c`.
 pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     let count = s.parent_count(c)
@@ -425,13 +442,13 @@ pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u
         // These are not compared with anything.
         for n in 0..count { s.read(s.parent(c, n).to_u64())? }
     } else {
-        if (s.state[c] & FIRST_KNOWN) == 0 { s.look_ahead(w, o, c)? }
+        if (s.state[c] & FIRST_KNOWN) == 0 { s.look_ahead(w, c)? }
         if (s.state[c] & FIRST_KNOWN) == 0 { s.compare_first(c)? }
         for n in 0..count {
             if n == 1 && s.first_parent { break }
             s.read(s.parent(c, n).to_u64())?
             w.make_room(s.size())
-            if n > 0 && !s.later.contains((c << 16) | n) { s.compare_later(c, n)? }
+            if n > 0 && !s.later.contains(later_key(c, n)) { s.compare_later(c, n)? }
             // The walk goes on from this parent alone, and nobody asks about the others.
             if s.same(c, n) && w.relevant(s.parent(c, n).to_u64()) { break }
         }
@@ -441,16 +458,14 @@ pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u
 
 /// Follows first parents from `c` on, which is where the walk is most likely to go, and compares
 /// the commits on the way.
-priv fn LazyCommits.look_ahead(mut s: LazyCommits, w: Walk, o: WalkOptions, c: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
-    // Beyond the oldest commit that is excluded nothing is of interest.
-    let oldest = o.max_age
-    for t in w.bottoms { if oldest == -1 || s.date(t.to_u64()) < oldest { oldest = s.date(t.to_u64()) } }
+priv fn LazyCommits.look_ahead(mut s: LazyCommits, w: Walk, c: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+    let oldest = s.oldest
     s.rounds += 1
     if (s.ahead == AHEAD || s.rounds >= ROUNDS || s.steps >= STEPS) && !s.surveyed {
         s.surveyed = true
         let starts: Vec<u32> = [c.to_u32()]
         for i in w.heap { if !w.has(i.2.to_u64(), UNINTERESTING) { starts.push(i.2) } }
-        s.survey(starts, oldest)?
+        s.survey(move starts, oldest)?
         if (s.state[c] & FIRST_KNOWN) != 0 { return }
     }
     let tasks: Vec<Task> = []
@@ -530,6 +545,7 @@ priv fn LazyCommits.compare(mut s: LazyCommits, tasks: [Task], trees: [u8]) need
     for k in 0..busy { s.take_in(k, tasks)? }
 }
 
+/// Does one task.
 priv fn Scout.compare(mut x: Scout, st: Store, limits: PathSpec, t: Task, number: u32, trees: [u8]) needs { std.sys.Fs } fails { Handoff } {
     let at = t.at.to_u64() * 20
     let mine = trees[at..at + 20]
@@ -576,7 +592,7 @@ priv fn LazyCommits.compare_later(mut s: LazyCommits, c: u64, n: u64) needs { st
     diff_trees(mut s.scouts[0].reader, s.st, mut s.scouts[0].walker, .Some(theirs), mine, s.limits, mut d)?
     s.scouts[0].reader.tidy()
     s.compared += 1
-    s.later.insert((c << 16) | n, d.pairs.len() == 0)
+    s.later.insert(later_key(c, n), d.pairs.len() == 0)
 }
 
 /// Takes in what one scout found.
@@ -601,7 +617,7 @@ priv fn LazyCommits.take_in(mut s: LazyCommits, k: u64, tasks: [Task]) fails { H
         let t = tasks[one.0.to_u64()]
         let c = t.commit.to_u64()
         if t.first > 0 {
-            for n in t.first..t.end { if n <= one.1 { s.later.insert((c << 16) | n.to_u64(), n == one.1) } }
+            for n in t.first..t.end { if n <= one.1 { s.later.insert(later_key(c, n.to_u64()), n == one.1) } }
             continue
         }
         let to = d.ends[i].to_u64()

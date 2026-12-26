@@ -132,6 +132,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let finder = Finder.new(q, place, Records.new(), false)?
     let tally = Tally { hits: [], needed: 0 }
     let walk = Walk.start(commits, tips, read, o)
+    commits.begin(walk, o)
     // The newest hits first, as soon as they are known, unless the end of the list has to be known too.
     let at_once = q.git_does.is_empty() && !q.reverse
     let size: u64 = if !at_once { std.u64.MAX } else if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64() * 2, 4, 256) } else if budget is .Some(b) { std.num.min<u64>(256, b.commits / 2) } else { 256 }
