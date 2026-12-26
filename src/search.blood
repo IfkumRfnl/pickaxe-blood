@@ -785,7 +785,8 @@ priv fn git_filters(q: Query, place: Place, h: History, hits: [u32]) -> Vec<u32>
     let out = run_and_read(place.dir, args, hex_lines(h, hits))?
     if !out.ok || !out.quiet { fail Handoff { why: "git log did not take the commits" } }
     let ids = Oids.new()
-    for line in lossy(out.out).lines() {
+    // With -z there is a NUL behind each.
+    for line in lossy(out.out).replace("\0", "\n").lines() {
         let raw: Vec<u8> = []
         if push_unhex_oid(line, 0, mut raw) { let _ = ids.add(raw, 0) }
     }
