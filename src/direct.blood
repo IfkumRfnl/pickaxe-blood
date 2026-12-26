@@ -117,12 +117,14 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             looked += 1
             let .Some(files) = few_files(mut r, st, commits.tree(t.commit.to_u64()), question.limits, b.files)? else { return .None }
             let sum: u64 = 0
-            for k in 0..files.len() / 20 {
+            // A few of them give an idea.
+            let few = std.num.min<u64>(files.len() / 20, 8)
+            for k in 0..few {
                 r.tidy()
                 let slot = r.load_oid(st, files.view_of()[k * 20..k * 20 + 20])?
                 sum += r.data[slot].len()
             }
-            if files.len() > 0 { bytes = std.num.max<u64>(bytes, sum / (files.len() / 20)) }
+            if few > 0 { bytes = std.num.max<u64>(bytes, sum / few) }
         }
         watch.lap("size of the limits")
     }
