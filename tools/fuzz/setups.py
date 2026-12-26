@@ -16,6 +16,10 @@ CASES = [
     ("plain", BASE, "r", ["-Sfoo", "-Gfoo -- d", "-Sfoo --all --oneline"]),
     ("dot-bare", BASE + MAILMAP + "cd ..; git clone -q --bare r x/.bare; echo 'gitdir: ./.bare' > x/.git; mkdir -p x/d", "x", ["-Sfoo --format='%h %aN'"]),
     ("dot-bare, below", BASE + "cd ..; git clone -q --bare r x/.bare; echo 'gitdir: ./.bare' > x/.git; mkdir -p x/d", "x/d", ["-Sfoo -- a", "-Sfoo -- b"]),
+    ("a branch whose commit is gone", BASE + "cd ..; git clone -q --bare r b.git; git -C b.git update-ref refs/heads/main HEAD~1; cd b.git; mkdir t; mv objects/pack/*.pack t/; git unpack-objects -q < t/*.pack; rm -f objects/pack/*; "
+        "x=$(echo gone | git commit-tree HEAD^{tree} -p HEAD); mkdir -p refs/heads; echo $x > refs/heads/gone; rm -f objects/$(echo $x | cut -c1-2)/$(echo $x | cut -c3-)", "b.git", ["-Sfoo refs/heads/gone", "-Gfoo refs/heads/gone --oneline", "-Sfoo refs/heads/main"]),
+    ("too many files, another likeness", BASE + "git config diff.renameLimit 2; for i in 1 2 3 4 5; do echo foo$i > m$i; done; git add .; c add; for i in 1 2 3 4 5; do echo foo $i x > n$i; rm m$i; done; git add -A; c move", "r",
+        ["-Gfoo --oneline", "-Gfoo --find-renames=30 --oneline", "-Sfoo --find-renames=90"]),
     ("core.bare", BASE + "echo '* -diff' > .gitattributes; git config core.bare true", "r/d", ["-Sfoo -- b", "-Sfoo -- d/b", "-Gfoo"]),
     ("core.worktree", BASE + MAILMAP + "mkdir ../else; git config core.worktree \"$PWD/../else\"", "r/d", ["-Sfoo -- b", "-Sfoo --format=%aN"]),
     ("core.worktree here", BASE + "git config core.worktree ..", "r/d", ["-Sfoo -- b"]),
