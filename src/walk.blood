@@ -84,6 +84,8 @@ pub struct Walk {
     first_parent: bool
     /// Something is excluded: then git makes the whole list before it shows anything.
     limited: bool
+    /// The commits that were named to be excluded.
+    bottoms: Vec<u32>
     /// The commits whose files it asked about, together with those of their parents.
     asked: Vec<u32>
     heap: Vec<(i64, u64, u32)>
@@ -276,7 +278,7 @@ priv fn Walk.wanted<S: Commits>(w: Walk, s: S, o: WalkOptions, c: u64) -> bool {
 pub fn Walk.start<S: Commits>(s: S, tips: [Tip], read: [u32], o: WalkOptions) -> Walk {
     let n = s.size()
     let w = Walk {
-        flags: Vec.filled<u8>(n, 0), only: Vec.filled<u32>(n, NONE), first_parent: o.first_parent, limited: false, asked: [], heap: [], counter: 0,
+        flags: Vec.filled<u8>(n, 0), only: Vec.filled<u32>(n, NONE), first_parent: o.first_parent, limited: false, bottoms: [], asked: [], heap: [], counter: 0,
         out: [], list: [], slop: SLOP, date: std.i64.MAX, cached: NONE,
     }
     for c in read { w.set(c.to_u64(), PARSED) }
@@ -287,6 +289,7 @@ pub fn Walk.start<S: Commits>(s: S, tips: [Tip], read: [u32], o: WalkOptions) ->
         if w.has(c, UNINTERESTING) {
             w.spread(s, c)
             w.limited = true
+            w.bottoms.push(t.commit)
         }
         if w.has(c, SEEN) { continue }
         w.set(c, SEEN)

@@ -90,46 +90,25 @@ pub fn GraphLayer.date(g: GraphLayer, i: u64) -> i64 {
     ((std.bytes.load_u32_be(g.data, at + 28) & 3).to_i64() << 32) | std.bytes.load_u32_be(g.data, at + 32).to_i64()
 }
 
-/// Makes sure that the parents of a commit are where they should be. `total` counts the commits of
-/// all layers.
-pub fn GraphLayer.check(g: GraphLayer, i: u64, total: u64) fails { Handoff } {
+/// Appends where in the whole graph the parents of a commit are. `total` counts the commits of all
+/// layers.
+pub fn GraphLayer.parents(g: GraphLayer, i: u64, total: u64, mut out: Vec<u32>) fails { Handoff } {
     let at = g.commits + i * 36
     let p1 = std.bytes.load_u32_be(g.data, at + 20)
     let p2 = std.bytes.load_u32_be(g.data, at + 24)
-    let ok = (p1 == GRAPH_NO_PARENT && p2 == GRAPH_NO_PARENT) || p1.to_u64() < total
+    let first = out.len()
+    if p1 != GRAPH_NO_PARENT { out.push(p1) }
     if p2 >= 0x8000_0000 {
         let e = g.edges + (p2 & 0x7FFF_FFFF).to_u64() * 4
-        while ok {
-            if e + 4 > g.edges_end { ok = false; break }
+        while true {
+            if e + 4 > g.edges_end { fail Handoff { why: GRAPH_DAMAGED } }
             let p = std.bytes.load_u32_be(g.data, e)
-            if (p & 0x7FFF_FFFF).to_u64() >= total { ok = false }
+            out.push(p & 0x7FFF_FFFF)
             if p >= 0x8000_0000 { break }
             e += 4
         }
-    } else if p2 != GRAPH_NO_PARENT && p2.to_u64() >= total { ok = false }
-    if !ok { fail Handoff { why: GRAPH_DAMAGED } }
-}
-
-pub fn GraphLayer.parent_count(g: GraphLayer, i: u64) -> u64 {
-    let at = g.commits + i * 36
-    if std.bytes.load_u32_be(g.data, at + 20) == GRAPH_NO_PARENT { return 0 }
-    let p2 = std.bytes.load_u32_be(g.data, at + 24)
-    if p2 == GRAPH_NO_PARENT { return 1 }
-    if p2 < 0x8000_0000 { return 2 }
-    let e = g.edges + (p2 & 0x7FFF_FFFF).to_u64() * 4
-    let n: u64 = 2
-    while std.bytes.load_u32_be(g.data, e) < 0x8000_0000 { e += 4; n += 1 }
-    n
-}
-
-/// Where in the whole graph the parent number `n` is.
-@inline
-pub fn GraphLayer.parent(g: GraphLayer, i: u64, n: u64) -> u32 {
-    let at = g.commits + i * 36
-    if n == 0 { return std.bytes.load_u32_be(g.data, at + 20) }
-    let p2 = std.bytes.load_u32_be(g.data, at + 24)
-    if p2 < 0x8000_0000 { return p2 }
-    std.bytes.load_u32_be(g.data, g.edges + ((p2 & 0x7FFF_FFFF).to_u64() + n - 1) * 4) & 0x7FFF_FFFF
+    } else if p2 != GRAPH_NO_PARENT { out.push(p2) }
+    for k in first..out.len() { if out[k].to_u64() >= total { fail Handoff { why: GRAPH_DAMAGED } } }
 }
 
 /// The filter of a commit: which paths differ from its first parent. Empty when there is none.
@@ -178,14 +157,16 @@ pub fn Found.take_graph(mut found: Found, dirs: [str]) -> bool needs { std.sys.F
         layers.push(g)
     }
     let place: Vec<u32> = []
+    let parents: Vec<u32> = []
     for g in layers {
         for i in 0..g.count { place.push(found.name(g.data, g.ids + i * 20)) }
         for i in 0..g.count {
             let id = place[g.first + i].to_u64()
             if found.known(id) { continue }
-            g.check(i, place.len())?
+            parents.clear()
+            g.parents(i, place.len(), mut parents)?
             let start = found.parents.len()
-            for n in 0..g.parent_count(i) { found.parents.push(place[g.parent(i, n).to_u64()]) }
+            for p in parents { found.parents.push(place[p.to_u64()]) }
             found.fill(id, g.tree(i), g.date(i), start)
         }
     }
