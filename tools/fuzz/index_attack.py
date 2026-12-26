@@ -1,22 +1,26 @@
 #!/usr/bin/env python3
 """Tries to make the index lie. The same questions with no index, a new one, a reused one, after the repository
-changed underneath it, with its files damaged or exchanged, with nowhere to write it, and with many processes at once.
-Every answer must be git's.
+changed underneath it, with its files damaged (in every part of them) or exchanged, with nowhere to write it, with large
+files gone from the repository or moved, and with many processes at once. Every answer must be git's.
 
-  index_attack.py --program P [--git G] [--seeds A:B] [--time SECONDS] [--jobs N] [--queries N]
+  index_attack.py --program P [--other P2] [--git G] [--seeds A:B] [--time SECONDS] [--jobs N] [--queries N]
+
+--other P2     another build of the program: the index of each is put in the place of the other's, and both are asked
 """
 import os
 import random
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import time
 
 import gen_query
 import gen_repo
-from common import base_env, finish, new_scratch, run, side_job, start
+from common import Settings, base_env, files_below, finish, new_scratch, put_files, run, side_job, start
 from compare import Asker, Tally, difference, options, run_seeds, save_failure, summary
+from graphs import NEVER
 
 
 class Attack:
@@ -27,8 +31,11 @@ class Attack:
         self.root = os.path.join(o.scratch, "s%d" % seed)
         # Kinds of storage where git's own answer is an error, or changes as it is asked, say nothing about an index.
         variant = o.variant or self.rng.choice(["loose", "pack", "packs", "pack+loose", "midx", "commit-graph", "commit-graph-split", "bitmap",
-                                                "alternates", "worktree", "shallow", "reftable"])
-        self.builder = gen_repo.Builder(seed, commits=o.commits or self.rng.randint(5, 60), variant=variant)
+                                                "commit-graph-bloom", "commit-graph-split-bloom", "alternates", "worktree", "shallow", "reftable"])
+        self.variant = variant
+        shapes = [s for s, chance in (("long", 0.5), ("saves", 0.3)) if self.rng.random() < chance]
+        self.builder = gen_repo.Builder(seed, commits=o.commits or self.rng.randint(5, 60), variant=variant, shapes=shapes)
+        self.settings = Settings(random.Random("settings%d" % seed), o.set)
         self.repo = self.builder.build(self.root, o.git)
         self.asker = Asker(o, self.repo)
         self.cache = self.asker.cache
@@ -39,12 +46,20 @@ class Attack:
     # -- asking -------------------------------------------------------------------------------------------------
 
     def choose(self):
-        """Questions that git answers, most of them with some output."""
-        maker = gen_query.Maker(self.rng, self.repo)
+        """Questions that git answers, most of them with some output, and at most one that the program hands over: those say
+        little about an index. Where all are handed over, few repositories are enough."""
+        maker, handed = gen_query.Maker(self.rng, self.repo), 0
         for _ in range(200):
             q = maker.query()
             r = self.asker.git(q)
             if r.code == 0 and (r.out or self.rng.random() < 0.15):
+                if self.asker.program(q, False).handed is not None:
+                    handed += 1
+                    if handed == 12 and not self.queries[1:] and self.rng.random() < 0.8:
+                        self.tally["cut short"] += 1
+                        return False
+                    if 1 < handed < 20:
+                        continue
                 self.queries.append(q)
                 if len(self.queries) >= self.o.queries:
                     break
@@ -86,6 +101,10 @@ class Attack:
             if kw:   # git needs to write too for some answers (--remerge-diff, textconv): failing as git then does is right as well
                 argv, cwd = self.asker.command([self.o.git], q)
                 other = run(argv, self.asker.env, cwd, self.o.timeout, **kw)
+            self.asker.settings = self.settings.next()
+            self.asker.before = None
+            if index and not cache and not kw:
+                self.asker.remember()
             good = self.judge(step, q, self.asker.program(q, index, cache=cache, **kw), index, other) and good
         self.done.append(step)
         if not good:   # start clean, so that one bug is not reported at every later step
@@ -99,6 +118,48 @@ class Attack:
         for base, _, names in os.walk(d or self.cache):
             out += [os.path.join(base, n) for n in names]
         return sorted(out)
+
+    def points(self, data):
+        """Places in a file, so that each of its parts is hit at its start, at its end and within. Whatever the format is, the
+        parts are where numbers near the start say they are; even steps make up for what that misses."""
+        size, best = len(data), []
+        for shift in range(8):
+            found = {struct.unpack_from("<Q", data, at)[0] for at in range(shift, min(size, 2048) - 7, 8)}
+            found = [v for v in found if 0 < v < size]
+            best = max(best, found, key=len)
+        edges = sorted({0, size, *best, *range(0, size, max(1, size // 16))})
+        out = set()
+        for a, b in zip(edges, edges[1:]):
+            out |= {a, (a + b) // 2, b - 1}
+        return sorted(out)
+
+    def every_part(self, deadline):
+        """One damaged place at a time, all through a file. Several searches use the same damaged index one after the other,
+        because each may read other parts of it."""
+        rng = self.rng
+        shutil.rmtree(self.cache, ignore_errors=True)
+        self.ask("index built")
+        good = files_below(self.cache)
+        names = [p for p, c in good.items() if isinstance(c, bytes) and c]
+        if not names:
+            return self.tally.update({"nothing to damage": 1})
+        path = max(names, key=lambda p: len(good[p])) if rng.random() < 0.7 else rng.choice(names)
+        places = self.points(good[path])
+        for at in sorted(rng.sample(places, min(200, len(places)))):
+            if deadline and time.time() > deadline:
+                break
+            data = bytearray(good[path])
+            kind = rng.choice(["flip", "flip", "flip", "zero", "ones", "one more"])
+            if kind == "flip":
+                data[at] ^= 1 << rng.randrange(8)
+            elif kind == "one more":
+                data[at] = (data[at] + 1) & 255
+            else:
+                n = min(rng.choice([1, 4, 8, 32]), len(data) - at)
+                data[at:at + n] = (b"\0" if kind == "zero" else b"\xff") * n
+            put_files(self.cache, {**good, path: bytes(data)})
+            self.ask("damaged at %d of %d (%s)" % (at, len(data), kind), some=3)
+        shutil.rmtree(self.cache, ignore_errors=True)
 
     def damage(self):
         rng = self.rng
@@ -194,6 +255,118 @@ class Attack:
             asker.program(q, True, cache=into)
         shutil.rmtree(root, ignore_errors=True)
 
+    def ask_other(self, step, some=3):
+        """The same questions to the other build, on the index that is there."""
+        o, mine = self.o, self.o.program
+        try:
+            o.program = o.other
+            return self.ask(step, some=some)
+        finally:
+            o.program = mine
+
+    def swapped(self):
+        if not self.o.other:
+            return
+        rng = self.rng
+        shutil.rmtree(self.cache, ignore_errors=True)
+        self.ask("index built")
+        mine = files_below(self.cache)
+        shutil.rmtree(self.cache, ignore_errors=True)
+        self.ask_other("index built by the other build", some=len(self.queries))
+        theirs = files_below(self.cache)
+        put_files(self.cache, theirs)
+        self.ask("index of the other build")
+        self.ask_other("the other build after this one")
+        put_files(self.cache, mine)
+        self.ask_other("the other build on this one's index")
+        self.ask("this build after the other one")
+        for first, second in ((mine, theirs), (theirs, mine)):   # side by side; files of the same name are the second one's
+            put_files(self.cache, {**first, **second})
+            self.ask("files of both builds", some=3)
+            self.ask_other("the other build on files of both", some=2)
+        names = [[p for p, c in x.items() if isinstance(c, bytes)] for x in (mine, theirs)]
+        if all(names):   # the right names with the other one's content
+            put_files(self.cache, {**mine, **{p: theirs[names[1][i % len(names[1])]] for i, p in enumerate(names[0]) if rng.random() < 0.7}})
+            self.ask("content of the other build's files", some=3)
+        shutil.rmtree(self.cache, ignore_errors=True)
+
+    # -- the objects move ---------------------------------------------------------------------------------------
+
+    def store_again(self, how, without=()):
+        """Writes all objects anew, in one pack, several, or loose; the commit-graph stays."""
+        s, rng = self.builder.store, self.rng
+        objdir = os.path.join(self.gitdir(), "objects")
+        for name in os.listdir(objdir):
+            if name != "info":
+                shutil.rmtree(os.path.join(objdir, name))
+        os.makedirs(os.path.join(objdir, "pack"))
+        oids = [x for x in s.objects if x not in without]
+        if how == "loose":
+            s.write_loose(objdir, oids)
+        else:
+            n = 1 if how == "pack" else rng.randint(2, 5)
+            for i in range(n):
+                s.write_pack(objdir, oids[i::n], rng, "none" if without else rng.choice(["none", "ofs", "ref", "mix"]))
+
+    def moving_objects(self):
+        rng = self.rng
+        if self.variant in ("alternates", "shallow", "reftable", "midx", "bitmap"):
+            return
+        for _ in range(3):
+            self.ask("before repacking", some=2)
+            how = rng.choice(["loose", "pack", "packs", "git"])
+            if how == "git":
+                self.g("repack", "-adq")
+            else:
+                self.store_again(how)
+            self.ask("repacked: " + how)
+        # Large files are gone, though the index has seen them. git's answer, or its complaint, is the right one.
+        s, least = self.builder.store, rng.choice([1, 50, 500, 5000])
+        large = [x for x, (kind, data) in s.objects.items() if kind == b"blob" and len(data) >= least]
+        if large:
+            if rng.random() < 0.5:
+                shutil.rmtree(self.cache, ignore_errors=True)
+                self.ask("index built")
+            gone = set(large if rng.random() < 0.4 else rng.sample(large, rng.randint(1, min(3, len(large)))))
+            self.store_again(rng.choice(["pack", "packs", "loose"]), gone)
+            self.truth()
+            self.ask("%d files of %d bytes and more are gone" % (len(gone), least))
+            self.ask("files are gone, no index", index=False, some=2)
+            self.store_again("pack")
+            self.truth()
+            self.ask("the files are back")
+        # Large files change their path, and the index knows them under the old one.
+        b, at = self.builder, self.head()
+        node = next((i for i, n in enumerate(b.nodes) if n[0] == at), None)
+        if node is None or self.variant == "worktree":
+            return
+        moved, files, least = {}, b.nodes[node][1], rng.choice([50, 500])
+        folder = rng.choice([b"moved/", b"src/moved/", b"zz/"])
+        for path, entry in files.items():
+            large = entry[0] == gen_repo.FILE and len(entry[1]) >= least
+            moved[folder + path if large else path] = entry
+        if len(moved) != len(files) or moved == files:
+            return
+        before = set(b.store.objects)
+        there = b.commit([node], moved)
+        back = b.commit([there], {p: (e[0], b.edit(e[1])) if e[0] == gen_repo.FILE and rng.random() < 0.5 else e for p, e in files.items()})
+        b.store.write_pack(os.path.join(self.gitdir(), "objects"), [x for x in b.store.objects if x not in before], rng, "none")
+        others = self.queries
+        paths = [p for p in moved if p not in files] + [p for p in files if p not in moved]
+        texts = self.repo.words + (gen_repo.MARKS if b.long else [])
+        self.queries = others[:2] + [gen_query.Query([rng.choice([b"-S" + t, b"-S" + t, b"-G" + re.escape(t).replace(b"\\\n", b".*")]), b"--format=%h %s", b"--", p]) for p in rng.sample(paths, min(4, len(paths))) for t in [rng.choice(texts)]]
+        for name, tip in (("large files moved", b.nodes[there][0]), ("large files moved back", b.nodes[back][0])):
+            if rng.random() < 0.4:
+                shutil.rmtree(self.cache, ignore_errors=True)
+            self.g("update-ref", "HEAD", tip)
+            self.truth()
+            self.ask(name)
+        self.g("update-ref", "HEAD", b.nodes[there][0])
+        self.truth()
+        self.ask("large files moved again")
+        self.queries = others
+        self.truth()
+
     # -- the repository changes ---------------------------------------------------------------------------------
 
     def git_in(self, cwd, *args, stdin=b""):
@@ -280,8 +453,10 @@ class Attack:
             self.g("-c", "gc.pruneExpire=now", "gc", "-q", "--prune=now")
 
         def repacked():
-            self.g(*rng.choice([("repack", "-adq"), ("pack-refs", "--all"), ("prune-packed",), ("gc", "-q"), ("multi-pack-index", "write"),
-                                ("commit-graph", "write", "--reachable")]))
+            ways = [("repack", "-adq"), ("pack-refs", "--all"), ("prune-packed",), ("multi-pack-index", "write")]
+            if max(n[2] for n in self.builder.nodes) < NEVER:
+                ways += [("gc", "-q"), ("commit-graph", "write", "--reachable"), ("commit-graph", "write", "--reachable", "--changed-paths")]
+            self.g(*rng.choice(ways))
 
         def replaced():
             a, b = rng.choice(self.repo.commits).decode(), rng.choice(self.repo.commits).decode()
@@ -401,9 +576,11 @@ class Attack:
     def together(self, step, disturb=None, before=None):
         """Eight at a time; disturb() is called while they run."""
         batch = [self.rng.choice(self.queries) for _ in range(8)]
-        env = self.asker.program_env(True)
         started = []
+        self.asker.before = None
         for q in batch:
+            self.asker.settings = self.settings.next()
+            env = self.asker.program_env(True)
             argv, cwd = self.asker.command(self.o.program, q, True)
             started.append(start(argv, env, cwd))
         if disturb:
@@ -483,7 +660,10 @@ class Attack:
         self.ask("no index", index=False)
         self.ask("index built")
         self.ask("index reused")
-        for part in (self.crowd, self.killed, self.no_room, self.damage, self.changes):
+        every_part = lambda: self.every_part(deadline)
+        parts = [self.crowd, self.killed, self.no_room, self.damage, every_part, self.swapped, self.moving_objects]
+        self.rng.shuffle(parts)   # the run may end at any of them
+        for part in parts + [self.changes]:
             if deadline and time.time() > deadline:
                 return
             part()

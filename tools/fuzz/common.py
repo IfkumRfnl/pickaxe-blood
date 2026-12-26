@@ -26,6 +26,31 @@ def pick(rng, table):
     return table[-1][1]
 
 
+# Switches of the program for tests, drawn at random. None: not set. Its answer may depend on none of them, not even when
+# an index was written with other ones. A program that does not know them ignores them.
+SETTINGS = {
+    "PICKAXE_NEIGHBOUR": [(3, None), (3, "1"), (3, "2"), (2, "8"), (0.5, "40")],   # least number of changed files for a neighbour
+    "PICKAXE_BIG_FILE": [(3, None), (2, "50"), (3, "500"), (2, "5000")],            # bytes from which on a file is a big one
+    "PICKAXE_WAY": [(3, None), (2, "direct"), (2, "index")],
+}
+
+
+class Settings:
+    """Draws the switches for one repository: half the time the same ones for all its questions, else new ones each time."""
+
+    def __init__(self, rng, pinned=None):
+        self.rng, self.pinned = rng, pinned or {}
+        self.steady = self.draw() if rng.random() < 0.5 else None
+
+    def draw(self):
+        drawn = {name: pick(self.rng, table) for name, table in SETTINGS.items()}
+        drawn.update(self.pinned)
+        return {name: value for name, value in drawn.items() if value}
+
+    def next(self):
+        return dict(self.steady) if self.steady is not None else self.draw()
+
+
 def scratch_base():
     """A RAM disk when there is one: a repository is written and read back thousands of times a minute."""
     base = os.environ.get("FUZZ_TMP")
@@ -101,7 +126,7 @@ def run(argv, env, cwd, timeout=30, full_disk=False, obey_modes=False):
 
 def start(argv, env, cwd, full_disk=False, obey_modes=False):
     """Starts it and returns at once; finish() collects the result."""
-    more = {}
+    more = {"process_group": 0}
     if full_disk:
         more.update(preexec_fn=_no_big_files, restore_signals=False)
     elif obey_modes:
@@ -120,7 +145,7 @@ def finish(p, timeout=30):
         out, err = p.communicate(timeout=timeout)
         return Result(p.returncode, out, err)
     except subprocess.TimeoutExpired:
-        p.kill()
+        os.killpg(p.pid, signal.SIGKILL)
         out, err = p.communicate()
         return Result(None, out, err)
 
@@ -148,7 +173,7 @@ _null = os.open(os.devnull, os.O_RDONLY)
 def _too_late(*_):
     if _child["pid"]:
         try:
-            os.kill(_child["pid"], signal.SIGKILL)
+            os.killpg(_child["pid"], signal.SIGKILL)   # with what it started: a textconv program may be what hangs
             _child["late"] = True
         except ProcessLookupError:   # it ended just now
             pass
@@ -161,7 +186,7 @@ def _run_fast(argv, env, cwd, timeout):
     try:
         try:
             os.chdir(cwd)
-            pid = os.posix_spawnp(argv[0], argv, env, setsigdef=[signal.SIGPIPE, signal.SIGXFSZ, signal.SIGINT],
+            pid = os.posix_spawnp(argv[0], argv, env, setpgroup=0, setsigdef=[signal.SIGPIPE, signal.SIGXFSZ, signal.SIGINT],
                                   file_actions=[(os.POSIX_SPAWN_DUP2, _null, 0), (os.POSIX_SPAWN_DUP2, out, 1), (os.POSIX_SPAWN_DUP2, err, 2)])
         except OSError as e:
             return _cannot_start(argv, e)
@@ -188,6 +213,45 @@ def _contents(fd):
         parts.append(part)
         at += len(part)
     return b"".join(parts)
+
+
+def files_below(d):
+    """Everything below a directory as {path: content}; links as text, directories as None."""
+    out, todo = {}, [d]
+    while todo:
+        here = todo.pop()
+        try:
+            entries = list(os.scandir(here))
+        except OSError:
+            continue
+        for e in entries:
+            if e.is_symlink():
+                out[e.path] = os.readlink(e.path)
+            elif e.is_dir():
+                out[e.path] = None
+                todo.append(e.path)
+            else:
+                try:
+                    with open(e.path, "rb") as f:
+                        out[e.path] = f.read()
+                except OSError:
+                    pass
+    return out
+
+
+def put_files(d, files):
+    """Makes a directory hold exactly what files_below() returned."""
+    shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(d, exist_ok=True)
+    for path in sorted(files):
+        content = files[path]
+        if content is None:
+            os.makedirs(path, exist_ok=True)
+        elif isinstance(content, str):
+            os.symlink(content, path)
+        else:
+            with open(path, "wb") as f:
+                f.write(content)
 
 
 _PLAIN = re.compile(rb"^[A-Za-z0-9_@%+=:,./^~-]+$")
