@@ -1,0 +1,97 @@
+/// Lists of changed files that are kept as patches on other lists.
+namespace pickaxe
+
+/// A tree as what it holds: for each of the paths `p0`, `p1`, ... a file number, or 0.
+fn dice_tree(mut d: Dice, like: [u32], changes: u64) -> Vec<u32> {
+    let t = std.slice.to_vec(like)
+    for _ in 0..changes { t[d.roll(t.len())] = if d.roll(3) == 0 { 0 } else { 1 + d.roll(5).to_u32() } }
+    t
+}
+
+fn path_name(i: u64) -> str { "p${i % 7}/${i}" }
+
+/// The differences in git's order, as `diff_trees` gives them.
+fn differences(a: [u32], b: [u32]) -> TreeDiffs {
+    let out = TreeDiffs.new()
+    let order: Vec<u64> = []
+    for i in 0..a.len() { if a[i] != b[i] { order.push(i) } }
+    order.sort_by(|x: u64, y: u64| -> std.Ordering { std.bytes.cmp(path_name(x), path_name(y)) })
+    for i in order {
+        out.pairs.push(out.paths.add(path_name(i)).0)
+        for x in [a[i], b[i]] {
+            if x == 0 { out.pairs.push(0); continue }
+            let oid: [u8; 20] = [7u8; 20]
+            oid[0] = x.to_u8()
+            let (id, fresh) = out.blobs.add(oid, 0)
+            if fresh { out.links.push(0) }
+            out.pairs.push(id | (MODE_FILE << BLOB_BITS))
+        }
+    }
+    out.ends.push((out.pairs.len() / 3).to_u32())
+    out
+}
+
+/// A list in words that do not depend on the numbers in the history.
+fn spell(h: History, list: [u8]) -> str {
+    let s = ""
+    for i in 0..list.len() / 12 {
+        s.push(lossy(h.paths.at(nth(list, i * 3).to_u64())))
+        for side in 1u64..3 {
+            let f = nth(list, i * 3 + side)
+            s.push(if f == 0 { " -" } else { " ${h.blobs.id((f & BLOB_MASK).to_u64())[0]}" })
+        }
+        s.push("\n")
+    }
+    s
+}
+
+test "pairs: a patch stands for the whole list, whatever it builds on" {
+    let dice = Dice { at: 23 }
+    let patches: u64 = 0
+    for _ in 0..60 {
+        let h = History.new()
+        for _ in 0..12 { h.pair_at.push(NONE); h.pair_n.push(0); h.done.d.push(0); h.dates.d.push_u64_le(0) }
+        let empty: Vec<u32> = Vec.filled<u32>(40, 0)
+        let trees: Vec<Vec<u32>> = [dice_tree(mut dice, empty, 60)]
+        let parents: Vec<Vec<u32>> = [dice_tree(mut dice, empty, 40)]
+        h.take_lists(differences(parents[0], trees[0]), [0u32])
+        let shelf: Vec<Expanded> = []
+        for c in 1u64..12 {
+            let base = dice.roll(c)
+            parents.push(dice_tree(mut dice, parents[base], dice.roll(4)))
+            trees.push(dice_tree(mut dice, trees[base], dice.roll(6)))
+            // Now and then a file is what it is in the parent.
+            for _ in 0..dice.roll(3) { let i = dice.roll(40); let same = parents[c][i]; trees[c][i] = same }
+            assert h.take_patch(mut shelf, c.to_u32(), base.to_u32(), differences(trees[base], trees[c]), differences(parents[base], parents[c]))
+            assert h.is_patch(c)
+            patches += 1
+        }
+        let known: Map<u32, (u32, u32)> = Map.new()
+        for c in 0u64..12 {
+            let all: Vec<u8> = []
+            h.expand(c, mut all)
+            let want = History.new()
+            want.pair_at.push(NONE)
+            want.pair_n.push(0)
+            want.take_lists(differences(parents[c], trees[c]), [0u32])
+            assert spell(h, all) == spell(want, want.list_of(0))
+            let came: u32 = 0
+            let went: u32 = 0
+            for i in 0..40 { if parents[c][i] != trees[c][i] { if parents[c][i] == 0 { came += 1 } else if trees[c][i] == 0 { went += 1 } } }
+            assert h.came_and_went(c, mut known) == (came, went)
+        }
+    }
+    assert patches == 660
+}
+
+test "pairs: a list that is not in order is not built on" {
+    let h = History.new()
+    for _ in 0..2 { h.pair_at.push(NONE); h.pair_n.push(0) }
+    let d = TreeDiffs.new()
+    for name in ["b", "a"] { d.pairs.push(d.paths.add(name).0); d.pairs.push(0); d.pairs.push(d.blobs.add([1u8; 20], 0).0 | (MODE_FILE << BLOB_BITS)) }
+    d.links.push(0)
+    d.ends.push(2)
+    h.take_lists(d, [0u32])
+    let shelf: Vec<Expanded> = []
+    assert !h.take_patch(mut shelf, 1, 0, TreeDiffs.new(), TreeDiffs.new())
+}

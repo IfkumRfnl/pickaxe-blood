@@ -35,7 +35,9 @@ priv fn JudgeOptions.skips(o: JudgeOptions, r: Records, file: u32, path_kind: u8
 /// something about renames.
 @inline
 pub fn JudgeOptions.is_easy(o: JudgeOptions, h: History, c: u64) -> bool {
-    h.done.byte(c) != 0 && !h.is_patch(c) && (!o.renames || o.rename_limit <= 0 || h.pair_count(c) / 2 <= o.rename_limit.to_u64())
+    let d = h.done.byte(c)
+    if d == 0 { return false }
+    !o.renames || o.rename_limit <= 0 || ((d & CROWD) == 0 && o.rename_limit.to_u64() >= CROWD_LIMIT)
 }
 
 @inline

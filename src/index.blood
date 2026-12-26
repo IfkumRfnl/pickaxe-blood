@@ -421,7 +421,12 @@ priv fn finish_commits(mut h: History, r: Records) -> Vec<u32> {
         }
         if all { out.push(c.to_u32()) }
     }
-    for c in out { h.done.d[c.to_u64()] = 1 }
+    let known: Map<u32, (u32, u32)> = Map.new()
+    for c in out {
+        let few = !h.is_patch(c.to_u64()) && h.pair_count(c.to_u64()) <= CROWD_LIMIT * 2
+        let (came, went) = if few { (0u32, 0u32) } else { h.came_and_went(c.to_u64(), mut known) }
+        h.done.d[c.to_u64()] = if came.to_u64() * went.to_u64() > CROWD_LIMIT * CROWD_LIMIT { 1 | CROWD } else { 1 }
+    }
     out
 }
 

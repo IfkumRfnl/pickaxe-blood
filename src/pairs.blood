@@ -65,6 +65,38 @@ pub fn History.with_bases(h: History, commits: [u32]) -> Vec<u32> {
     all
 }
 
+/// See `History.done`.
+pub const CROWD: u8 = 2
+/// The least `diff.renameLimit` that no commit without `CROWD` can exceed.
+pub const CROWD_LIMIT: u64 = 500
+
+/// How many files came and how many went with a commit. `known` keeps the answers that patches build on.
+@overflow(wrap)
+pub fn History.came_and_went(h: History, commit: u64, mut known: Map<u32, (u32, u32)>) -> (u32, u32) {
+    let chain: Vec<u32> = []
+    let c = commit
+    while h.is_patch(c) && !known.contains(c.to_u32()) { chain.push(c.to_u32()); c = h.base_of(c).to_u64() }
+    let came: u32 = 0
+    let went: u32 = 0
+    if known.lookup(c.to_u32()) is .Some(x) { came = x.0; went = x.1 } else {
+        let list = h.list_of(c)
+        for i in 0..list.len() / 12 { if nth(list, i * 3 + 1) == 0 { came += 1 } else if nth(list, i * 3 + 2) == 0 { went += 1 } }
+        if chain.len() > 0 { known.insert(c.to_u32(), (came, went)) }
+    }
+    while chain.len() > 0 {
+        let x = chain[chain.len() - 1]
+        chain.truncate(chain.len() - 1)
+        let list = h.list_of(x.to_u64())
+        let gone = h.gone_of(x.to_u64())
+        for i in 0..list.len() / 12 {
+            let one: u32 = if i < gone { 0xFFFF_FFFF } else { 1 }
+            if nth(list, i * 3 + 1) == 0 { came += one } else if nth(list, i * 3 + 2) == 0 { went += one }
+        }
+        known.insert(x, (came, went))
+    }
+    (came, went)
+}
+
 /// Where the first triple is whose path does not sort before `name`.
 priv fn History.place(h: History, list: [u8], name: [u8]) -> u64 {
     let lo: u64 = 0
@@ -208,7 +240,7 @@ pub fn History.need_pairs(mut h: History, st: Store, commits: [u32], near: u64, 
 }
 
 /// Puts lists in as they are.
-priv fn History.take_lists(mut h: History, d: TreeDiffs, commits: [u32]) {
+pub fn History.take_lists(mut h: History, d: TreeDiffs, commits: [u32]) {
     let path_no: Vec<u32> = []
     for i in 0..d.paths.len() { path_no.push(h.paths.add(d.paths.at(i)).0) }
     let i: u64 = 0
@@ -298,7 +330,7 @@ priv fn History.describe(h: History, st: Store, mut r: Reader, mut w: TreeWalker
 }
 
 /// The whole list of a commit, by path.
-struct Expanded { commit: u32, files: Map<u32, (u32, u32)> }
+pub struct Expanded { commit: u32, files: Map<u32, (u32, u32)> }
 
 /// The list of `base`, taken from the shelf or made. `.None` when it is no good to build on.
 priv fn History.unfold(h: History, mut shelf: Vec<Expanded>, base: u32) -> Option<Expanded> {
@@ -313,7 +345,7 @@ priv fn History.unfold(h: History, mut shelf: Vec<Expanded>, base: u32) -> Optio
 
 /// Puts in a patch: from the list of `base` to the list of `c`, given how the two trees and the trees
 /// of the two parents differ. False when a tree is not well formed.
-priv fn History.take_patch(mut h: History, mut shelf: Vec<Expanded>, c: u32, base: u32, own: TreeDiffs, parents: TreeDiffs) -> bool {
+pub fn History.take_patch(mut h: History, mut shelf: Vec<Expanded>, c: u32, base: u32, own: TreeDiffs, parents: TreeDiffs) -> bool {
     let .Some(e) = h.unfold(mut shelf, base) else { return false }
     // Per path: in the base's parent, in the base, in the parent, in the commit.
     let now: Map<u32, (u32, u32, u32, u32)> = Map.new()
