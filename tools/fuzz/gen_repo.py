@@ -21,7 +21,7 @@ import sys
 import zlib
 
 from common import base_env, find_git, pick, side_job
-from graphs import write_graph
+from graphs import NEVER, write_graph
 
 FILE, EXEC, LINK, SUBMODULE = 0o100644, 0o100755, 0o120000, 0o160000
 
@@ -421,7 +421,7 @@ class Builder:
             at = max(0, len(data) - 9) if at < 0 else at
             del data[at:at + rng.randint(1, 60)]
         else:
-            data[at] = 10
+            data[min(at, len(data) - 1)] = 10
         return bytes(data)
 
     def maybe_binary(self, data):
@@ -1306,7 +1306,7 @@ class Builder:
             g("repack", "-adbq")
         elif variant == "cruft":
             g("repack", "-adq", "--cruft")
-        elif variant == "gc":
+        elif variant == "gc" and max(n[2] for n in self.nodes) < NEVER:
             g("gc", "-q")
         elif variant.startswith("commit-graph"):
             self.facts.features += write_graph(git, env, top, gitdir, rng, [n[0] for n in self.nodes], variant[13:], max(n[2] for n in self.nodes))

@@ -20,6 +20,7 @@ import gen_query
 import gen_repo
 from common import Settings, base_env, files_below, finish, new_scratch, put_files, run, side_job, start
 from compare import Asker, Tally, difference, options, run_seeds, save_failure, summary
+from graphs import NEVER
 
 
 class Attack:
@@ -452,8 +453,10 @@ class Attack:
             self.g("-c", "gc.pruneExpire=now", "gc", "-q", "--prune=now")
 
         def repacked():
-            self.g(*rng.choice([("repack", "-adq"), ("pack-refs", "--all"), ("prune-packed",), ("gc", "-q"), ("multi-pack-index", "write"),
-                                ("commit-graph", "write", "--reachable")]))
+            ways = [("repack", "-adq"), ("pack-refs", "--all"), ("prune-packed",), ("multi-pack-index", "write")]
+            if max(n[2] for n in self.builder.nodes) < NEVER:
+                ways += [("gc", "-q"), ("commit-graph", "write", "--reachable"), ("commit-graph", "write", "--reachable", "--changed-paths")]
+            self.g(*rng.choice(ways))
 
         def replaced():
             a, b = rng.choice(self.repo.commits).decode(), rng.choice(self.repo.commits).decode()

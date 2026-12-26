@@ -29,6 +29,7 @@ import pickle
 import queue
 import random
 import re
+import resource
 import shlex
 import shutil
 import signal
@@ -431,6 +432,8 @@ def real_seed(o, seed, deadline):
 
 def worker(o, number, todo, done, deadline):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    if o.mode != "real":   # a git or a program that eats all memory must not take the machine with it
+        resource.setrlimit(resource.RLIMIT_AS, (4 << 30, resource.getrlimit(resource.RLIMIT_AS)[1]))
     job = {"fuzz": fuzz_seed, "real": real_seed}.get(o.mode) or o.job
     while True:
         seed = todo.get()

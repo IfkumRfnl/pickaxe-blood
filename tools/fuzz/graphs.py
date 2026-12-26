@@ -5,12 +5,15 @@ import struct
 
 from common import pick, side_job
 
-LATE = 1 << 34   # for later dates git 2.98 may never finish writing a split one
+LATE = 1 << 34      # for later dates git 2.98 may never finish writing a split one
+NEVER = 1 << 63     # and for these none at all
 
 
 def write_graph(git, env, top, gitdir, rng, commits, kind, latest=0):
     """kind: '' (plain), bloom, split, split-bloom, part, mixed, damaged, damaged-bloom. Returns words that describe it."""
     said = []
+    if latest >= NEVER:
+        return said
 
     def write(*args, bloom=False, some=None, version=None):
         head, more = [], {}
