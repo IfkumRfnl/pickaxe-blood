@@ -29,6 +29,8 @@ BUGS = {
     "trusting": "keeps answers in the index and does not check their integrity",
     "torn": "writes the index in place, in two steps, and trusts what it reads",
     "needs-cache": "fails when the index can not be written",
+    "big-file": "loses the last hit when large files are to be read again and an index is used",
+    "prefix": "takes a folder for all whose names begin like it",
 }
 
 
@@ -114,6 +116,9 @@ def main():
     elif bug == "renames":
         args.insert(0, b"--no-renames")
         args = [args[0]] + [a for a in args[1:] if a not in (b"-M", b"-C")]
+    elif bug == "prefix" and b"--" in args:
+        at = args.index(b"--") + 1
+        args[at:] = [a if a.startswith(b":") or b"*" in a or not os.path.isdir(a) else a.rstrip(b"/") + b"*" for a in args[at:]]
     elif bug == "order" and b"--all" in args:
         args.insert(0, b"--topo-order")
     r = git([b"log"] + args, env=dict(os.environ, TZ="UTC") if bug == "dates" else None)
@@ -130,6 +135,8 @@ def main():
         code = 1
     elif bug == "message":
         err = err.replace(b"fatal: ", b"error: ")
+    elif bug == "big-file" and os.environ.get("PICKAXE_BIG_FILE") == "500" and not os.environ.get("PICKAXE_NO_INDEX") and b"--oneline" in args:
+        out = out[:out.rstrip(b"\n").rfind(b"\n") + 1]
     elif bug == "crash" and any(a.startswith((b"-S", b"-G")) and max(a) > 127 for a in args):
         os.abort()
     elif bug == "partial" and out and b"-p" in args:
