@@ -244,10 +244,8 @@ priv fn Reader.blank(mut r: Reader) -> Vec<u8> { r.spare.pop() ?? [] }
 /// Unpacks the zlib stream at `body` and checks its length and checksum.
 pub fn Reader.unzip(mut r: Reader, d: [u8], body: u64, size: u64, mut out: Vec<u8>) fails { Handoff } {
     out.reserve(size + 16)
-    // A deflate stream is at most a few bytes per 16 KiB longer than its content.
-    let end = std.num.min<u64>(d.len(), body + size + size / 1024 + 64)
     let options = std.compress.deflate.Options { max_out: size, max_blocks: std.u64.MAX }
-    let got = match try std.compress.deflate.inflate_zlib_consumed_with_scratch_into(d[body..end], options, mut r.scratch, mut out) { .Ok(x) => x.written, .Err(_) => std.u64.MAX }
+    let got = match try std.compress.deflate.inflate_zlib_consumed_with_scratch_into(d[body..d.len()], options, mut r.scratch, mut out) { .Ok(x) => x.written, .Err(_) => std.u64.MAX }
     if got != size { fail Handoff { why: "an object does not unpack" } }
 }
 

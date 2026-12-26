@@ -1,36 +1,16 @@
-// Shared benchmark harness. The same file ships in every bloodbath port: edit it in
-// bloodbath/templates/port/bench, then copy it over. Needs only Node.
+// The shared benchmark harness of the bloodbath ports, changed for whole programs. Needs only Node.
 //
 // The rules it enforces:
-//   parity first     no timing is recorded unless every contender's output is byte-identical
-//   interleaved      contenders take turns (A B C, C B A, ...), so drift hits all of them
-//   pinned           everyone runs on the same two cores (hybrid CPUs lie otherwise)
-//   warmed up        the first passes of every process are thrown away
-//   honest summary   median, with the 25th and 75th percentile next to it
+//   parity           no timing is recorded unless every output and exit code is identical, in every run
+//   interleaved      contenders take turns (A B, B A, ...), so drift hits all of them
+//   all cores        nobody is pinned: using the whole machine is part of what is compared
+//   warm cache       the repository is read once before anything is timed
+//   honest summary   median over the rounds, with the 25th and 75th percentile next to it
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, readdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-
-const windows = process.platform === "win32";
-
-/** Runs a command on two fixed cores and returns its stdout. */
-export function run(cmd, args, { pin = true, cwd } = {}) {
-  let [c, a, options] = [cmd, args, { cwd, maxBuffer: 1 << 30 }];
-  if (pin && windows) {
-    const quoted = [cmd, ...args].map((s) => `"${s}"`).join(" ");
-    [c, a] = ["cmd.exe", ["/d", "/s", "/c", `"start "" /b /wait /affinity F0 ${quoted}"`]];
-    options.windowsVerbatimArguments = true;
-  } else if (pin && process.platform === "linux") {
-    const [x, y] = os.cpus().length > 3 ? [2, 3] : [0, 1];
-    [c, a] = ["taskset", ["-c", `${x},${y}`, cmd, ...args]];
-  }
-  const r = spawnSync(c, a, options);
-  if (r.error) throw r.error;
-  if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")}\nexit ${r.status}\n${r.stderr}`);
-  return r.stdout;
-}
 
 const quantile = (sorted, q) => {
   const i = (sorted.length - 1) * q;
@@ -38,63 +18,99 @@ const quantile = (sorted, q) => {
   return sorted[lo] + (sorted[Math.ceil(i)] - sorted[lo]) * (i - lo);
 };
 
-/**
- * contenders: [{ name, version, cmd, args }], the port first and the original second.
- * Each program implements `verify FILES...` and `time FILES... PASSES` (see run.mjs).
- */
-export function bench({ dir, title, contenders, files, passes = 30, rounds = 6, notes = [] }) {
-  const digests = contenders.map((c) => {
-    const out = run(c.cmd, [...c.args, "verify", ...files], { pin: false });
-    return { name: c.name, bytes: out.length, sha256: createHash("sha256").update(out).digest("hex") };
-  });
-  for (const d of digests) {
-    if (d.sha256 !== digests[0].sha256) {
-      throw new Error(`parity failed, nothing was timed:\n${JSON.stringify(digests, null, 2)}`);
-    }
+/** Reads every file once, so that nobody pays for the disk. */
+function warm(at) {
+  const buffer = Buffer.alloc(1 << 22);
+  for (const f of readdirSync(at, { recursive: true, withFileTypes: true })) {
+    if (!f.isFile()) continue;
+    const fd = openSync(path.join(f.parentPath, f.name), "r");
+    while (readSync(fd, buffer) > 0);
+    closeSync(fd);
   }
-  console.log(`parity ok: ${contenders.length} contenders, ${digests[0].bytes} identical bytes`);
+}
 
-  const samples = new Map(); // workload -> contender -> ns per op
-  const skip = Math.ceil(passes / 3);
-  for (let r = 0; r < rounds; r++) {
-    for (const c of r % 2 ? [...contenders].reverse() : contenders) {
-      const lines = run(c.cmd, [...c.args, "time", ...files, String(passes)]).toString().trim().split(/\r?\n/);
-      for (const row of lines.map((l) => JSON.parse(l))) {
-        if (!row.ns) continue;
-        if (!samples.has(row.name)) samples.set(row.name, new Map());
-        const by = samples.get(row.name);
-        if (!by.has(c.name)) by.set(c.name, []);
-        by.get(c.name).push(...row.ns.slice(skip).map((ns) => ns / row.ops));
+/**
+ * groups: [{ name, cwd, searches: { name: args }, contenders, sizes }], in every group the port
+ * first and the original second. A contender has modes; "first" ones start with `before`, "later"
+ * ones after one search that is not timed, and "both" stands for the two of them.
+ */
+export function benchPrograms({ dir, title, contenders, groups, notes = [] }) {
+  const workloads = [];
+  const answers = createHash("sha256");
+  let bytes = 0;
+  for (const g of groups) {
+    console.log(`\n${g.name}`);
+    warm(g.cwd);
+    const names = Object.keys(g.searches);
+    const expected = new Map(); // search -> sha256 of the output and exit code
+    const times = new Map(); // "contender/mode" -> search -> ns of each round
+    const once = (c, mode, name, record = true) => {
+      const start = process.hrtime.bigint();
+      const r = spawnSync(c.cmd, [...(c.args ?? []), ...g.searches[name]], { cwd: g.cwd, env: mode.env, maxBuffer: 1 << 30 });
+      const ns = Number(process.hrtime.bigint() - start);
+      if (r.error) throw r.error;
+      const sha = createHash("sha256").update(r.stdout).update(String(r.status)).digest("hex");
+      if (r.status !== 0) throw new Error(`${c.name} ${g.searches[name].join(" ")}\nexit ${r.status}\n${r.stderr}`);
+      if (!expected.has(name)) {
+        expected.set(name, sha);
+        answers.update(sha);
+        bytes += r.stdout.length;
+      } else if (expected.get(name) !== sha) {
+        throw new Error(`parity failed, nothing is recorded: ${g.name}, ${c.name} (${mode.workload}), ${g.searches[name].join(" ")}`);
+      }
+      if (!record) return;
+      const key = `${c.name}/${mode.workload}`;
+      if (!times.has(key)) times.set(key, new Map(names.map((n) => [n, []])));
+      times.get(key).get(name).push(ns);
+    };
+    const rounds = Math.max(...g.contenders.map((c) => c.rounds));
+    for (let round = 0; round < rounds; round++) {
+      for (const c of round % 2 ? [...g.contenders].reverse() : g.contenders) {
+        if (round >= c.rounds) continue;
+        for (const mode of c.modes) {
+          if (mode.workload === "later") once(c, mode, names[0], false);
+          for (const name of names) {
+            mode.before?.();
+            once(c, mode, name);
+          }
+        }
       }
     }
+    const summary = (name, key) => {
+      const by = [...times.get(key).values()];
+      // One sample is one round: the mean over its searches.
+      const s = by[0].map((_, i) => by.reduce((sum, t) => sum + t[i], 0) / by.length).sort((x, y) => x - y);
+      return { name, ns: quantile(s, 0.5), p25: quantile(s, 0.25), p75: quantile(s, 0.75), samples: s.length };
+    };
+    const each = (key) => Object.fromEntries([...times.get(key)].map(([n, t]) => [n, Math.round(quantile([...t].sort((x, y) => x - y), 0.5) / 1e4) / 100]));
+    const [port, ...others] = g.contenders;
+    for (const mode of port.modes) {
+      if (mode.aside) continue;
+      const results = [summary(contenders[0].name, `${port.name}/${mode.workload}`), ...others.map((c, i) => summary(contenders[i + 1].name, `${c.name}/both`))];
+      workloads.push({ name: `${g.name}, ${mode.workload}`, unit: "ns/search", results, speedup: results[1].ns / results[0].ns });
+    }
+    const last = workloads.at(-1);
+    last.sizes = g.sizes();
+    last.searches = Object.fromEntries(names.map((n) => [n, g.searches[n].join(" ")]));
+    last.ms = Object.fromEntries([...times.keys()].map((k) => [k.replace("/both", ""), each(k)]));
+    for (const w of workloads.slice(-2)) {
+      for (const r of w.results) console.log(`  ${w.name.padEnd(20)} ${r.name.padEnd(10)} ${(r.ns / 1e6).toFixed(1).padStart(10)} ms   p25 ${(r.p25 / 1e6).toFixed(1)}  p75 ${(r.p75 / 1e6).toFixed(1)}   ${(r.ns / w.results[0].ns).toFixed(1)}x`);
+    }
+    console.table(last.ms);
+    console.log(`  index ${(last.sizes.index / 1e6).toFixed(1)} MB, repository ${(last.sizes.repository / 1e6).toFixed(1)} MB`);
   }
-
-  const workloads = [...samples].map(([name, by]) => {
-    const results = contenders.map((c) => {
-      const s = by.get(c.name).sort((x, y) => x - y);
-      return { name: c.name, ns: quantile(s, 0.5), p25: quantile(s, 0.25), p75: quantile(s, 0.75), samples: s.length };
-    });
-    return { name, unit: "ns/op", results, speedup: results[1].ns / results[0].ns };
-  });
 
   const report = {
     title,
     date: new Date().toISOString().slice(0, 10),
-    machine: { cpu: os.cpus()[0].model.trim(), os: `${os.type()} ${os.release()}`, arch: os.arch() },
-    contenders: contenders.map(({ name, version }) => ({ name, version })),
+    machine: { cpu: os.cpus()[0].model.trim(), cores: os.cpus().length, os: `${os.type()} ${os.release()}`, arch: os.arch() },
+    contenders,
     source: sourceHash(path.dirname(dir)),
-    parity: { sha256: digests[0].sha256, bytes: digests[0].bytes },
-    method: { passes, discarded: skip, rounds, notes },
+    parity: { sha256: answers.digest("hex"), bytes },
+    method: { rounds: groups.map((g) => `${g.name}: ${g.contenders.map((c) => `${c.name} ${c.rounds}`).join(", ")}`), notes },
     workloads,
   };
   writeFileSync(path.join(dir, "results.json"), JSON.stringify(report, null, 2) + "\n");
-
-  for (const w of workloads) {
-    console.log(`\n${w.name}`);
-    for (const r of w.results) {
-      console.log(`  ${r.name.padEnd(28)} ${r.ns.toFixed(1).padStart(8)} ns/op   p25 ${r.p25.toFixed(1)}  p75 ${r.p75.toFixed(1)}   ${(r.ns / w.results[0].ns).toFixed(2)}x`);
-    }
-  }
   return report;
 }
 
@@ -107,16 +123,6 @@ export function sourceHash(root) {
   const hash = createHash("sha256");
   for (const f of files) hash.update(f + "\n" + readFileSync(path.join(root, f), "utf8").replaceAll("\r\n", "\n"));
   return hash.digest("hex");
-}
-
-/** Downloads a pinned file once. */
-export async function fetchOnce(url, to) {
-  if (existsSync(to)) return to;
-  mkdirSync(path.dirname(to), { recursive: true });
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-  writeFileSync(to, Buffer.from(await res.arrayBuffer()));
-  return to;
 }
 
 /** A small seeded generator, so every machine gets the same corpus. */

@@ -1,0 +1,216 @@
+{
+  "title": "pickaxe",
+  "date": "2026-12-26",
+  "machine": {
+    "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+    "cores": 4,
+    "os": "Linux 6.18.44-fc-v5705",
+    "arch": "x64"
+  },
+  "contenders": [
+    {
+      "name": "pickaxe",
+      "version": "blood 0.0.23"
+    },
+    {
+      "name": "git log",
+      "version": "git version 2.98.0"
+    }
+  ],
+  "source": "1dadc4c34b06067d8071129dec4f98cb1afeadd7712989de84c22a9c1a69210c",
+  "parity": {
+    "sha256": "5af4cb86ecd1b562675e95f01c8e1cc572a3cf4a61d2c7ca96aebcb0617ae36d",
+    "bytes": 536193
+  },
+  "method": {
+    "rounds": [
+      "express: pickaxe 5, git 5",
+      "git: pickaxe 5, git 3"
+    ],
+    "notes": [
+      "whole programs, from start to exit, with their output read through a pipe",
+      "every contender may use all cores; git's search uses one",
+      "git runs with core.deltaBaseCacheLimit=2g, which makes it 18% faster on git/git than its default",
+      "packed into one pack, with a commit-graph that has changed-path filters, everything in the page cache",
+      "first: the index does not exist, and building and saving it counts. later: it does"
+    ]
+  },
+  "workloads": [
+    {
+      "name": "express, first",
+      "unit": "ns/search",
+      "results": [
+        {
+          "name": "pickaxe",
+          "ns": 123549943,
+          "p25": 120209474,
+          "p75": 125463518,
+          "samples": 5
+        },
+        {
+          "name": "git log",
+          "ns": 388061858.1666667,
+          "p25": 382131498.8333333,
+          "p75": 390475141.3333333,
+          "samples": 5
+        }
+      ],
+      "speedup": 3.1409310983386427
+    },
+    {
+      "name": "express, later",
+      "unit": "ns/search",
+      "results": [
+        {
+          "name": "pickaxe",
+          "ns": 10176406.833333334,
+          "p25": 10083136,
+          "p75": 10790948.166666666,
+          "samples": 5
+        },
+        {
+          "name": "git log",
+          "ns": 388061858.1666667,
+          "p25": 382131498.8333333,
+          "p75": 390475141.3333333,
+          "samples": 5
+        }
+      ],
+      "speedup": 38.133485081939774,
+      "sizes": {
+        "repository": 11635989,
+        "index": 6580695
+      },
+      "searches": {
+        "common": "log -Sfunction --format=%h %ad %s --date=short",
+        "rare": "log -Sunsatisfiable --format=%h %ad %s --date=short",
+        "absent": "log -Szq_no_such_word --format=%h %ad %s --date=short",
+        "recent": "log -Scf430e030ddbb5b0abf93d22962f4752f3646cd9 --format=%h %ad %s --date=short",
+        "regex": "log -Gunsati.*sfiable --format=%h %ad %s --date=short",
+        "folder": "log -Sfunction --format=%h %ad %s --date=short -- test"
+      },
+      "ms": {
+        "pickaxe/first": {
+          "common": 148.67,
+          "rare": 136.81,
+          "absent": 134.08,
+          "recent": 131.26,
+          "regex": 136.99,
+          "folder": 41.34
+        },
+        "pickaxe/later": {
+          "common": 18.69,
+          "rare": 7.6,
+          "absent": 6.21,
+          "recent": 5.92,
+          "regex": 9.06,
+          "folder": 14.97
+        },
+        "pickaxe/no index": {
+          "common": 64.58,
+          "rare": 60.89,
+          "absent": 54.58,
+          "recent": 54.51,
+          "regex": 58.65,
+          "folder": 29.32
+        },
+        "git": {
+          "common": 456.9,
+          "rare": 356.27,
+          "absent": 340.46,
+          "recent": 282.33,
+          "regex": 787,
+          "folder": 93.34
+        }
+      }
+    },
+    {
+      "name": "git, first",
+      "unit": "ns/search",
+      "results": [
+        {
+          "name": "pickaxe",
+          "ns": 2600221252.5,
+          "p25": 2578832649.8333335,
+          "p75": 2653500390.3333335,
+          "samples": 5
+        },
+        {
+          "name": "git log",
+          "ns": 14790394450.166666,
+          "p25": 14569516560.166666,
+          "p75": 14813552459.583332,
+          "samples": 3
+        }
+      ],
+      "speedup": 5.688129206676679
+    },
+    {
+      "name": "git, later",
+      "unit": "ns/search",
+      "results": [
+        {
+          "name": "pickaxe",
+          "ns": 103239089.5,
+          "p25": 103217389.66666667,
+          "p75": 105926490,
+          "samples": 5
+        },
+        {
+          "name": "git log",
+          "ns": 14790394450.166666,
+          "p25": 14569516560.166666,
+          "p75": 14813552459.583332,
+          "samples": 3
+        }
+      ],
+      "speedup": 143.26351115452897,
+      "sizes": {
+        "repository": 341077633,
+        "index": 135488631
+      },
+      "searches": {
+        "common": "log -Srepository --format=%h %ad %s --date=short",
+        "rare": "log -Sx5ad87f88 --format=%h %ad %s --date=short",
+        "absent": "log -Szq_no_such_word --format=%h %ad %s --date=short",
+        "recent": "log -Sreescrites --format=%h %ad %s --date=short",
+        "regex": "log -Gx5ad.*87f88 --format=%h %ad %s --date=short",
+        "folder": "log -Srepository --format=%h %ad %s --date=short -- t"
+      },
+      "ms": {
+        "pickaxe/first": {
+          "common": 3028.64,
+          "rare": 2954.51,
+          "absent": 2931.83,
+          "recent": 2929.76,
+          "regex": 2994.25,
+          "folder": 772.44
+        },
+        "pickaxe/later": {
+          "common": 215.73,
+          "rare": 29.81,
+          "absent": 30.22,
+          "recent": 135.57,
+          "regex": 35.55,
+          "folder": 174.4
+        },
+        "pickaxe/no index": {
+          "common": 1581.19,
+          "rare": 1503.88,
+          "absent": 1517.4,
+          "recent": 1508.83,
+          "regex": 1544.86,
+          "folder": 674.91
+        },
+        "git": {
+          "common": 14218.97,
+          "rare": 13798.51,
+          "absent": 12975,
+          "recent": 14477.88,
+          "regex": 27186.72,
+          "folder": 5485.36
+        }
+      }
+    }
+  ]
+}
