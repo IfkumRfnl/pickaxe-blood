@@ -52,7 +52,8 @@ print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024, own // 102
 /**
  * groups: [{ name, cwd, contenders, parts, sizes, first }], in every group the port first and the
  * original second. A part is a set of searches with the contenders' modes for it:
- *   { name, searches: { name: args }, modes: [{ workload, env, before, aside }], rounds: [port, original] }
+ *   { name, searches: { name: args }, modes: [{ workload, env, before, prepare, aside }], rounds: [port, original] }
+ * `before` runs before every search, and `prepare` asks for one untimed search before a round.
  * `keep` names a file where the times of an original that takes many minutes are kept between runs.
  */
 export function benchPrograms({ dir, title, contenders, groups, notes = [] }) {
@@ -101,6 +102,8 @@ export function benchPrograms({ dir, title, contenders, groups, notes = [] }) {
         for (const c of round % 2 ? [...sides].reverse() : sides) {
           if (round >= c.rounds) continue;
           for (const mode of c.modes) {
+            // The index as one search of the whole history leaves it.
+            if (mode.prepare) spawnSync(c.cmd, part.searches[names[0]], { cwd: g.cwd, env: mode.env, maxBuffer: 1 << 30 });
             for (const name of names) {
               mode.before?.();
               once(c, mode, name);

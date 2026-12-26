@@ -51,7 +51,7 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
     parts: [
       { name: "", searches: pick(whole), modes: [
         { workload: "first", env: withIndex, before: forget },
-        { workload: "later", env: withIndex },
+        { workload: "later", env: withIndex, prepare: true },
         { workload: "no index", env: alone, aside: true },
         // git takes minutes per search with all the snapshots. One round of it, in the first of several runs, is enough.
       ], rounds: [5, repo.name === "express" ? 5 : repo.name === "git" ? 3 : 1], keep: repo.snapshots && path.join(data, `git-${repo.name}.json`) },
