@@ -14,7 +14,7 @@ const PATCH: u32 = 0x8000_0000
 /// Lists shorter than this are never patches.
 pub const NEIGHBOUR: u64 = 256
 /// A patch on a similar commit may cost this many changed files to work out.
-const FAR: u64 = 4096
+const FAR: u64 = 512
 
 @inline
 pub fn History.is_patch(h: History, c: u64) -> bool { (h.pair_n.at(c) & PATCH) != 0 }
@@ -243,13 +243,17 @@ pub fn History.need_pairs(mut h: History, st: Store, commits: [u32], near: u64, 
 pub fn History.take_lists(mut h: History, d: TreeDiffs, commits: [u32]) {
     let path_no: Vec<u32> = []
     for i in 0..d.paths.len() { path_no.push(h.paths.add(d.paths.at(i)).0) }
+    let blob_no: Vec<u32> = []
+    for i in 0..d.blobs.len() { blob_no.push(h.take_blob(d, i)) }
     let i: u64 = 0
     for k in 0..commits.len() {
         h.start_list(commits[k])
         while i < d.ends[k].to_u64() * 3 {
             h.pairs.push(path_no[d.pairs[i].to_u64()])
-            h.pairs.push(h.take_file(d, d.pairs[i + 1]))
-            h.pairs.push(h.take_file(d, d.pairs[i + 2]))
+            for side in 1u64..3 {
+                let x = d.pairs[i + side]
+                h.pairs.push(if x == 0 { 0 } else { blob_no[(x & BLOB_MASK).to_u64()] | (x & (15 << BLOB_BITS)) })
+            }
             i += 3
         }
         h.end_list(commits[k], false)
@@ -292,9 +296,9 @@ priv fn History.describe_all(h: History, st: Store, long: [u32], near: u64, work
 priv fn candidates(known: [u32], long: [u32], i: u64) -> Vec<u32> {
     let out: Vec<u32> = []
     let k = i
-    while k > 0 && i - k < 6 { k -= 1; out.push(long[k]) }
+    while k > 0 && i - k < 4 { k -= 1; out.push(long[k]) }
     let at = std.slice.partition_point(known) { x => x < long[i] }
-    for n in 0u64..3 {
+    for n in 0u64..2 {
         if at > n { out.push(known[at - n - 1]) }
         if at + n < known.len() { out.push(known[at + n]) }
     }

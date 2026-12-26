@@ -308,11 +308,14 @@ pub fn History.edge_sums(mut h: History, st: Store, edge: [u32], limits: PathSpe
     out
 }
 
-/// A file of a list of differences under the number it has here.
-pub fn History.take_file(mut h: History, d: TreeDiffs, x: u32) -> u32 {
-    if x == 0 { return 0 }
-    let b = (x & BLOB_MASK).to_u64()
+/// A blob of a list of differences under the number it has here.
+pub fn History.take_blob(mut h: History, d: TreeDiffs, b: u64) -> u32 {
     let (id, fresh) = h.blobs.add(d.blobs.id(b), 0)
     if fresh { h.links.d.push(d.links[b]) }
-    id | (x & (15 << BLOB_BITS))
+    id
+}
+
+/// The same with its mode; 0 stays 0.
+pub fn History.take_file(mut h: History, d: TreeDiffs, x: u32) -> u32 {
+    if x == 0 { 0 } else { h.take_blob(d, (x & BLOB_MASK).to_u64()) | (x & (15 << BLOB_BITS)) }
 }
