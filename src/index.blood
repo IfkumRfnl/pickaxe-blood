@@ -9,7 +9,7 @@
 /// cut short or damaged fails its checksum and counts as not there.
 namespace pickaxe
 
-const MAGIC: str = "pickaxe-segment-1\n"
+const MAGIC: str = "pickaxe-segment-2\n"
 const SECTIONS: u64 = 24
 const HEADER: u64 = 18 + 8 + 8 + 5 * 8 + 24 * 24 + 8
 
@@ -317,7 +317,7 @@ pub fn Index.search(x: Index, job: BlockJob, texts: [Vec<u8>], workers: u64) -> 
             let i = next.fetch_add(1, std.sync.Ordering.Relaxed)
             if i >= todo.len() { break }
             if !x.unpack(x.blocks[todo[i].to_u64()], mut scratch, mut k) { return .None }
-            done.push(job.finish(k))
+            done.push(job.finish(k, false))
         }
         .Some(done)
     })
@@ -331,15 +331,15 @@ pub fn Index.search(x: Index, job: BlockJob, texts: [Vec<u8>], workers: u64) -> 
     .Some(all)
 }
 
-/// Marks the versions git calls binary.
-pub fn Index.binaries(x: Index) -> Vec<u32> {
-    let out: Vec<u32> = []
+/// Passes on what the records say about the versions themselves.
+pub fn Index.mark(x: Index, mut c: Counts) {
     let i: u64 = 0
     while i < x.entries.len() {
-        if (x.entries[i + 3] & BINARY) != 0 { out.push(x.entries[i]) }
+        let b = x.entries[i].to_u64()
+        if (x.entries[i + 3] & BINARY) != 0 { c.binary[b] = true }
+        if (x.entries[i + 3] & WHOLE) != 0 { c.whole[b] = true }
         i += 4
     }
-    out
 }
 
 /// Builds a segment file.

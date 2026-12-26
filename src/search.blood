@@ -255,7 +255,7 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
         let done = index.search(finder.job, finder.job.probe.texts(), workers)
         let .Some(found) = done else { fail Handoff { why: INDEX_DAMAGED } }
         finder.counts.add(finder.records.base, finder.records.order, found)
-        if q.look is .Lines { for b in index.binaries() { finder.counts.binary[b.to_u64()] = true } }
+        if q.look is .Lines { index.mark(mut finder.counts) }
         watch.lap("index search")
     }
     if q.full_diff { limits = PathSpec.none() }
@@ -427,7 +427,9 @@ priv fn Finder.batch(mut f: Finder, mut h: History, st: Store, q: Query, place: 
     watch.lap("versions")
     f.learn_attributes(h, q, place, st, if snapshots { support.view_of() } else { batch })?
     if snapshots { f.count_snapshots(h, support) }
-    let verdicts = judge_all(h, st, f.counts, f.job.probe, f.options, batch, workers, mut f.crowded)?
+    let settled = settle_pairs(h, st, f.counts, f.records, f.job.probe, f.options, batch, workers)?
+    watch.lap("diffs")
+    let verdicts = judge_all(h, st, f.counts, f.job.probe, f.options, settled, batch, workers, mut f.crowded)?
     let hits: Vec<u32> = []
     let doubt = snapshots && (f.converts || f.counts.unsure.contains(true))
     for i in 0..batch.len() {

@@ -13,6 +13,8 @@ pub const OPEN_GONE: u32 = 1
 pub const OPEN_COME: u32 = 2
 /// There is a NUL in the first 8000 bytes, which is when git calls a file binary.
 pub const BINARY: u32 = 4
+/// See `LineDiff.whole`.
+pub const WHOLE: u32 = 8
 
 /// One block of text, and which versions it belongs to.
 pub struct Block {
@@ -134,6 +136,7 @@ priv fn Block.add(mut k: Block, mut s: LineDiff, blob: u32, a: Option<[u8]>, b: 
     let mid = start
     if a is .Some(old) {
         s.run(old, b)
+        if s.whole { flags |= WHOLE }
         let i: u64 = 0
         while i < s.gone.len() {
             if push_lines(mut k.text, old[s.gone[i]..s.gone[i + 1]]) { flags |= OPEN_GONE }
@@ -192,10 +195,12 @@ pub struct BlockDone {
     hits: Vec<Hit>
     /// Blobs that git calls binary.
     binary: Vec<u32>
+    /// Blobs whose record has `WHOLE`.
+    whole: Vec<u32>
     packed: Option<PackedBlock>
 }
 
-pub fn BlockJob.finish(job: BlockJob, k: Block) -> BlockDone {
+pub fn BlockJob.finish(job: BlockJob, k: Block, pack: bool) -> BlockDone {
     let hits: Vec<Hit> = []
     match job.probe {
         .Text { needle } => k.count_text(needle, mut hits),
@@ -205,14 +210,18 @@ pub fn BlockJob.finish(job: BlockJob, k: Block) -> BlockDone {
         .WholeMatches { .. } => {},
     }
     let binary: Vec<u32> = []
-    for i in 0..k.entries.len() / 4 { if (k.entries[i * 4 + 3] & BINARY) != 0 { binary.push(k.entries[i * 4]) } }
+    let whole: Vec<u32> = []
+    for i in 0..k.entries.len() / 4 {
+        if (k.entries[i * 4 + 3] & BINARY) != 0 { binary.push(k.entries[i * 4]) }
+        if (k.entries[i * 4 + 3] & WHOLE) != 0 { whole.push(k.entries[i * 4]) }
+    }
     let packed: Option<PackedBlock> = .None
-    if job.pack {
+    if pack {
         let data = std.compress.zstd.compress(k.text)
         let sum = std.hash.wyhash(data, 5)
         packed = .Some(PackedBlock { data: move data, raw: k.text.len(), sum, entries: k.entries.clone(), bits: block_bits(k.text) })
     }
-    BlockDone { bytes: k.text.len(), hits, binary, packed: move packed }
+    BlockDone { bytes: k.text.len(), hits, binary, whole, packed: move packed }
 }
 
 /// Reads the planned blobs on all cores and finishes every block of differences. The results
@@ -253,13 +262,13 @@ pub fn build_records(
                     }
                     if k.text.len() >= BLOCK {
                         if k.text.len() >= 0xFFFF_FFFF { fail Handoff { why: "a file is too large" } }
-                        done.push(job.finish(k))
+                        done.push(job.finish(k, job.pack))
                         k.text.clear()
                         k.entries.clear()
                     }
                 }
             }
-            if k.entries.len() > 0 { done.push(job.finish(k)) }
+            if k.entries.len() > 0 { done.push(job.finish(k, job.pack)) }
             .Ok(move done)
         } catch { e => .Err(e) }
     })
@@ -338,9 +347,12 @@ pub struct Counts {
     sum: Vec<u64>
     unsure: Vec<bool>
     binary: Vec<bool>
+    /// The blob's record holds a match, and it holds all that differs from its base.
+    touched: Vec<bool>
+    whole: Vec<bool>
 }
 
-pub fn Counts.new() -> Counts { Counts { count: [], sum: [], unsure: [], binary: [] } }
+pub fn Counts.new() -> Counts { Counts { count: [], sum: [], unsure: [], binary: [], touched: [], whole: [] } }
 
 /// Takes in what was found in new blocks, and adds the differences up along the chains of bases
 /// for `fresh`, the blobs those blocks are about, in the order their records were planned.
@@ -351,13 +363,17 @@ pub fn Counts.add(mut c: Counts, bases: [u32], fresh: [u32], done: [BlockDone]) 
         c.sum.push(0)
         c.unsure.push(false)
         c.binary.push(false)
+        c.touched.push(false)
+        c.whole.push(false)
     }
     for d in done {
         for b in d.binary { c.binary[b.to_u64()] = true }
+        for b in d.whole { c.whole[b.to_u64()] = true }
         for h in d.hits {
             let b = h.blob.to_u64()
             c.count[b] += h.count.to_i64()
             c.sum[b] += h.sum
+            c.touched[b] = true
             if h.unsure { c.unsure[b] = true }
         }
     }
@@ -423,7 +439,7 @@ pub fn count_whole(h: History, st: Store, plan: Plan, probe: Probe, workers: u64
     let done: Vec<BlockDone> = []
     for part in move parts {
         match move part {
-            .Ok(hits) => done.push(BlockDone { bytes: 0, hits, binary: [], packed: .None }),
+            .Ok(hits) => done.push(BlockDone { bytes: 0, hits, binary: [], whole: [], packed: .None }),
             .Err(e) => fail e,
         }
     }

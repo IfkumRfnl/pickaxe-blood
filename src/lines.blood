@@ -7,6 +7,9 @@ pub struct LineDiff {
     /// Ranges of whole lines only in the old version, then only in the new one: from, to.
     gone: Vec<u64>
     come: Vec<u64>
+    /// The files agree up to some line and from some line on, and everything in between is in `gone`
+    /// and `come`. Then no diff can call any other line changed.
+    whole: bool
     /// Finds the old lines by their marks: slots hold the first line (plus one) of a chain through
     /// `next`, and `last` its end. Lines are entered once, in order.
     table: Vec<u32>
@@ -20,7 +23,7 @@ pub struct LineDiff {
 }
 
 pub fn LineDiff.new() -> LineDiff {
-    LineDiff { gone: [], come: [], table: Vec.filled<u32>(256, 0), last: Vec.filled<u32>(256, 0), next: [], size: 64, ha: [], hb: [], ea: [], eb: [] }
+    LineDiff { gone: [], come: [], whole: true, table: Vec.filled<u32>(256, 0), last: Vec.filled<u32>(256, 0), next: [], size: 64, ha: [], hb: [], ea: [], eb: [] }
 }
 
 @inline
@@ -131,6 +134,7 @@ priv fn LineDiff.first(mut s: LineDiff, mark: u32, from: u64) -> u64 {
 pub fn LineDiff.run(mut s: LineDiff, a: [u8], b: [u8]) {
     s.gone.clear()
     s.come.clear()
+    s.whole = true
     let i = std.bytes.common_prefix_len(a, b)
     if i == a.len() && i == b.len() { return }
     while i > 0 && a[i - 1] != '\n' { i -= 1 }
@@ -194,6 +198,7 @@ pub fn LineDiff.run(mut s: LineDiff, a: [u8], b: [u8]) {
             while same > 0 && a[xa + same - 1] != '\n' { same -= 1 }
             if same > 0 {
                 found = true
+                s.whole = false
                 add_range(mut s.gone, i, xa)
                 add_range(mut s.come, j, xb)
                 i = xa + same
