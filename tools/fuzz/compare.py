@@ -122,6 +122,10 @@ def difference(want, got, compare_stderr=True):
     # A git that dies of a signal while it runs for the program is reported the way shells do.
     if got.code != want.code and not (want.code < 0 and got.code == 128 - want.code):
         return "exit"
+    if want.err and not got.err and all(b".gitattributes:" in x for x in want.err.splitlines()):
+        # DESIGN.md, "Differences": only files that could matter to the answer are read, so only those are complained about.
+        difference.lacking += 1
+        return None
     if got.err != want.err and (compare_stderr or want.code):
         return "stderr"
     return None
@@ -474,7 +478,7 @@ def summary(o, t):
     print("  answered by the program itself %d (%.1f%%), handed to git %d (%.1f%%)" % (t["native"], 100 * t["native"] / n, t["handed"], 100 * t["handed"] / n))
     print("  git printed something in %d, failed in %d, was too slow in %d" % (t["with output"], t["git failed"], t["git too slow"]))
     if t["lacking"]:
-        print("  answered where git died for want of an object nobody needed: %d" % t["lacking"])
+        print("  known differences, see DESIGN.md (objects or attributes that git reads and the answer does not need): %d" % t["lacking"])
     reasons = sorted(((c, k[1]) for k, c in t.items() if isinstance(k, tuple) and k[0] == "handed"), reverse=True)
     for c, why in reasons[:o.reasons]:
         print("    %6d  %s" % (c, why))

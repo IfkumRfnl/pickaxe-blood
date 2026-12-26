@@ -125,6 +125,7 @@ FUZZTABLE
 
 - **No pager and no colours of its own.** On a terminal the output is plain, as it is through a pipe.
 - **A repository that lacks objects.** git stops with an error as soon as it wants a missing one. Here the search goes on if nothing needs it, or if the index has seen it before.
+- **Complaints about `.gitattributes`.** git warns on stderr about a line it does not like in any such file next to a changed file. Here only the files that could change the answer are read, and if one of those has such a line, git takes over.
 - **A git that crashes** while it runs in place of pickaxe is reported as exit code 128 plus the signal, as in a shell.
 
 - **An index file that someone else cuts short during a search** ends that search with a crash, because it is mapped into memory. git has the same weakness with its packs. Pickaxe itself never changes a file in place, and a file that is damaged before the search is noticed.
