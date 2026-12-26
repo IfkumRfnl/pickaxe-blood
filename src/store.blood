@@ -8,6 +8,9 @@ pub struct PackView {
     count: u64
 }
 
+/// The index may lead to objects that are gone: the search starts over without it.
+pub const OBJECT_MISSING: str = "an object is missing"
+
 pub struct Store {
     packs: Vec<PackView>
     /// Object directories: the repository's own, then its alternates.
@@ -348,7 +351,7 @@ priv fn Reader.load_loose_file(mut r: Reader, st: Store, oid: [u8]) -> u64 needs
         out.push_bytes(raw.view_of()[nul + 1..n])
         return r.keep(key, key2, kind, move out)
     }
-    fail Handoff { why: "an object is missing" }
+    fail Handoff { why: OBJECT_MISSING }
 }
 
 @inline

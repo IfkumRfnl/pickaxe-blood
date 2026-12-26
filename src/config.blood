@@ -69,7 +69,7 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
         c.refuse_odd(i)?
         if k.starts_with("color.") && lower_text(v) == "always" { fail Handoff { why: "colours are always on" } }
         if (k == "i18n.logoutputencoding" || k == "i18n.commitencoding") && !is_utf8_name(v) { fail Handoff { why: "$k is not UTF-8" } }
-        if k == "log.diffmerges" || k == "diff.orderfile" || k == "log.excludedecoration" || k == "log.initialdecorationset" || k == "core.commentchar" && false {
+        if k == "log.diffmerges" || k == "diff.orderfile" || k == "log.excludedecoration" || k == "log.initialdecorationset" {
             fail Handoff { why: "$k is set" }
         }
         if k == "core.bigfilethreshold" || k == "diff.ignoresubmodules" || (k.starts_with("submodule.") && k.ends_with(".ignore")) {
@@ -121,6 +121,14 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
             "longpaths", "fscache", "preloadindex", "commitgraph", "multipackindex", "warnambiguousrefs", "sparsecheckout", "sparsecheckoutcone", "usereplacerefs"] {
             if k == "core.$name" && !(name == "logallrefupdates" && w == "always") { let _ = c.flag(k, false)? }
         }
+        if k == "core.autocrlf" && w != "input" { let _ = c.flag(k, false)? }
+        if k == "core.eol" { ok = w == "lf" || w == "crlf" || w == "native" }
+        if k == "core.safecrlf" && w != "warn" { let _ = c.flag(k, false)? }
+        if k == "core.compression" || k == "core.loosecompression" { ok = v == "-1" || (v.len() == 1 && v.byte(0) >= '0' && v.byte(0) <= '9') }
+        if k == "core.commentchar" || k == "core.commentstring" { ok = !v.is_empty() && !v.contains("\n") }
+        if k == "core.checkstat" { ok = w == "default" || w == "minimal" }
+        if k == "core.createobject" { ok = v == "rename" || v == "link" }
+        if k == "core.maxtreedepth" || k == "core.lockfilepid" { ok = false }
         for name in ["packedgitwindowsize", "packedgitlimit", "deltabasecachelimit"] { if k == "core.$name" && !is_size(v) { ok = false } }
     } else if k.starts_with("color.") {
         if dots == 1 { ok = w == "auto" || w == "never" || w == "false" || w == "true" || w == "no" || w == "yes" }
@@ -131,6 +139,8 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         else if k == "grep.extendedregexp" || k == "grep.linenumber" || k == "grep.column" || k == "grep.fullname" { let _ = c.flag(k, false)? }
         else { ok = false }
     }
+    else if k == "user.useconfigonly" || k.starts_with("feature.") || k.starts_with("advice.") { let _ = c.flag(k, false)? }
+    else if k == "index.version" { ok = v == "2" || v == "3" || v == "4" }
     if !ok { fail Handoff { why: "the setting $k is unusual" } }
 }
 

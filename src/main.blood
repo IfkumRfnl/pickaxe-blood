@@ -1,33 +1,86 @@
 /// `pickaxe`: when did this text appear or vanish? `git log -S` and `-G`, answered at once.
 namespace pickaxe
 
+priv fn word(w: str) -> std.bytes.Bytes { let b = std.bytes.Bytes.new(); b.push_str(w); b }
+
+/// The command as git wants it: `pickaxe -C dir -Stext` leaves out the word `log`.
+priv fn git_words(words: Vec<std.bytes.Bytes>) -> Vec<std.bytes.Bytes> {
+    let ours: u64 = 0
+    while ours < words.len() {
+        if std.bytes.eq(words[ours], b"-C") && ours + 1 < words.len() { ours += 2 }
+        else if std.bytes.eq(words[ours], b"--no-pager") { ours += 1 }
+        else { break }
+    }
+    // Other options of git itself may stand before a `log`.
+    let k = ours
+    while k < words.len() {
+        let w: [u8] = words[k]
+        if std.bytes.eq(w, b"-C") || std.bytes.eq(w, b"-c") || std.bytes.eq(w, b"--git-dir") || std.bytes.eq(w, b"--work-tree") || std.bytes.eq(w, b"--namespace") || std.bytes.eq(w, b"--config-env") { k += 2; continue }
+        let plain = false
+        for o in ["-p", "-P", "--paginate", "--no-pager", "--bare", "--no-replace-objects", "--no-lazy-fetch", "--no-optional-locks", "--no-advice",
+            "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs"] { if std.bytes.eq(w, o) { plain = true } }
+        for o in ["--git-dir=", "--work-tree=", "--namespace=", "--config-env=", "--exec-path=", "--attr-source="] { if starts_with_at(w, 0, o) { plain = true } }
+        if !plain { break }
+        k += 1
+    }
+    let whole = k < words.len() && std.bytes.eq(words[k], b"log")
+    let argv: Vec<std.bytes.Bytes> = []
+    argv.push(word("git"))
+    for i in 0..words.len() {
+        if i == ours && !whole { argv.push(word("log")) }
+        argv.push(words[i].clone())
+    }
+    if ours == words.len() { argv.push(word("log")) }
+    argv
+}
+
 /// Hands the whole command to git, in place of us.
 priv fn run_git(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Process, std.sys.Stdio } {
-    let argv: Vec<std.bytes.Bytes> = []
-    let git = std.bytes.Bytes.new()
-    git.push_str("git")
-    argv.push(move git)
-    let known = false
-    for w in words {
-        // `pickaxe -C dir -Stext` leaves out the word `log`.
-        if !known && !std.bytes.eq(w, b"-C") && !std.bytes.eq(w, b"--no-pager") && !(argv.len() > 1 && std.bytes.eq(argv[argv.len() - 1], b"-C")) {
-            known = true
-            if !std.bytes.eq(w, b"log") {
-                let log = std.bytes.Bytes.new()
-                log.push_str("log")
-                argv.push(move log)
-            }
-        }
-        argv.push(w.clone())
-    }
-    if !known { let log = std.bytes.Bytes.new(); log.push_str("log"); argv.push(move log) }
     let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
     try {
-        match std.sys.run_raw_inherit(std.sys.RawCommand { argv: move argv, cwd: "" }, options)? {
+        match std.sys.run_raw_inherit(std.sys.RawCommand { argv: git_words(words), cwd: "" }, options)? {
             .Code { code } => code,
             .Signal { number } => 128 + number,
             .Unknown => 128,
         }
+    } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("pickaxe: git does not run"); 127 } }
+}
+
+/// Some output is out already when git has to take over: git starts from the beginning, and what
+/// has been printed is left out of what it says.
+priv fn run_git_from(args: [str], sent: u64, sum: u64) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let words: Vec<std.bytes.Bytes> = []
+    for a in args { words.push(word(a)) }
+    let cmd = std.sys.command("git")
+    let first = true
+    for w in git_words(words) { if !first { std.sys.arg(mut cmd, lossy(w)) }; first = false }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        child.close_stdin()
+        let seen: u64 = 0
+        let its: u64 = 0
+        let out = std.bytes.Bytes.new()
+        let same = true
+        while (child.read_stdout_some(mut out) ?? 0) > 0 {
+            let skip = std.num.min<u64>(sent - seen, out.len())
+            its = add_to_sum(its, out.view_of()[0..skip])
+            seen += skip
+            if seen == sent {
+                if its != sum { same = false; break }
+                let rest = std.bytes.Bytes.new()
+                rest.push_bytes(out.view_of()[skip..out.len()])
+                if (try std.sys.Stdio.write_out(rest)) is .Err(_) { break }
+            }
+            out.clear()
+        }
+        if !same || seen < sent {
+            child.abort()
+            std.sys.Stdio.eprintln("pickaxe: stopped halfway: the repository changed during the search")
+            return 128
+        }
+        let end = std.sys.IoChild.close(move child)?
+        std.sys.Stdio.write_err_bytes(end.stderr) ?? ()
+        match end.status { .Code { code } => code, .Signal { number } => 128 + number, .Unknown => 128 }
     } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("pickaxe: git does not run"); 127 } }
 }
 
@@ -49,6 +102,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
     check_git_version(full, home)?
     let config = Config.parse(ask_git(full, ["config", "--list", "-z", "--show-scope"])?)
     config.refuse_special()?
+    repo.check_place(config)?
     let own = false
     for k in config.keys { if k.starts_with("pretty.") { own = true } }
     let style = try {
@@ -86,17 +140,14 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let sink = Sink { out: std.bytes.Bytes.new(), started: false, closed: false }
+        let sink = Sink.new()
         let args = std.os.args()
         let first = try search(args, false, mut sink)
-        if first is .Err(e) { if e.why == INDEX_DAMAGED && !sink.started { first = try search(args, true, mut sink) } }
+        if first is .Err(e) { if (e.why == INDEX_DAMAGED || e.why == OBJECT_MISSING) && !sink.started { first = try search(args, true, mut sink) } }
         try { match first { .Ok(code) => code, .Err(e) => fail e } } catch {
             Handoff { why } => {
-                if sink.started {
-                    // Too late to start over. This takes a repository that changes while it is read.
-                    std.sys.Stdio.eprintln("pickaxe: stopped halfway: $why")
-                    return 128
-                }
+                // Too late to start over, so not even PICKAXE_NO_GIT can keep git out.
+                if sink.started { return run_git_from(args, sink.sent, sink.sum) }
                 if std.sys.Env.var("PICKAXE_NO_GIT") is .Some(_) {
                     std.sys.Stdio.eprintln("pickaxe: handed to git: $why")
                     return 125

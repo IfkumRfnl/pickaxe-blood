@@ -159,3 +159,22 @@ test "regex: a distrusted locale is unsure of characters beyond ASCII, and only 
     let t = plain.scratch()
     assert plain.matches(mut t, "\u{e9}foob") is .Yes
 }
+
+test "refs: names that git refuses" {
+    for good in ["refs/heads/main", "refs/heads/a.b/c-d", "refs/tags/@", "refs/heads/\u{e9}"] { assert is_ref_name(good) }
+    for bad in ["refs/heads/main 2", "refs/heads/x..y", "refs/heads/x~1", "refs/heads/.x", "refs/heads/x.lock", "refs/heads/x/", "refs/heads/x.", "refs/a@{b", "refs//a", "refs/a.lock/b", "refs/a*"] { assert !is_ref_name(bad) }
+}
+
+test "submodules: only a .gitmodules that is sure to change nothing" {
+    assert plain_modules(b"[submodule \"a/b\"]\n\tpath = a/b\n\turl = https://x/y.git\n# more\n\n")
+    assert !plain_modules(b"[submodule \"a\"]\n\tignore = all\n")
+    assert !plain_modules(b"[submodule \"a\"]\n\tIgnore=none\n")
+    assert !plain_modules(b"[[\n")
+    assert !plain_modules(b"[submodule \"a\"] ignore = all\n")
+    assert !plain_modules(b"[submodule \"a\"]\n\turl = x \\\n")
+}
+
+test "printing: the sum does not depend on the pieces" {
+    assert add_to_sum(add_to_sum(0, b"ab"), b"cd") == add_to_sum(0, b"abcd")
+    assert add_to_sum(0, b"abcd") != add_to_sum(0, b"abdc")
+}

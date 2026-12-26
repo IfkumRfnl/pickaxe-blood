@@ -648,7 +648,7 @@ priv fn rx_next_odd(re: pickaxe.Regex, d: [u8], from: u64, to: u64) -> u64 {
         at = std.bytes.find_non_ascii(d, at, to)
         if at >= to { return to }
         // A line without the literals has no match under any rules.
-        if re.icase || re.scan.texts.is_empty() || re.facts.can_match_newline { return at }
+        if re.facts.wary_everywhere { return at }
         let end = std.num.min(rx_line_end(d, at), to)
         let line = d[rx_line_start(d, from, at)..end]
         if rx_scan_next(re.scan, line, 0) < line.len() { return at }
@@ -665,7 +665,12 @@ pub fn Regex.distrust(mut re: pickaxe.Regex) {
     if !re.facts.mode_matters && !re.facts.ctype_matters { return }
     re.facts.wary = true
     // A letter beyond ASCII may be the other case of one within.
-    if re.icase { re.facts.literals = [] }
+    let everywhere = re.icase || re.scan.texts.is_empty() || re.facts.can_match_newline
+    // And in a bracket its bytes may stand for themselves.
+    for t in re.scan.texts { for b in t { if b >= 128 { everywhere = true } } }
+    for t in re.facts.literals { for b in t { if b >= 128 { everywhere = true } } }
+    if everywhere { re.facts.literals = [] }
+    re.facts.wary_everywhere = everywhere
 }
 
 /// Has the text a character that `RegexFacts.odd_case` is about?

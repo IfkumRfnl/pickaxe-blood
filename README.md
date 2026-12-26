@@ -1,25 +1,55 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.svg">
-  <img src="assets/banner-light.svg" alt="pickaxe: TODO what it does, in Blood" width="100%">
+  <img src="assets/banner-light.svg" alt="pickaxe: finds the commits where a text appeared or vanished, in Blood" width="100%">
 </picture>
 
-TODO one or two sentences: what [the original](https://github.com/git/git) does, and that this is it rebuilt in [Blood](https://blood-lang.org).
+[`git log -S`](https://git-scm.com/docs/git-log#Documentation/git-log.txt--Sstring) and `-G` tell you when a text appeared in a repository or vanished from it, and take their time. This is that search rebuilt in [Blood](https://blood-lang.org): the same options, the same bytes, and hardly any wait.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/bench-dark.svg">
-  <img src="assets/bench-light.svg" alt="Benchmark: TODO the numbers in words" width="100%">
+  <img src="assets/bench-light.svg" alt="BENCHALT" width="100%">
 </picture>
 
-Every run first checks that all versions give byte-identical results. If one differs, nothing is timed. [Method and raw numbers](bench/results.json), or run it yourself: `node bench/run.mjs`.
+BENCHTEXT
 
 ## Use it
 
-TODO install, one real example, its real output.
+```sh
+git clone https://github.com/IfkumRfnl/pickaxe-blood && cd pickaxe-blood
+blood build pickaxe.main -o pickaxe
+```
+
+Put it on your `PATH`, and write `pickaxe` where you would write `git log`. This is git's own repository:
+
+```console
+$ pickaxe -Sxdl_trim_ends --format='%h %ad %an: %s' --date=short
+43d5f52ac4 2025-09-26 Ezekiel Newren: xdiff: delete static forward declarations in xprepare
+3443546f6e 2006-03-24 Linus Torvalds: Use a *real* built-in diff generator
+
+$ pickaxe -G'rename_?limit' -E --oneline -- diffcore-rename.c | head -3
+9dd29dbef0 diffcore-rename: treat a rename_limit of 0 as unlimited
+ad8a1be529 diffcore-rename: simplify limit check
+00b8cccdd8 diffcore-rename: avoid usage of global in too_many_rename_candidates()
+```
+
+Revisions, ranges, `--all`, paths, dates, formats and the rest of `git log` work as they do there. What this program does not do itself it hands to git, before anything is printed, so an answer is git's answer either way. It needs git 2.46 or later.
+
+| | |
+|---|---|
+| `PICKAXE_NO_INDEX=1` | Neither read nor write an index |
+| `PICKAXE_CACHE_DIR` | Where the indexes are. By default `pickaxe` in your cache folder, never inside a repository. Delete it whenever you like |
+| `PICKAXE_CACHE_MB` | How large all indexes together may get, 4000 by default |
+| `PICKAXE_NO_GIT=1` | Say why instead of handing a search to git, and exit with 125 |
 
 ## Where the speed comes from
 
-TODO three or four design decisions, each in a sentence or two. The rest belongs in [DESIGN.md](DESIGN.md).
+- **It searches what changed, not what is there.** Each version of a file is kept as the lines that differ from the version before it. The number of times a text occurs follows by addition.
+- **One pass answers for every commit.** git counts each version again for each commit that touches it. Here every line that ever changed is read once, on all cores.
+- **An index rules out the rest.** For every three bytes in a row it knows which blocks of history have them, so a later search unpacks only a handful. It holds nothing that can go out of date, and a damaged one is ignored.
+- **The costly work comes last.** Rename detection and real diffs run only for commits that could still be hits, and then exactly as git does them.
+
+[DESIGN.md](DESIGN.md) has the details, how it was compared with git, and the few differences.
 
 ---
 
-An independent port, built and tested on Blood 0.0.23. TODO who made [the original](https://github.com/git/git), and both licences.
+An independent port, built and tested on Blood 0.0.23 on Linux. [Git](https://github.com/git/git) is by Linus Torvalds, Junio C Hamano and [many others](https://github.com/git/git/graphs/contributors). Both are licensed under the [GPL, version 2 only](LICENSE).

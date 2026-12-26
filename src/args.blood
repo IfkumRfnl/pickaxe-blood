@@ -52,7 +52,7 @@ priv fn long_value(args: [str], mut i: u64, name: str) -> Option<str> fails { Ha
     if a == name {
         if i + 1 >= args.len() { fail Handoff { why: "$name needs a value" } }
         i += 1
-        if args[i] == "--" { fail Handoff { why: "$name needs a value" } }
+        if args[i].starts_with("-") { fail Handoff { why: "the value of $name looks like an option" } }
         return .Some(args[i].clone())
     }
     if a.len() > name.len() && a.starts_with(name) && a.byte(name.len()) == '=' { return .Some(a[name.len() + 1..a.len()].clone()) }
@@ -106,8 +106,10 @@ pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
             if text.is_empty() {
                 i += 1
                 if i < args.len() { text = args[i].clone() }
+                // Git takes some of its options out before the others get their values.
+                if text.starts_with("-") { fail Handoff { why: "the text looks like an option" } }
             }
-            if text.is_empty() || (text == "--" && a.len() == 2) { fail Handoff { why: "there is no text to look for" } }
+            if text.is_empty() { fail Handoff { why: "there is no text to look for" } }
             let lines = a.starts_with("-G")
             if (q.look is .Text) && lines || (q.look is .Lines) && !lines { fail Handoff { why: "-S and -G are both given" } }
             q.look = if lines { .Lines } else { .Text }
@@ -118,7 +120,7 @@ pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
         else if a == "-a" || a == "--text" { choosing = false; q.as_text = true }
         else if a == "--no-textconv" { choosing = false; q.textconv = false }
         else if a == "--textconv" { choosing = false; q.textconv = true }
-        else if a == "-s" || a == "--no-patch" || a == "-r" || a == "-t" && false { choosing = false }
+        else if a == "-s" || a == "--no-patch" || a == "-r" { choosing = false }
         else if a == "--all" { q.revs.push(RevArg { kind: .All, text: "", negated }) }
         else if a == "--branches" { q.revs.push(RevArg { kind: .Branches, text: "", negated }) }
         else if a == "--tags" { q.revs.push(RevArg { kind: .Tags, text: "", negated }) }
@@ -143,7 +145,7 @@ pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
         else if a.len() > 1 && a.byte(1) >= '0' && a.byte(1) <= '9' { q.max_count = whole_number(a[1..a.len()])? }
         else if a == "-n" {
             i += 1
-            if i >= args.len() || args[i] == "--" { fail Handoff { why: "-n needs a value" } }
+            if i >= args.len() || args[i].starts_with("-") { fail Handoff { why: "-n needs a value" } }
             q.max_count = whole_number(args[i])?
         }
         else if a.starts_with("-n") { q.max_count = whole_number(a[2..a.len()])? }
@@ -157,7 +159,7 @@ pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
             let one = a.clone()
             if a == "--date" || a == "--author" || a == "--committer" || a == "--grep" || a == "--diff-filter" {
                 i += 1
-                if i >= args.len() || args[i] == "--" { fail Handoff { why: "$a needs a value" } }
+                if i >= args.len() || args[i].starts_with("-") { fail Handoff { why: "$a needs a value" } }
                 one = "$a=${args[i]}"
             }
             let taken = try { style.option(one)? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }

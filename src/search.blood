@@ -75,12 +75,43 @@ pub struct IndexFiles { home: str, dir: str, names: Vec<str> }
 pub const INDEX_DAMAGED: str = "the index is damaged"
 
 /// Prints to stdout. A reader that went away ends the program quietly, as it would end git.
-pub struct Sink { out: std.bytes.Bytes, started: bool, closed: bool }
+pub struct Sink {
+    out: std.bytes.Bytes
+    started: bool
+    closed: bool
+    /// How much has been printed, and a hash of it, to go on from there if git has to take over.
+    sent: u64
+    sum: u64
+    /// The exit code when printing failed for another reason than a reader that went away.
+    failed: u8
+}
+
+pub fn Sink.new() -> Sink { Sink { out: std.bytes.Bytes.new(), started: false, closed: false, sent: 0, sum: 0, failed: 0 } }
+
+/// A hash that does not depend on how the bytes were cut into pieces.
+@overflow(wrap)
+pub fn add_to_sum(sum: u64, d: [u8]) -> u64 {
+    let s = sum
+    for i in 0..d.len() { s = (s ^ d[i].to_u64()) * 0x100_0000_01b3 + 1 }
+    s
+}
 
 pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio } {
     if s.out.len() == 0 || s.closed { return }
     s.started = true
-    try { std.sys.Stdio.write_out(s.out)? } catch { std.sys.IoError { .. } => { s.closed = true } }
+    s.sent += s.out.len()
+    s.sum = add_to_sum(s.sum, s.out)
+    try { std.sys.Stdio.write_out(s.out)? } catch {
+        std.sys.IoError { kind, .. } => {
+            s.closed = true
+            // Git puts /dev/null in the place of a stdout that is closed.
+            if !(kind is .BrokenPipe) && !(kind is .Other { code: 9 }) {
+                s.failed = 128
+                let why = if kind is .Other { code } { if code == 28 { "No space left on device" } else { "error $code" } } else { "$kind" }
+                std.sys.Stdio.eprintln("fatal: write failure on 'stdout': $why")
+            }
+        },
+    }
     s.out.clear()
 }
 
@@ -101,6 +132,8 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
     let refs = Refs.open(repo)?
     let r = Reader.new(16_000_000)
     watch.lap("refs open")
+
+    refuse_modules(place, refs, st, mut r)?
 
     // Names to commits, and bare words to paths.
     let paths: Vec<str> = q.paths.clone()
@@ -140,7 +173,22 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
         }
         if a.kind == .All {
             if refs.resolve("HEAD")? is .Some(o) { tip_ids.push_bytes(o); tip_flags.push(flags) }
-            for ref in refs.other_heads()? { tip_ids.push_bytes(ref.oid); tip_flags.push(flags) }
+            let others = refs.other_heads()?
+            let dates: Vec<(i64, [u8; 20])> = []
+            for ref in others {
+                let slot = r.load_oid(st, ref.oid)?
+                // Git takes them in the order of the disk, which shows when dates are equal.
+                if r.kinds[slot] != KIND_COMMIT { fail Handoff { why: "a HEAD is not a commit" } }
+                let raw: [u8] = r.data[slot]
+                let from: u64 = 46
+                while starts_with_at(raw, from, b"parent ") { from += 48 }
+                let date = commit_date(raw, from)?
+                for d in dates { if d.0 == date && !std.bytes.eq(d.1, ref.oid) { fail Handoff { why: "the heads of two worktrees have the same date" } } }
+                dates.push((date, ref.oid))
+                r.tidy()
+                tip_ids.push_bytes(ref.oid)
+                tip_flags.push(flags)
+            }
         }
     }
     if q.revs.len() == 0 || (paths.len() > 0 && q.paths.len() == 0 && q.revs.len() == paths.len()) {
@@ -271,7 +319,7 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
         let ask = false
         let found = finder.batch(mut h, st, q, place, limits, batch, workers, mut ask, mut watch)?
         for m in finder.crowded { if m.1 > needed.1 { needed = (at - batch.len() + m.0, m.1) } }
-        if finder.crowded.len() > 0 && (!q.git_does.is_empty() || (q.max_count >= 0 && !q.reverse)) { fail_late(sink, "there are too many files to look for renames")? }
+        if finder.crowded.len() > 0 && (!q.git_does.is_empty() || (q.max_count >= 0 && !q.reverse)) { fail Handoff { why: "there are too many files to look for renames" } }
         finder.crowded.clear()
         if ask && q.git_does.is_empty() { found = git_filters(q, place, h, found)? }
         if shower is .Some(_) {
@@ -294,18 +342,17 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
     if hits.len() == 0 && !q.git_does.is_empty() {
         // Nothing to show, but git should still get to complain about its options.
         hits.push(commits[0])
-        let nothing = Sink { out: std.bytes.Bytes.new(), started: false, closed: true }
+        let nothing = Sink.new()
+        nothing.closed = true
         return git_shows(q, place, h, hits, mut nothing)?
     }
     let raw_body = false
     for a in q.show_args { if a.contains("B") && a.contains("%") { raw_body = true } }
+    if sink.failed != 0 { return sink.failed }
     if raw_body && !all_have_messages(h, st, hits)? { fail Handoff { why: "a commit without a message" } }
     if hits.len() > 0 { return git_shows(q, place, h, hits, mut sink)? }
     0
 }
-
-/// Leaves the rest to git if nothing has been printed yet; if something has, git's remark is lost.
-priv fn fail_late(sink: Sink, why: str) fails { Handoff } { if !sink.started { fail Handoff { why: why.clone() } } }
 
 /// Which paths the limits cover, by number.
 priv fn covered(h: History, limits: PathSpec) -> Vec<u8> fails { Handoff } {
@@ -575,6 +622,57 @@ priv fn all_have_messages(h: History, st: Store, hits: [u32]) -> bool needs { st
     true
 }
 
+/// Git leaves submodules out of diffs when .gitmodules says `ignore`, and stops at one that it
+/// cannot read.
+priv fn refuse_modules(place: Place, refs: Refs, st: Store, mut r: Reader) needs { std.sys.Fs } fails { Handoff } {
+    if place.repo.work_tree.is_empty() { return }
+    let text: Vec<u8> = []
+    if read_file("${place.repo.work_tree}/.gitmodules") is .Some(d) { text = d }
+    else {
+        // Then it is the one in the index that counts, or the one in HEAD.
+        if read_file("${place.repo.git_dir}/index") is .Some(d) {
+            // Version 4 of the index shortens names.
+            if std.bytes.find(d, 0, d.len(), b".gitmodules") < d.len() || (d.len() > 8 && d[7] == 4) { fail Handoff { why: ".gitmodules is missing" } }
+        }
+        let .Some(oid) = refs.resolve("HEAD")? else { return }
+        let slot = r.load_oid(st, oid)?
+        let id: Vec<u8> = []
+        if r.kinds[slot] != KIND_COMMIT || !push_unhex_oid(r.data[slot], 5, mut id) { fail Handoff { why: "a commit is damaged" } }
+        slot = r.load_oid(st, id)?
+        id.clear()
+        if tree_find(r.data[slot], b".gitmodules", mut id)? { fail Handoff { why: ".gitmodules is missing" } }
+        return
+    }
+    if !plain_modules(text) { fail Handoff { why: ".gitmodules is unusual" } }
+}
+
+/// Whether every line is empty, a comment, a section or a simple setting that is not `ignore`.
+pub fn plain_modules(text: [u8]) -> bool {
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        let line = text[at..end]
+        at = end + 1
+        let i: u64 = 0
+        let n = line.len()
+        while i < n && (line[i] == ' ' || line[i] == '\t') { i += 1 }
+        while n > i && (line[n - 1] == ' ' || line[n - 1] == '\t' || line[n - 1] == '\r') { n -= 1 }
+        if i == n || line[i] == '#' || line[i] == ';' { continue }
+        if line[i] == '[' {
+            if !starts_with_at(line, i, b"[submodule \"") || n < i + 14 || line[n - 1] != ']' || line[n - 2] != '"' { return false }
+            for k in i + 12..n - 2 { if line[k] == '"' || line[k] == '\\' { return false } }
+            continue
+        }
+        let from = i
+        while i < n && (lower_byte(line[i]) >= 'a' && lower_byte(line[i]) <= 'z' || i > from && (line[i] == '-' || line[i] >= '0' && line[i] <= '9')) { i += 1 }
+        if i == from || same_text(line[from..i], b"ignore", true) { return false }
+        while i < n && (line[i] == ' ' || line[i] == '\t') { i += 1 }
+        if i == n || line[i] != '=' { return false }
+        for k in i..n { if line[k] == '"' || line[k] == '\\' || line[k] == 0 { return false } }
+    }
+    true
+}
+
 /// Lets git print the commits we found, with the options we do not have.
 priv fn git_shows(q: Query, place: Place, h: History, hits: [u32], mut sink: Sink) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { Handoff } {
     let args: Vec<str> = ["log"]
@@ -588,7 +686,7 @@ priv fn git_shows(q: Query, place: Place, h: History, hits: [u32], mut sink: Sin
     if !out.ok || !out.quiet { fail Handoff { why: "git log did not take the commits" } }
     sink.out.push_bytes(out.out)
     sink.flush()
-    0
+    sink.failed
 }
 
 /// Lets git decide about commits that only it can judge.
@@ -754,12 +852,13 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             ""
         } catch { NeedsGit { why } => why.clone() }
         if !why.is_empty() {
+            // Before anything is printed git may as well do it all.
             if !sink.started { fail Handoff { why } }
-            // Something has been printed already: let git do this one commit.
             let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
             for a in q.show_args { args.push(a.clone()) }
             with_paths(q, mut args)
             let out = run_and_read(place.dir, args, hex_lines(h, [c]))?
+            if !out.ok || !out.quiet { fail Handoff { why } }
             s.printer.add_foreign(s.format, out.out, mut sink.out)
         }
         if sink.out.len() > 32_768 { sink.flush(); if sink.closed { return true } }

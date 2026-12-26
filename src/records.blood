@@ -115,7 +115,11 @@ pub fn Plan.new(paths: u64, blobs: [u32], homes: [u32]) -> Plan {
     Plan { order, ends }
 }
 
+/// `core.bigFileThreshold` when it is not set: git takes anything larger for binary.
+pub const BIG_FILE: u64 = 536_870_912
+
 pub fn is_binary(d: [u8]) -> bool {
+    if d.len() > BIG_FILE { return true }
     let n = std.num.min<u64>(d.len(), 8000)
     std.bytes.find_byte(d, 0, n, 0) < n
 }

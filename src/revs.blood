@@ -100,7 +100,11 @@ pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, name: str, mut passe
             if k == 0 && !base.starts_with("refs/") {
                 let caps = true
                 for i in 0..base.len() { let c = base.byte(i); if !((c >= 'A' && c <= 'Z') || c == '_') { caps = false } }
-                if !caps { continue }
+                if !caps {
+                    let odd = "${refs.git_dir}/$base"
+                    if path_exists(odd) && !is_dir(odd) { fail Handoff { why: "there is a file $base in the git directory" } }
+                    continue
+                }
             }
             if refs.resolve(full)? is .Some(o) {
                 found += 1

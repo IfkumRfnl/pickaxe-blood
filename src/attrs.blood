@@ -142,6 +142,7 @@ pub fn Attributes.open(place_dir: str, repo: Repo, config: Config, textconv: boo
     for line in lossy(ask_git(place_dir, ["var", "-l"])?).lines() {
         if line.starts_with("GIT_ATTR_SYSTEM=") || line.starts_with("GIT_ATTR_GLOBAL=") {
             let path: str = line[16..line.len()].clone()
+            if !path.is_empty() && !is_absolute(path) { fail Handoff { why: "core.attributesFile is a relative path" } }
             if read_file(path) is .Some(d) { a.below.push(AttrFile.parse(b"", d, true)?) }
         }
     }
@@ -159,7 +160,9 @@ priv fn Attributes.enter(mut a: Attributes, dir: [u8]) needs { std.sys.Fs } fail
         while up > 0 && dir[up - 1] != '/' { up -= 1 }
         a.enter(dir[0..up])?
     }
-    let name = "${a.top}/${lossy(dir)}.gitattributes"
+    let folder = lossy(dir)
+    if folder.contains("\u{FFFD}") { fail Handoff { why: "a folder's name is not UTF-8" } }
+    let name = "${a.top}/$folder.gitattributes"
     if read_file(name) is .Some(d) {
         let kind = try { std.sys.Fs.stat_os(std.path.OsPath.from_str(name))?.kind is .File } catch { std.sys.IoError { .. } => false }
         if !kind { fail Handoff { why: "a .gitattributes is a link" } }

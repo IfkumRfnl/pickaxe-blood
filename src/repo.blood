@@ -38,19 +38,24 @@ pub fn is_absolute(p: str) -> bool {
 /// `p` as seen from `dir`.
 pub fn join(dir: str, p: str) -> str { if is_absolute(p) { "$p" } else { "$dir/$p" } }
 
-priv fn looks_like_git_dir(d: str) -> bool needs { std.sys.Fs } {
+priv fn looks_like_git_dir(d: str) -> bool needs { std.sys.Fs } fails { Handoff } {
     if !path_exists("$d/HEAD") { return false }
+    // Git passes over a directory whose HEAD is garbage.
+    let head = read_word("$d/HEAD") ?? ""
+    let id = head.len() == 40 && is_hex(head)
+    if !id && !head.starts_with("ref: refs/") { fail Handoff { why: "a HEAD is not understood" } }
     if path_exists("$d/commondir") { return true }
     is_dir("$d/objects") && is_dir("$d/refs")
 }
 
 /// The variables that change what git would look at. With any of them set, git answers.
-const FOREIGN: [str; 22] = [
+const FOREIGN: [str; 24] = [
     "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_NAMESPACE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_INDEX_FILE",
     "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
     "GIT_EXTERNAL_DIFF", "GIT_DIFF_OPTS", "GIT_ATTR_SOURCE", "GIT_CEILING_DIRECTORIES", "GIT_NOTES_REF",
     "GIT_NOTES_DISPLAY_REF", "GIT_REF_PARANOIA", "GIT_TEST_DATE_NOW",
+    "GIT_PAGER_IN_USE", "GIT_REFERENCE_BACKEND",
 ]
 
 pub fn Repo.find(start: str) -> Repo needs { std.sys.Fs, std.sys.Env } fails { Handoff } {
@@ -63,15 +68,15 @@ pub fn Repo.find(start: str) -> Repo needs { std.sys.Fs, std.sys.Env } fails { H
     while true {
         let dot = if dir == "/" { "/.git" } else { "$dir/.git" }
         let git_dir = ""
-        if is_dir(dot) { if looks_like_git_dir(dot) { git_dir = dot.clone() } }
+        if is_dir(dot) { if looks_like_git_dir(dot)? { git_dir = dot.clone() } }
         else if read_word(dot) is .Some(word) {
             if !word.starts_with("gitdir: ") { fail Handoff { why: "a .git file is not understood" } }
             let to: str = word[8..word.len()].clone()
             git_dir = join(dir, to)
-            if !looks_like_git_dir(git_dir) { fail Handoff { why: "a .git file points nowhere" } }
+            if !looks_like_git_dir(git_dir)? { fail Handoff { why: "a .git file points nowhere" } }
         }
         let work_tree = dir.clone()
-        if git_dir.is_empty() && looks_like_git_dir(dir) {
+        if git_dir.is_empty() && looks_like_git_dir(dir)? {
             if !prefix.is_empty() { fail Handoff { why: "the current directory is inside a git directory" } }
             git_dir = dir.clone()
             work_tree = ""
@@ -89,6 +94,38 @@ pub fn Repo.find(start: str) -> Repo needs { std.sys.Fs, std.sys.Env } fails { H
         dir = if cut == 1 { "/" } else { dir[0..cut - 1].clone() }
     }
     fail Handoff { why: "this is not a git repository" }
+}
+
+/// Leaves it to git when the settings put the working tree elsewhere than where we found it. Git
+/// ignores them in a linked worktree.
+pub fn Repo.check_place(r: Repo, c: Config) needs { std.sys.Fs } fails { Handoff } {
+    let linked = r.git_dir != r.common_dir
+    let bare = c.flag("core.bare", false)?
+    if r.work_tree.is_empty() {
+        if linked || !bare { fail Handoff { why: "the current directory is a git directory" } }
+        if c.get("core.worktree") is .Some(_) { fail Handoff { why: "core.worktree is set" } }
+        return
+    }
+    if linked { return }
+    if bare { fail Handoff { why: "core.bare is set and there is a working tree" } }
+    if c.get("core.worktree") is .Some(v) {
+        // Submodules say where they are, which is where we are.
+        try {
+            if std.sys.Fs.resolve(join(r.git_dir, v))? != std.sys.Fs.resolve(r.work_tree)? { fail Handoff { why: "core.worktree is set" } }
+        } catch { std.sys.IoError { .. } => fail Handoff { why: "core.worktree does not exist" }, Handoff { why } => fail Handoff { why } }
+    }
+}
+
+/// Whether a ref may be called that: git's check-ref-format.
+pub fn is_ref_name(n: str) -> bool {
+    let before: u8 = '/'
+    for i in 0..n.len() {
+        let c = n.byte(i)
+        if c <= 32 || c == 127 || c == '~' || c == '^' || c == ':' || c == '?' || c == '*' || c == '[' || c == '\\' { return false }
+        if before == '/' && (c == '/' || c == '.') || before == '.' && (c == '.' || c == '/') || before == '@' && c == '{' { return false }
+        before = c
+    }
+    before != '/' && before != '.' && !n.ends_with(".lock") && !n.contains(".lock/")
 }
 
 /// Things that change what history looks like.
@@ -115,6 +152,7 @@ priv fn list_loose(dir: str, name: str, mut out: Vec<Ref>) needs { std.sys.Fs } 
         let full = "$name/${e.name}"
         if e.name.ends_with(".lock") || e.name.starts_with(".") { continue }
         if (e.kind is .Dir) || (!(e.kind is .File) && is_dir("$dir/$full")) { list_loose(dir, full, mut out)?; continue }
+        if !is_ref_name(full) { fail Handoff { why: "a ref has an odd name" } }
         let .Some(d) = read_file("$dir/$full") else { continue }
         out.push(parse_ref(full, d)?)
     }
@@ -195,6 +233,7 @@ pub fn Refs.all(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
         if p[at] != '#' && p[at] != '^' {
             if e < at + 42 { fail Handoff { why: "packed-refs is damaged" } }
             let name = try { std.text.from_utf8_slice(p[at + 41..e])? } catch { _ => fail Handoff { why: "a ref has an odd name" } }
+            if !is_ref_name(name) { fail Handoff { why: "a ref has an odd name" } }
             loose.push(parse_ref(name, p[at..at + 40])?)
         }
         at = e + 1

@@ -119,7 +119,8 @@ def difference(want, got, compare_stderr=True):
         return None
     if got.out != want.out:
         return "stdout"
-    if got.code != want.code:
+    # A git that dies of a signal while it runs for the program is reported the way shells do.
+    if got.code != want.code and not (want.code < 0 and got.code == 128 - want.code):
         return "exit"
     if got.err != want.err and (compare_stderr or want.code):
         return "stderr"

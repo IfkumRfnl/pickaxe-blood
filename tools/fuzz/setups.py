@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Setups that generated repositories do not reach: odd places, settings, refs and outputs.
+
+    python3 tools/fuzz/setups.py --program ./pickaxe --git /path/to/git
+
+Each case is a shell script that makes repositories in an empty folder, and commands to compare there.
+"""
+import argparse, os, shutil, subprocess, sys, tempfile
+
+BASE = """
+git init -q -b main r; cd r; mkdir d
+echo foo > b; git add .; c 1; echo foo > d/b; git add .; c 2; echo foo > a; git add .; c 3; echo bar > b; git add .; c 4
+"""
+MAILMAP = "echo 'Mapped <m@x> <a@example.com>' > .mailmap; git add .; c map; "
+CASES = [
+    ("plain", BASE, "r", ["-Sfoo", "-Gfoo -- d", "-Sfoo --all --oneline"]),
+    ("dot-bare", BASE + MAILMAP + "cd ..; git clone -q --bare r x/.bare; echo 'gitdir: ./.bare' > x/.git; mkdir -p x/d", "x", ["-Sfoo --format='%h %aN'"]),
+    ("dot-bare, below", BASE + "cd ..; git clone -q --bare r x/.bare; echo 'gitdir: ./.bare' > x/.git; mkdir -p x/d", "x/d", ["-Sfoo -- a", "-Sfoo -- b"]),
+    ("core.bare", BASE + "echo '* -diff' > .gitattributes; git config core.bare true", "r/d", ["-Sfoo -- b", "-Sfoo -- d/b", "-Gfoo"]),
+    ("core.worktree", BASE + MAILMAP + "mkdir ../else; git config core.worktree \"$PWD/../else\"", "r/d", ["-Sfoo -- b", "-Sfoo --format=%aN"]),
+    ("core.worktree here", BASE + "git config core.worktree ..", "r/d", ["-Sfoo -- b"]),
+    ("inside .git", BASE + MAILMAP + "echo '* -diff' > .git/.gitattributes", "r/.git", ["-Sfoo --format=%aN", "-Gfoo"]),
+    ("linked worktree", BASE + "git worktree add -q ../w HEAD~1 -b w", "w/d", ["-Sfoo -- b", "-Sfoo --all --format=%h%d"]),
+    ("linked worktree of a bare one", BASE + "cd ..; git clone -q --bare r b.git; git -C b.git worktree add -q ../w", "w/d", ["-Sfoo -- b", "-Sfoo --format=%aN"]),
+    ("submodule", BASE + "cd ..; git init -q sup; cd sup; git -c protocol.file.allow=always submodule -q add ../r s; c 1; cd s; git checkout -q HEAD~1; cd ..; git add .; c 2", "sup",
+        ["-SSubproject", "-GSubproject -- s"]),
+    ("submodule, within", BASE + "cd ..; git init -q sup; cd sup; git -c protocol.file.allow=always submodule -q add ../r s; c 1", "sup/s", ["-Sfoo"]),
+    ("submodule ignored", BASE + "cd ..; git init -q sup; cd sup; git -c protocol.file.allow=always submodule -q add ../r s; c 1; git config -f .gitmodules submodule.s.ignore all; git add .; c 2", "sup",
+        ["-SSubproject", "-GSubproject"]),
+    ("submodule ignored, file gone", BASE + "cd ..; git init -q sup; cd sup; git -c protocol.file.allow=always submodule -q add ../r s; c 1; git config -f .gitmodules submodule.s.ignore all; git add .; c 2; rm .gitmodules", "sup",
+        ["-SSubproject"]),
+    ("broken .gitmodules", BASE + "cd ..; git init -q sup; cd sup; git -c protocol.file.allow=always submodule -q add ../r s; c 1; echo '[[' > .gitmodules", "sup", ["-SSubproject"]),
+    ("full disk", BASE, "r", ["-Sfoo > /dev/full", "-Sfoo --stat > /dev/full"]),
+    ("no stdout", BASE, "r", ["-Sfoo >&-"]),
+    ("a ref beside HEAD", BASE + "git branch foo HEAD~1; git rev-parse HEAD~3 > .git/foo; git rev-parse HEAD~2 > .git/main", "r", ["-Sfoo foo --", "-Sfoo main~1..main"]),
+    ("odd refs", BASE + "git rev-parse HEAD > '.git/refs/heads/main 2'", "r", ["-Sfoo --all", "-Sfoo --branches", "-Sfoo --decorate"]),
+    ("odd packed refs", BASE + "echo \"$(git rev-parse HEAD) refs/heads/zz a\" > .git/packed-refs", "r", ["-Sfoo --all", "-Sfoo --decorate"]),
+    ("options as values", BASE, "r", ["-S --decorate --oneline", "--oneline -S --decorate -- a", "-Sfoo --grep --decorate", "-S -h -Sfoo", "-n -1 -Sfoo", "-Sfoo --since -5"]),
+    ("worktrees of one second", BASE + "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do git worktree add -q --detach ../w$i; (cd ../w$i; echo foo$i > w$i; git add .; GIT_COMMITTER_DATE='1700009999 +0000' git commit -qm w$i); done", "r",
+        ["-Sfoo --all --oneline", "-Sfoo --all -n 3"]),
+    ("a folder that is not UTF-8", BASE + "mkdir $'q\\xff'; echo '* -diff' > $'q\\xff/.gitattributes'; echo foo > $'q\\xff/f'; git add .; c 5", "r", ["-Gfoo"]),
+    ("relative attributes", BASE + "echo '* -diff' > .ga; git config core.attributesFile .ga", "r/d", ["-Gfoo"]),
+    ("empty HEAD inside", BASE + "git init -q in; : > in/.git/HEAD", "r/in", ["-Sfoo main --"]),
+    ("the pager runs", BASE, "r", ["GIT_PAGER_IN_USE=1 TERM=xterm ! -Sfoo"]),
+    ("git's own options first", BASE, "r", ["! -c color.ui=always log -Sfoo", "! -P log -Sfoo", "! --git-dir=.git log -Sfoo --oneline", "! --literal-pathspecs log -Sfoo -- a", "! -C d log -Sfoo -- b", "! --no-pager log -Sfoo"]),
+    ("an object is gone", BASE + "echo foo2 > e; git add .; c wip; $PK -Sfoo2 > /dev/null; git reset -q --hard HEAD~1; git reflog expire --expire=now --all; git gc -q --prune=now; echo foo3 > e; git add .; c 6", "r", ["-Sfoo3", "-Sfoo --oneline"]),
+    ("a date git cannot print", BASE + "echo foo9 > e; git add .; GIT_AUTHOR_DATE='@4601 -1200' git commit -qm odd; echo foo8 >> e; git add .; c 7; echo foo7 >> e; git add .; c 8", "r", ["-Sfoo", "-Gfoo", "-Sfoo --format=%h", "-Sfoo --format=%ad"]),
+    ("broken settings", BASE + "git config core.autocrlf xx", "r", ["-Sfoo"]),
+    ("a brackets pattern in a locale that is not there", BASE + "printf 'a\\303b\\n' > u; git add .; c 9; printf 'a\\303\\274b\\n' > u; git add .; c 10", "r",
+        ["LC_ALL=en_US.UTF-8 ! -G'[\u00fc]' --oneline", "LC_ALL=C.UTF-8 ! -G'[\u00fc]' --oneline", "LC_ALL=C ! -G'[\u00fc]' --oneline"]),
+]
+
+HEAD = """set -e
+n=1700000000
+c() { n=$((n+60)); GIT_AUTHOR_DATE="${GIT_AUTHOR_DATE:-$n +0000}" GIT_COMMITTER_DATE="$n +0000" git commit -q -m "$1"; }
+"""
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--program", required=True)
+    p.add_argument("--git", required=True)
+    p.add_argument("--only")
+    o = p.parse_args()
+    program, git = os.path.abspath(o.program), os.path.abspath(o.git)
+    failed = compared = handed = 0
+    for name, script, where, commands in CASES:
+        if o.only and o.only not in name:
+            continue
+        top = tempfile.mkdtemp(prefix="setups-")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PICKAXE_", "LC_", "LANG"))}
+        env.update(PATH=os.path.dirname(git) + ":" + env["PATH"], HOME=top, LC_ALL="C.UTF-8", TZ="UTC", PICKAXE_CACHE_DIR=top + "/cache", PK=program,
+                   GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@example.com", GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@example.com")
+        r = subprocess.run(["bash", "-c", HEAD + script], cwd=top, env=env, capture_output=True)
+        if r.returncode:
+            sys.exit("%s: the setup fails: %s" % (name, r.stderr.decode(errors="replace")))
+        for cmd in commands:
+            before, words = cmd.split("!", 1) if "!" in cmd else ("", " " + cmd)
+            log = "" if name.startswith("git's own") else " log"
+
+            def ask(prog, more):
+                r = subprocess.run(["bash", "-c", "%s %s%s%s" % (before, prog, log, words)], cwd=os.path.join(top, where), env=dict(env, **more), capture_output=True)
+                return r.returncode, r.stdout, r.stderr
+            want = ask(git, {})
+            for more in ({}, {}, {"PICKAXE_NO_INDEX": "1"}):
+                got = ask(program, more)
+                compared += 1
+                if got != want:
+                    failed += 1
+                    print("DIFFERENCE %s: %s %s\n  git     %r\n  program %r" % (name, cmd, more or "", want, got))
+            code, out, err = ask(program, {"PICKAXE_NO_GIT": "1"})
+            handed += code == 125
+        shutil.rmtree(top)
+    print("setups: %d comparisons, %d differences; %d of the commands go to git" % (compared, failed, handed))
+    sys.exit(1 if failed else 0)
+
+
+main()
