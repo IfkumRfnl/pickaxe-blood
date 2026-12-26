@@ -1,0 +1,161 @@
+/// The parts under the search, each against a slow and obvious way to do the same.
+/// `tools/fuzz` compares the whole program with git.
+namespace pickaxe
+
+priv struct Dice { at: u64 }
+
+@overflow(wrap)
+priv fn Dice.roll(mut d: Dice, sides: u64) -> u64 {
+    d.at = d.at * 6364136223846793005 + 1442695040888963407
+    (d.at >> 33) % sides
+}
+
+priv fn Dice.text(mut d: Dice, len: u64, letters: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..len { out.push(letters.byte(d.roll(letters.len()))) }
+    out
+}
+
+/// git's way: matches do not overlap, the leftmost comes first.
+priv fn count_slowly(d: [u8], n: [u8], fold: bool) -> u64 {
+    let count: u64 = 0
+    let at: u64 = 0
+    while at + n.len() <= d.len() {
+        if same_text(d[at..at + n.len()], n, fold) { count += 1; at += n.len() } else { at += 1 }
+    }
+    count
+}
+
+test "needle: counts like a plain search, at every length" {
+    let dice = Dice { at: 7 }
+    for round in 0..3000 {
+        let text_len = dice.roll(200)
+        let text = dice.text(text_len, "abAB\n")
+        let needle_len = 1 + dice.roll(if round % 10 == 0 { 40 } else { 4 })
+        let from = if text_len > needle_len { dice.roll(text_len - needle_len) } else { 0 }
+        let word: Vec<u8> = if round % 2 == 0 && text_len > needle_len { std.slice.to_vec(text[from..from + needle_len]) } else { dice.text(needle_len, "abAB") }
+        for fold in [false, true] {
+            assert Needle.new(word, fold).count(text) == count_slowly(text, word, fold)
+        }
+    }
+}
+
+test "needle: overlapping matches count once" {
+    assert Needle.new(b"aa", false).count(b"aaaaa") == 2
+    assert Needle.new(b"x", false).count(b"") == 0
+    assert Needle.new(b"ReName", true).count(b"rename RENAME ren") == 2
+}
+
+/// Everything that is not in the ranges.
+priv fn without(d: [u8], cut: [u64]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    for k in 0..cut.len() / 2 {
+        for i in at..cut[k * 2] { out.push(d[i]) }
+        at = cut[k * 2 + 1]
+    }
+    for i in at..d.len() { out.push(d[i]) }
+    out
+}
+
+test "lines: what is left on both sides is the same" {
+    let dice = Dice { at: 11 }
+    let diff = LineDiff.new()
+    for _ in 0..3000 {
+        let len = dice.roll(300)
+        let a = dice.text(len, "ab\n\n")
+        let b: Vec<u8> = []
+        for i in 0..a.len() {
+            let r = dice.roll(60)
+            if r == 0 { continue }
+            if r == 1 { b.push('\n') }
+            b.push(if r == 2 { 'c' } else { a[i] })
+        }
+        diff.run(a, b)
+        assert std.bytes.eq(without(a, diff.gone), without(b, diff.come))
+    }
+}
+
+test "filter: a block that holds the text is never ruled out" {
+    let dice = Dice { at: 13 }
+    let texts: Vec<Vec<u8>> = []
+    let bits: Vec<Vec<u8>> = []
+    for _ in 0..21 {
+        let t = dice.text(400, "abcdefghijklmnopqrstuvwxyzABC_ \n")
+        bits.push(block_bits(t))
+        texts.push(move t)
+    }
+    let rows = rows_of(bits)
+    let sums = row_sums(rows, 21)
+    let ruled_out: u64 = 0
+    for k in 0..21 {
+        for _ in 0..40 {
+            let from = dice.roll(380)
+            let word = std.slice.to_vec(texts[k][from..from + 3 + dice.roll(12)])
+            let can: Vec<bool> = []
+            if !blocks_with(rows, sums, 21, [move word], mut can) { continue }
+            assert can[k]
+            for c in can { if !c { ruled_out += 1 } }
+        }
+        assert std.bytes.eq(bits_from_rows(rows, 21, k), bits[k])
+    }
+    assert ruled_out > 10_000
+}
+
+test "store: a delta copies and inserts, and refuses nonsense" {
+    let out: Vec<u8> = []
+    // From 6 bytes to 7: copy 3 bytes from 2, insert "xy", copy 2 bytes from 0.
+    let d: Vec<u8> = [6, 7, 0x91, 2, 3, 2, 'x', 'y', 0x90, 2]
+    assert apply_delta(b"abcdef", d, mut out)
+    assert std.bytes.eq(out, b"cdexyab")
+    for cut in 2..d.len() { out.clear(); assert !apply_delta(b"abcdef", d[0..cut], mut out) }
+    out.clear()
+    assert !apply_delta(b"abcde", d, mut out)
+    // Beyond the end of the base, and the command git reserves.
+    assert !apply_delta(b"abc", [3, 3, 0x91, 2, 3], mut out)
+    assert !apply_delta(b"abc", [3, 1, 0], mut out)
+}
+
+test "paths: wildcards as git has them" {
+    assert wild_match(b"*.c", b"foo.c", false, false)
+    assert wild_match(b"*.c", b"a/foo.c", false, false)
+    assert !wild_match(b"*.c", b"a/foo.c", true, false)
+    assert wild_match(b"a/**/z", b"a/z", true, false)
+    assert wild_match(b"a/**/z", b"a/b/c/z", true, false)
+    assert !wild_match(b"a/?/z", b"a/bb/z", true, false)
+    assert wild_match(b"[!a-c]x[[:digit:]]", b"dx7", true, false)
+    assert !wild_match(b"[!a-c]x", b"bx", true, false)
+    assert wild_match(b"FOO*", b"foobar", true, true)
+    assert !wild_match(b"foo\\*", b"foobar", true, false)
+}
+
+test "paths: a limit is a file, a folder or a pattern" {
+    let p = PathSpec.none()
+    let ok = try { p.add("../src/", "docs/")?; p.add("*.md", "")?; p.add(":!src/old", "")?; p.finish(); true } catch { Handoff { .. } => false }
+    assert ok
+    assert p.matches(b"src/a/b.c", false)
+    assert !p.matches(b"srcs/b.c", false)
+    assert !p.matches(b"src/old/b.c", false)
+    assert p.matches(b"x/y/read.md", false)
+    assert p.may_hold(b"x/y")
+}
+
+test "macOS: only operators that all regular expressions share" {
+    for good in ["a.*b", "x\\.y", "[a-z]+(foo|bar)?$", "^a{2}", "a\\{2\\}", ""] { assert plain_operators(good) }
+    for bad in ["\\bword", "\\d", "\\<a", "a+?", "a{2}?", "(?:a)", "a\\+?", "\\"] { assert !plain_operators(bad) }
+}
+
+test "regex: a distrusted locale is unsure of characters beyond ASCII, and only of those" {
+    let re = Regex.compile("fo.b", false, true) catch { RegexError.Unsupported { .. } => { assert false; return } }
+    re.distrust()
+    let s = re.scratch()
+    assert re.matches(mut s, b"foob") is .Yes
+    assert re.matches(mut s, b"fob") is .No
+    assert re.matches(mut s, "fo\u{e9}b") is .Unsure
+    assert !re.count(mut s, "a foob\nfo\u{e9}b\n", 0).sure
+    assert re.count(mut s, "a foob\n\u{e9}b\n", 0).sure
+    let plain = Regex.compile("foob", false, true) catch { RegexError.Unsupported { .. } => { assert false; return } }
+    plain.distrust()
+    let t = plain.scratch()
+    assert plain.matches(mut t, "\u{e9}foob") is .Yes
+}

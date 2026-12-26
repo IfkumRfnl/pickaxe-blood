@@ -492,15 +492,42 @@ priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, text: str, flags:
     out.push(if not { against } else { flags })
 }
 
-/// Whether git's regular expressions work on UTF-8 characters here.
-priv fn locale_is_utf8() -> bool needs { std.sys.Env } {
+/// How git's regular expressions see characters here.
+enum Locale { Bytes, Utf8, Unknown }
+
+/// Only names that mean the same on every Linux are trusted: another may not be installed, and
+/// then git falls back to bytes.
+priv fn locale() -> Locale needs { std.sys.Env } {
+    if !(std.os.target() is .Linux) { return .Unknown }
     for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
         if std.sys.Env.var(name) is .Some(v) { if !v.is_empty() {
-            for i in 0..v.len() { if v.byte(i) == '.' { let e = v[i + 1..v.len()].clone(); return e.starts_with("UTF-8") || e.starts_with("utf8") || e.starts_with("UTF8") || e.starts_with("utf-8") } }
-            return false
+            return if v == "C" || v == "POSIX" { .Bytes } else if v == "C.UTF-8" || v == "C.utf8" { .Utf8 } else { .Unknown }
         } }
     }
-    false
+    .Bytes
+}
+
+/// macOS has regular expressions of its own, with more operators than glibc. True when a pattern
+/// uses only what both read the same way.
+pub fn plain_operators(p: [u8]) -> bool {
+    let i: u64 = 0
+    let after_repeat = false
+    while i < p.len() {
+        let c = p[i]
+        if c == '\\' {
+            if i + 1 >= p.len() { return false }
+            let n = p[i + 1]
+            if n >= 'a' && n <= 'z' || n >= 'A' && n <= 'Z' || n >= '0' && n <= '9' || n == '<' || n == '>' || n == '`' || n == '\'' || n >= 128 { return false }
+            i += 1
+            after_repeat = n == '+' || n == '?' || n == '}'
+        } else {
+            let repeat = c == '*' || c == '+' || c == '?' || c == '}'
+            if repeat && after_repeat || c == '(' && i + 1 < p.len() && (p[i + 1] == '?' || p[i + 1] == '*') { return false }
+            after_repeat = repeat
+        }
+        i += 1
+    }
+    true
 }
 
 priv fn make_probe(q: Query) -> Probe needs { std.sys.Env } fails { Handoff } {
@@ -512,7 +539,10 @@ priv fn make_probe(q: Query) -> Probe needs { std.sys.Env } fails { Handoff } {
         let needle = Needle.new(text, q.fold)
         return if std.bytes.find_byte(text, 0, text.len(), '\n') < text.len() { .WholeText { needle: move needle } } else { .Text { needle: move needle } }
     }
-    let re = try { Regex.compile(text, q.fold, locale_is_utf8())? } catch { _ => fail Handoff { why: "the regular expression is not done here" } }
+    if std.os.target() is .MacOs { if !plain_operators(text) { fail Handoff { why: "a regular expression that macOS reads in its own way" } } }
+    let characters = locale()
+    let re = try { Regex.compile(text, q.fold, !(characters is .Bytes))? } catch { _ => fail Handoff { why: "the regular expression is not done here" } }
+    if characters is .Unknown { re.distrust() }
     if q.look is .Lines { return .Lines { re: move re } }
     if re.facts.line_local { .Matches { re: move re } } else { .WholeMatches { re: move re } }
 }

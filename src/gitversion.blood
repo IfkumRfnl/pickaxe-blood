@@ -48,6 +48,7 @@ pub fn check_git_version(dir: str, home: str) needs { std.sys.Env, std.sys.Fs, s
     let said = lossy(ask_git(dir, ["version"])?)
     if version_number(said) < OLDEST { fail Handoff { why: "this git is older than 2.46" } }
     if file is .Some(f) {
-        try { std.sys.Fs.make_dir_all(home)?; place_file(home, "git-version", "$f\n$said")? } catch { std.sys.IoError { .. } => {} }
+        // Without the file the next run asks git again.
+        if (try std.sys.Fs.make_dir_all(home)) is .Ok(_) { let _ = try place_file(home, "git-version", "$f\n$said") }
     }
 }

@@ -405,7 +405,7 @@ priv fn rx_longest(re: pickaxe.Regex, mut t: RxTable, mut seen: Vec<u32>, mut ro
 
 /// Does the text, usually a line with its newline, have a match? `regexec_buf` without flags.
 pub fn Regex.matches(re: pickaxe.Regex, mut scratch: pickaxe.RegexScratch, text: [u8]) -> pickaxe.RegexVerdict {
-    if re.facts.odd_case && Regex.has_odd_case(text) { return .Unsure }
+    if rx_is_odd(re, text) { return .Unsure }
     if re.plain { return if text.len() > 0 && std.bytes.find(text, 0, text.len(), re.scan.texts[0]) < text.len() { .Yes } else { .No } }
     if text.len() >= 64 && !re.scan.texts.is_empty() {
         if rx_scan_next(re.scan, text, 0) == text.len() { return .No }
@@ -418,13 +418,13 @@ pub fn Regex.matches(re: pickaxe.Regex, mut scratch: pickaxe.RegexScratch, text:
 /// newline included. The fast way through many lines. An `Unsure` line may have one; `end` is
 /// where to go on after either.
 pub fn Regex.next_line(re: pickaxe.Regex, mut scratch: pickaxe.RegexScratch, data: [u8], from: u64) -> pickaxe.RegexMatch {
-    if !re.facts.odd_case { return rx_next_line(re, mut scratch, data, from) }
+    if !re.facts.odd_case && !re.facts.wary { return rx_next_line(re, mut scratch, data, from) }
     // Never far ahead of the line returned, or many odd lines would take quadratic time.
     let at = from
     let reach: u64 = 256
     while at < data.len() {
         let end = if data.len() - at <= reach { data.len() } else { rx_line_end(data, at + reach) }
-        let odd = rx_odd_case(data, at, end)
+        let odd = rx_next_odd(re, data, at, end)
         let stop = if odd < end { rx_line_start(data, at, odd) } else { end }
         let line = rx_next_line(re, mut scratch, data[..stop], at)
         if line.verdict != .No { return line }
@@ -477,7 +477,7 @@ priv fn rx_line_end(d: [u8], at: u64) -> u64 {
 /// moves its pointer: `^`, `\b` and the rest know nothing of what comes before `from`. `not_bol`
 /// is REG_NOTBOL. The positions are in `data`.
 pub fn Regex.find(re: pickaxe.Regex, mut scratch: pickaxe.RegexScratch, data: [u8], from: u64, not_bol: bool) -> pickaxe.RegexMatch {
-    if re.facts.odd_case && from < data.len() && Regex.has_odd_case(data[from..]) { return RegexMatch { verdict: .Unsure, start: data.len(), end: data.len() } }
+    if from < data.len() && rx_is_odd(re, data[from..]) { return RegexMatch { verdict: .Unsure, start: data.len(), end: data.len() } }
     rx_first_match(re, mut scratch, data, from, not_bol)
 }
 
@@ -605,7 +605,7 @@ priv fn rx_starts_differ(re: pickaxe.Regex, a: u32, b: u32) -> bool {
 /// How many matches git counts: `contains` in diffcore-pickaxe.c. Stops at `limit` unless that
 /// is 0.
 pub fn Regex.count(re: pickaxe.Regex, mut scratch: pickaxe.RegexScratch, data: [u8], limit: u64) -> pickaxe.RegexCount {
-    if re.facts.odd_case && Regex.has_odd_case(data) { return RegexCount { count: 0, sure: false } }
+    if rx_is_odd(re, data) { return RegexCount { count: 0, sure: false } }
     let count: u64 = 0
     // Line by line is only better when a literal rules out most of them.
     if !re.facts.line_local || re.plain || re.scan.texts.is_empty() {
@@ -638,6 +638,34 @@ priv fn rx_count(re: pickaxe.Regex, mut scratch: pickaxe.RegexScratch, data: [u8
         if limit != 0 && count == limit { break }
     }
     true
+}
+
+/// The first character in `d[from..to]` that makes the answer uncertain, or `to`.
+priv fn rx_next_odd(re: pickaxe.Regex, d: [u8], from: u64, to: u64) -> u64 {
+    if !re.facts.wary { return rx_odd_case(d, from, to) }
+    let at = from
+    while true {
+        at = std.bytes.find_non_ascii(d, at, to)
+        if at >= to { return to }
+        // A line without the literals has no match under any rules.
+        if re.icase || re.scan.texts.is_empty() || re.facts.can_match_newline { return at }
+        let end = std.num.min(rx_line_end(d, at), to)
+        let line = d[rx_line_start(d, from, at)..end]
+        if rx_scan_next(re.scan, line, 0) < line.len() { return at }
+        at = end
+    }
+    to
+}
+
+priv fn rx_is_odd(re: pickaxe.Regex, d: [u8]) -> bool { (re.facts.odd_case || re.facts.wary) && rx_next_odd(re, d, 0, d.len()) < d.len() }
+
+/// For a locale nobody here can know: where the rules for characters beyond ASCII could change
+/// the answer, texts with such characters are `Unsure`.
+pub fn Regex.distrust(mut re: pickaxe.Regex) {
+    if !re.facts.mode_matters && !re.facts.ctype_matters { return }
+    re.facts.wary = true
+    // A letter beyond ASCII may be the other case of one within.
+    if re.icase { re.facts.literals = [] }
 }
 
 /// Has the text a character that `RegexFacts.odd_case` is about?

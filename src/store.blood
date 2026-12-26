@@ -246,10 +246,8 @@ pub fn Reader.unzip(mut r: Reader, d: [u8], body: u64, size: u64, mut out: Vec<u
     out.reserve(size + 16)
     // A deflate stream is at most a few bytes per 16 KiB longer than its content.
     let end = std.num.min<u64>(d.len(), body + size + size / 1024 + 64)
-    let got = try {
-        std.compress.deflate.inflate_zlib_consumed_with_scratch_into(
-            d[body..end], std.compress.deflate.Options { max_out: size, max_blocks: std.u64.MAX }, mut r.scratch, mut out)?.written
-    } catch { _ => std.u64.MAX }
+    let options = std.compress.deflate.Options { max_out: size, max_blocks: std.u64.MAX }
+    let got = match try std.compress.deflate.inflate_zlib_consumed_with_scratch_into(d[body..end], options, mut r.scratch, mut out) { .Ok(x) => x.written, .Err(_) => std.u64.MAX }
     if got != size { fail Handoff { why: "an object does not unpack" } }
 }
 
@@ -330,10 +328,8 @@ priv fn Reader.load_loose_file(mut r: Reader, st: Store, oid: [u8]) -> u64 needs
         let found = try { std.sys.Fs.read_into(loose_path(dir, oid), mut file)?; true } catch { std.sys.IoError { .. } => false }
         if !found { continue }
         let raw: Vec<u8> = []
-        let n = try {
-            std.compress.deflate.inflate_zlib_consumed_with_scratch_into(
-                file, std.compress.deflate.Options { max_out: std.u64.MAX, max_blocks: std.u64.MAX }, mut r.scratch, mut raw)?.written
-        } catch { _ => 0 }
+        let options = std.compress.deflate.Options { max_out: std.u64.MAX, max_blocks: std.u64.MAX }
+        let n = match try std.compress.deflate.inflate_zlib_consumed_with_scratch_into(file, options, mut r.scratch, mut raw) { .Ok(x) => x.written, .Err(_) => 0 }
         let kind: u8 = if starts_with_at(raw, 0, b"commit ") { KIND_COMMIT }
             else if starts_with_at(raw, 0, b"tree ") { KIND_TREE }
             else if starts_with_at(raw, 0, b"blob ") { KIND_BLOB }

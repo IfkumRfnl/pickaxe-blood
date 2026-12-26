@@ -28,8 +28,7 @@ priv fn read_word(path: str) -> Option<str> needs { std.sys.Fs } {
     let .Some(d) = read_file(path) else { return .None }
     let n = d.len()
     while n > 0 && (d[n - 1] == '\n' || d[n - 1] == '\r') { n -= 1 }
-    let text: Option<str> = try { .Some(std.text.from_utf8_slice(d.view_of()[0..n])?) } catch { _ => .None }
-    text
+    match try std.text.from_utf8_slice(d.view_of()[0..n]) { .Ok(text) => .Some(text), .Err(_) => .None }
 }
 
 pub fn is_absolute(p: str) -> bool {

@@ -912,7 +912,7 @@ class Builder:
         facts.people = list(self.people)
         facts.dates = sorted(n[2] for n in self.nodes)
         facts.env["TZ"] = rng.choice(TIMEZONES)
-        facts.env["LC_ALL"] = rng.choice(["C", "C.UTF-8"])
+        facts.env["LC_ALL"] = rng.choice(["C", "C.UTF-8", "en_US.UTF-8"])
         if facts.cwd == "repo" and not bare:
             facts.subdirs = sorted({p.split(b"/")[0] for p in work if b"/" in p})
             facts.subdirs = [d for d in facts.subdirs if os.path.isdir(os.path.join(os.fsencode(top), d))]

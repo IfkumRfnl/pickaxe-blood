@@ -113,6 +113,10 @@ def difference(want, got, compare_stderr=True):
         return "timeout"
     if got.code < 0 and got.code != want.code:
         return "crash %d" % -got.code
+    if want.code == 128 and got.code == 0 and any(x in want.err for x in GIT_LACKS) and got.out.startswith(want.out):
+        # DESIGN.md, "Differences": git stopped at an object the repository lacks and the program never needed.
+        difference.lacking += 1
+        return None
     if got.out != want.out:
         return "stdout"
     if got.code != want.code:
@@ -120,6 +124,10 @@ def difference(want, got, compare_stderr=True):
     if got.err != want.err and (compare_stderr or want.code):
         return "stderr"
     return None
+
+
+difference.lacking = 0
+GIT_LACKS = (b"unable to read tree", b"unable to read ", b"Could not read ", b"Failed to traverse parents")
 
 
 def first_difference(a, b):
@@ -291,6 +299,8 @@ def ask_all(o, asker, rng, tally, reports, label, deadline):
                 tally["git too slow"] += 1
                 break
             tally["compared"] += 1
+            tally["lacking"] += difference.lacking
+            difference.lacking = 0
             if want.code:
                 tally["git failed"] += 1
             elif want.out:
@@ -368,7 +378,7 @@ def real_facts(o, seed):
             r.refs.append(line)
     if g("rev-parse", "--is-bare-repository").strip() == b"false":
         r.subdirs = [d for d in sorted({p.split(b"/")[0] for p in r.paths if b"/" in p}) if os.path.isdir(os.path.join(os.fsencode(o.repo), d))]
-    r.env = {"TZ": rng.choice(gen_repo.TIMEZONES), "LC_ALL": rng.choice(["C", "C.UTF-8"])}
+    r.env = {"TZ": rng.choice(gen_repo.TIMEZONES), "LC_ALL": rng.choice(["C", "C.UTF-8", "en_US.UTF-8", "de_DE.ISO-8859-1"])}
     r.features = ["real", os.path.basename(o.repo)]
     return r
 
@@ -462,6 +472,8 @@ def summary(o, t):
         o.mode, t["repositories"], t["compared"], t["wall"], t["compared"] / max(t["wall"], 0.001), o.jobs))
     print("  answered by the program itself %d (%.1f%%), handed to git %d (%.1f%%)" % (t["native"], 100 * t["native"] / n, t["handed"], 100 * t["handed"] / n))
     print("  git printed something in %d, failed in %d, was too slow in %d" % (t["with output"], t["git failed"], t["git too slow"]))
+    if t["lacking"]:
+        print("  answered where git died for want of an object nobody needed: %d" % t["lacking"])
     reasons = sorted(((c, k[1]) for k, c in t.items() if isinstance(k, tuple) and k[0] == "handed"), reverse=True)
     for c, why in reasons[:o.reasons]:
         print("    %6d  %s" % (c, why))

@@ -289,7 +289,7 @@ priv fn Index.unpack(x: Index, b: BlockRef, mut scratch: std.compress.zstd.Decom
     if b.from > d.len() || b.len.to_u64() > d.len() - b.from { return false }
     let packed = d[b.from..b.from + b.len.to_u64()]
     if std.hash.wyhash(packed, 5) != b.sum { return false }
-    let n = try { std.compress.zstd.decompress_with_scratch_into(packed, b.raw.to_u64(), mut scratch, mut k.text)? } catch { _ => std.u64.MAX }
+    let n = match try std.compress.zstd.decompress_with_scratch_into(packed, b.raw.to_u64(), mut scratch, mut k.text) { .Ok(n) => n, .Err(_) => std.u64.MAX }
     if n != b.raw.to_u64() { return false }
     for i in b.entry.to_u64()..b.entry.to_u64() + b.entries.to_u64() * 4 { k.entries.push(x.entries[i]) }
     true
@@ -469,7 +469,8 @@ pub fn Index.save(x: Index, h: History, r: Records, fresh_pairs: [u32], blocks: 
     let names: Vec<str> = []
     for i in 0..from { names.push(x.names[i].clone()) }
     names.push(segment_name(id))
-    try { write_index(x.dir, names, b.data)? } catch { std.sys.IoError { .. } => {} }
+    // A failure leaves the index as it was: it is only ever a shortcut.
+    let _ = try write_index(x.dir, names, b.data)
 }
 
 /// Puts a file in place under its final name in one step, or not at all.

@@ -166,11 +166,11 @@ test "what the caller has to provide" {
     let f = Format.compile(s)?
     assert !f.shows_notes() && f.uses_mailmap()
     assert f.wants() == Wants { raw: true, oid_short: false, tree_short: false, parent_shorts: false, parents: false, refs: false }
-    assert f.ref_style() is .Off
+    assert f.refs is .Off
     let _ = s.option("--format=%d%h")?
     let g = Format.compile(s)?
     assert g.wants() == Wants { raw: false, oid_short: true, tree_short: false, parent_shorts: false, parents: false, refs: true }
-    assert g.ref_style() is .Short && !g.uses_mailmap()
+    assert g.refs is .Short && !g.uses_mailmap()
     assert !s.option("--name-only")?
 }
 
