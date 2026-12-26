@@ -435,7 +435,7 @@ pub struct Room {
 
 /// Writes what this run has found out: the new blocks lie in the writer's file already and are
 /// about the first `keep` of `r.fresh`.
-pub fn Index.save(mut x: Index, mut h: History, mut r: Records, st: Store, mut w: Writer, keep: u64, room: Room, workers: u64) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+pub fn Index.save(mut x: Index, mut h: History, mut r: Records, mut w: Writer, keep: u64, room: Room, workers: u64) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     // Nothing that is damaged may get a new checksum.
     if w.failed || w.path.is_empty() || (try x.rest(mut h, mut r, workers)) is .Err(_) { w.drop_file(); return }
     let size: u64 = 0
@@ -465,12 +465,12 @@ pub fn Index.save(mut x: Index, mut h: History, mut r: Records, st: Store, mut w
     late.retain { c => c.to_u64() < m.commits }
     late_blobs.retain { b => b.to_u64() < m.blobs }
 
+    if room.wanted > 0 { w.shed(h, size, room.wanted) }
     let foot: Vec<u8> = []
     let nothing: Vec<u8> = []
     let ok = try w.during() { desk => {
         let pen = Pen.new()
         for i in from..x.segments.len() { if !x.move_blocks(x.segments[i], desk, mut pen) { return .Err(Handoff { why: INDEX_DAMAGED }) } }
-        fill_texts(desk, h, r, st, size, room, workers)
         desk.close_chunk(mut pen)
         let data = desk.at.load(std.sync.Ordering.Acquire)
         let b = Builder { table: [], ok: true }
@@ -552,34 +552,35 @@ priv fn Index.move_blocks(x: Index, s: Segment, desk: Desk, mut pen: Pen) -> boo
     true
 }
 
-/// Big records have left their text out so far. The smallest get it now, as long as the index stays
-/// well below the size of the repository.
-priv fn fill_texts(desk: Desk, h: History, r: Records, st: Store, size: u64, room: Room, workers: u64) needs { std.sys.Fs, std.tasks.Tasks } {
-    let todo: Vec<(u32, u64)> = []
-    std.sync.Mutex.with(desk.drawer) { mut s => { for i in 0..s.blocks.len() { if s.blocks[i].len == 0 { todo.push((s.blocks[i].text, i)) } } } }
+/// Leaves out the texts of big records, the largest first, when the index would not stay well below
+/// the size of the repository. They can be read there again. What is left moves to another file.
+priv fn Writer.shed(mut w: Writer, h: History, size: u64, wanted: u64) needs { std.sys.Fs, std.sys.Clock } {
     let tables = h.commits.len() * 57 + h.blobs.len() * 32 + h.pairs.size() + h.paths.text.len() * 2
-    if todo.len() == 0 || size + tables + desk.at.load(std.sync.Ordering.Acquire) >= room.wanted { return }
-    todo.sort()
-    let next = std.sync.Atomic.new(0u64)
-    let budget = memory_share(192_000_000, workers)
-    let _: Vec<bool> = std.tasks.run_workers(std.num.min<u64>(workers, todo.len()), |_w: u64| -> bool {
-        let reader = Reader.new(budget)
-        let s = LineDiff.new()
-        let pen = Pen.new()
-        while true {
-            let i = next.fetch_add(1, std.sync.Ordering.Relaxed)
-            if i >= todo.len() || size + tables + desk.at.load(std.sync.Ordering.Acquire) >= room.wanted { break }
-            let at = todo[i].1
-            let b = std.sync.Mutex.with(desk.drawer) { mut s => s.blocks[at] }
-            let k = Block.new()
-            let read = try { k.read(h, st, mut reader, mut s, b.blob, r.base.at(b.blob.to_u64()))?; true } catch { Handoff { .. } => false }
-            // Without its text it is read again when a search needs it.
-            if !read || k.text.len().to_u32() != b.text { continue }
-            desk.write_text(mut pen, k, mut b)
-            std.sync.Mutex.with(desk.drawer) { mut s => { s.blocks[at] = b } }
-        }
-        true
-    })
+    let total = size + tables + w.at
+    if total <= wanted { return }
+    let big: Vec<(u32, u64)> = []
+    for i in 0..w.blocks.len() { if w.blocks[i].blob != NONE && w.blocks[i].len > 0 { big.push((w.blocks[i].len, i)) } }
+    if big.len() == 0 { return }
+    big.sort()
+    while big.len() > 0 && total > wanted {
+        let (len, i) = big[big.len() - 1]
+        big.truncate(big.len() - 1)
+        w.blocks[i].len = 0
+        total -= len.to_u64()
+    }
+    let old = match (try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(w.path))) { .Ok(m) => move m, .Err(_) => { w.failed = true; return } }
+    let slim = Writer.new(w.dir, part_file(w.dir), w.big)
+    let moved = try slim.during() { desk => {
+        let d = old.view_of()
+        for i in 0..w.blocks.len() { if w.blocks[i].len > 0 { w.blocks[i].from = desk.write(piece(d, w.blocks[i].from, w.blocks[i].len)) } }
+        for i in 0..w.chunks.len() { w.chunks[i].from = desk.write(piece(d, w.chunks[i].from, w.chunks[i].len)) }
+        .Ok(true)
+    } }
+    std.ReadMap.close(move old) ?? ()
+    std.sys.Fs.remove(w.path) ?? ()
+    w.path = slim.path.clone()
+    w.at = slim.at
+    w.failed = slim.failed || moved is .Err(_)
 }
 
 /// Puts a file in place under its final name in one step, or not at all.

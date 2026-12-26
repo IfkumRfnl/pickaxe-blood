@@ -143,8 +143,14 @@ const WORD = "[A-Za-z_][A-Za-z0-9_]{7,39}";
  * recent    the first word added by the newest commit that adds one its parent does not have
  * regex     -G with the rare word's halves and `.*` in between
  * folder    the common word again, within the top folder with the most files
+ * file      and within the source file that the newest 1,000 commits changed most often, of those that hold it
+ * small     and within the folder of 10 to 100 files whose source files they changed most often
+ *
+ * The repository with snapshots has the texts and paths of the one it is made from. There, all searches
+ * are over all refs, and the last two also over the main line alone.
  */
 export function searches(repo, dir, data) {
+  if (repo.base) return withSnapshots(searches(REPOS.find((r) => r.name === repo.base), dir, data));
   const file = path.join(data, `${repo.name}.json`);
   if (!existsSync(file)) {
     const inFiles = new Map(), times = new Map(), folders = new Map();
@@ -173,18 +179,36 @@ export function searches(repo, dir, data) {
       recent = words.find((w) => spawnSync(process.env.GIT ?? "git", ["-C", dir, "grep", "-qF", w, `${c}^`]).status === 1);
       if (recent) break;
     }
-    writeFileSync(file, JSON.stringify({ common, rare, absent: "zq_no_such_word", recent, folder: most(folders) }, null, 2) + "\n");
+    const holds = lines(git(dir, ["grep", "-IlF", common, "refs/heads/bench"])).map((l) => l.slice("refs/heads/bench:".length));
+    const all = lines(git(dir, ["ls-tree", "-r", "--name-only", "refs/heads/bench"]));
+    const parents = (f) => f.split("/").slice(0, -1).map((_, i, a) => a.slice(0, i + 1).join("/"));
+    const count = (names) => { const m = new Map(); for (const n of names) m.set(n, (m.get(n) ?? 0) + 1); return m; };
+    const sizes = count(all.flatMap(parents));
+    const held = new Set([...holds, ...holds.flatMap(parents)]);
+    const changed = { file: [], small: [] };
+    for (const c of git(dir, ["log", "--no-merges", "--max-count=1000", "--format=%x00", "--name-only", "refs/heads/bench"]).toString("latin1").split("\0")) {
+      const names = lines(Buffer.from(c, "latin1")).filter((f) => /\.(c|h|js|rs)$/.test(f) && held.has(f));
+      changed.file.push(...names);
+      changed.small.push(...new Set(names.flatMap(parents).filter((d) => sizes.get(d) >= 10 && sizes.get(d) <= 100)));
+    }
+    writeFileSync(file, JSON.stringify({ common, rare, absent: "zq_no_such_word", recent, folder: most(folders), file: most(count(changed.file)), small: most(count(changed.small)) }, null, 2) + "\n");
   }
   const t = JSON.parse(readFileSync(file, "utf8"));
   const show = ["--format=%h %ad %s", "--date=short"];
-  const where = repo.snapshots ? ["--all"] : [];
   const half = t.rare.length >> 1;
   return {
-    common: ["log", ...where, `-S${t.common}`, ...show],
-    rare: ["log", ...where, `-S${t.rare}`, ...show],
-    absent: ["log", ...where, `-S${t.absent}`, ...show],
-    recent: ["log", ...where, `-S${t.recent}`, ...show],
-    regex: ["log", ...where, `-G${t.rare.slice(0, half)}.*${t.rare.slice(half)}`, ...show],
-    folder: ["log", ...where, `-S${t.common}`, ...show, "--", t.folder],
+    common: ["log", `-S${t.common}`, ...show],
+    rare: ["log", `-S${t.rare}`, ...show],
+    absent: ["log", `-S${t.absent}`, ...show],
+    recent: ["log", `-S${t.recent}`, ...show],
+    regex: ["log", `-G${t.rare.slice(0, half)}.*${t.rare.slice(half)}`, ...show],
+    folder: ["log", `-S${t.common}`, ...show, "--", t.folder],
+    file: ["log", `-S${t.common}`, ...show, "--", t.file],
+    small: ["log", `-S${t.common}`, ...show, "--", t.small],
   };
 }
+
+const withSnapshots = (all) => {
+  const out = Object.fromEntries(Object.entries(all).map(([name, [log, ...args]]) => [name, [log, "--all", ...args]]));
+  return { ...out, "file, main line": all.file, "small, main line": all.small };
+};

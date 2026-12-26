@@ -22,6 +22,8 @@ pub struct BlockRef {
 
 /// Records of this size get a block of their own.
 pub const BIG: u64 = 1_048_576
+/// And from this size on the text is not kept at all.
+const HUGE: u64 = 8_388_608
 
 pub struct Writer {
     /// The file being written, or empty when there is to be no index, and the folder it is in.
@@ -167,11 +169,11 @@ pub fn Desk.write_text(d: Desk, mut p: Pen, k: Block, mut b: BlockRef) needs { s
     if p.payload.cap() > 8_000_000 { p.payload = []; p.packed = [] }
 }
 
-/// Takes a finished block. The text of a big one is left out for now.
+/// Takes a finished block. The text of a huge one is left out.
 pub fn Desk.put(d: Desk, mut p: Pen, k: Block, big: bool) needs { std.sys.Fs } {
     if !d.is_on() { return }
     let b = BlockRef { from: 0, len: 0, raw: 0, text: k.text.len().to_u32(), sum: 0, chunk: 0, column: 0, columns: 0, blob: if big { k.entries[0] } else { NONE } }
-    if !big { d.write_text(mut p, k, mut b) }
+    if !big || (k.text.len() < HUGE && k.text.len() >= BIG) { d.write_text(mut p, k, mut b) }
     d.file(mut p, b, slices_of(k.text))
 }
 

@@ -324,7 +324,7 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
         for p in st.packs { packs += p.data.len() }
         let limit = index_limit()
         let room = Room { limit, wanted: if finder.writer.big == BIG { packs * 2 / 5 } else { 0 } }
-        index.save(mut h, mut finder.case.records, st, mut finder.writer, finder.keep, room, workers)
+        index.save(mut h, mut finder.case.records, mut finder.writer, finder.keep, room, workers)
         trim_home(store.home, store.dir, limit)
         watch.lap("saving")
     }
