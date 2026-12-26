@@ -17,6 +17,8 @@ pub struct Config {
 /// has something to say. Usually no process is started. `home` is where notes may be kept, or empty.
 pub fn Config.open(dir: str, repo: Repo, home: str) -> Config
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Handoff } {
+    // Git stops at an odd value as soon as it needs to know.
+    let _ = try { switched_on("GIT_ATTR_NOSYSTEM")? } catch { Unusual { what } => fail Handoff { why: what } }
     let notes = cache_home() ?? ""
     let git = Git.find(notes)
     let ours = git.read_alone(dir, repo)

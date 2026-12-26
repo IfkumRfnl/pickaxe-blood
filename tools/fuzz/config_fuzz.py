@@ -301,7 +301,8 @@ def readings(args, world):
 
 SETTINGS = [b"[log]\nabbrevCommit = true\n", b"[log]\ndate = iso\n", b"[format]\npretty = %h %an %s\n", b"[log]\ndecorate = short\n", b"[core]\nabbrev = 9\n", b"[diff]\nrenames = false\n",
             b"[log]\ndate = nonsense\n", b"[core]\ncommentChar = auto\n", b"[diff]\ncontext = x\n", b"[core]\nabbrev = 2\n", b"[pretty]\nmine = %H\n[format]\npretty = mine\n", b"[i18n]\nlogOutputEncoding = latin1\n",
-            b"[safe]\ndirectory = *\n", b"[safe]\ndirectory\n", b"[pager]\nlog = false\n", b"[user]\nuseConfigOnly = true\n", b"[core]\nattributesFile = ~/attributes\n", b"[core]\nattributesFile = etc/x\n"]
+            b"[safe]\ndirectory = *\n", b"[safe]\ndirectory\n", b"[pager]\nlog = false\n", b"[user]\nuseConfigOnly = true\n", b"[core]\nattributesFile = ~/attributes\n", b"[core]\nattributesFile = etc/x\n",
+            b"[core]\nattributesFile =\n", b"[core]\nattributesFile = :(optional)/none\n", b"[diff \"astextplain\"]\ntextconv = astextplain\n", b"[diff \"up\"]\ntextconv = tr a-z A-Z <\n"]
 
 
 def whole(args, world):
@@ -317,7 +318,11 @@ def whole(args, world):
             if os.path.exists(world.at(name)):
                 with open(world.at(name), "ab") as f:
                     f.write(b"\n" + rng.choice(SETTINGS))
-        world.write("home/attributes", b"f binary\n" if rng.random() < 0.5 else b"f diff\n")
+        for name in ("home/attributes", "home/.config/git/attributes", "xdg/git/attributes"):
+            if rng.random() < 0.5:
+                world.write(name, rng.choice([b"f binary\n", b"f diff\n", b"f diff=up\n", b"* -diff\n", b"g binary\n", b""]))
+        if rng.random() < 0.2:
+            env["GIT_ATTR_NOSYSTEM"] = rng.choice(["1", "0", "", "no", "maybe"])
         query = rng.choice([["-Sfoo"], ["-Gfoo"], ["-Sfoo", "--oneline"], ["-Gfoo", "-1", "--all"]])
         want = common.run([args.git, "log"] + query, env, world.at(place[0]))
         for more in ({}, {}, {"PICKAXE_NO_INDEX": "1"}):
@@ -383,6 +388,18 @@ def trust(args, world):
     search([], "after a new setting, again")
     world.write("home/.gitconfig", b"[log]\nabbrevCommit = true\n")
     search([], "after a setting of the user")
+    # Git for Windows brings such a driver, and no file here uses it.
+    driver = b"[diff \"astextplain\"]\ntextconv = astextplain\n"
+    for more in (b"", b"[core]\nattributesFile = ~/attributes\n", b"[core]\nattributesFile = " + world.at("etc/attributes").encode() + b"\n"):
+        world.write("home/.gitconfig", driver + more)
+        for rules in (b"", b"g binary\n", b"f -diff\n"):
+            for name in ("home/attributes", "etc/attributes", "home/.config/git/attributes", "xdg/git/attributes"):
+                world.write(name, rules)
+            for e in ({}, {"GIT_ATTR_NOSYSTEM": "1"}, {"XDG_CONFIG_HOME": world.at("xdg")}, {"PICKAXE_NO_INDEX": "1"}):
+                search([], "a textconv driver, -S", **e)
+                search([], "a textconv driver, -G", ("-Gfoo",), **e)
+    world.write("home/.gitconfig", driver + b"[core]\nattributesFile = attributes\n")
+    search(None, "a relative path to the attributes", ("-Gfoo",))
     world.write("home/.gitconfig", b"[safe]\nbareRepository = explicit\n")
     search(None, "bare repositories are not welcome", cwd=world.at("work/bare.git"))
     search([], "but others are")

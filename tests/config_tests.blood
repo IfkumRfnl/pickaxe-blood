@@ -121,3 +121,24 @@ test "git: versions" {
     assert version_number("2.39.5 (Apple Git-154)") == 2_039
     assert version_number("") == 0
 }
+
+/// The attribute files with these settings and variables, or `git` when git has to be asked.
+priv fn attribute_names(settings: [u8], variables: [(str, str)]) -> str {
+    let map = std.sys.EnvMap.from(variables) ?? std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(map), std.sys.MemFs } {
+        try { std.text.join(attribute_files(Config.parse(settings), "/etc/gitattributes")?, " ") } catch { Unusual { .. } => "git" }
+    }
+}
+
+test "config: where the attributes are" {
+    assert attribute_names(b"", [("HOME", "/h")]) == "/etc/gitattributes /h/.config/git/attributes"
+    assert attribute_names(b"", [("HOME", "/h"), ("XDG_CONFIG_HOME", "/x")]) == "/etc/gitattributes /x/git/attributes"
+    assert attribute_names(b"", [("HOME", "/h"), ("XDG_CONFIG_HOME", "")]) == "/etc/gitattributes /h/.config/git/attributes"
+    assert attribute_names(b"", [("GIT_ATTR_NOSYSTEM", "1")]) == ""
+    assert attribute_names(b"", [("GIT_ATTR_NOSYSTEM", "maybe")]) == "git"
+    assert attribute_names(b"global\0core.attributesfile\n~/a\0", [("HOME", "/h")]) == "/etc/gitattributes /h/a"
+    assert attribute_names(b"global\0core.attributesfile\n/b\0", [("HOME", "/h"), ("GIT_ATTR_NOSYSTEM", "yes")]) == "/b"
+    for odd in ["a", "", "~u/a", "%(prefix)/a", ":(optional)/a"] {
+        assert attribute_names("global\0core.attributesfile\n$odd\0", [("HOME", "/h")]) == "git"
+    }
+}
