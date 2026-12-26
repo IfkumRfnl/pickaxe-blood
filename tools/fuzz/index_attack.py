@@ -145,7 +145,7 @@ class Attack:
             return self.tally.update({"nothing to damage": 1})
         path = max(names, key=lambda p: len(good[p])) if rng.random() < 0.7 else rng.choice(names)
         places = self.points(good[path])
-        for at in sorted(rng.sample(places, min(80, len(places)))):
+        for at in sorted(rng.sample(places, min(200, len(places)))):
             if deadline and time.time() > deadline:
                 break
             data = bytearray(good[path])

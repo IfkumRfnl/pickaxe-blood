@@ -10,7 +10,8 @@ NEVER = 1 << 63     # and for these none at all
 
 
 def write_graph(git, env, top, gitdir, rng, commits, kind, latest=0):
-    """kind: '' (plain), bloom, split, split-bloom, part, mixed, damaged, damaged-bloom. Returns words that describe it."""
+    """kind: '' (plain), bloom, split, split-bloom, part, damaged. Returns words that describe it. For mixed (layers with
+    filters of different versions) and damaged-bloom git says something on stderr with every answer; ask for these by name."""
     said = []
     if latest >= NEVER:
         return said
@@ -65,18 +66,20 @@ def write_graph(git, env, top, gitdir, rng, commits, kind, latest=0):
 
 
 def damage(path, rng, filters=False):
-    """filters: only the tables of the changed-path filters, in ways git notices."""
+    """filters: damage for which git only complains and goes on, most of it in the tables of the changed-path filters."""
     os.chmod(path, 0o644)
     with open(path, "rb") as f:
         data = bytearray(f.read())
     chunks = {bytes(data[8 + i * 12:12 + i * 12]): struct.unpack_from(">Q", data, 12 + i * 12)[0] for i in range(data[6] + 1)}
     if filters and b"BIDX" in chunks:
-        what = rng.choice(["index too far", "index backwards", "no index"])
+        what = rng.choice(["index too far", "index backwards", "no index", "a table fewer"])
         index, count = chunks[b"BIDX"], struct.unpack_from(">I", data, chunks[b"OIDF"] + 1020)[0]
         if what == "index too far":
             struct.pack_into(">I", data, index + 4 * rng.randrange(count), 0x7fffffff)
         elif what == "index backwards":
             struct.pack_into(">I", data, index + 4 * (count - 1), 0)
+        elif what == "a table fewer":
+            data[6] -= 1
         else:
             row = 8 + 12 * list(chunks).index(b"BIDX")
             data[row:row + 4] = b"NONE"
@@ -90,8 +93,10 @@ def damage(path, rng, filters=False):
             data[chunks[b"OIDF"] + 4 * rng.randrange(256)] ^= 0x40
         elif what == "emptied":
             data = b""
+        elif what == "chunks":
+            data[6] += 1 + rng.randrange(3)
         else:
-            data[{"magic": 0, "version": 4, "hash": 5, "chunks": 6, "layers": 7}[what]] ^= 1 + rng.randrange(3)
+            data[{"magic": 0, "version": 4, "hash": 5, "layers": 7}[what]] ^= 1 + rng.randrange(3)
     with open(path, "wb") as f:
         f.write(data)
     return "damage: " + what

@@ -126,7 +126,7 @@ def run(argv, env, cwd, timeout=30, full_disk=False, obey_modes=False):
 
 def start(argv, env, cwd, full_disk=False, obey_modes=False):
     """Starts it and returns at once; finish() collects the result."""
-    more = {}
+    more = {"process_group": 0}
     if full_disk:
         more.update(preexec_fn=_no_big_files, restore_signals=False)
     elif obey_modes:
@@ -145,7 +145,7 @@ def finish(p, timeout=30):
         out, err = p.communicate(timeout=timeout)
         return Result(p.returncode, out, err)
     except subprocess.TimeoutExpired:
-        p.kill()
+        os.killpg(p.pid, signal.SIGKILL)
         out, err = p.communicate()
         return Result(None, out, err)
 
@@ -173,7 +173,7 @@ _null = os.open(os.devnull, os.O_RDONLY)
 def _too_late(*_):
     if _child["pid"]:
         try:
-            os.kill(_child["pid"], signal.SIGKILL)
+            os.killpg(_child["pid"], signal.SIGKILL)   # with what it started: a textconv program may be what hangs
             _child["late"] = True
         except ProcessLookupError:   # it ended just now
             pass
@@ -186,7 +186,7 @@ def _run_fast(argv, env, cwd, timeout):
     try:
         try:
             os.chdir(cwd)
-            pid = os.posix_spawnp(argv[0], argv, env, setsigdef=[signal.SIGPIPE, signal.SIGXFSZ, signal.SIGINT],
+            pid = os.posix_spawnp(argv[0], argv, env, setpgroup=0, setsigdef=[signal.SIGPIPE, signal.SIGXFSZ, signal.SIGINT],
                                   file_actions=[(os.POSIX_SPAWN_DUP2, _null, 0), (os.POSIX_SPAWN_DUP2, out, 1), (os.POSIX_SPAWN_DUP2, err, 2)])
         except OSError as e:
             return _cannot_start(argv, e)
