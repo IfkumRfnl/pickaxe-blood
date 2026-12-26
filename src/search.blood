@@ -704,10 +704,7 @@ priv fn refuse_modules(place: Place, refs: Refs, st: Store, mut r: Reader) needs
     if read_file("${place.repo.work_tree}/.gitmodules") is .Some(d) { text = d }
     else {
         // Then it is the one in the index that counts, or the one in HEAD.
-        if read_file("${place.repo.git_dir}/index") is .Some(d) {
-            // Version 4 of the index shortens names.
-            if std.bytes.find(d, 0, d.len(), b".gitmodules") < d.len() || (d.len() > 8 && d[7] == 4) { fail Handoff { why: ".gitmodules is missing" } }
-        }
+        if index_may_list("${place.repo.git_dir}/index", b".gitmodules") { fail Handoff { why: ".gitmodules is missing" } }
         let .Some(oid) = refs.resolve("HEAD")? else { return }
         let slot = r.load_oid(st, oid)?
         let id: Vec<u8> = []

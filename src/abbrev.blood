@@ -48,9 +48,14 @@ pub fn Abbrev.new(st: Store, names: [str], dirs_of: [u64], use_midx: bool) -> Ab
         let dir = st.dirs[k]
         if !use_midx { continue }
         if path_exists("$dir/pack/multi-pack-index.d") { fail Handoff { why: "the multi-pack-index has layers" } }
-        let .Some(d) = read_file("$dir/pack/multi-pack-index") else { continue }
         let packs: Vec<str> = []
-        count += midx_count(d, mut packs)?
+        // It can be large, and only its beginning matters.
+        let map = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str("$dir/pack/multi-pack-index"))? } catch {
+            std.sys.IoError { .. } => { if path_exists("$dir/pack/multi-pack-index") { fail Handoff { why: "the multi-pack-index does not open" } }; continue },
+        }
+        let many = try midx_count(map.view_of(), mut packs)
+        std.ReadMap.close(move map) ?? ()
+        count += many?
         for i in 0..names.len() {
             if dirs_of[i] == k && packs.contains("${names[i]}.idx") { covered[i] = true }
         }

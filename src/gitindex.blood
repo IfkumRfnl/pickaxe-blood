@@ -1,0 +1,39 @@
+/// A look into git's own index (the file with what `git add` has staged), only as far as needed.
+namespace pickaxe
+
+/// Whether the index lists this file. The names are sorted, so nothing after it has to be read.
+/// Also true when it cannot be told; false when there is no index.
+pub fn index_may_list(path: str, name: [u8]) -> bool needs { std.sys.Fs } {
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { std.sys.IoError { .. } => return path_exists(path) }
+    let d = std.bytes.Bytes.new()
+    let left: u64 = 0
+    let at: u64 = 12
+    let answer = true
+    let begun = false
+    while true {
+        let got = try { std.sys.Fs.read_some(fd, mut d)? } catch { std.sys.IoError { .. } => break }
+        if got == 0 { break }
+        if !begun {
+            if d.len() < 12 { continue }
+            // Version 4 shortens names.
+            if !starts_with_at(d, 0, b"DIRC") || std.bytes.load_u32_be(d, 4) < 2 || std.bytes.load_u32_be(d, 4) > 3 { break }
+            left = std.bytes.load_u32_be(d, 8).to_u64()
+            begun = true
+        }
+        let order: std.Ordering = .Less
+        while left > 0 && at + 64 < d.len() {
+            // Times, mode, size and id take 60 bytes, the flags two or four.
+            let from = at + (if (d.view_of()[at + 60] & 0x40) != 0 { 64 } else { 62 })
+            let end = std.bytes.find_byte(d, from, d.len(), 0)
+            if end == d.len() { break }
+            order = std.bytes.cmp(d.view_of()[from..end], name)
+            if !(order is .Less) { break }
+            // Up to eight zeros fill the entry up.
+            at += (end - at + 8) / 8 * 8
+            left -= 1
+        }
+        if left == 0 || !(order is .Less) { answer = order is .Equal; break }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    answer
+}

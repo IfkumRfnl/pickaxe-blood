@@ -1,0 +1,42 @@
+/// Reading the names in git's index.
+namespace pickaxe
+
+priv fn index_with(names: [str], version: u32) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("DIRC")
+    b.push_u32_be(version)
+    b.push_u32_be(names.len().to_u32())
+    for n in names {
+        let start = b.len()
+        for _ in 0u64..60 { b.push_byte(7) }
+        b.push_u16_be(n.len().to_u16())
+        b.push_str(n)
+        b.push_byte(0)
+        while (b.len() - start) % 8 != 0 { b.push_byte(0) }
+    }
+    for _ in 0u64..100 { b.push_byte(1) }
+    b.into_vec()
+}
+
+test "index: finds a name, stops behind it, does not guess" {
+    provide { std.sys.MemFs } {
+        let many: Vec<str> = []
+        for i in 0u64..3000 { many.push(".a${100000 + i}") }
+        many.push(".gitmodules")
+        many.push("z")
+        std.sys.Fs.write("many", index_with(many, 2))?
+        std.sys.Fs.write("next", index_with([".gitignore", ".gitmodules2", "sub/.gitmodules"], 3))?
+        std.sys.Fs.write("last", index_with([".gitignore", ".gitmodules"], 2))?
+        std.sys.Fs.write("empty", index_with([], 2))?
+        std.sys.Fs.write("four", index_with(["a"], 4))?
+        std.sys.Fs.write("cut", [68u8, 73, 82])?
+        assert index_may_list("many", b".gitmodules")
+        assert !index_may_list("many", b".gitmodule")
+        assert !index_may_list("next", b".gitmodules")
+        assert index_may_list("last", b".gitmodules")
+        assert !index_may_list("empty", b".gitmodules")
+        assert index_may_list("four", b".gitmodules")
+        assert index_may_list("cut", b".gitmodules")
+        assert !index_may_list("none", b".gitmodules")
+    }
+}
