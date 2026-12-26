@@ -216,6 +216,17 @@ priv fn Git.read_alone(g: Git, dir: str, repo: Repo) -> Option<Settings> needs {
     .Some(s)
 }
 
+/// Git stops at a path in a home folder that it cannot find, whether or not it needs that path.
+pub fn Config.refuse_homeless(c: Config) needs { std.sys.Env, std.sys.Fs } fails { Handoff } {
+    for i in 0..c.keys.len() {
+        let k = c.keys[i]
+        let v = c.values[i]
+        if !v.starts_with("~") || !(k.starts_with("core.") || k.starts_with("gpg.") || k.starts_with("mailmap.") || k.starts_with("diff.")) { continue }
+        let known = try { home_for_git()? is .Some(_) } catch { Unusual { .. } => false }
+        if !v.starts_with("~/") || !known { fail Handoff { why: "a setting names a home folder that is not known" } }
+    }
+}
+
 /// Adds the names of the attribute files, if git is known well enough.
 priv fn Config.with_attributes(move c: Config, g: Git) -> Config needs { std.sys.Env, std.sys.Fs } {
     if g.known && g.alike { c.attributes = try { .Some(attribute_files(c, g.system_attributes)?) } catch { Unusual { .. } => .None } }

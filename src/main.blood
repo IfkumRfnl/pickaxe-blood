@@ -101,6 +101,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
     let home = index_home() ?? ""
     let config = Config.open(full, repo, home)?
     config.refuse_special()?
+    config.refuse_homeless()?
     repo.check_place(config)?
     let own = false
     for k in config.keys { if k.starts_with("pretty.") { own = true } }
