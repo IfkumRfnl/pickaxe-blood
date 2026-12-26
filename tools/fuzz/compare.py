@@ -8,11 +8,14 @@
 --index off|on|both|mix   whether the program may use its index (default both: each question is asked twice)
 --window N                real: most questions are about COMMIT~n..COMMIT with n up to N (default 20), so that git stays quick
 --handover N              one question in N also runs with the program allowed to start git (default 25, 0 for never)
---variant V, --commits N  force one kind of object storage or size of history (fuzz)
+--variant V, --commits N  force one kind of repository (saves, long, commit-graph-bloom, ... see gen_repo.py) or size of history (fuzz)
+--set NAME=VALUE          pin one of the switches for tests that are drawn at random (common.py, SETTINGS); NAME= leaves it unset
 --save DIR                where differences go (default ./fuzz-failures)
 --keep-going N            stop after N differences (default 20)
 --no-shrink, --no-stderr  leave a difference as found; do not compare stderr of commands that succeed
 --reasons N               how many hand-over reasons to list (default 25)
+
+Failures are saved with the index as it was before the question. A replay puts everything back where it was found.
 
 Exit status: 0 no differences, 1 differences, 2 nothing was compared.
 """
@@ -35,7 +38,7 @@ import time
 
 import gen_query
 import gen_repo
-from common import Result, base_env, find_git, new_scratch, quote_all, run
+from common import SETTINGS, Result, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run
 
 TIMEOUT = 30
 
@@ -50,6 +53,16 @@ class Asker:
         # What the environment allows, the program must allow too: it is given the same one, plus its own switches.
         self.cache = os.path.join(repo.root or opts.scratch, "cache")
         self.git_cache = None
+        self.settings = {}    # switches for the program, see common.SETTINGS
+        self.before = None    # the index before the last question, to ask it again
+
+    def remember(self):
+        """Keeps the index as it is now. The one that all workers share is too large for that."""
+        self.before = files_below(self.cache) if self.repo.root else None
+
+    def put_back(self):
+        if self.before is not None:
+            put_files(self.cache, self.before)
 
     def command(self, head, query, program=False):
         where = os.path.join(os.fsencode(self.top), query.cwd) if query.cwd else os.fsencode(self.top)
@@ -87,6 +100,7 @@ class Asker:
             env["PICKAXE_NO_INDEX"] = "1"
         if no_git:
             env["PICKAXE_NO_GIT"] = "1"
+        env.update(self.settings)
         return env
 
     def program(self, query, index, no_git=True, cache=None, **kw):
@@ -179,6 +193,8 @@ def shrink(asker, query, index, kind, budget=250):
         if left[0] <= 0 or time.time() > stop:
             return False
         left[0] -= 1
+        if index:
+            asker.put_back()
         return same_family(check(asker, gen_query.Query(args, cwd, query.flag_c, query.say_log), index)[0], kind)
 
     args = list(query.args)
@@ -230,6 +246,10 @@ def shrink(asker, query, index, kind, budget=250):
                 else:
                     j += size
             size //= 2
+    for name in [n for n in asker.settings if n not in asker.o.set]:
+        value = asker.settings.pop(name)
+        if not still(args):
+            asker.settings[name] = value
     return gen_query.Query(args, query.cwd, query.flag_c, query.say_log)
 
 
@@ -242,40 +262,35 @@ def save_failure(o, asker, query, original, index, no_git, kind, want, got, labe
         d = os.path.join(o.save, "%s-%d" % (label, n))
     os.makedirs(d)
     if asker.repo.root:
-        shutil.copytree(asker.repo.root, os.path.join(d, "root"), symlinks=True, ignore=shutil.ignore_patterns("cache") if not index else None)
-        copy = gen_repo.Repo()
-        copy.__dict__.update(asker.repo.__dict__)
-        copy.root = os.path.join(d, "root")
-        copy.save(os.path.join(d, "facts.json"))
-        # Absolute paths of the scratch directory (the promisor's url) follow the repository.
-        for base, _, names in os.walk(copy.root):
-            for name in names:
-                if name == "config":
-                    path = os.path.join(base, name)
-                    with open(path, "rb") as f:
-                        text = f.read()
-                    with open(path, "wb") as f:
-                        f.write(text.replace(os.fsencode(asker.repo.root), os.fsencode(copy.root)))
-        asker = Asker(o, copy)
-    else:
-        asker.repo.save(os.path.join(d, "facts.json"))
+        root = os.path.join(d, "root")
+        known = index and asker.before is not None
+        shutil.copytree(asker.repo.root, root, symlinks=True, ignore=shutil.ignore_patterns("cache") if known or not index else None)
+        if known:
+            put_files(os.path.join(root, "cache"), {root + p[len(asker.repo.root):]: c for p, c in asker.before.items()})
+    asker.repo.save(os.path.join(d, "facts.json"))
     for name, r in (("git", want), ("program", got)):
         for part, data in (("out", r.out), ("err", r.err)):
             with open(os.path.join(d, "%s.%s" % (name, part)), "wb") as f:
                 f.write(data)
     with open(os.path.join(d, "query.json"), "w") as f:
         json.dump({"args": [a.decode("latin-1") for a in query.args], "cwd": query.cwd.decode("latin-1"), "flag_c": query.flag_c,
-                   "say_log": query.say_log, "index": index, "no_git": no_git, "kind": kind, "as_found": str(original), "timeout": o.timeout,
+                   "say_log": query.say_log, "index": index, "no_git": no_git, "kind": kind,
+                   "settings": asker.settings, "place": asker.repo.root, "as_found": str(original), "timeout": o.timeout,
                    "code": [want.code, got.code], "features": asker.repo.features}, f, indent=1)
     line = asker.shell(query, index, no_git)
     with open(os.path.join(d, "repro.sh"), "w") as f:
-        f.write("#!/bin/bash\n" + line + "\n")
+        # The repository and its index go back to the place where the difference was found: an index belongs to a path.
+        place = asker.repo.root and shlex.quote(asker.repo.root)
+        restore = "rm -rf %s && mkdir -p %s && cp -a \"$(dirname \"$0\")/root\" %s || exit 2\n" % (place, shlex.quote(os.path.dirname(asker.repo.root)), place) if place else ""
+        after = "said=$?\nrm -rf %s && rmdir --ignore-fail-on-non-empty %s\nexit $said\n" % (place, shlex.quote(os.path.dirname(asker.repo.root))) if place else ""
+        f.write("#!/bin/bash\n" + restore + line + "\n" + after)
     detail = ""
     if kind == "stdout":
         detail = first_difference(want.out, got.out)
     elif kind in ("exit", "stderr") or kind.startswith(("crash", "timeout")):
         detail = "exit %s and %s; stderr %r and %r" % (want.code, got.code, want.err[-200:], got.err[-200:])
-    return "DIFFERENCE %s [%s] %s\n  %s\n  %s\n  saved in %s" % (label, kind, ", ".join(asker.repo.features), line, detail, d)
+    return "DIFFERENCE %s [%s] %s\n  %s\n  %s\n  again: bash %s/repro.sh   or: compare.py replay --program P %s" % (
+        label, kind, ", ".join(asker.repo.features), line, detail, d, d)
 
 
 class Tally(collections.Counter):
@@ -284,7 +299,13 @@ class Tally(collections.Counter):
 
 def ask_all(o, asker, rng, tally, reports, label, deadline):
     maker = gen_query.Maker(rng, asker.repo)
+    dice = random.Random("settings " + label)
+    settings = Settings(dice, o.set)
+    answered = 0
     for q in range(o.queries):
+        if q >= 8 and not answered and asker.repo.root:   # the whole repository is of a kind that goes to git
+            tally["cut short"] += 1
+            return
         if deadline and time.time() > deadline:
             return
         query = maker.query()
@@ -299,6 +320,9 @@ def ask_all(o, asker, rng, tally, reports, label, deadline):
         want = None
         t = time.time()
         for index, no_git in runs:
+            asker.settings = settings.next()
+            if index:
+                asker.remember()
             kind, want, got = check(asker, query, index, no_git, want)
             if want.code is None:
                 tally["git too slow"] += 1
@@ -313,14 +337,19 @@ def ask_all(o, asker, rng, tally, reports, label, deadline):
             if got.handed is not None:
                 tally["handed"] += 1
                 tally["handed", got.handed] += 1
+                if runs[1:] == [(True, True)] and not index and not kind and dice.random() < 0.75:
+                    break   # with an index it would be handed over just the same: ask that only now and then
             elif no_git:
                 tally["native"] += 1
+                answered += 1
             if kind:
                 tally["different"] += 1
                 tally["different", kind] += 1
                 small, w, g = query, want, got
                 if o.shrink and no_git and not asker.repo.program_first:
                     small = shrink(asker, query, index, kind)
+                    if index:
+                        asker.put_back()
                     k2, w, g = check(asker, small, index, no_git)
                     if not k2:   # does not happen every time
                         small, w, g, kind = query, want, got, kind + " (not every time)"
@@ -476,6 +505,8 @@ def summary(o, t):
     print("%s: %d repositories, %d comparisons in %.1f s (%.0f per second, %d workers)" % (
         o.mode, t["repositories"], t["compared"], t["wall"], t["compared"] / max(t["wall"], 0.001), o.jobs))
     print("  answered by the program itself %d (%.1f%%), handed to git %d (%.1f%%)" % (t["native"], 100 * t["native"] / n, t["handed"], 100 * t["handed"] / n))
+    if t["cut short"]:
+        print("  repositories left after 8 questions, all of them handed over: %d" % t["cut short"])
     print("  git printed something in %d, failed in %d, was too slow in %d" % (t["with output"], t["git failed"], t["git too slow"]))
     if t["lacking"]:
         print("  known differences, see DESIGN.md (objects or attributes that git reads and the answer does not need): %d" % t["lacking"])
@@ -497,10 +528,26 @@ def replay(o):
     d = os.path.abspath(o.failure)
     with open(os.path.join(d, "query.json")) as f:
         q = json.load(f)
-    root = os.path.join(d, "root")
-    repo = gen_repo.Repo.load(os.path.join(d, "facts.json"), root if os.path.exists(root) else None)
+    root, place = os.path.join(d, "root"), q.get("place")
+    if place:
+        if os.path.exists(place):
+            sys.exit("%s is in the way" % place)
+        shutil.copytree(root, place, symlinks=True)
+    try:
+        return replay_at(o, q, gen_repo.Repo.load(os.path.join(d, "facts.json"), place))
+    finally:
+        if place:
+            shutil.rmtree(place, ignore_errors=True)
+            try:
+                os.rmdir(os.path.dirname(place))
+            except OSError:
+                pass
+
+
+def replay_at(o, q, repo):
     query = gen_query.Query([a.encode("latin-1") for a in q["args"]], q["cwd"].encode("latin-1"), q["flag_c"], q["say_log"])
     asker = Asker(o, repo)
+    asker.settings = {**q.get("settings", {}), **o.set}
     print(asker.shell(query, q["index"], q["no_git"]))
     kind, want, got = check(asker, query, q["index"], q["no_git"])
     print("exit: git %s, program %s; %s" % (want.code, got.code, "DIFFERENT: " + kind if kind else "handed to git: " + got.handed if got.handed is not None else "equal"))
@@ -525,6 +572,8 @@ def options(doc=__doc__, modes=("fuzz", "real", "replay")):
     p.add_argument("--handover", type=int, default=25)
     p.add_argument("--variant")
     p.add_argument("--commits", type=int)
+    p.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
+    p.add_argument("--other", help="index_attack: another build of the program, whose index takes the place of this one's and the other way round")
     p.add_argument("--repo")
     p.add_argument("--window", type=int, default=20)
     p.add_argument("--git-cache")
@@ -536,9 +585,15 @@ def options(doc=__doc__, modes=("fuzz", "real", "replay")):
     p.add_argument("--no-stderr", dest="stderr", action="store_false")
     o = p.parse_args()
     o.git = find_git(o.git)
-    o.program = shlex.split(o.program)
-    o.program[0] = os.path.abspath(o.program[0]) if os.path.exists(o.program[0]) else shutil.which(o.program[0]) or sys.exit("no such program: " + o.program[0])
+    for name in ("program", "other"):
+        words = shlex.split(getattr(o, name) or "")
+        if words:
+            words[0] = os.path.abspath(words[0]) if os.path.exists(words[0]) else shutil.which(words[0]) or sys.exit("no such program: " + words[0])
+        setattr(o, name, words)
     o.save = os.path.abspath(o.save)
+    o.set = dict(x.partition("=")[::2] for x in o.set)
+    if set(o.set) - set(SETTINGS):
+        sys.exit("--set knows " + ", ".join(SETTINGS))
     o.timeout = o.timeout or (8 if o.mode == "real" else TIMEOUT)
     if o.seeds == "0:1000000000" and not o.time:
         o.time = 60
