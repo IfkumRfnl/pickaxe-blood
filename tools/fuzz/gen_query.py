@@ -48,6 +48,8 @@ SPECIAL = re.compile(rb"([*?\[\]\\])")
 class Maker:
     def __init__(self, rng, repo):
         self.rng, self.repo = rng, repo
+        self.saves = "saves" in repo.features
+        self.limited = False
 
     # -- what to search for -------------------------------------------------------------------------------------
 
@@ -133,7 +135,7 @@ class Maker:
 
     def rev(self):
         rng, repo = self.rng, self.repo
-        k = pick(rng, [(5, "HEAD"), (6, "branch"), (3, "tag"), (4, "tilde"), (4, "abbrev"), (2, "full"), (1, "remote"), (1, "ref"), (1, "caret"),
+        k = pick(rng, [(5, "HEAD"), (6, "branch"), (3, "tag"), (4, "tilde"), (4, "abbrev"), (2, "full"), (1, "remote"), (5 if self.saves else 1, "ref"), (1, "caret"),
                        (0.5, "peel"), (0.3, "at"), (0.3, "message"), (0.3, "other"), (0.4, "bad")])
         if k == "branch" and repo.branches:
             b = rng.choice(repo.branches)
@@ -167,13 +169,13 @@ class Maker:
         """Real repositories: a stretch of history that git gets through quickly."""
         rng = self.rng
         tip = rng.choice(self.repo.focus or self.repo.commits)
-        return tip + b"~%d.." % rng.randint(1, self.repo.window) + tip
+        return tip + b"~%d.." % rng.randint(1, self.repo.window * (10 if self.limited else 1)) + tip
 
     def revisions(self):
         rng, repo = self.rng, self.repo
         if repo.window and rng.random() < 0.99:
             return [self.short_range()]
-        k = pick(rng, [(40, "none"), (18, "all"), (12, "one"), (10, "range"), (3, "sym"), (4, "not"), (3, "several"), (4, "kind"), (3, "glob"),
+        k = pick(rng, [(40, "none"), (70 if self.saves else 18, "all"), (12, "one"), (10, "range"), (3, "sym"), (4, "not"), (3, "several"), (4, "kind"), (15 if self.saves else 3, "glob"),
                        (0.6, "exclude"), (0.5, "reflog"), (0.4, "walk"), (0.4, "not_all")])
         r = self.rev
         if k == "all":
@@ -190,6 +192,8 @@ class Maker:
             return [r() for _ in range(rng.randint(2, 5))]
         if k == "kind":
             return rng.sample([b"--branches", b"--tags", b"--remotes"], rng.choice([1, 1, 2]))
+        if k == "glob" and self.saves and rng.random() < 0.8:
+            return rng.choice([[b"--glob=refs/snapshots/*"], [b"--glob=refs/snapshots/*", b"--not", b"main"], [b"main", b"--glob=refs/snapshots/s0000*"], [b"--glob=snapshots"]])
         if k == "glob":
             return [rng.choice([b"--glob=refs/heads/*", b"--glob=heads", b"--glob=refs/snapshots/*", b"--branches=feature/*", b"--branches=t*", b"--tags=v*",
                                 b"--remotes=origin", b"--glob=nothing*", b"--branches=feature", b"--tags=v[01]*", b"--glob=refs/*/ma?n"])]
@@ -206,9 +210,19 @@ class Maker:
     def path(self, below):
         rng, repo = self.rng, self.repo
         paths = repo.paths or [b"foo"]
-        kind = pick(rng, [(12, "file"), (7, "dir"), (4, "glob"), (3, "renamed"), (1, "missing"), (0.5, "dot"), (0.6, "part"), (0.4, "slash")])
+        kind = pick(rng, [(12, "file"), (8, "dir"), (3, "past"), (7 if self.saves else 0, "saved"), (1.5, "sibling"), (3, "glob"), (2, "renamed"), (1, "missing"),
+                          (0.4, "dot"), (0.6, "part"), (0.4, "slash")])
         p = rng.choice(paths)
-        if kind == "renamed" and repo.renamed:
+        if kind == "file" and repo.present and rng.random() < 0.6:
+            p = rng.choice(repo.present)
+        elif kind == "past" and repo.past:
+            p = rng.choice(repo.past)
+        elif kind == "saved" and repo.folder:   # what only snapshots have, their folder, or a folder in it
+            p = pick(rng, [(3, repo.folder), (3, rng.choice(repo.saved or [p])), (2, repo.folder + rng.choice([b"/a", b"/a/b", b"/c d", b"/", b"/f1"]))])
+        elif kind == "sibling" and repo.dirs:   # a name that begins like another one
+            d = rng.choice(repo.dirs)
+            p = rng.choice([d[:-1] or d, d + b"2", d + b"-x", d + b".c", d.split(b"/")[0], d.split(b"/")[0] + b"/" + d.split(b"/")[-1]])
+        elif kind == "renamed" and repo.renamed:
             p = rng.choice(repo.renamed)
         elif kind == "dir" and repo.dirs:
             p = rng.choice(repo.dirs) + rng.choice([b"", b"", b"/"])
@@ -281,20 +295,21 @@ class Maker:
         maybe(0.08, b"-i", b"--regexp-ignore-case")
         maybe(0.08, b"--pickaxe-all")
         maybe(0.16, lambda: [b"--date=" + pick(rng, DATES)])
-        maybe(0.05, b"--reverse")
-        maybe(0.15, lambda: rng.choice([[b"-n", b"%d" % self.few()], [b"-n%d" % self.few()], [b"-%d" % self.few()], [b"--max-count=%d" % self.few()],
+        limited = self.limited   # what people combine with a path
+        maybe(0.08 if limited else 0.05, b"--reverse")
+        maybe(0.18 if limited else 0.15, lambda: rng.choice([[b"-n", b"%d" % self.few()], [b"-n%d" % self.few()], [b"-%d" % self.few()], [b"--max-count=%d" % self.few()],
                                         [b"--max-count", b"%d" % self.few()]]))
         maybe(0.02, lambda: [b"--skip=%d" % self.few()])
         maybe(0.06, b"--no-merges")
         maybe(0.015, b"--merges", b"--min-parents=2", b"--max-parents=0", b"--no-min-parents")
-        maybe(0.05, b"--first-parent")
+        maybe(0.09 if limited else 0.05, b"--first-parent")
         maybe(0.05, b"-m", b"-c", b"--cc", b"--diff-merges=on", b"--diff-merges=first-parent", b"--diff-merges=off", b"--dd", b"--remerge-diff")
         maybe(0.14, b"--name-only", b"--name-only", b"--name-status")
         maybe(0.13, b"-p", b"-p", b"--patch", b"-u")
         maybe(0.09, b"--stat", b"--stat", b"--shortstat", b"--numstat", b"--stat=60", b"--stat=60,20,3", b"--summary", b"--raw", b"--patch-with-stat",
               b"--compact-summary", b"--dirstat", b"--patch-with-raw")
         maybe(0.02, b"-s", b"--no-patch", b"--quiet")
-        maybe(0.08, lambda: [rng.choice([b"--since=", b"--after=", b"--until=", b"--before="]) + self.when()])
+        maybe(0.11 if limited else 0.08, lambda: [rng.choice([b"--since=", b"--since=", b"--after=", b"--until=", b"--before="]) + self.when()])
         maybe(0.02, lambda: [b"--since", self.when()], lambda: [b"--since-as-filter=" + self.when()])
         maybe(0.04, lambda: [b"--diff-filter=" + rng.choice([b"A", b"D", b"M", b"AM", b"R", b"d", b"C", b"T", b"a", b"AD", b"RC", b"mr", b"*", b"Z", b"X", b""])])
         maybe(0.05, lambda: [b"--author=" + rng.choice([person().split(b" <")[0] or b"x", b"example.com", b"bob", b"A U", b"^A", b"nobody", b"\\(Thor\\|Bob\\)"])])
@@ -330,10 +345,12 @@ class Maker:
 
     def query(self):
         rng, repo = self.rng, self.repo
-        self.density = pick(rng, [(4, 0.35), (5, 1.0), (1, 2.5)])
+        self.density = pick(rng, [(6, 0.35), (4, 1.0), (1, 2.5)])
         cwd = rng.choice(repo.subdirs) if repo.subdirs and rng.random() < 0.06 else b""
+        count = pick(rng, [(30, 0), (52, 1), (14, 2), (4, 4)])   # seven of ten real searches name a path
+        self.limited = count > 0
         groups = [self.needle(), self.format()] + self.options()
-        paths = [self.path(cwd) for _ in range(pick(rng, [(64, 0), (28, 1), (6, 2), (2, 4)]))]
+        paths = [self.path(cwd) for _ in range(count)]
         if rng.random() < 0.025:
             groups.append([b"--follow"])
             if rng.random() < 0.85:

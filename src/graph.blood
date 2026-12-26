@@ -20,21 +20,48 @@ pub struct GraphLayer {
     filter_ends: u64
     filters: u64
     filters_end: u64
+    /// The checksums of the layers below.
+    bases: u64
+    bases_end: u64
 }
 
+/// Opens all layers, lowest first, and makes sure that they belong together.
+pub fn open_graph(files: [[u8]]) -> Vec<GraphLayer> fails { Handoff } {
+    let layers: Vec<GraphLayer> = []
+    let total: u64 = 0
+    let kind: Option<FilterKind> = .None
+    for k in 0..files.len() {
+        let g = GraphLayer.open(files[k], total, k)?
+        if (g.bases_end - g.bases) / 20 < k { fail Handoff { why: GRAPH_DAMAGED } }
+        for j in 0..k { if !same_oid(files[k], g.bases + j * 20, files[j], files[j].len() - 20) { fail Handoff { why: GRAPH_DAMAGED } } }
+        if g.filter_kind() is .Some(one) {
+            if kind is .Some(before) { if before != one { fail Handoff { why: "the layers of the commit-graph have different filters" } } }
+            kind = .Some(one)
+        }
+        total += g.count
+        layers.push(g)
+    }
+    layers
+}
+
+/// Opens one layer. Anything that git would complain about counts as damage: then git shall say so.
 pub fn GraphLayer.open(data: [u8], first: u64, layers: u64) -> GraphLayer fails { Handoff } {
     let bad = GRAPH_DAMAGED
     let n = data.len()
     if n < 8 + 12 + 1024 + 20 || !starts_with_at(data, 0, b"CGPH") || data[4] != 1 || data[5] != 1 || data[7].to_u64() != layers { fail Handoff { why: bad } }
-    let g = GraphLayer { data, count: 0, first, fan: 0, ids: 0, commits: 0, edges: 0, edges_end: 0, filter_ends: 0, filters: 0, filters_end: 0 }
+    let g = GraphLayer { data, count: 0, first, fan: 0, ids: 0, commits: 0, edges: 0, edges_end: 0, filter_ends: 0, filters: 0, filters_end: 0, bases: 0, bases_end: 0 }
     let chunks = data[6].to_u64()
     if n < 8 + (chunks + 1) * 12 + 20 { fail Handoff { why: bad } }
     let ids_end: u64 = 0
     let commits_end: u64 = 0
     let ends_end: u64 = 0
     let before: u64 = 0
+    if std.bytes.load_u32_be(data, 8 + chunks * 12) != 0 { fail Handoff { why: bad } }
     for k in 0..chunks {
         let at = 8 + k * 12
+        let id = std.bytes.load_u32_be(data, at)
+        if id == 0 { fail Handoff { why: bad } }
+        for j in 0..k { if std.bytes.load_u32_be(data, 8 + j * 12) == id { fail Handoff { why: bad } } }
         let from = std.bytes.load_u64_be(data, at + 4)
         let to = std.bytes.load_u64_be(data, at + 16)
         if to > n - 20 || from > to || from < before || from < 8 + (chunks + 1) * 12 { fail Handoff { why: bad } }
@@ -43,6 +70,7 @@ pub fn GraphLayer.open(data: [u8], first: u64, layers: u64) -> GraphLayer fails 
         if starts_with_at(data, at, b"OIDL") { g.ids = from; ids_end = to }
         if starts_with_at(data, at, b"CDAT") { g.commits = from; commits_end = to }
         if starts_with_at(data, at, b"EDGE") { g.edges = from; g.edges_end = to }
+        if starts_with_at(data, at, b"BASE") { g.bases = from; g.bases_end = to }
         if starts_with_at(data, at, b"BIDX") { g.filter_ends = from; ends_end = to }
         if starts_with_at(data, at, b"BDAT") { g.filters = from; g.filters_end = to }
     }
@@ -55,7 +83,8 @@ pub fn GraphLayer.open(data: [u8], first: u64, layers: u64) -> GraphLayer fails 
     }
     g.count = last.to_u64()
     if ids_end - g.ids != g.count * 20 || commits_end - g.commits != g.count * 36 { fail Handoff { why: bad } }
-    if g.filter_ends == 0 || g.filters == 0 || ends_end - g.filter_ends != g.count * 4 || g.filters_end - g.filters < 12 { g.filter_ends = 0; g.filters = 0 }
+    if g.filter_ends != 0 && (ends_end - g.filter_ends) / 4 != g.count || g.filters != 0 && g.filters_end - g.filters < 12 { fail Handoff { why: bad } }
+    if g.filter_ends == 0 || g.filters == 0 { g.filter_ends = 0; g.filters = 0 }
     g
 }
 
@@ -110,6 +139,18 @@ pub fn GraphLayer.parents(g: GraphLayer, i: u64, total: u64, mut out: Vec<u32>) 
     for k in first..out.len() { if out[k].to_u64() >= total { fail Handoff { why: GRAPH_DAMAGED } } }
 }
 
+/// Whether all filters are where they should be.
+pub fn GraphLayer.filters_are_sound(g: GraphLayer) -> bool {
+    if g.filters == 0 { return true }
+    let before: u32 = 0
+    for i in 0..g.count {
+        let end = std.bytes.load_u32_be(g.data, g.filter_ends + i * 4)
+        if end < before { return false }
+        before = end
+    }
+    before.to_u64() <= g.filters_end - g.filters - 12
+}
+
 /// The filter of a commit: which paths differ from its first parent. Empty when there is none.
 pub fn GraphLayer.filter(g: GraphLayer, i: u64) -> [u8] {
     let none: [u8] = []
@@ -148,13 +189,9 @@ pub fn Found.take_graph(mut found: Found, dirs: [str]) -> bool needs { std.sys.F
         files.push(d)
     }
     if files.len() == 0 { return false }
-    let layers: Vec<GraphLayer> = []
-    let total: u64 = 0
-    for k in 0..files.len() {
-        let g = GraphLayer.open(files[k], total, k)?
-        total += g.count
-        layers.push(g)
-    }
+    let views: Vec<[u8]> = []
+    for k in 0..files.len() { views.push(files[k].view_of()) }
+    let layers = open_graph(views)?
     let place: Vec<u32> = []
     let parents: Vec<u32> = []
     for g in layers {

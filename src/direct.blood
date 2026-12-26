@@ -57,7 +57,7 @@ pub fn run_direct(q: Query, question: Question, style: Style, place: Place, st: 
     // For tests: `direct` forces this way, `index` forbids it. `far` compares everything ahead at once,
     // and `short` gives up early on.
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
-    if way == "index" || question.limits.is_empty() || q.full_diff || question.bases_of.len() > 0 || question.tip_flags.len() == 0 { return .None }
+    let possible = way != "index" && !question.limits.is_empty() && !q.full_diff && question.bases_of.len() == 0 && question.tip_flags.len() > 0
     let budget = if way == "short" { Option<Budget>.Some(Budget { files: 4, commits: 5, compared: 1000, bytes: 1000 }) }
         else if way == "direct" || way == "far" { Option<Budget>.None }
         else if store.home.is_empty() { Option<Budget>.Some(NO_INDEX) }
@@ -72,9 +72,12 @@ pub fn run_direct(q: Query, question: Question, style: Style, place: Place, st: 
                 maps.push_linear(move m)
             }
         }
-        let graph: Vec<[u8]> = []
-        for k in 0..maps.len() { graph.push(maps[k].view_of()) }
-        .Ok(search_directly(q, question, style, place, st, names, from, graph, budget, mut r, mut sink)?)
+        let files: Vec<[u8]> = []
+        for k in 0..maps.len() { files.push(maps[k].view_of()) }
+        // Whichever way it is, git looks into the graph and may have something to say about it.
+        let graph = open_graph(files)?
+        if !question.limits.is_empty() { for g in graph { if !g.filters_are_sound() { fail Handoff { why: "the filters of the commit-graph are damaged" } } } }
+        .Ok(if possible { search_directly(q, question, style, place, st, names, from, move graph, budget, mut r, mut sink)? } else { .None })
     } catch { e => .Err(e) }
     Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
     match move answer {
@@ -87,13 +90,13 @@ pub fn run_direct(q: Query, question: Question, style: Style, place: Place, st: 
     .None
 }
 
-priv fn search_directly(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], graph: [[u8]], budget: Option<Budget>, mut r: Reader, mut sink: Sink) -> Option<u8>
+priv fn search_directly(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], move graph: Vec<GraphLayer>, budget: Option<Budget>, mut r: Reader, mut sink: Sink) -> Option<u8>
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let workers = std.tasks.Tasks.width()
     let watch = Stopwatch.start()
     let o = question.walk
     let far = (std.sys.Env.var("PICKAXE_WAY") ?? "") == "far"
-    let commits = LazyCommits.new(st, question.limits, o.first_parent, graph, if budget is .Some(b) { b.commits } else { std.u64.MAX }, workers)?
+    let commits = LazyCommits.new(st, question.limits, o.first_parent, move graph, if budget is .Some(b) { b.commits } else { std.u64.MAX }, workers)
     if far { commits.steps = STEPS }
     let tips: Vec<Tip> = []
     let read: Vec<u32> = []

@@ -37,6 +37,7 @@ def main():
     try:
         for name, args in (("fuzz", ("compare.py", ["fuzz"], right, *saved("--time", str(o.seconds)))),
                            ("attack", ("index_attack.py", [], right, *saved("--time", str(o.seconds)))),
+                           ("walks", ("walks.py", [], right, *saved("--time", str(o.seconds)))),
                            ("upstream", ("upstream.py", ["cases"], right))):
             if o.only:
                 continue

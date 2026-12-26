@@ -19,9 +19,7 @@ pub struct PathFilter {
 
 pub fn GraphLayer.filter_kind(g: GraphLayer) -> Option<FilterKind> {
     if g.filters == 0 { return .None }
-    let kind = FilterKind { version: std.bytes.load_u32_be(g.data, g.filters), hashes: std.bytes.load_u32_be(g.data, g.filters + 4), bits: std.bytes.load_u32_be(g.data, g.filters + 8) }
-    if (kind.version != 1 && kind.version != 2) || kind.hashes == 0 || kind.hashes > 64 { return .None }
-    .Some(kind)
+    .Some(FilterKind { version: std.bytes.load_u32_be(g.data, g.filters), hashes: std.bytes.load_u32_be(g.data, g.filters + 4), bits: std.bytes.load_u32_be(g.data, g.filters + 8) })
 }
 
 @inline
@@ -58,7 +56,7 @@ priv fn PathFilter.add(mut f: PathFilter, path: [u8]) {
 /// `.None` when some limit is of a kind that the filters know nothing about.
 pub fn PathFilter.new(limits: PathSpec, kind: FilterKind) -> Option<PathFilter> {
     let f = PathFilter { kind, hashes: [], ends: [] }
-    if limits.excludes { return .None }
+    if limits.excludes || (kind.version != 1 && kind.version != 2) || kind.hashes == 0 || kind.hashes > 64 { return .None }
     for item in limits.items {
         if item.fold { return .None }
         let n = item.plain

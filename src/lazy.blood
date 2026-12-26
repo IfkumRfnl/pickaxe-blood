@@ -85,21 +85,13 @@ const ROUNDS: u64 = 200
 const STEPS: u64 = 3000
 const OTHER: u32 = 0x8000_0000
 
-/// `graph` holds the layers of the commit-graph, lowest first.
-pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool, graph: [[u8]], most: u64, workers: u64) -> LazyCommits fails { Handoff } {
-    let layers: Vec<GraphLayer> = []
+/// `layers` are those of the commit-graph.
+pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool, move layers: Vec<GraphLayer>, most: u64, workers: u64) -> LazyCommits {
     let total: u64 = 0
     let filter: Option<PathFilter> = .None
-    let kind: Option<FilterKind> = .None
-    for k in 0..graph.len() {
-        let g = GraphLayer.open(graph[k], total, k)?
+    for g in layers {
         total += g.count
-        if g.filter_kind() is .Some(one) {
-            if kind is .Some(before) { if before != one { fail Handoff { why: "git complains about the filters in the commit-graph" } } }
-            kind = .Some(one)
-            filter = PathFilter.new(limits, one)
-        }
-        layers.push(g)
+        if g.filter_kind() is .Some(kind) { filter = PathFilter.new(limits, kind) }
     }
     let scouts: Vec<Scout> = []
     for _ in 0..std.num.max<u64>(workers, 1) {
@@ -110,7 +102,7 @@ pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool
         })
     }
     LazyCommits {
-        st, limits, first_parent, layers, total, place: Vec.filled<u32>(total, 0), others: Oids.new(), trees: [], other_place: [],
+        st, limits, first_parent, layers: move layers, total, place: Vec.filled<u32>(total, 0), others: Oids.new(), trees: [], other_place: [],
         from: [], dates: [], parent_at: [], parent_n: [], parents: [], state: [], later: Map.new(), filter,
         reader: Reader.new(4_000_000), scouts, ahead: 16, rounds: 0, steps: 0, compared: 0, most, too_many: false,
         surveyed: false, oldest: -1, changed: Map.new(), files: History.new(),

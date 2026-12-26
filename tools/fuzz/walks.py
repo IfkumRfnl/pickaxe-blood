@@ -1,37 +1,39 @@
 #!/usr/bin/env python3
-"""The order and choice of commits alone: tangled histories with odd dates, ranges, path limits.
+"""The order and choice of commits alone: tangled histories with odd dates, ranges, path limits and commit-graphs.
 
-    python3 tools/fuzz/walks.py --program ./pickaxe --git /path/to/git --time 60 [--seed N]
+    walks.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N]
 
-`-G.` finds every commit that changes a line, so nothing that the walk gets wrong stays hidden.
+`-G.` finds every commit that changes a line, so nothing that the walk gets wrong stays hidden. Each question is asked
+twice, with PICKAXE_WAY=direct and =index (--set PICKAXE_WAY=... pins it). Saved differences: compare.py replay.
 """
-import argparse, os, random, shutil, subprocess, sys, tempfile, time
+import os
+import random
+import shutil
+import sys
 
-p = argparse.ArgumentParser()
-p.add_argument("--program", required=True)
-p.add_argument("--git", required=True)
-p.add_argument("--time", type=float, default=60)
-p.add_argument("--seed", type=int, default=1)
-p.add_argument("--save")
-o = p.parse_args()
-program, git = os.path.abspath(o.program), os.path.abspath(o.git)
-stop = time.time() + o.time
-compared = failed = handed = 0
-seed = o.seed
-while time.time() < stop:
-    rng = random.Random(seed)
-    top = tempfile.mkdtemp(prefix="walks-")
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PICKAXE_", "LC_", "LANG"))}
-    env.update(PATH=os.path.dirname(git) + ":" + env["PATH"], HOME=top, LC_ALL="C", TZ="UTC", GIT_CONFIG_NOSYSTEM="1", PICKAXE_NO_GIT="1", PICKAXE_CACHE_DIR=top + "/cache")
-    if "PICKAXE_WAY" in os.environ:
-        env["PICKAXE_WAY"] = os.environ["PICKAXE_WAY"]
-    subprocess.run([git, "init", "-q", "--bare", "-b", "main", top + "/r"], check=True, env=env)
-    n = rng.randrange(5, 90)
+import gen_repo
+from common import base_env, new_scratch
+from compare import Asker, Tally, check, options, run_seeds, save_failure, shrink, summary
+from gen_query import Query
+from graphs import write_graph
+
+PATHS = [b"a/x", b"a/y", b"b/x", b"b/d/z", b"c", b"a2/x", b"b/d2/\xc3\xa9", b"\xe9/x"]
+LIMITS = [["a"], ["a"], ["b"], ["a/x"], ["a/x"], ["c"], ["a/x", "c"], ["b/d"], ["b/d/z"], ["b/d/"], ["a2"], ["a/"], ["b", "a/x"],
+          ["*x"], ["b/*"], ["a*"], [":!a"], ["b", ":!b/d"], ["none"], ["a/x/none"], ["c/"], [":(icase)A"], [":(literal)a"], [":(glob)*/x"], ["b/d2"], ["."],
+          [b"\xe9"], [b"b/d2/\xc3\xa9"]]
+GRAPHS = ["none", "none", "", "bloom", "bloom", "bloom", "split", "split-bloom", "split-bloom", "part", "part"]
+START = 1700000000
+
+
+def build(rng, root, git):
+    """A bare repository with one ref per commit."""
+    s, count = gen_repo.Store("sha1"), rng.randrange(5, 90)
     skew = rng.choice([0, 3, 20, 200])
-    paths = ["a/x", "a/y", "b/x", "b/d/z", "c"]
+    paths = PATHS if rng.random() < 0.7 else PATHS[:5]
     # Few values, so that sides agree often and merges are simplified.
-    states, out = [], []
-    for i in range(n):
+    blobs = {(p, v): s.put(b"blob", p + b" %d\n" % v) for p in paths for v in range(3)}
+    states, commits, latest = [], [], 0
+    for i in range(count):
         k = 0 if i == 0 or rng.random() < 0.04 else rng.choice([1, 1, 1, 2, 2, 3])
         parents = []
         while len(parents) < min(k, i):
@@ -39,39 +41,108 @@ while time.time() < stop:
             if q not in parents:
                 parents.append(q)
         files = dict(rng.choice([states[q] for q in parents])) if parents else {}
-        for f in rng.sample(paths, rng.choice([0, 1, 1, 2])):
+        for p in rng.sample(paths, rng.choice([0, 1, 1, 2])):
             if rng.random() < 0.15:
-                files.pop(f, None)
+                files.pop(p, None)
             else:
-                files[f] = "%s %d\n" % (f, rng.randrange(3))
+                files[p] = (gen_repo.FILE, blobs[p, rng.randrange(3)])
         states.append(files)
-        when = 1700000000 + i * rng.choice([0, 1, 1]) + (rng.randrange(-skew, skew + 1) if skew else 0)
-        out.append("commit refs/heads/%s\nmark :%d\ncommitter C <c@example.com> %d +0000\ndata 1\n%s\n" % ("t%d" % i, i + 1, when, "m"))
-        if parents:
-            out.append("from :%d\n" % (parents[0] + 1) + "".join("merge :%d\n" % (q + 1) for q in parents[1:]))
-        out.append("deleteall\n" + "".join("M 100644 inline %s\ndata %d\n%s\n" % (f, len(t), t) for f, t in sorted(files.items())))
-    subprocess.run([git, "fast-import", "--quiet"], cwd=top + "/r", env=env, input="".join(out).encode(), check=True)
-    if rng.random() < 0.5:
-        subprocess.run([git, "commit-graph", "write", "--reachable"] + rng.choice([[], ["--changed-paths"]]), cwd=top + "/r", env=env, check=True, stderr=subprocess.DEVNULL)
-    for _ in range(60):
-        ref = lambda: "t%d" % rng.choice([n - 1, rng.randrange(n), max(0, n - 1 - rng.randrange(8))])
-        revs = rng.choice([[ref()], [ref(), "--not", ref()], [ref(), "^" + ref()], [ref() + ".." + ref()], [ref(), ref(), "--not", ref(), ref()], ["--all"],
-                           ["--all", "--not", ref()], [ref() + "..." + ref()], [ref(), "--since=%d" % (1700000000 + rng.randrange(n))], [ref(), "--until=%d" % (1700000000 + rng.randrange(n))]])
-        more = rng.choice([[], [], [], ["--reverse"], ["--first-parent"], ["--no-merges"], ["-n%d" % rng.randrange(1, 9)], ["--skip=%d" % rng.randrange(9)]])
-        limit = rng.choice([[], ["--", "a"], ["--", "a"], ["--", "b"], ["--", "a/x", "c"], ["--", "b/d"], ["--", "*x"], ["--", ":!a"], ["--", "none"]])
-        args = ["log", "-G.", "--format=%h %ct"] + more + revs + limit
-        want = subprocess.run([git] + args, cwd=top + "/r", env=env, capture_output=True)
-        for index in ({}, {"PICKAXE_NO_INDEX": "1"})[rng.randrange(2):]:
-            got = subprocess.run([program] + args, cwd=top + "/r", env=dict(env, **index), capture_output=True)
-            compared += 1
-            if got.returncode == 125:
-                handed += 1
-            elif (got.returncode, got.stdout, got.stderr) != (want.returncode, want.stdout, want.stderr):
-                failed += 1
-                print("DIFFERENCE seed %d: %s" % (seed, " ".join(args)), "(no index)" if index else "")
-                if o.save:
-                    shutil.copytree(top, "%s-%d" % (o.save, seed), dirs_exist_ok=True)
-    shutil.rmtree(top)
-    seed += 1
-print("walks: %d histories, %d comparisons, %d handed to git, %d differences" % (seed - o.seed, compared, handed, failed))
-sys.exit(1 if failed else 0)
+        when = START + i * rng.choice([0, 1, 1]) + (rng.randrange(-skew, skew + 1) if skew else 0)
+        latest = max(latest, when)
+        who = b"C <c@example.com> %d +0000\n" % when
+        commits.append(s.put(b"commit", b"tree " + s.tree(files).encode() + b"\n" + b"".join(b"parent " + commits[q].encode() + b"\n" for q in parents)
+                             + b"author " + who + b"committer " + who + b"\nm%d\n" % i))
+    top = os.path.join(root, "r")
+    for d in ("objects/info", "objects/pack", "refs/heads"):
+        os.makedirs(os.path.join(top, d))
+    refs = sorted(("%s refs/heads/t%d\n" % (c, i) for i, c in enumerate(commits)), key=lambda x: x[41:-1])
+    for name, text in (("HEAD", "ref: refs/heads/t%d\n" % (count - 1)), ("config", "[core]\n\trepositoryformatversion = 0\n\tbare = true\n"),
+                       ("packed-refs", "# pack-refs with: peeled fully-peeled sorted \n" + "".join(refs))):
+        with open(os.path.join(top, name), "w") as f:
+            f.write(text)
+    s.write_pack(os.path.join(top, "objects"), list(s.objects), rng, "none")
+    repo = gen_repo.Repo()
+    repo.root, repo.cwd, repo.commits, repo.env = root, "r", [c.encode() for c in commits], {"LC_ALL": "C"}
+    kind = rng.choice(GRAPHS)
+    repo.features = ["graph " + (kind or "plain")]
+    if kind != "none":
+        repo.features += write_graph(git, base_env(git), top, top, rng, commits, kind)
+    return repo
+
+
+def question(rng, n):
+    ref = lambda: "t%d" % rng.choice([n - 1, rng.randrange(n), max(0, n - 1 - rng.randrange(8))])
+    since = lambda: START + rng.randrange(n)
+    revs = rng.choice([[ref()], [ref()], [ref(), "--not", ref()], [ref(), "^" + ref()], [ref() + ".." + ref()], [ref() + ".." + ref()], [ref(), ref(), "--not", ref(), ref()], ["--all"],
+                       ["--all"], ["--all", "--not", ref()], [ref() + ("..." if rng.random() < 0.4 else "..") + ref()], [ref(), "--since=%d" % since()], [ref(), "--until=%d" % since()], ["--all", "--since=%d" % since()],
+                       [ref() + ".." + ref(), "--since=%d" % since()], [ref(), ref(), ref()]])
+    more = []
+    for _ in range(rng.choice([0, 0, 1, 1, 2])):
+        more += rng.choice([["--reverse"], ["--first-parent"], ["--first-parent"], ["--no-merges"], ["-n%d" % rng.randrange(1, 9)], ["--skip=%d" % rng.randrange(9)]]) if rng.random() < 0.97 else ["-m"]
+    limit = ["--"] + rng.choice(LIMITS) if rng.random() < 0.75 else []
+    return Query([a if isinstance(a, bytes) else a.encode() for a in ["-G.", "--format=%h %ct"] + more + revs + limit])
+
+
+def walk_seed(o, seed, deadline):
+    rng, tally, reports = random.Random("walk%d" % seed), Tally(), []
+    root = os.path.join(o.scratch, "w%d" % seed)
+    try:
+        repo = build(rng, root, o.git)
+        asker = Asker(o, repo)
+        tally["repositories"] += 1
+        for i in range(o.queries):
+            query, want = question(rng, len(repo.commits)), None
+            for way in ([o.set["PICKAXE_WAY"]] if "PICKAXE_WAY" in o.set else ["direct", "index"]):
+                index = rng.random() < 0.5
+                asker.settings = {**o.set, "PICKAXE_WAY": way}
+                if index:
+                    asker.remember()
+                kind, want, got = check(asker, query, index, True, want)
+                if got is None:
+                    break
+                tally["compared"] += 1
+                tally["with output"] += bool(want.out)
+                tally["git failed"] += bool(want.code)
+                if got.handed is None:
+                    tally["native"] += 1
+                else:
+                    tally["handed"] += 1
+                    tally["handed", got.handed] += 1
+                if kind:
+                    tally["different"] += 1
+                    tally["different", kind] += 1
+                    small, w, g = shrink(asker, query, index, kind) if o.shrink else query, want, got
+                    if index:
+                        asker.put_back()
+                    k2, w2, g2 = check(asker, small, index)
+                    if k2:
+                        w, g = w2, g2
+                    else:   # does not happen every time
+                        small, kind = query, kind + " (not every time)"
+                    reports.append(save_failure(o, asker, small, query, index, True, kind, w, g, "walk%d-%d" % (seed, i)))
+                    break
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+    return tally, reports
+
+
+def main():
+    sys.argv.insert(1, "walks")
+    if "--seed" in sys.argv:   # the first of the seeds
+        at = sys.argv.index("--seed")
+        sys.argv[at:at + 2] = ["--seeds", "%s:1000000000" % sys.argv[at + 1]]
+    o = options(__doc__, ("walks",))
+    if "--queries" not in sys.argv:
+        o.queries = 60
+    if not o.time and o.seeds.endswith(":1000000000"):
+        o.time = 60
+    o.job = walk_seed
+    o.scratch = new_scratch("walks-")
+    try:
+        return summary(o, run_seeds(o))
+    finally:
+        shutil.rmtree(o.scratch, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
