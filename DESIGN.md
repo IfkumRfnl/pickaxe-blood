@@ -111,7 +111,33 @@ What lost:
 
 git gets one pack, a commit-graph with changed-path filters, a warm cache and `core.deltaBaseCacheLimit=2g`: on git's repository that took a search from 15.8 to 12.8 seconds.
 
-BENCHTABLE
+The times are medians. First: with no index, building and saving one included. Later: with it.
+
+| Repository | git | First search | Later | No index at all | Index | Repository |
+|---|---|---|---|---|---|---|
+| express, 6,200 commits | 376 ms | 119 ms, 3.2x | 10 ms, 37x | 53 ms | 6.5 MB | 12 MB |
+| git, 83,000 commits | 14.1 s | 2.6 s, 5.5x | 102 ms, 138x | 1.3 s | 135.4 MB | 341 MB |
+| rust, 353,000 commits | 82.5 s | 10.9 s, 7.5x | 371 ms, 222x | 7.0 s | 571.8 MB | 1258 MB |
+| git and 3,000 snapshots, `--all` | 5 min 49 s | 2.8 s, 123x | 118 ms, 2955x | 1.5 s | 145.9 MB | 406 MB |
+
+Each search on its own:
+
+| Repository | Contender | common | rare | absent | recent | `-G` | one folder |
+|---|---|---|---|---|---|---|---|
+| express | git | 445 ms | 343 ms | 331 ms | 278 ms | 773 ms | 90 ms |
+|  | first | 141 ms | 133 ms | 131 ms | 130 ms | 136 ms | 46 ms |
+|  | later | 19 ms | 7 ms | 6 ms | 6 ms | 9 ms | 15 ms |
+| git | git | 13.7 s | 13.1 s | 12.5 s | 14.1 s | 26.2 s | 5.2 s |
+|  | first | 3.0 s | 2.8 s | 2.9 s | 3.0 s | 2.9 s | 783 ms |
+|  | later | 212 ms | 30 ms | 28 ms | 133 ms | 33 ms | 176 ms |
+| rust | git | 93.1 s | 75.3 s | 78.1 s | 77.3 s | 2 min 44 s | 7.6 s |
+|  | first | 12.1 s | 12.0 s | 12.0 s | 11.9 s | 11.8 s | 5.4 s |
+|  | later | 738 ms | 216 ms | 207 ms | 240 ms | 254 ms | 590 ms |
+| snapshots | git | 4 min 6 s | 4 min 46 s | 4 min 33 s | 5 min 3 s | 15 min 11 s | 75.8 s |
+|  | first | 3.3 s | 3.2 s | 3.2 s | 3.2 s | 3.2 s | 984 ms |
+|  | later | 236 ms | 43 ms | 37 ms | 146 ms | 49 ms | 202 ms |
+
+Means over the six searches, five rounds each for pickaxe. git had five rounds on express, three on git, and one on the two large repositories, where a round takes it 8 and 35 minutes.
 
 Jujutsu 0.46 has the closest thing to a rival, `jj log -r 'diff_lines(...)'`. It is not in the chart, because it answers another question: with its own diff, and merges compared with a merge of their parents, 20 of 84 commits on express were different from `git log -G`. It took 1.9 s where git took 0.8 s. The other tools we found are front ends that run git.
 
