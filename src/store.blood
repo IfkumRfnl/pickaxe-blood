@@ -167,12 +167,20 @@ pub struct Reader {
     now: u32
     held: u64
     budget: u64
+    /// Where the objects asked for lately are, by their first bytes: an index is slow to search, and
+    /// what was the new tree a moment ago is the old one now.
+    lately: Vec<Whereabouts>
 }
+
+@derive(Copy)
+struct Whereabouts { a: u64, b: u64, c: u32, loc: u64 }
+
+const LATELY: u64 = 512
 
 pub fn Reader.new(budget: u64) -> Reader {
     Reader {
         scratch: std.compress.deflate.InflateScratch.new(), delta: [], chain: [], table: Vec.filled<u32>(1024, 0),
-        keys: [], keys2: [], age: [], kinds: [], data: [], spare: [], now: 1, held: 0, budget,
+        keys: [], keys2: [], age: [], kinds: [], data: [], spare: [], now: 1, held: 0, budget, lately: Vec.filled<Whereabouts>(LATELY, Whereabouts { a: 0, b: 0, c: 0, loc: 0 }),
     }
 }
 
@@ -310,8 +318,15 @@ pub fn Reader.load(mut r: Reader, st: Store, loc: u64) -> u64 fails { Handoff } 
 
 /// Loads an object by its id, wherever it is.
 pub fn Reader.load_oid(mut r: Reader, st: Store, oid: [u8]) -> u64 needs { std.sys.Fs } fails { Handoff } {
+    let a = std.bytes.load_u64_le(oid, 0)
+    let b = std.bytes.load_u64_le(oid, 8)
+    let c = std.bytes.load_u32_le(oid, 16)
+    let last = r.lately[a & (LATELY - 1)]
+    if last.loc != 0 && last.a == a && last.b == b && last.c == c { return r.load(st, last.loc)? }
     let loc = st.locate(oid)
-    if loc != 0 { r.load(st, loc)? } else { r.load_loose_file(st, oid)? }
+    if loc == 0 { return r.load_loose_file(st, oid)? }
+    r.lately[a & (LATELY - 1)] = Whereabouts { a, b, c, loc }
+    r.load(st, loc)?
 }
 
 /// A loose object that an earlier `load_loose_file` already brought in.

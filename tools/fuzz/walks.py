@@ -23,6 +23,8 @@ while time.time() < stop:
     top = tempfile.mkdtemp(prefix="walks-")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PICKAXE_", "LC_", "LANG"))}
     env.update(PATH=os.path.dirname(git) + ":" + env["PATH"], HOME=top, LC_ALL="C", TZ="UTC", GIT_CONFIG_NOSYSTEM="1", PICKAXE_NO_GIT="1", PICKAXE_CACHE_DIR=top + "/cache")
+    if "PICKAXE_WAY" in os.environ:
+        env["PICKAXE_WAY"] = os.environ["PICKAXE_WAY"]
     subprocess.run([git, "init", "-q", "--bare", "-b", "main", top + "/r"], check=True, env=env)
     n = rng.randrange(5, 90)
     skew = rng.choice([0, 3, 20, 200])
