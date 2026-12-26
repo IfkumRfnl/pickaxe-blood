@@ -107,7 +107,7 @@ pub fn make_chunk(columns: [Vec<u8>], mut scratch: std.compress.zstd.CompressScr
     out.clear()
     for g in 0..ROWS / group {
         let from = packed.len()
-        let _ = std.compress.zstd.compress_with_scratch_into(rows[g * group * width..(g + 1) * group * width], mut scratch, mut packed)
+        pack(rows[g * group * width..(g + 1) * group * width], mut scratch, mut packed)
         out.push_u32_le(packed.len().to_u32())
         sums.push_u32_le(std.hash.wyhash(packed[from..packed.len()], g).to_u32())
     }

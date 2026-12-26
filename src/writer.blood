@@ -156,11 +156,21 @@ pub fn Desk.write(d: Desk, bytes: [u8]) -> u64 needs { std.sys.Fs } {
     from
 }
 
+/// Appends `d` packed. The checksum that zstd puts at the end is over the unpacked text; the index has
+/// its own over the packed one, which is much shorter, so the frame is told to go without.
+pub fn pack(d: [u8], mut scratch: std.compress.zstd.CompressScratch, mut out: Vec<u8>) {
+    let from = out.len()
+    let _ = std.compress.zstd.compress_with_scratch_into(d, mut scratch, mut out)
+    if (out[from + 4] & 4) == 0 { return }
+    out[from + 4] &= 251
+    out.truncate(out.len() - 4)
+}
+
 /// Packs and writes the text of a block.
 pub fn Desk.write_text(d: Desk, mut p: Pen, k: Block, mut b: BlockRef) needs { std.sys.Fs } {
     pack_block(k, mut p.payload)
     p.packed.clear()
-    let _ = std.compress.zstd.compress_with_scratch_into(p.payload, mut p.scratch, mut p.packed)
+    pack(p.payload, mut p.scratch, mut p.packed)
     b.from = d.write(p.packed)
     b.len = p.packed.len().to_u32()
     b.raw = p.payload.len().to_u32()
