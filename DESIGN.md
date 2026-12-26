@@ -30,7 +30,20 @@ Three decisions cause that:
 | Rename detection before the filter | runs for commits that cannot be hits | First the counts. Only a commit with an added or deleted file that still counts goes through git's rename detection |
 | `-G` makes a diff per pair | most of the time of a `-G` | No matching line in the record: no hit. A different number, or a different sum of hashes, of matching lines on both sides: a hit. Only what is left gets git's own diff |
 | Start from nothing | seconds, every time | The records are kept in an index, compressed, with a filter of three-byte runs in front that says which blocks cannot hold the text |
+| Compare a snapshot with its parent, file by file | tens of thousands of files, for each of thousands of snapshots | A long list of changed files is kept as a patch on the most similar one |
 | One core | | Unpacking, comparing, searching and compressing use all of them |
+
+### Two ways to search
+
+A search of the whole history and a search of one file have nothing in common but the answer. The first is worth an index. The second needs a few hundred objects out of a million, and git, which looks only at those, is quick at it. So there are two ways, and they share everything from the counting on.
+
+**Directly**, for a file or a small folder (`src/direct.blood`). This way never opens the index, and what it costs depends on the history of those paths, not on the size of the repository or of anything we keep.
+
+- Commits come from git's commit-graph, mapped, one by one as the walk gets to them. Without a graph they are read from the packs; as that is a chain, the cores follow it from some 500 places at once.
+- Whether a commit changes the paths is answered by the graph's changed-path filters where there are any, as in git, and else by the entries on the way to the path in both root trees, and nothing beside them. Trees are compared ahead of the walk along first parents, on all cores.
+- The versions found are described, counted and judged like all others.
+
+**With the index**, for everything else. A search decides by counting work, not time, so the same one always goes the same way: at most 64 files under the paths and 4,000 commits that change them when there is an index, 512 and 16,000 when it would have to be made first, 512 and 24,000 when there may be none. Past that it gives up and takes the other way; the worst case is a few tenths of a second of lost work.
 
 ### The records
 
@@ -38,28 +51,51 @@ Three decisions cause that:
 
 The base of a version is the version it replaced in the history, or the last one seen at that path. Git's own delta bases were tried and are bad for this (see below).
 
+### Lists of changed files
+
+Tools that save the working tree leave thousands of commits in a namespace of their own. Each has the commit that was checked out as its parent. Many add a folder of tens of thousands of files that the parent does not have, and one of them barely differs from the next. To git, each is 25,000 new files.
+
+A list of 2,048 changed files or more is therefore kept as a **patch** on the list of a similar commit (`src/pairs.blood`): the triples to take away (path, old version, new version), and those to put in. What it stands for is still the list against the commit's own parent, because git's answer is about that one.
+
+Such a patch does not need the list itself. For a commit C with parent P and a neighbour N with parent Q, it takes how N's tree leads to C's and how Q's leads to P's. Both are small and quick to find, because equal subtrees are skipped. A path in neither is in both lists or in none, with the same versions. For a path in one of them, the four versions (in Q, N, P and C) are known: what differs says which triple goes and which comes. That covers a file that the parent has and the neighbour has not, one that is back to its parent's state, and every other mixture.
+
+Whether a commit is a hit then follows from sums. Its **tally** counts the changed files with another count, those whose diff has to decide, and the files that came and went, with and without the text. A patch adds and takes away. Only a commit where renames could matter, or a diff has to, is unfolded. Parentless snapshots are the same case, with an empty tree in the place of the parent.
+
 ### The index
 
-One folder per repository in the user's cache folder, never inside the repository. It holds segments: files that are written once, under a new name, and never changed. A small `head` file lists the valid ones, with their checksums, and is replaced by renaming. New commits add a small segment, and small ones are merged.
+One folder per repository in the user's cache folder, never inside the repository. It holds segments: files that are written once, under a new name, and never changed. A small `head` file lists the valid ones and is replaced by renaming. New commits add a small segment, and small ones are merged.
 
 - Everything in it is stored under the hash of a commit, tree or file, so it can be incomplete but not out of date.
 - Which commits a search covers never comes from the index: refs, the walk and the path limits are read from the repository every time.
-- Tables are checked against a checksum when they are opened, text blocks when they are unpacked. If anything is wrong the index is ignored, and the search starts again as if there were none.
+- **It is opened in steps.** The files are mapped. Every search takes the small tables about commits into memory, a few megabytes. A question to the filter reads some rows of it. The lists of files, names and versions are only taken in when something was found or a commit is new. Each table, group of rows and block has a checksum, looked at before what it covers is used. If one is wrong, the search starts again as if there were no index.
+- **It is written while searching.** Every worker puts its finished blocks into the new file at once, at a place of its own. So the packed text never lies in memory.
+- **Big records can do without their text.** A record of 1 MB or more has a block to itself. From 8 MB on its text is never kept, and the others lose theirs, largest first, when the index would exceed 40% of the packs. The filter stays, in slices of 256 KB, and when it lets a search through, the two versions are read from the repository again. What comes out is the same record.
 - Two processes that save at the same time both write good segments, and the last `head` wins. The other's segment is deleted by a later run.
 - All indexes together stay below 4 GB (`PICKAXE_CACHE_MB`). The ones used least recently go first.
 - `PICKAXE_NO_INDEX=1` neither reads nor writes one.
+- The index of another version is no index: its `head` begins with another line.
 
 ### The filter
 
 Each block of records (about 128 KB of text) sets one of 65,536 bits for every run of three bytes in it, in lower case, so that `-i` can use it as well. The bits are stored by run and not by block: a search reads one short row for each run in its text and combines them. For most texts that leaves a handful of blocks to unpack.
 
-### Snapshots
+It comes in chunks of 512 columns. Their rows are packed in groups of 4 KB, which takes a third of the space, and a search stops in a chunk as soon as no column is left.
 
-Some tools save the working tree as a commit without parents, thousands of them in a private namespace. To git, each one adds every file there is, so `--all` reads the whole tree each time. Here a commit without parents is described by how it differs from the one before it. Whether it is a hit then follows from sums, without a look at each file.
+### Starting without a process
+
+Starting a process takes a millisecond on Linux and tens of them on Windows, so an ordinary search starts none.
+
+- **Settings** are read from git's files (`src/configfile.blood`): all scopes, `include`, and `includeIf` with `gitdir:`, `gitdir/i:` and `onbranch:`. Anything unusual is asked from git, and so is a file with a mistake in it.
+- **What only git knows about itself**, its version and where it was built to look for the system's settings, is asked once and kept with the path, size and time of the git that was asked. The small `git.exe` in the `cmd` folder of Git for Windows is kept together with the real one behind it. A script is asked every time.
+- **Whether git trusts the repository** (`safe.directory`) is asked once per repository and remembered, see the differences below. At the same time git's list of settings is compared with ours. If they ever differ, that git is asked every time from then on.
+- **Files that a program converts** (`diff.*.textconv`) used to cost a run of git per search. Git for Windows has such a program for PDF and Word files, so this was the ordinary case there: 0.4 seconds each time. Now git is asked for the text of each version once, in one go, and it is kept beside the index (`src/converted.blood`).
+
+A date limit such as `--since` still asks git, and so does printing with options that are git's (see below).
 
 ## Why it is still correct
 
 - **The count of a version is exact.** Kept lines are byte for byte the same on both sides, and a text without a line break lies within one line. The end of a file without a final line break is marked in the record and searched on its own.
+- **A patch is a list.** It is made from four trees, by path, and refused when a tree is not in order. A commit only counts as fully known when the list it builds on is, too.
 - **The filter only rules out.** Any run of three bytes in a block has its bit set. Two runs may share a bit, which costs time and not correctness.
 - **Renames are git's.** `src/rename.blood` follows `diffcore-rename.c`: exact matches, the same basename guesses, the same similarity estimate, the same limits, and the same warning when there are too many files.
 - **The diff behind `-G` is git's.** `src/xdiff.blood` follows `xdiff/` line by line, heuristics included, because which lines count as changed depends on them.
@@ -72,12 +108,12 @@ Anything else runs `git log` with the same arguments, before a byte is printed. 
 
 There are two shades of this:
 
-- **All of it goes to git:** options that change the walk or draw it (`--graph`, `--follow`, `--topo-order`, `-L`), `--all-match` with several patterns, replace refs, grafts, shallow and partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, and any git older than 2.46, whose answers were not compared.
+- **All of it goes to git:** options that change the walk or draw it (`--graph`, `--follow`, `--topo-order`, `-L`), `--all-match` with several patterns, replace refs, grafts, shallow and partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, `A...B` with path limits, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
 - **Only the printing goes to git:** `-p`, `--stat`, `--name-only`, `--diff-filter`, `--author`, `--grep` and their like. The commits are found here, and git is given just those, which takes milliseconds.
 
 ## What was measured
 
-All on the cloud machine that built this: 4 cores of an Intel Xeon at 2.1 GHz. The steps below were timed while other work was running, so they compare with each other only roughly. The benchmark was run with the machine idle.
+The steps of the first version, on a cloud machine with 4 cores of an Intel Xeon at 2.1 GHz. The steps below were timed while other work was running, so they compare with each other only roughly. The benchmark was run with the machine idle.
 
 `-S` with a text that occurs twice, on git's own repository:
 
@@ -103,68 +139,119 @@ What lost:
 
 - **An inflater of our own.** Tuned for the short streams in packs, it was 1.6x as fast as the standard library's below 512 bytes and 1.13x over a whole pack. The first search gained 2% (1478 to 1446 ms), which is not worth 1,170 lines.
 - **Working on git's deltas instead of on lines.** A delta copies bytes from anywhere, so a text can lie across a seam, and what the count needs is the change to the *previous* version. A pack's bases are rarely that.
-- **Rename detection for snapshots.** Correct and pointless: every file is added, none is deleted.
+- **Describing only parentless commits by the one before.** Real snapshots have parents, so it never ran, and the list of changed files grew to 316 MB for 3,000 of them. As patches, all lists together take 4 MB.
+- **Tables used where they lie in the mapped file.** It saves a copy, but the compiler cannot prove such views safe across threads. Taking tables in when they are first needed costs about the same.
+- **Texts of 8 to 32 MB in the index.** 180 MB more memory for the first search, and the later ones gained nothing.
 
 ### The benchmark
 
-`bench/run.mjs`. Whole programs, output through a pipe, all cores for everyone. Six searches per repository, chosen from the pinned tree by a rule in `bench/repos.mjs` that was fixed before anything was timed: the word in the most files, a word that occurs once, one that never does, one added recently, the rare one as a `-G` pattern, and the common one within the largest folder.
+`bench/run.mjs`. Whole programs, output through a pipe, all cores for everyone. Six searches of the whole history per repository, chosen from the pinned tree by a rule in `bench/repos.mjs` that was fixed before anything was timed: the word in the most files, a word that occurs once, one that never does, one added recently, the rare one as a `-G` pattern, and the common one within the largest folder. Then the common word again in one file, the source file that the newest 1,000 commits changed most often, and in one small folder, the one of 10 to 100 files whose source files they changed most often.
 
-git gets one pack, a commit-graph with changed-path filters, a warm cache and `core.deltaBaseCacheLimit=2g`: on git's repository that took a search from 15.8 to 12.8 seconds.
+git gets one pack, a commit-graph with changed-path filters, a warm cache and `core.deltaBaseCacheLimit=2g`.
 
-The times are medians. First: with no index, building and saving one included. Later: with it.
+The fourth repository is git's with what tools that save the working tree leave behind: 3,000 refs, each a commit on one of the newest 1,500 of the main line. Of 60, 14 change nothing, 14 one or two files, 10 have another commit's files (39 to 450 differ), and 22 add a folder of 25,493 files that is nearly the same each time. Three large files come on top, about 200 MB in all their versions. These proportions were counted in a real repository.
 
-| Repository | git | First search | Later | No index at all | Index | Repository |
-|---|---|---|---|---|---|---|
-| express, 6,200 commits | 376 ms | 119 ms, 3.2x | 10 ms, 37x | 53 ms | 6.5 MB | 12 MB |
-| git, 83,000 commits | 14.1 s | 2.6 s, 5.5x | 102 ms, 138x | 1.3 s | 135.4 MB | 341 MB |
-| rust, 353,000 commits | 82.5 s | 10.9 s, 7.5x | 371 ms, 222x | 7.0 s | 571.8 MB | 1258 MB |
-| git and 3,000 snapshots, `--all` | 5 min 49 s | 2.8 s, 123x | 118 ms, 2955x | 1.5 s | 145.9 MB | 406 MB |
+The times are medians over the rounds, and a workload of several searches is their **geometric mean**. A plain mean of searches that take 80 seconds and 0.1 hides the second kind. First: with no index, building and saving one included. Later: with it.
 
-Each search on its own:
-
-| Repository | Contender | common | rare | absent | recent | `-G` | one folder |
+| Repository | git | First search | Later | Index | Packs | Memory, first search | git |
 |---|---|---|---|---|---|---|---|
-| express | git | 445 ms | 343 ms | 331 ms | 278 ms | 773 ms | 90 ms |
-|  | first | 141 ms | 133 ms | 131 ms | 130 ms | 136 ms | 46 ms |
-|  | later | 19 ms | 7 ms | 6 ms | 6 ms | 9 ms | 15 ms |
-| git | git | 13.7 s | 13.1 s | 12.5 s | 14.1 s | 26.2 s | 5.2 s |
-|  | first | 3.0 s | 2.8 s | 2.9 s | 3.0 s | 2.9 s | 783 ms |
-|  | later | 212 ms | 30 ms | 28 ms | 133 ms | 33 ms | 176 ms |
-| rust | git | 93.1 s | 75.3 s | 78.1 s | 77.3 s | 2 min 44 s | 7.6 s |
-|  | first | 12.1 s | 12.0 s | 12.0 s | 11.9 s | 11.8 s | 5.4 s |
-|  | later | 738 ms | 216 ms | 207 ms | 240 ms | 254 ms | 590 ms |
-| snapshots | git | 4 min 6 s | 4 min 46 s | 4 min 33 s | 5 min 3 s | 15 min 11 s | 75.8 s |
-|  | first | 3.3 s | 3.2 s | 3.2 s | 3.2 s | 3.2 s | 984 ms |
-|  | later | 236 ms | 43 ms | 37 ms | 146 ms | 49 ms | 202 ms |
+| express, 6,200 commits | 277 ms | 93 ms, 3.0x | 7.8 ms, 36x | 6.0 MB | 11 MB | 107 MB, 94 MB without mapped files | 84 MB |
+| git, 83,000 commits | 11.0 s | 2.1 s, 5.3x | 68 ms, 162x | 131 MB | 337 MB | 750 MB, 351 MB without mapped files | 2378 MB |
+| rust, 353,000 commits | 56.7 s | 10.6 s, 5.3x | 273 ms, 208x | 442 MB | 1228 MB | 1939 MB, 610 MB without mapped files | 3482 MB |
+| git and 3,000 snapshots, `--all` | 2 min 5 s | 3.5 s, 35x | 107 ms, 1,161x | 155 MB | 439 MB | 836 MB, 532 MB without mapped files | not measured |
 
-Means over the six searches, five rounds each for pickaxe. git had five rounds on express, three on git, and one on the two large repositories, where a round takes it 8 and 35 minutes.
+Memory is the largest resident size of the search for the absent word. A mapped pack counts in it as far as it has been read, though the system can take that back at any time.
+
+One file or one small folder, without any index and with a large one beside it. The two only differ where the folder has more than 64 files, so that the index is used if there is one.
+
+| Repository | Path | git | No index | With one |
+|---|---|---|---|---|
+| express | `lib/response.js` | 24 ms | 11 ms, 2.3x | 10 ms, 2.4x |
+| express | `examples` | 38 ms | 15 ms, 2.5x | 11 ms, 3.4x |
+| git | `odb/source-files.c` | 42 ms | 19 ms, 2.2x | 19 ms, 2.3x |
+| git | `odb` | 197 ms | 44 ms, 4.5x | 43 ms, 4.5x |
+| rust | `compiler/rustc_span/src/symbol.rs` | 362 ms | 121 ms, 3.0x | 119 ms, 3.0x |
+| rust | `compiler/rustc_trait_selection` | 1.6 s | 308 ms, 5.2x | 475 ms, 3.4x |
+| snapshots, `--all` | `odb/source-files.c` | 167 ms | 59 ms, 2.8x | 57 ms, 2.9x |
+| snapshots, `--all` | `odb` | 363 ms | 81 ms, 4.5x | 80 ms, 4.5x |
+| snapshots, main line | `odb/source-files.c` | 46 ms | 25 ms, 1.9x | 23 ms, 2.0x |
+| snapshots, main line | `odb` | 202 ms | 50 ms, 4.1x | 50 ms, 4.0x |
+
+Each search of the whole history on its own:
+
+| Repository | Contender | common | rare | absent | recent | `-G` | one large folder |
+|---|---|---|---|---|---|---|---|
+| express | git | 398 ms | 297 ms | 282 ms | 237 ms | 671 ms | 82 ms |
+|  | first | 116 ms | 119 ms | 115 ms | 113 ms | 113 ms | 26 ms |
+|  | later | 17 ms | 5.3 ms | 3.5 ms | 5.1 ms | 6.8 ms | 17 ms |
+|  | no index at all | 63 ms | 59 ms | 52 ms | 53 ms | 62 ms | 26 ms |
+| git | git | 11.8 s | 11.2 s | 10.6 s | 11.9 s | 22.7 s | 4.2 s |
+|  | first | 2.6 s | 2.5 s | 2.5 s | 2.4 s | 2.5 s | 787 ms |
+|  | later | 237 ms | 26 ms | 16 ms | 170 ms | 27 ms | 230 ms |
+|  | no index at all | 1.5 s | 1.5 s | 1.5 s | 1.5 s | 1.4 s | 648 ms |
+| rust | git | 1 min 23 s | 1 min 13 s | 1 min 19 s | 1 min 10 s | 2 min 43 s | 6.1 s |
+|  | first | 10.7 s | 11.3 s | 11.4 s | 11.8 s | 11.5 s | 7.1 s |
+|  | later | 646 ms | 192 ms | 123 ms | 221 ms | 219 ms | 543 ms |
+|  | no index at all | 8.8 s | 8.1 s | 8.7 s | 8.5 s | 8.1 s | 6.6 s |
+| snapshots | git | 3 min 20 s | 3 min 16 s | 3 min 19 s | 3 min 40 s | 6 min 4 s | 6.0 s |
+|  | first | 4.0 s | 4.2 s | 4.1 s | 4.3 s | 4.2 s | 1.4 s |
+|  | later | 399 ms | 37 ms | 24 ms | 315 ms | 39 ms | 347 ms |
+|  | no index at all | 2.8 s | 2.6 s | 2.8 s | 2.7 s | 2.6 s | 1.4 s |
+
+
+Five rounds each for pickaxe, 15 for the single files and folders. git had five on express, three on git, one on rust and one with the snapshots, where a round takes it 20 minutes; that one was timed once for all three runs of the benchmark, of which the middle one is kept.
+
+What the table shows as well: the first search of a very large folder in rust takes about as long as git, because it makes the index for all that follow. And a search with `-n1` that ends at one of the newest commits takes a millisecond longer than git (4.9 against 3.7 ms), which has less to set up.
 
 Jujutsu 0.46 has the closest thing to a rival, `jj log -r 'diff_lines(...)'`. It is not in the chart, because it answers another question: with its own diff, and merges compared with a merge of their parents, 20 of 84 commits on express were different from `git log -G`. It took 1.9 s where git took 0.8 s. The other tools we found are front ends that run git.
 
+### The second version
+
+The first version did well in its benchmark and badly on the repository it was made for, which has 3,000 snapshots with parents. The program before and after, on the fourth repository above, for a word that never occurs, on one machine:
+
+| | First version | Now |
+|---|---|---|
+| First search with `--all` | 7.8 s | 3.6 s |
+| Later | 646 ms | 18 ms |
+| From the start to the search | 220 ms | 5 ms |
+| Memory, first search | 2,401 MB | 743 MB |
+| Index | 534 MB, more than the packs | 148 MB, a third of them |
+| Processes started | 1 or 2 | 0 |
+
+And for searches of one file or folder without an index, against git: `builtin/log.c` in git's repository took 720 ms (git 164) and now 69, `compiler/rustc_lexer` in rust 7.3 s (git 0.1) and now 0.05.
+
+Where it was a trade, this is how it was decided:
+
+- **The text of big records.** Leaving it out makes the index small and a search that hits those records slower. So it is only left out when the index would exceed 40% of the packs, and always from 8 MB on.
+- **Patches for shorter lists.** From 256 files on they would save a few megabytes more. But rust has thousands of merges with some hundred files each and nothing alike, and looking for a neighbour in vain made its first search 20% slower. At 2,048 the difference is gone.
+- **Memory on rust** stays at 2 GB, of which 1.3 GB is its pack, mapped. The rest is tables, buffers of the workers and the lists of files.
+
 ## How it was compared with git
 
-Everything below ran on the finished code. "Answered here" leaves out what was handed to git, where the only question is whether the hand-over is clean.
+Everything below ran on the finished design, 1,776,475 comparisons in all, on three builds in a row that differ in one more case for git and one limit. "Answered here" leaves out what was handed to git, where the only question is whether the hand-over is clean.
 
 | What | Comparisons | Answered here | Wrong answers |
 |---|---|---|---|
-| Generated repositories, git 2.98.0, each question with and without an index | 427,297 | 139,995 | 0 |
-| Generated repositories, git 2.56.1 | 159,227 | 52,020 | 0 |
-| Attacks on the index: damaged, cut, swapped, removed, not writable, eight processes at once, killed while saving, refs and objects changing underneath | 234,006 | 80,227 | 0 |
-| The walk alone: tangled histories with odd dates, ranges and path limits | 30,793 | 27,805 | 0 |
-| Real repositories (express, git, rust, 3,000 snapshots), random texts, options and ranges | 36,888 | 21,394 | 0 |
-| Setups that no generator reaches: `core.worktree`, submodules, odd refs, full disks, ... | 189 | 66 | 0 |
+| Generated repositories, git 2.98.0, most questions with and without an index | 698,265 | 335,907 | 0 |
+| Generated repositories, git 2.56.1 | 276,947 | 135,615 | 0 |
+| Attacks on the index: every table damaged, files cut, swapped, removed, from another version, not writable, eight processes at once, killed while saving, refs and objects changing underneath | 528,360 | 347,917 | 0 |
+| The walk alone, both ways to search: tangled histories with odd dates, ranges, path limits and commit-graphs | 235,680 | 218,103 | 0 |
+| Real repositories (express, git, rust, 3,000 snapshots), random texts, options and ranges | 12,499 | 8,167 | 0 |
+| Real repositories, one file, folder or pattern, both ways to search | 6,141 | most | 0 |
+| Repositories where a program converts most files | 18,583 | about half | 0 |
+| Setups that no generator reaches: `core.worktree`, submodules, odd refs, full disks, ... | 252 | 198 | 0 |
 
-The generated repositories have merges, octopuses, renames, copies, mode changes, binary and empty files, odd names and encodings, submodules, symbolic links, equal and backwards dates, loose and packed objects, every kind of commit-graph, and attributes, mailmaps and settings at random.
+The generated repositories have merges, octopuses, renames, copies, mode changes, binary and empty files, odd names and encodings, submodules, symbolic links, equal and backwards dates, loose and packed objects, every kind of commit-graph with and without changed-path filters, saved working trees with every trap for a patch that we could think of, files large enough to be cut, and attributes, mailmaps and settings at random. Switches for tests make patches, big records and both ways to search happen in small repositories.
 
-Two comparisons did differ and were not wrong answers: a warning on stderr that is listed below, and one where git printed memory it never set, after a commit message in UTF-16. That search had been handed to git whole.
+Three comparisons did differ and were not wrong answers: a warning on stderr that is listed below, one where git printed memory it never set, after a commit message in UTF-16, in a search that had been handed to git whole, and one that ran into its time limit because a switch asked for a block of its own for every record of rust.
 
-The parts were compared on their own as well, each with git's code or with glibc: 6.8 million rendered commits, 1.9 million pairs of pattern and text, 387,000 line diffs, 150,000 sets of renames. Zero differences.
+The parts were compared on their own as well: 200,000 random configurations with what `git config --list` says, and in the first version 6.8 million rendered commits, 1.9 million pairs of pattern and text, 387,000 line diffs and 150,000 sets of renames, each with git's code or with glibc. Zero differences.
 
 git's own test scripts pass with `git log` replaced by this program, 28 of them, unchanged. `t4209-log-pickaxe.sh` is the one that matters: 48 of 48, with 30 of its searches answered here. The others hardly use `-S`. They show that the hand-over is clean.
 
-What the comparisons found is worth more than their number. Late ones among them: the order in which a tag's commits were read changes the answer in a history with odd dates. git can walk *further* with a path limit than without one. A `[ü]` in a locale that is not installed matches single bytes. None of these would have shown on a well-kept repository.
+What the comparisons found is worth more than their number. The order in which a tag's commits were read changes the answer in a history with odd dates. git can walk *further* with a path limit than without one. For `A...B` git reads commits ahead to find where the sides part, and that decides which side of a merge it follows under a path limit. `é?` makes a whole character optional in one locale and its last byte in another. A name whose commit is gone is not a file name, even if there is such a file. None of these would have shown on a well-kept repository, and the last three were in the first version, whose 890,000 comparisons had not met them.
 
-To run it again: `compare.py`, `index_attack.py`, `walks.py`, `setups.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
+To run it again: `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `config_fuzz.py`, `setups.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
 
 ## Differences from the original
 
@@ -173,14 +260,16 @@ To run it again: `compare.py`, `index_attack.py`, `walks.py`, `setups.py` and `u
 - **Complaints about `.gitattributes`.** git warns on stderr about a line it does not like in any such file next to a changed file. Here only the files that could change the answer are read, and if one of those has such a line, git takes over.
 - **A git that crashes** while it runs in place of pickaxe is reported as exit code 128 plus the signal, as in a shell.
 
+- **Who owns a repository** cannot be seen from safe Blood code. Git decides once whether it trusts a repository, and its yes is remembered together with the user, `safe.directory`, the folders and the `config` file. If its folders are given to someone else later, but not that file, and nothing else about it changes, that is not noticed. Nothing from the repository is run by this program.
+- **A converter** (`diff.*.textconv`) that starts to give another text for the same file, while its command and git stay the same, is not noticed until its text is forgotten. Git's own `cachetextconv` works the same way. Deleting `converted` in the index folder forgets them.
 - **An index file that someone else cuts short during a search** ends that search with a crash, because it is mapped into memory. git has the same weakness with its packs. Pickaxe itself never changes a file in place, and a file that is damaged before the search is noticed.
 
 Kept on purpose: git's `%h` lengthens with the number of objects, unreachable ones included. A rename is no hit for `-S` although the file is new at its path. Merges are skipped unless asked for. `-S` with an empty text is an error.
 
 ## Not tested
 
-Only Linux on x86-64 could be run here. The compiler accepts the program for Windows (x86-64), macOS (both processors) and Linux on ARM, and no more than that is known. To look at first:
+Only Linux on x86-64 could be run here. The first version was correct on one Windows laptop; this one has not been there yet. The compiler accepts the program for Windows (x86-64) and macOS, and no more than that is known. To look at first:
 
-- Windows: replacing the index's `head` while another pickaxe has it open, paths with backslashes and drive letters, `git.exe` found through `PATH`, a closed pipe, the cache in `%LOCALAPPDATA%`, arguments that are not ASCII.
-- macOS: its regular expressions differ from glibc's, so patterns with operators such as `\b` or `a+?` go to git. File names in decomposed Unicode.
+- Windows: the form of resolved paths, whether a folder's change time equals its content time after a file is added (if not, git is asked once more), replacing `head` while another pickaxe has it open, the removal of old segments that are still mapped (they go with a later run), and that an ordinary search starts no process. If `%APPDATA%\Git` exists, git is asked for its settings every time.
+- macOS: its regular expressions differ from glibc's, so patterns with operators such as `\b` or `a+?` go to git. Apple's git reads settings from its own places, and is then asked every time.
 - Both: lines with characters beyond ASCII are *unsure* wherever the locale could matter, which is safe and slower.
