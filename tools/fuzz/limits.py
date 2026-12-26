@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Searches limited to random files, folders and patterns of real repositories, compared with git byte for byte.
 
-    python3 tools/fuzz/limits.py --program ./pickaxe --git /path/to/git --repo DIR --time 60 [--seed N] [--ways direct,default,index]
+    python3 tools/fuzz/limits.py --program ./pickaxe --git /path/to/git --repo DIR --time 60 [--seed N] [--ways direct,default,index] [--window N]
 
 Each question is asked with PICKAXE_WAY=direct (without the index), as usual (with an index), and with
-PICKAXE_WAY=index, or with those named in --ways.
+PICKAXE_WAY=index, or with those named in --ways. --window N asks about at most N commits at a time, which is quick in large repositories.
 """
 import argparse, collections, os, random, subprocess, sys, tempfile, time
 
@@ -16,6 +16,7 @@ p.add_argument("--time", type=float, default=60)
 p.add_argument("--seed", type=int, default=1)
 p.add_argument("--ways", default="direct,default,index")
 p.add_argument("--cache")
+p.add_argument("--window", type=int, default=0)
 o = p.parse_args()
 program, git = os.path.abspath(o.program), os.path.abspath(o.git)
 cache = os.path.abspath(o.cache) if o.cache else tempfile.mkdtemp(prefix="limits-")
@@ -69,6 +70,7 @@ def question():
     paths = [path() for _ in range(rng.choice([1, 1, 1, 1, 2, 3]))]
     # What makes git compare whole trees takes it minutes in a large repository.
     wide = len(commits) > 10000 and any(p[:1] in b"*:" or p.count(b"/") < 1 for p in paths)
+    wide = wide or o.window > 0
     r = 0.6 if wide else rng.random()
     if r < 0.35:
         revs = [b"HEAD"]
@@ -76,7 +78,7 @@ def question():
         revs = [b"--all"]
     elif r < 0.75:
         k = rng.randrange(len(line) - 1)
-        revs = [line[max(0, k - rng.randrange(1, 200 if wide else 2000))], b"^" + line[k]] if wide or rng.random() < 0.6 else [tip() + b".." + tip()]
+        revs = [line[max(0, k - rng.randrange(1, (o.window or 200) if wide else 2000))], b"^" + line[k]] if wide or rng.random() < 0.6 else [tip() + b".." + tip()]
     elif r < 0.8:
         revs = [tip() + b"..." + tip()]
     else:
