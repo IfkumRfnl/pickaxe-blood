@@ -10,6 +10,8 @@ pub struct JudgeOptions {
     /// `--text`: binary files are searched with -G as well.
     as_text: bool
     renames: bool
+    /// Git looks for renames when it shows the commits, whether or not we do.
+    git_renames: bool
     rename_limit: i64
     /// Which paths count, by path number.
     inside: Vec<u8>
@@ -37,7 +39,7 @@ priv fn JudgeOptions.skips(o: JudgeOptions, r: Records, file: u32, path_kind: u8
 pub fn JudgeOptions.is_easy(o: JudgeOptions, h: History, c: u64) -> bool {
     let d = h.done.byte(c)
     if d == 0 { return false }
-    !o.renames || o.rename_limit <= 0 || ((d & CROWD) == 0 && o.rename_limit.to_u64() >= CROWD_LIMIT)
+    !o.git_renames || o.rename_limit <= 0 || ((d & CROWD) == 0 && o.rename_limit.to_u64() >= CROWD_LIMIT)
 }
 
 @inline
@@ -144,7 +146,7 @@ priv fn Tally.verdict(t: Tally, k: Case) -> Option<Verdict> {
 
 /// Far too many files that came and went: git gives up on renames and says so.
 priv fn Tally.is_crowded(t: Tally, o: JudgeOptions) -> bool {
-    o.renames && o.rename_limit > 0 && t.came.to_u64() * t.went.to_u64() > (o.rename_limit * o.rename_limit).to_u64()
+    o.git_renames && o.rename_limit > 0 && t.came.to_u64() * t.went.to_u64() > (o.rename_limit * o.rename_limit).to_u64()
 }
 
 pub struct Judge {
@@ -524,7 +526,9 @@ pub fn judge_all(h: History, st: Store, k: Case, commits: [u32], workers: u64, m
                         h.expand(c, mut j.pairs)
                         done.push((places[i], j.commit(h, st, k, settled, t)?))
                     }
-                    if t.is_crowded(k.options) {
+                    // How alike files have to be is up to the options then, so only git can say.
+                    if t.is_crowded(k.options) && k.options.loose { much.push((places[i], 1)) }
+                    else if t.is_crowded(k.options) {
                         let ps: Vec<u8> = []
                         h.expand(c, mut ps)
                         j.needed = 0

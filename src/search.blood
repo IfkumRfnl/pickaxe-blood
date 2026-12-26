@@ -418,7 +418,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, dir:
         case: Case {
             counts: Counts.new(), records, probe: make_probe(q)?,
             options: JudgeOptions {
-                lines: q.look is .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, inside: [], attrs: .None, loose,
+                lines: q.look is .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), git_renames: loose || (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, inside: [], attrs: .None, loose,
             },
             converted: Converted.new(), has_texts: false, config: place.config.clone(),
         },
