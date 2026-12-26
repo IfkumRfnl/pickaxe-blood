@@ -34,6 +34,7 @@ pub fn Config.open(dir: str, repo: Repo, home: str) -> Config
     if !git.known {
         if ask_places(dir)? is .Some((config, attributes)) {
             git.known = true
+            git.version = version_number(said.version)
             git.system_config = config
             git.system_attributes = attributes
             git.note(home, said.version)
@@ -206,7 +207,10 @@ priv fn Git.read_alone(g: Git, dir: str, repo: Repo) -> Option<Settings> needs {
     for e in std.sys.Env.vars() { if e.0.starts_with("GIT_TRACE") && e.1 != "" && e.1 != "0" { return .None } }
     let s = try { read_settings(Sources.find(if std.os.target() is .Windows { dir.replace("\\", "/") } else { dir.clone() }, repo, g.system_config)?)? } catch { Unusual { .. } => return .None }
     // One day git will no longer enter a bare repository that nobody has named.
-    if repo.work_tree.is_empty() && s.bare == "explicit" { return .None }
+    if repo.work_tree.is_empty() && (s.bare == "explicit" || (g.version >= 3_000 && s.bare != "all")) { return .None }
+    // Older ones refuse this extension.
+    let l: [u8] = s.listing
+    if g.version < 2_048 && std.bytes.find(l, 0, l.len(), b"extensions.relativeworktrees") < l.len() { return .None }
     .Some(s)
 }
 

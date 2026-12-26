@@ -347,9 +347,14 @@ priv fn ConfigReader.take(mut r: ConfigReader, s: Setting, scope: str, file: str
         }
     }
     let more = std.bytes.eq(s.key, b"include.path")
-    if !more && s.key.len() > 15 && starts_with_at(s.key, 0, b"includeif.") && starts_with_at(s.key, s.key.len() - 5, b".path") {
-        more = r.holds(config_text(s.key.view_of()[10..s.key.len() - 5])?, file)?
-        if more { r.by_condition = true }
+    if starts_with_at(s.key, 0, b"includeif.") {
+        let last = s.key.len()
+        while s.key[last - 1] != '.' { last -= 1 }
+        // Git looks at the condition first, and may stop there, whatever the setting is called.
+        if last > 10 && r.holds(config_text(s.key.view_of()[10..last - 1])?, file)? && std.bytes.eq(s.key.view_of()[last..s.key.len()], b"path") {
+            more = true
+            r.by_condition = true
+        }
     }
     if !more { return }
     if !s.has_value { fail Unusual { what: "an include has no path" } }

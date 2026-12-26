@@ -18,6 +18,8 @@ pub struct Git {
     key: str
     /// Whether the rest is known.
     known: bool
+    /// 2056 is 2.56.
+    version: u64
     system_config: str
     system_attributes: str
     /// False once this git has listed other settings than we read ourselves.
@@ -25,7 +27,7 @@ pub struct Git {
 }
 
 /// `git version 2.56.1.windows.1`, or only the number, as 2056; 0 when it is something else.
-priv fn version_number(text: str) -> u64 {
+pub fn version_number(text: str) -> u64 {
     let parts: [u64; 2] = [0, 0]
     let k: u64 = 0
     for i in (if text.starts_with("git version ") { 12u64 } else { 0 })..text.len() {
@@ -78,7 +80,7 @@ priv fn git_files(path: str, windows: bool) -> str needs { std.sys.Fs } {
 pub fn Git.find(home: str) -> Git needs { std.sys.Env, std.sys.Fs } {
     let g = Git {
         key: git_files(std.sys.Env.var("PATH") ?? "", std.os.target() is .Windows),
-        known: false, system_config: "", system_attributes: "", alike: true,
+        known: false, version: 0, system_config: "", system_attributes: "", alike: true,
     }
     if g.key.is_empty() || g.key.contains("\n") || home.is_empty() { return g }
     let .Some(d) = read_file("$home/$GIT_NOTE") else { return g }
@@ -87,6 +89,7 @@ pub fn Git.find(home: str) -> Git needs { std.sys.Env, std.sys.Fs } {
     if lines.len() != 8 || lines[0] != GIT_NOTE_HEAD || lines[1] != g.key || version_number(lines[2]) < OLDEST { return g }
     if lines[6] != hex64(std.hash.wyhash(std.text.join(lines.slice(0, 6), "\n"), 5)) { return g }
     g.known = true
+    g.version = version_number(lines[2])
     g.system_config = lines[3].clone()
     g.system_attributes = lines[4].clone()
     g.alike = lines[5] == "alike"
