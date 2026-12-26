@@ -35,6 +35,8 @@ pub struct Walk {
     /// files when their sums are equal. Empty without path limits.
     sums: Vec<u64>
     first_parent: bool
+    /// The commits whose files it asked about, together with those of their parents.
+    asked: Vec<u32>
     heap: Vec<(i64, u64, u32)>
     counter: u64
 }
@@ -155,6 +157,7 @@ priv fn Walk.process(mut w: Walk, h: History, c: u64) {
         }
         return
     }
+    w.asked.push(c.to_u32())
     w.simplify(h, c)
     let left = w.flags[c] & LEFT
     for n in 0..w.parent_count(h, c) {
@@ -215,7 +218,7 @@ priv fn Walk.wanted(w: Walk, h: History, o: WalkOptions, c: u64) -> bool {
 /// commits that git has read before it starts.
 pub fn walk_commits(h: History, tips: [Tip], read: [u32], o: WalkOptions, move sums: Vec<u64>) -> (Vec<u32>, Walk) {
     let n = h.len()
-    let w = Walk { flags: Vec.filled<u8>(n, 0), only: Vec.filled<u32>(n, NONE), sums: move sums, first_parent: o.first_parent, heap: [], counter: 0 }
+    let w = Walk { flags: Vec.filled<u8>(n, 0), only: Vec.filled<u32>(n, NONE), sums: move sums, first_parent: o.first_parent, asked: [], heap: [], counter: 0 }
     let limited = false
     for c in read { w.set(c.to_u64(), PARSED) }
     for t in tips { w.set(t.commit.to_u64(), t.flags | PARSED) }
@@ -255,14 +258,6 @@ pub fn file_mark(path: u32, file: u32) -> u64 {
     x = (x ^ (x >> 32)) * 0xD6E8_FEB8_6659_FD93
     x = (x ^ (x >> 32)) * 0xD6E8_FEB8_6659_FD93
     x ^ (x >> 32)
-}
-
-/// The commits a walk without path limits goes through: the only ones, with their parents, whose
-/// files matter.
-pub fn Walk.visited(w: Walk) -> Vec<u32> {
-    let out: Vec<u32> = []
-    for c in 0..w.flags.len() { if (w.flags[c] & (ADDED | UNINTERESTING)) == ADDED { out.push(c.to_u32()) } }
-    out
 }
 
 @overflow(wrap)

@@ -25,7 +25,7 @@ Three decisions cause that:
 
 | Original | Cost | Here |
 |---|---|---|
-| Unpack and search both sides of every change | every version, in full, twice | Every version is stored as **the lines that differ from the version before it**, its *record*. All records of git's repository are 246 MB, where the versions in full are many gigabytes |
+| Unpack and search both sides of every change | every version, in full, twice | Every version is stored as **the lines that differ from the version before it**, its *record*. All records of git's repository are 246 MB, where the 164,000 versions in full are 5.7 GB |
 | Count per commit | the same answer many times over | Count per record. The count of a version is the count of its base plus the difference in its record, so one pass over the records gives the count of every version there ever was |
 | Rename detection before the filter | runs for commits that cannot be hits | First the counts. Only a commit with an added or deleted file that still counts goes through git's rename detection |
 | `-G` makes a diff per pair | most of the time of a `-G` | No matching line in the record: no hit. A different number, or a different sum of hashes, of matching lines on both sides: a hit. Only what is left gets git's own diff |
@@ -126,6 +126,8 @@ FUZZTABLE
 - **No pager and no colours of its own.** On a terminal the output is plain, as it is through a pipe.
 - **A repository that lacks objects.** git stops with an error as soon as it wants a missing one. Here the search goes on if nothing needs it, or if the index has seen it before.
 - **A git that crashes** while it runs in place of pickaxe is reported as exit code 128 plus the signal, as in a shell.
+
+- **An index file that someone else cuts short during a search** ends that search with a crash, because it is mapped into memory. git has the same weakness with its packs. Pickaxe itself never changes a file in place, and a file that is damaged before the search is noticed.
 
 Kept on purpose: git's `%h` lengthens with the number of objects, unreachable ones included. A rename is no hit for `-S` although the file is new at its path. Merges are skipped unless asked for. `-S` with an empty text is an error.
 

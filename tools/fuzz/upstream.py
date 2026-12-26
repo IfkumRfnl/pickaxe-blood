@@ -753,7 +753,8 @@ where=()
 if [ "$1" = -C ] && [ $# -gt 2 ]; then where=(-C "$2"); rest=("${@:3}"); else rest=("$@"); fi
 if [ "${rest[0]}" = log ]; then
 	err=$(mktemp @LOG@/err.XXXXXX)
-	PATH=@GITDIR@:$PATH PICKAXE_NO_GIT=1 PICKAXE_CACHE_DIR=@LOG@/cache @PROGRAM@ "${where[@]}" "${rest[@]}" 2>"$err"
+	# Only keeps git from finding a repository around the test folder, and there is none.
+	env -u GIT_CEILING_DIRECTORIES PATH=@GITDIR@:"$PATH" PICKAXE_NO_GIT=1 PICKAXE_CACHE_DIR=@LOG@/cache @PROGRAM@ "${where[@]}" "${rest[@]}" 2>"$err"
 	code=$?
 	if [ $code = 125 ] && why=$(grep -am1 '^pickaxe: handed to git: ' "$err"); then
 		rm -f "$err"

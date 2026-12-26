@@ -245,21 +245,33 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
         looked = move list
         flags = move w.flags
     } else {
-        // Which commits matter depends on the files of those a walk without limits passes.
+        // Which commits are looked at depends on the files of those passed on the way. A walk without
+        // limits passes nearly all of them. But where dates run backwards, git may stop later when
+        // there are limits, so this goes on until a walk stays among the commits that are known.
         let (_, wide) = walk_commits(h, tips, read, walk, [])
-        let visited = h.with_support(wide.visited())
-        h.need_pairs(st, visited, workers)?
-        visited = h.with_support(visited)
-        let known: Vec<bool> = Vec.filled<bool>(h.len(), false)
-        for c in visited { known[c.to_u64()] = true }
-        let edge: Vec<u32> = []
-        for c in visited { for p in h.parents_of(c.to_u64()) { if !known[p.to_u64()] { known[p.to_u64()] = true; edge.push(p) } } }
-        edge.sort()
-        let edges = h.edge_sums(st, edge, limits)?
-        let sums = path_sums(h, visited, edges, covered(h, limits)?)
-        let (list, w) = walk_commits(h, tips, read, walk, move sums)
-        looked = move list
-        flags = move w.flags
+        let passes = wide.asked.clone()
+        passes.sort()
+        while true {
+            let visited = h.with_support(passes)
+            h.need_pairs(st, visited, workers)?
+            visited = h.with_support(visited)
+            let known: Vec<bool> = Vec.filled<bool>(h.len(), false)
+            for c in visited { known[c.to_u64()] = true }
+            let edge: Vec<u32> = []
+            for c in visited { for p in h.parents_of(c.to_u64()) { if !known[p.to_u64()] { known[p.to_u64()] = true; edge.push(p) } } }
+            edge.sort()
+            let edges = h.edge_sums(st, edge, limits)?
+            let sums = path_sums(h, visited, edges, covered(h, limits)?)
+            let (list, w) = walk_commits(h, tips, read, walk, move sums)
+            let more = false
+            let within: Vec<bool> = Vec.filled<bool>(h.len(), false)
+            for c in visited { within[c.to_u64()] = true }
+            for c in w.asked { if !within[c.to_u64()] { passes.push(c); more = true } }
+            if more { passes.sort(); continue }
+            looked = move list
+            flags = move w.flags
+            break
+        }
     }
     watch.lap("walk")
     q.paths = move paths
@@ -349,7 +361,7 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
     let raw_body = false
     for a in q.show_args { if a.contains("B") && a.contains("%") { raw_body = true } }
     if sink.failed != 0 { return sink.failed }
-    if raw_body && !all_have_messages(h, st, hits)? { fail Handoff { why: "a commit without a message" } }
+    if !all_have_messages(h, st, hits, raw_body)? { fail Handoff { why: "a commit without a proper message" } }
     if hits.len() > 0 { return git_shows(q, place, h, hits, mut sink)? }
     0
 }
@@ -611,12 +623,14 @@ priv fn tells_the_way(format: [u8]) -> bool {
 }
 
 /// For a commit without any message git's `%B` prints what is left over from the commits before.
-priv fn all_have_messages(h: History, st: Store, hits: [u32]) -> bool needs { std.sys.Fs } fails { Handoff } {
+/// The same may happen with a NUL in one.
+priv fn all_have_messages(h: History, st: Store, hits: [u32], raw_body: bool) -> bool needs { std.sys.Fs } fails { Handoff } {
     let r = Reader.new(1_000_000)
     for c in hits {
         let slot = r.load_oid(st, h.commits.raw.view_of()[c.to_u64() * 20..c.to_u64() * 20 + 20])?
         let d: [u8] = r.data[slot]
-        if std.bytes.find(d, 0, d.len(), b"\n\n") + 2 >= d.len() { return false }
+        if raw_body && std.bytes.find(d, 0, d.len(), b"\n\n") + 2 >= d.len() { return false }
+        if std.bytes.find_byte(d, 0, d.len(), 0) < d.len() { return false }
         r.tidy()
     }
     true
@@ -851,9 +865,11 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             }, s.people, false, mut sink.out)?
             ""
         } catch { NeedsGit { why } => why.clone() }
+        // What git shows of a message with a NUL can be left over from the commit before.
+        let whole = std.bytes.find_byte(r.data[slot], 0, r.data[slot].len(), 0) < r.data[slot].len()
         if !why.is_empty() {
             // Before anything is printed git may as well do it all.
-            if !sink.started { fail Handoff { why } }
+            if !sink.started || whole { fail Handoff { why } }
             let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
             for a in q.show_args { args.push(a.clone()) }
             with_paths(q, mut args)

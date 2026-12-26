@@ -433,7 +433,13 @@ class Attack:
             names = self.files()
             if names:
                 try:
-                    os.truncate(rng.choice(names), rng.randrange(200))
+                    # As a new file under the old name: cutting one short that is mapped kills the reader (see DESIGN.md).
+                    name = rng.choice(names)
+                    with open(name, "rb") as f:
+                        start = f.read(rng.randrange(200))
+                    with open(name + ".cut", "wb") as f:
+                        f.write(start)
+                    os.replace(name + ".cut", name)
                 except OSError:
                     pass
         self.together("8 at once, index cut meanwhile", cut)
