@@ -5,7 +5,12 @@ Objects, packs and refs are written directly, without starting git, so that a re
 can hold what git itself would refuse to write. git is started only for the files that have one writer:
 commit-graph, multi-pack-index, bitmaps, cruft packs, reftables.
 
-Run by hand: gen_repo.py SEED DIR [--git GIT]
+Kinds that Builder's `variant` can force: a kind of storage (loose, pack, midx, commit-graph, commit-graph-bloom, ...: see build), or
+  snapshots   commits with whole trees, many without parents, each under a ref of its own
+  saves       working trees saved as children of the main line, a large folder in some of them: see saves()
+  long        files large enough to be cut into parts, with texts at their ends and across the likely cuts
+
+Run by hand: gen_repo.py SEED DIR [--git GIT] [--variant V]
 """
 import hashlib
 import json
@@ -16,6 +21,7 @@ import sys
 import zlib
 
 from common import base_env, find_git, pick, side_job
+from graphs import write_graph
 
 FILE, EXEC, LINK, SUBMODULE = 0o100644, 0o100755, 0o120000, 0o160000
 
@@ -25,7 +31,14 @@ WORDS = [b"foo", b"bar", b"foobar", b"foo_bar", b"Foo", b"FOO", b"baz", b"int", 
 ODD_WORDS = [b"M\xc3\xbcller", b"M\xc3\x9cLLER", b"M\xfcller", b"na\xefve", b"\xe6\x97\xa5\xe6\x9c\xac",
              b"\xff\xfe", b"\xc3", b"stra\xc3\x9fe", b"\xf0\x9f\x98\x80", b"\x1b[31m", b"\x01", b"\x0c", b"I\xcc\x87", b"K"]
 SUBMODULE_WORDS = [b"Subproject", b"Subproject commit "]
-DIRS = [b"", b"", b"", b"src/", b"src/", b"src/util/", b"lib/", b"docs/", b"a b/", b"deep/er/est/", b"SRC/", b"t/"]
+DIRS = [b"", b"", b"", b"src/", b"src/", b"src/util/", b"lib/", b"docs/", b"a b/", b"deep/er/est/", b"SRC/", b"t/",
+        b"src2/", b"src.d/", b"lib/src/"]
+HIGH_DIRS = [b"d\xc3\xa9p/", b"lat\xe9/", b"src/\xe6\x97\xa5/", b"\xff\xfe/"]
+FOLDERS = [b"snapshot-worktree", b"snapshot-worktree", b"node_modules", b"src", b"sr", b"src-x", b"lib/gen", b"a b/c", b"t/tmp", b"\xc3\xbcber"]
+FOLDER_WORD, MAIN_WORD, BOTH_WORD = b"infolderonly", b"inmainonly", b"inbothofthem"
+MARKS = [b"atthestart", b"attheend", b"acrossacut", b"a cut\nin two", b"x" * 7, b"a text that is longer than fifty bytes, so no part of that size holds all of it"]
+CUTS = [50, 500, 5000, 8192]
+SHAPES = ("snapshots", "saves", "long")   # variants that say nothing about storage
 STEMS = [b"main", b"util", b"readme", b"README", b"Makefile", b"data", b"notes", b"index", b"foo", b"x"]
 SUFFIXES = [b".c", b".c", b".h", b".py", b".txt", b".md", b"", b".bin", b".C"]
 ODD_PATHS = [b"with space.txt", b"quo\"te.c", b"it's.c", b"tab\there.c", b"caf\xc3\xa9.txt", b"lat\xe9in.txt", b"-dash.c",
@@ -227,11 +240,20 @@ def make_delta(base, target):
             size -= n
         return out
 
+    def alike(most, same):
+        """The largest n up to most for which same(n) holds; it holds for all smaller ones too."""
+        low = 0
+        while low < most:
+            mid = (low + most + 1) // 2
+            if same(mid):
+                low = mid
+            else:
+                most = mid - 1
+        return low
+
     most = min(len(base), len(target))
-    head = len(os.path.commonprefix([base[:most], target[:most]]))
-    tail = 0
-    while tail < most - head and base[-1 - tail] == target[-1 - tail]:
-        tail += 1
+    head = alike(most, lambda n: base[:n] == target[:n])
+    tail = alike(most - head, lambda n: base[len(base) - n:] == target[len(target) - n:])
     out = varint(len(base)) + varint(len(target)) + copy(0, head)
     middle = target[head:len(target) - tail]
     for i in range(0, len(middle), 127):
@@ -249,6 +271,8 @@ class Repo:
         self.branches, self.tags, self.remotes, self.refs = [], [], [], []
         self.commits, self.others, self.people, self.subjects, self.dates = [], [], [], [], []
         self.renamed = []
+        self.past, self.saved = [], []   # paths that HEAD does not have, and paths that only snapshots have
+        self.folder = b""          # the large folder of some snapshots
         self.present = []          # paths of the working tree
         self.cwd = "repo"          # below root, where commands run
         self.subdirs = []          # below cwd, existing directories to run from
@@ -285,8 +309,8 @@ class Repo:
 
 
 class Builder:
-    def __init__(self, seed, commits=None, plain=False, variant=None):
-        """plain: only what every git accepts, one pack or loose (for tests of the harness itself)."""
+    def __init__(self, seed, commits=None, plain=False, variant=None, shapes=()):
+        """shapes: any of SHAPES, whatever the variant is. plain: only what every git accepts, one pack or loose (for tests of the harness itself)."""
         rng = self.rng = random.Random(seed)
         self.odd = 0 if plain else pick(rng, [(5, 0.0), (4, 0.05), (1, 0.3)])
         self.plain = plain
@@ -301,7 +325,12 @@ class Builder:
             self.words += rng.sample(ODD_WORDS, 2)
         self.crlf = rng.random() < 0.1
         self.big = rng.random() < 0.12   # files beyond the 8000 bytes git looks at for NUL
-        self.nodes = []                  # (oid, files, date)
+        self.long = rng.random() < 0.2 or variant == "long" or "long" in shapes
+        self.saving = not plain and rng.random() < 0.16 or variant == "saves" or "saves" in shapes
+        self.high = rng.random() < 0.3   # many names with bytes over 127
+        self.attributes = []             # lines about the snapshots' folder
+        self.nodes, self.parents = [], []   # (oid, files, date), and the parents as numbers of nodes
+        self.blob_ids = {}
         self.children = set()
         self.clock = pick(rng, [(6, 1112911993), (2, 1700000000), (1, 1000), (0.5, 4000000000), (0.3 if self.odd else 0, 1 << 34)])
         self.clock_mode = pick(rng, [(5, "forward"), (3, "equal"), (1, "backward"), (2, "jitter"), (1 if self.odd else 0, "wild")])
@@ -325,6 +354,8 @@ class Builder:
         r = rng.random()
         if r < 0.05:
             return b""
+        if self.long and r < 0.4:
+            return self.maybe_binary(self.long_text())
         eol = b"\r\n" if self.crlf and rng.random() < 0.6 else b"\n"
         lines = [self.line() for _ in range(pick(rng, [(5, rng.randint(1, 6)), (5, rng.randint(6, 30)), (1, rng.randint(30, 90))]))]
         data = eol.join(lines)
@@ -334,6 +365,64 @@ class Builder:
         if rng.random() < 0.88:
             data += eol
         return self.maybe_binary(data)
+
+    def long_text(self):
+        """Lines, one line, or a few long ones; no two parts the same, and marks at both ends and across the cuts."""
+        rng = self.rng
+        size = pick(rng, [(3, rng.randint(60, 900)), (3, rng.randint(900, 6000)), (2, rng.randint(6000, 20000)), (0.2, 70000)])
+        kind = pick(rng, [(4, "lines"), (3, "one line"), (2, "long lines")])
+        some, items, length = [self.line() for _ in range(12)], [], 0
+        while length < size:
+            items.append(b"%s %x" % (rng.choice(some), len(items) * 7919))
+            length += len(items[-1]) + 1
+        if kind == "lines":
+            data = b"\n".join(items)
+        else:
+            data = b",".join(x.replace(b"\n", b" ") for x in items)
+            if kind == "long lines":
+                for _ in range(rng.randint(1, 4)):
+                    at = rng.randrange(len(data))
+                    data = data[:at] + b"\n" + data[at:]
+        data = bytearray(data[:size])
+        places = [0] if rng.random() < 0.5 else []
+        places += [-1] if rng.random() < 0.5 else []
+        for size in CUTS:
+            n = len(data) // size
+            places += [size * rng.randint(1, n) for _ in range(rng.randint(0, 2))] if n else []
+        for at in places:
+            self.put_mark(data, at)
+        if rng.random() < 0.3:
+            data += b"\n"
+        return bytes(data)
+
+    def put_mark(self, data, at):
+        """Writes a mark over what is there: at 0 the start, at -1 the end, else so that it lies across that place."""
+        rng = self.rng
+        mark = rng.choice(MARKS)
+        if at < 0:
+            at = max(0, len(data) - len(mark))
+        elif at:
+            at = max(0, at - rng.randint(0, len(mark)))
+        data[at:at + len(mark)] = mark
+
+    def edit_long(self, data):
+        """Changes some bytes at an end, at a cut or anywhere."""
+        rng = self.rng
+        data = bytearray(data)
+        size = rng.choice(CUTS)
+        at = pick(rng, [(2, 0), (2, -1), (3, size * rng.randint(0, len(data) // size)), (2, rng.randrange(len(data)))])
+        kind = pick(rng, [(4, "mark"), (2, "insert"), (2, "cut out"), (1, "break")])
+        if kind == "mark":
+            self.put_mark(data, at)
+        elif kind == "insert":   # all cuts behind it move
+            at = len(data) if at < 0 else at
+            data[at:at] = rng.choice(self.words)
+        elif kind == "cut out":
+            at = max(0, len(data) - 9) if at < 0 else at
+            del data[at:at + rng.randint(1, 60)]
+        else:
+            data[at] = 10
+        return bytes(data)
 
     def maybe_binary(self, data):
         rng = self.rng
@@ -348,6 +437,9 @@ class Builder:
         """A small change, often one that leaves every count as it was."""
         rng = self.rng
         for _ in range(pick(rng, [(6, 1), (3, 2), (1, 5)])):
+            if self.long and len(data) >= 60 and rng.random() < 0.6:
+                data = self.edit_long(data)
+                continue
             lines = data.split(b"\n")
             i = rng.randrange(len(lines))
             kind = pick(rng, [(4, "insert"), (3, "delete"), (3, "word"), (3, "swap"), (2, "replace"), (1, "dup"), (1, "eof"),
@@ -388,14 +480,22 @@ class Builder:
         rng = self.rng
         if rng.random() < 0.06 + self.odd:
             p = rng.choice([b"", b"", b"src/"]) + rng.choice(ODD_PATHS)
+        elif self.high and rng.random() < 0.25:
+            p = rng.choice(HIGH_DIRS) + rng.choice(STEMS) + rng.choice(SUFFIXES)
         else:
             p = rng.choice(DIRS) + rng.choice(STEMS) + rng.choice(SUFFIXES)
         return p
 
     def put_path(self, files, path, entry):
         """A path can not be a file and a directory at once."""
-        for p in [p for p in files if p.startswith(path + b"/") or path.startswith(p + b"/")]:
-            del files[p]
+        if path not in files:
+            at = path.find(b"/")
+            while at > 0:
+                files.pop(path[:at], None)
+                at = path.find(b"/", at + 1)
+            below = path + b"/"
+            for p in [p for p in files if p.startswith(below)]:
+                del files[p]
         files[path] = entry
         self.used_paths[path] = None
 
@@ -532,7 +632,13 @@ class Builder:
         s = self.store
         entries = {}
         for path, (mode, data) in files.items():
-            entries[path] = (mode, data.decode() if mode == SUBMODULE else s.put(b"blob", data))
+            if mode == SUBMODULE:
+                entries[path] = (mode, data.decode())
+                continue
+            oid = self.blob_ids.get(data)
+            if oid is None:
+                oid = self.blob_ids[data] = s.put(b"blob", data)
+            entries[path] = (mode, oid)
         head = b"tree " + s.tree(entries).encode() + b"\n"
         ids = [self.nodes[p][0] for p in parents]
         if ids and rng.random() < self.odd * 0.1:
@@ -559,6 +665,7 @@ class Builder:
                                 b"mergetag object " + b"0" * 40 + b"\n type commit\n tag x\n", b"x-custom foo\n more\n", b"change-id abc\n"])
         oid = s.put(b"commit", head + b"\n" + message)
         self.nodes.append((oid, files, when))
+        self.parents.append(list(parents))
         self.children.update(parents)
         if self.odd and rng.random() < 0.05 or rng.random() < 0.3:
             self.facts.subjects.append(message.split(b"\n")[0][:60])
@@ -641,6 +748,179 @@ class Builder:
             refs[rng.choice([b"refs/snapshots/%d", b"refs/pull/%d/head", b"refs/tool/turn/%d"]) % i] = self.nodes[n][0]
         return refs
 
+    def main_line(self, tip):
+        out = [tip]
+        while self.parents[out[-1]]:
+            out.append(self.parents[out[-1]][0])
+        return out[::-1]
+
+    def folder_text(self):
+        rng = self.rng
+        if self.long and rng.random() < 0.05:
+            return self.long_text()
+        data = b"\n".join(rng.choice([self.line(), self.line(), FOLDER_WORD, BOTH_WORD]) for _ in range(rng.randint(1, 8)))
+        return self.maybe_binary(data + (b"\n" if rng.random() < 0.9 else b""))
+
+    def folder_entry(self, outside):
+        """A file for the folder: new, or one of the files outside of it, exactly or nearly."""
+        rng = self.rng
+        r = rng.random()
+        if outside and r < 0.35:
+            mode, data = rng.choice(outside)
+            return (mode, self.edit(data) if r < 0.15 and mode in (FILE, EXEC) else data)
+        if r > 0.96:
+            return self.new_entry()
+        return (EXEC if r > 0.9 else FILE, self.folder_text())
+
+    def change_folder(self, folder, state, outside):
+        rng = self.rng
+        for _ in range(pick(rng, [(3, 0), (4, 1), (3, 3), (1, 12)])):
+            names = list(state)
+            kind = pick(rng, [(5, "edit"), (2, "add"), (2, "delete"), (1, "rename"), (1, "mode"), (0.3, "modes"), (0.5, "swap")])
+            if not names or kind == "add":
+                self.put_path(state, folder + b"/" + rng.choice([b"", b"a/", b"a/b/", b"c d/"]) + b"f%d.c" % rng.randrange(99), self.folder_entry(outside))
+                continue
+            path = rng.choice(names)
+            mode, data = state[path]
+            if kind == "edit":
+                state[path] = (mode, self.edit(data)) if mode in (FILE, EXEC) else self.folder_entry(outside)
+            elif kind == "delete":
+                del state[path]
+            elif kind == "rename":
+                del state[path]
+                self.put_path(state, folder + b"/" + rng.choice([b"moved", b"a/moved"]) + b"%d.c" % rng.randrange(9), (mode, data))
+            elif kind == "swap":
+                other = rng.choice(names)
+                state[path], state[other] = state[other], state[path]
+            else:
+                for p in [path] if kind == "mode" else names:
+                    if state[p][0] in (FILE, EXEC):
+                        state[p] = (FILE + EXEC - state[p][0], state[p][1])
+
+    def saves(self, tips):
+        """Working trees saved over and over, each as a child of the commit that was checked out: nothing changed, a file or
+        two, the files of another commit, or a large folder that is nearly the same each time. Two of them in a row have
+        much more in common with each other than with their parents. Moves tips[-1] on. Returns the refs."""
+        rng, refs = self.rng, {}
+        folder = self.facts.folder = rng.choice(FOLDERS)
+        inside = folder + b"/"
+        entries = lambda n: [e for p, e in self.nodes[n][1].items() if not p.startswith(inside)]
+        self.words.append(BOTH_WORD)
+        if rng.random() < 0.6:
+            files = dict(self.nodes[tips[-1]][1])
+            for i in range(rng.randint(1, 5)):
+                self.put_path(files, b"main%d.c" % i, (FILE, b"\n".join([MAIN_WORD, self.line(), BOTH_WORD, b"%d" % i, self.line()])))
+            tips[-1] = self.commit([tips[-1]], files)
+        state = {}
+        for i in range(pick(rng, [(3, rng.randint(10, 25)), (2, rng.randint(25, 80)), (1, rng.randint(1, 9))])):
+            path = inside + rng.choice([b"", b"", b"a/", b"a/b/", b"c d/"]) + b"f%d" % i + rng.choice(SUFFIXES)
+            state[path] = self.folder_entry(entries(tips[-1]))
+        if rng.random() < 0.25:   # the main line has such a folder already, then without some of it
+            for keep in (1, 0.7)[:rng.randint(1, 2)]:
+                files = dict(self.nodes[tips[-1]][1])
+                self.lay_over(files, folder, {p: e for p, e in state.items() if rng.random() < keep})
+                self.change_folder(folder, state, [])
+                tips[-1] = self.commit([tips[-1]], files)
+            for _ in range(rng.randint(0, 3)):
+                files = dict(self.nodes[tips[-1]][1])
+                self.change(files)
+                tips[-1] = self.commit([tips[-1]], files)
+        if rng.random() < 0.15:
+            name = inside.replace(b" ", b"?")
+            self.attributes = rng.sample([name + b"** -diff", b"/" + name + b"a/** binary", name + b"*.c diff=tc", name + b"** diff", b"*.c -diff\n" + name + b"*.c diff"], rng.randint(1, 2))
+
+        line = self.main_line(tips[-1])
+        merges = [n for n in line if len(self.parents[n]) > 1]
+        states, dirty, made = [state], {}, []
+        at, step = rng.randrange(len(line)), rng.choice([0, 1, 1, 3])
+        for i in range(rng.randint(4, 30)):
+            kind = pick(rng, [(3, "same"), (6, "next"), (1.5, "far"), (1, "merge"), (0.8, "snapshot"), (0.6, "any")])
+            if kind == "next":
+                at = min(len(line) - 1, at + step)
+            elif kind == "far":
+                at = rng.randrange(len(line))
+            base = line[at]
+            if kind == "merge" and merges:
+                base = rng.choice(merges)
+            elif kind == "snapshot" and made:
+                base = rng.choice(made)
+            elif kind == "any":
+                base = rng.randrange(len(self.nodes))
+            files = dict(self.nodes[base][1])
+            kind = pick(rng, [(14, "nothing"), (14, "few"), (10, "other"), (22, "folder"), (3, "again")])
+            if kind == "other":
+                files = dict(self.nodes[line[max(0, at - rng.randint(1, 8))] if rng.random() < 0.7 else rng.randrange(len(self.nodes))][1])
+            elif kind == "again" and made:   # the last one's files, against another parent
+                files = dict(self.nodes[made[-1]][1])
+            elif kind == "folder":
+                if rng.random() < 0.15:
+                    state = dict(rng.choice(states))   # back to an earlier one
+                else:
+                    state = dict(state)
+                    self.change_folder(folder, state, entries(base))
+                states.append(state)
+                self.lay_over(files, folder, state if rng.random() < 0.9 else {p: e for p, e in state.items() if rng.random() < 0.5})
+                self.around_folder(files, folder)
+            if kind in ("few", "folder"):
+                # Work in progress stays from one to the next, until the file is again what the parent has.
+                for path in [p for p in dirty if rng.random() < 0.3]:
+                    del dirty[path]
+                names = [p for p in files if not p.startswith(inside)]
+                for _ in range(rng.randint(1, 2) if kind == "few" else rng.randint(0, 1)):
+                    path = rng.choice(names) if names and rng.random() < 0.85 else self.new_path()
+                    mode, data = files.get(path, (FILE, b"foo\n"))
+                    dirty[path] = pick(rng, [(8, (mode, self.edit(data)) if mode in (FILE, EXEC) else (FILE, self.text())), (1, None), (1, (EXEC, data) if mode == FILE else (FILE, data))])
+                for path, entry in dirty.items():
+                    if entry:
+                        self.put_path(files, path, entry)
+                    else:
+                        files.pop(path, None)
+            if rng.random() < 0.02:
+                files = {}
+            parents = [base]
+            if rng.random() < 0.05:
+                parents.append(rng.choice(made or [line[0]]))
+                parents = list(dict.fromkeys(parents))
+            made.append(self.commit(parents, files))
+            if rng.random() < 0.95:
+                refs[rng.choice([b"refs/snapshots/s%05d", b"refs/snapshots/s%05d", b"refs/snapshots/x/%d"]) % (i if rng.random() < 0.9 else 99 - i)] = self.nodes[made[-1]][0]
+        for path in sorted(set().union(*(self.nodes[n][1] for n in made))):
+            self.used_paths[path] = None
+        elsewhere = set().union(*(self.nodes[n][1] for n in set(range(len(self.nodes))) - set(made)))
+        self.facts.saved = sorted(set().union(*(self.nodes[n][1] for n in made)) - elsewhere)
+        return refs
+
+    def lay_over(self, files, folder, state):
+        """Puts the folder in, in place of what is there."""
+        self.put_path(files, folder, (FILE, b""))
+        del files[folder]
+        del self.used_paths[folder]
+        files.update(state)
+
+    def around_folder(self, files, folder):
+        """What makes a rename, or a surprise, of a new folder."""
+        rng = self.rng
+        inside = folder + b"/"
+        if rng.random() < 0.35:
+            for path in [p for p in files if not p.startswith(inside)][:rng.randint(1, 5)]:
+                if rng.random() < 0.5:
+                    self.put_path(files, inside + b"from%d.c" % rng.randrange(5), files[path])
+                    path in files and files.pop(path)
+                else:
+                    del files[path]
+        mine = [p for p in files if p.startswith(inside)]
+        if mine and rng.random() < 0.2:
+            entry = files.pop(rng.choice(mine))
+            self.put_path(files, rng.choice([b"out.c", b"src/out.c", b"z"]), (entry[0], self.edit(entry[1])) if entry[0] in (FILE, EXEC) and rng.random() < 0.5 else entry)
+        if rng.random() < 0.08:
+            for p in mine:
+                if p in files and files[p][0] in (FILE, EXEC):
+                    files[p] = (FILE + EXEC - files[p][0], files[p][1])
+        if rng.random() < 0.05:
+            files[inside + b".gitattributes"] = (FILE, b"* -diff\n")   # git does not read it from there
+        if rng.random() < 0.06:   # a file, link or submodule where the folder was
+            self.put_path(files, folder, rng.choice([self.new_entry(), (FILE, self.folder_text()), (SUBMODULE, b"2" * self.store.raw * 2)]))
+
     # -- refs ---------------------------------------------------------------------------------------------------
 
     def tag(self, name, target, kind):
@@ -652,7 +932,10 @@ class Builder:
         rng = self.rng
         facts = self.facts
         any_commit = lambda: self.nodes[rng.randrange(len(self.nodes))][0]
-        refs = {b"refs/heads/main": self.nodes[tips[-1]][0]}
+        saved = self.saves(tips) if self.saving else {}
+        refs = {b"refs/heads/main": self.nodes[tips[-1]][0], **saved}
+        if saved:
+            facts.features.append("saves")
         names = [b"topic", b"feature/one", b"feature/two", b"fix", b"v1", b"foo", b"src", b"dev", b"release/1.0", b"UPPER"]
         if self.odd:
             names += [b"na\xc3\xafve", b"lat\xe9in", b"a@b", b"x{y"]
@@ -776,11 +1059,11 @@ class Builder:
         self.write_refs(gitdir, refs, pick(rng, [(4, "loose"), (4, "packed"), (3, "both")]))
 
         # Objects
-        variant = self.variant or ("pack" if self.plain else pick(rng, [
+        variant = self.variant if self.variant and self.variant not in SHAPES else ("pack" if self.plain else pick(rng, [
             (4, "loose"), (5, "pack"), (3, "packs"), (4, "pack+loose"), (1.2, "alternates"), (0.8, "shallow"), (0.7, "partial"),
-            (0.4, "missing"), (1.5, "midx"), (0.8, "midx-bitmap"), (1, "bitmap"), (0.8, "cruft"), (3, "commit-graph"),
-            (1.5, "commit-graph-split"), (0.8, "commit-graph-bloom"), (0.7, "reftable"), (1, "worktree"), (0.5, "gc"),
-            (0.5, "idx-v1"), (0.3, "commit-graph-damaged"), (0.3, "grafts")]))
+            (0.4, "missing"), (1.5, "midx"), (0.8, "midx-bitmap"), (1, "bitmap"), (0.8, "cruft"), (2, "commit-graph"),
+            (1, "commit-graph-split"), (3, "commit-graph-bloom"), (2, "commit-graph-split-bloom"), (1.5, "commit-graph-part"),
+            (0.7, "commit-graph-damaged"), (0.7, "reftable"), (1, "worktree"), (0.5, "gc"), (0.5, "idx-v1"), (0.3, "grafts")]))
         facts.features.append(variant)
         delta = pick(rng, [(2, "none"), (4, "ofs"), (2, "ref"), (2, "mix")])
         facts.features.append("delta-" + delta)
@@ -859,8 +1142,8 @@ class Builder:
         work = {}
         if not bare:
             work = {p: e for p, e in self.nodes[head_node][1].items()}
-            if not self.plain and rng.random() < 0.07:
-                lines = b"\n".join(rng.sample(ATTRIBUTES, rng.randint(1, 3))) + b"\n"
+            if not self.plain and rng.random() < 0.07 or self.attributes:
+                lines = b"\n".join(self.attributes + rng.sample(ATTRIBUTES, 0 if self.attributes else rng.randint(1, 3))) + b"\n"
                 config += ATTRIBUTE_DRIVERS
                 where = rng.choice([b".gitattributes", b".gitattributes", b"src/.gitattributes", None])
                 if where:
@@ -892,6 +1175,11 @@ class Builder:
         facts.words = list(self.words)
         if any(e[0] == SUBMODULE for n in self.nodes for e in n[1].values()):
             facts.words += SUBMODULE_WORDS
+        if self.saving:
+            facts.words += [FOLDER_WORD, MAIN_WORD, BOTH_WORD]
+        if self.long:
+            facts.words += MARKS * 2
+            facts.features.append("long")
         blobs = [v[1] for v in s.objects.values() if v[0] == b"blob" and v[1]]
         for _ in range(min(40, len(blobs))):
             b = rng.choice(blobs)
@@ -899,6 +1187,8 @@ class Builder:
             facts.lines.append(b[at:at + 80])
         facts.paths = list(self.used_paths)
         facts.present = list(work) if not bare else []
+        now = self.nodes[head_node][1]
+        facts.past = sorted(set(facts.paths) - set(now) - set(facts.saved))
         facts.dirs = sorted({p.rpartition(b"/")[0] for p in facts.paths} - {b""})
         for name in refs:
             for prefix, to in ((b"refs/heads/", facts.branches), (b"refs/tags/", facts.tags), (b"refs/remotes/", facts.remotes)):
@@ -1008,7 +1298,6 @@ class Builder:
         def g(*args, stdin=b""):
             return side_job([git, *args], env, top, stdin)[0]
 
-        half = "".join(n[0] + "\n" for n in self.nodes[:len(self.nodes) // 2 or 1]).encode()
         if variant == "midx":
             g("multi-pack-index", "write")
         elif variant == "midx-bitmap":
@@ -1019,22 +1308,8 @@ class Builder:
             g("repack", "-adq", "--cruft")
         elif variant == "gc":
             g("gc", "-q")
-        elif variant == "commit-graph":
-            g("commit-graph", "write", "--reachable")
-        elif variant == "commit-graph-damaged":
-            if g("commit-graph", "write", "--reachable"):
-                path = os.path.join(gitdir, "objects/info/commit-graph")
-                os.chmod(path, 0o644)
-                with open(path, "r+b") as f:
-                    data = f.read()
-                    f.truncate(rng.randrange(len(data)))
-        elif variant == "commit-graph-bloom":
-            g("commit-graph", "write", "--reachable", "--changed-paths")
-        elif variant == "commit-graph-split" and max(n[2] for n in self.nodes) < 1 << 34:
-            # For later dates git 2.98 may never finish writing one.
-            g("commit-graph", "write", "--stdin-commits", "--split=no-merge", stdin=half)
-            if rng.random() < 0.7:
-                g("commit-graph", "write", "--reachable", "--split=no-merge")
+        elif variant.startswith("commit-graph"):
+            self.facts.features += write_graph(git, env, top, gitdir, rng, [n[0] for n in self.nodes], variant[13:], max(n[2] for n in self.nodes))
         elif variant == "reftable":
             if not g("refs", "migrate", "--ref-format=reftable"):
                 self.facts.features.append("reftable-unavailable")
@@ -1053,6 +1328,6 @@ if __name__ == "__main__":
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     the_git = find_git(sys.argv[sys.argv.index("--git") + 1] if "--git" in sys.argv else "git")
-    r = make(int(sys.argv[1]), sys.argv[2], the_git)
+    r = make(int(sys.argv[1]), sys.argv[2], the_git, variant=sys.argv[sys.argv.index("--variant") + 1] if "--variant" in sys.argv else None)
     r.save(os.path.join(sys.argv[2], "facts.json"))
     print(os.path.join(sys.argv[2], r.cwd), "%d commits;" % len(r.commits), ", ".join(r.features))
