@@ -5,7 +5,7 @@ namespace pickaxe
 
 /// How the filters of a graph were made.
 @derive(Copy, Eq)
-pub struct FilterKind { version: u32, hashes: u32 }
+pub struct FilterKind { version: u32, hashes: u32, bits: u32 }
 
 /// The path limits as the filters know them.
 pub struct PathFilter {
@@ -19,7 +19,7 @@ pub struct PathFilter {
 
 pub fn GraphLayer.filter_kind(g: GraphLayer) -> Option<FilterKind> {
     if g.filters == 0 { return .None }
-    let kind = FilterKind { version: std.bytes.load_u32_be(g.data, g.filters), hashes: std.bytes.load_u32_be(g.data, g.filters + 4) }
+    let kind = FilterKind { version: std.bytes.load_u32_be(g.data, g.filters), hashes: std.bytes.load_u32_be(g.data, g.filters + 4), bits: std.bytes.load_u32_be(g.data, g.filters + 8) }
     if (kind.version != 1 && kind.version != 2) || kind.hashes == 0 || kind.hashes > 64 { return .None }
     .Some(kind)
 }

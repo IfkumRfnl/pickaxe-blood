@@ -90,10 +90,15 @@ pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool
     let layers: Vec<GraphLayer> = []
     let total: u64 = 0
     let filter: Option<PathFilter> = .None
+    let kind: Option<FilterKind> = .None
     for k in 0..graph.len() {
         let g = GraphLayer.open(graph[k], total, k)?
         total += g.count
-        if g.filter_kind() is .Some(kind) { filter = PathFilter.new(limits, kind) }
+        if g.filter_kind() is .Some(one) {
+            if kind is .Some(before) { if before != one { fail Handoff { why: "git complains about the filters in the commit-graph" } } }
+            kind = .Some(one)
+            filter = PathFilter.new(limits, one)
+        }
         layers.push(g)
     }
     let scouts: Vec<Scout> = []
