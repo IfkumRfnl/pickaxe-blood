@@ -247,6 +247,9 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let workers = std.tasks.Tasks.width()
     let near = setting("PICKAXE_NEIGHBOUR", NEIGHBOUR)
     let watch = Stopwatch.start()
+    // To find where the two sides part, git reads commits ahead of its walk, and what it has read
+    // decides which side of a merge it follows under path limits.
+    if question.bases_of.len() > 0 && !question.limits.is_empty() { fail Handoff { why: "a symmetric range with path limits" } }
     let Question { refs, tip_ids, tip_flags, bases_of, passed, limits, walk } = move question
     let loaded = Loaded { index: Index.none(store.dir), history: History.new(), records: Records.new() }
     if files.len() > 0 {

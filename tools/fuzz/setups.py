@@ -16,6 +16,7 @@ CASES = [
     ("plain", BASE, "r", ["-Sfoo", "-Gfoo -- d", "-Sfoo --all --oneline"]),
     ("dot-bare", BASE + MAILMAP + "cd ..; git clone -q --bare r x/.bare; echo 'gitdir: ./.bare' > x/.git; mkdir -p x/d", "x", ["-Sfoo --format='%h %aN'"]),
     ("dot-bare, below", BASE + "cd ..; git clone -q --bare r x/.bare; echo 'gitdir: ./.bare' > x/.git; mkdir -p x/d", "x/d", ["-Sfoo -- a", "-Sfoo -- b"]),
+    ("two sides with a path", BASE + "git branch side HEAD~2; git checkout -q side; echo foo > d/c; git add .; c 5; git merge -q main -m m; echo foo2 >> d/c; git add .; c 6", "r", ["-Sfoo main...side -- d", "-Sfoo main...side"]),
     ("doubtful commits and -z", BASE + "printf 'x\\303\\251\\n' > u; git add .; c 5; printf 'x\\303\\251\\ny\\n' > v; git add .; c 6", "r", ["LC_ALL=en_US.UTF-8 ! -Gx. -z", "LC_ALL=en_US.UTF-8 ! -Gx. -z --oneline", "LC_ALL=en_US.UTF-8 ! -Gx."]),
     ("a branch whose commit is gone", BASE + "cd ..; git clone -q --bare r b.git; git -C b.git update-ref refs/heads/main HEAD~1; cd b.git; "
         "x=$(echo gone | git commit-tree HEAD^{tree} -p HEAD); mkdir -p refs/heads; echo $x > refs/heads/gone; rm -f objects/$(echo $x | cut -c1-2)/$(echo $x | cut -c3-)", "b.git", ["-Sfoo refs/heads/gone", "-Gfoo refs/heads/gone --oneline", "-Sfoo refs/heads/main"]),
