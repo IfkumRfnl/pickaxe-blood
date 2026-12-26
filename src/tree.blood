@@ -52,6 +52,17 @@ priv fn tree_entry(d: [u8], at: u64) -> TreeEntry fails { Handoff } {
     TreeEntry { mode: m, name: i + 1, id: nul + 1 }
 }
 
+/// The id of an entry of a tree, by name.
+pub fn tree_find(d: [u8], name: [u8], mut id: Vec<u8>) -> bool fails { Handoff } {
+    let at: u64 = 0
+    while at < d.len() {
+        let e = tree_entry(d, at)?
+        if std.bytes.eq(d[e.name..e.id - 1], name) { id.push_bytes(d[e.id..e.id + 20]); return true }
+        at = e.id + 20
+    }
+    false
+}
+
 /// How much of the front of `d` is whole entries. Modes hold no NUL, so the first one ends the name.
 priv fn whole_entries(d: [u8]) -> u64 {
     let at: u64 = 0

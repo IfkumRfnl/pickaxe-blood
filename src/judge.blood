@@ -300,6 +300,8 @@ pub fn judge_all(h: History, st: Store, c: Counts, probe: Probe, o: JudgeOptions
                 let part: Vec<Verdict> = []
                 for i in k * step..std.num.min<u64>((k + 1) * step, commits.len()) {
                     let commit = commits[i].to_u64()
+                    // These are not compared with their parents, having none, but with each other.
+                    if h.is_snapshot(commit) { part.push(.No); continue }
                     part.push(j.commit(h, st, c, probe, o, commit)?)
                     if o.is_crowded(h, commit) {
                         j.needed = 0
