@@ -650,7 +650,7 @@ pub fn trim_home(home: str, mine: str, limit: u64) needs { std.sys.Fs } {
     for s in sizes {
         if total <= limit { break }
         for f in std.sys.Fs.list(s.2) ?? [] {
-            if f.name == "head" || f.name.ends_with(".segment") || f.name.ends_with(".part") { std.sys.Fs.remove("${s.2}/${f.name}") ?? () }
+            if f.name == "head" || f.name == "converted" || f.name.ends_with(".segment") || f.name.ends_with(".part") { std.sys.Fs.remove("${s.2}/${f.name}") ?? () }
         }
         std.sys.Fs.remove(s.2) ?? ()
         total -= s.1

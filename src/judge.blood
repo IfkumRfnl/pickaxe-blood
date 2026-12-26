@@ -70,7 +70,16 @@ pub struct Tally {
 pub fn Tally.new() -> Tally { Tally { changed: 0, close: 0, ask: 0, came: 0, went: 0, holds: 0, may_hold: 0 } }
 
 /// All that is known when commits are judged.
-pub struct Case { counts: Counts, records: Records, probe: Probe, options: JudgeOptions }
+pub struct Case {
+    counts: Counts
+    records: Records
+    probe: Probe
+    options: JudgeOptions
+    /// Texts of converted files, and whether all that are needed are there. If not, git judges them.
+    converted: Converted
+    has_texts: bool
+    config: Config
+}
 
 /// Adds the pairs of a list under the path limits.
 @overflow(wrap)
@@ -91,7 +100,7 @@ priv fn Case.count(k: Case, list: [u8], add: u32, mut t: Tally) {
             continue
         }
         let kind = o.kind(path)
-        if kind_for(old, kind) == AS_CONVERTED || kind_for(new, kind) == AS_CONVERTED { t.ask += add; continue }
+        if kind_for(old, kind) == AS_CONVERTED || kind_for(new, kind) == AS_CONVERTED { if k.has_texts { t.close += add } else { t.ask += add }; continue }
         // Same content: git does not even look.
         if !k.counts.any || (old & BLOB_MASK) == (new & BLOB_MASK) || o.skips(k.records, old, kind) || o.skips(k.records, new, kind) { continue }
         if k.counts.is_unsure(old) || k.counts.is_unsure(new) { t.ask += add; continue }
@@ -123,12 +132,13 @@ pub fn Case.tally(k: Case, h: History, commit: u64, mut known: Map<u32, Tally>) 
 }
 
 /// The verdict where the numbers are enough for one.
-priv fn Tally.verdict(t: Tally, o: JudgeOptions) -> Option<Verdict> {
+priv fn Tally.verdict(t: Tally, k: Case) -> Option<Verdict> {
+    let o = k.options
     if t.changed > 0 { return .Some(.Yes) }
     let held = t.holds + t.may_hold > 0
     if held && o.renames && t.came > 0 && t.went > 0 { return .None }
     if t.holds > 0 { return .Some(.Yes) }
-    if t.close > 0 { return .None }
+    if t.close > 0 || (t.may_hold > 0 && k.has_texts) { return .None }
     .Some(if t.ask + t.may_hold > 0 { .AskGit } else { .No })
 }
 
@@ -148,8 +158,8 @@ pub struct Judge {
     come: Vec<RenameFile>
     gone_file: Vec<u32>
     come_file: Vec<u32>
-    gone_kind: Vec<u8>
-    come_kind: Vec<u8>
+    gone_path: Vec<u32>
+    come_path: Vec<u32>
     matches: Vec<RenameMatch>
     /// The pairs of the commit at hand, and the names of its files that came and went.
     pairs: Vec<u8>
@@ -163,7 +173,7 @@ pub fn Judge.new(probe: Probe) -> Judge {
     if probe is .Lines { re } { regex.push(re.scratch()) }
     Judge {
         reader: Reader.new(8_000_000), rename: RenameScratch.new(), diff: XdiffScratch.new(), regex,
-        old: [], new: [], gone: [], come: [], gone_file: [], come_file: [], gone_kind: [], come_kind: [], matches: [], pairs: [], names: [], needed: 0,
+        old: [], new: [], gone: [], come: [], gone_file: [], come_file: [], gone_path: [], come_path: [], matches: [], pairs: [], names: [], needed: 0,
     }
 }
 
@@ -197,8 +207,10 @@ priv fn load_file(mut r: Reader, h: History, st: Store, file: u32, mut out: Vec<
 }
 
 /// Whether one pair of versions is a hit.
-priv fn Judge.pair(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u64, Verdict>, old: u32, new: u32, old_kind: u8, new_kind: u8) -> Verdict needs { std.sys.Fs } fails { Handoff } {
-    if kind_for(old, old_kind) == AS_CONVERTED || kind_for(new, new_kind) == AS_CONVERTED { return .AskGit }
+priv fn Judge.pair(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u64, Verdict>, old: u32, new: u32, old_path: u32, new_path: u32) -> Verdict needs { std.sys.Fs } fails { Handoff } {
+    let old_kind = k.options.kind(old_path)
+    let new_kind = k.options.kind(new_path)
+    if kind_for(old, old_kind) == AS_CONVERTED || kind_for(new, new_kind) == AS_CONVERTED { return j.converted_pair(h, st, k, old, new, old_path, new_path)? }
     // Same content: git does not even look, unless a converter makes a difference.
     if old != 0 && new != 0 && (old & BLOB_MASK) == (new & BLOB_MASK) { return .No }
     if k.options.skips(k.records, old, old_kind) || k.options.skips(k.records, new, new_kind) { return .No }
@@ -212,6 +224,68 @@ priv fn Judge.pair(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u6
     j.diff_lines(h, st, re, old, new)?
 }
 
+/// A pair of which a program converts at least one side: git searches what the program makes of it.
+priv fn Judge.converted_pair(mut j: Judge, h: History, st: Store, k: Case, old: u32, new: u32, old_path: u32, new_path: u32) -> Verdict needs { std.sys.Fs } fails { Handoff } {
+    if !k.has_texts { return .AskGit }
+    let .Some(attrs) = k.options.attrs else { return .AskGit }
+    let texts: Vec<Vec<u8>> = [[], []]
+    for i in 0u64..2 {
+        let file = if i == 0 { old } else { new }
+        let path = if i == 0 { old_path } else { new_path }
+        if file == 0 { continue }
+        if kind_for(file, k.options.kind(path)) == AS_CONVERTED {
+            let .Some(text) = k.converted.text(h, attrs, k.config, file, path) else { return .AskGit }
+            texts[i].push_bytes(text)
+        } else {
+            if k.options.skips(k.records, file, k.options.kind(path)) { return .No }
+            load_file(mut j.reader, h, st, file, mut texts[i])?
+            j.reader.tidy()
+        }
+    }
+    let counts: [u64; 2] = [0, 0]
+    for i in 0u64..2 {
+        match k.probe {
+            .Text { needle } | .WholeText { needle } => counts[i] = needle.count(texts[i]),
+            .Matches { re } | .WholeMatches { re } => {
+                let scratch = re.scratch()
+                let c = re.count(mut scratch, texts[i], 0)
+                if !c.sure { return .AskGit }
+                counts[i] = c.count
+            },
+            .Lines { re } => {
+                if k.options.loose { return .AskGit }
+                let ta = std.mem.take(mut texts[0])
+                let tb = std.mem.take(mut texts[1])
+                return j.compare_lines(re, mut ta, mut tb)
+            },
+        }
+    }
+    if counts[0] != counts[1] { .Yes } else { .No }
+}
+
+/// The converted files that have a say in the verdicts on these commits.
+pub fn Case.wanted_texts(k: Case, h: History, commits: [u32]) -> Vec<FileAt> {
+    let out: Vec<FileAt> = []
+    let seen: Set<u64> = Set.new()
+    let known: Map<u32, Tally> = Map.new()
+    let ps: Vec<u8> = []
+    for c in commits {
+        let t = k.tally(h, c.to_u64(), mut known)
+        if t.changed > 0 || t.ask + t.may_hold == 0 { continue }
+        ps.clear()
+        h.expand(c.to_u64(), mut ps)
+        for i in 0..ps.len() / 12 {
+            let path = nth(ps, i * 3)
+            if k.options.inside[path.to_u64()] == 0 || k.options.kind(path) != AS_CONVERTED { continue }
+            for side in 1u64..3 {
+                let file = nth(ps, i * 3 + side)
+                if file != 0 && kind_for(file, AS_CONVERTED) == AS_CONVERTED && seen.insert((path.to_u64() << 32) | file.to_u64()) { out.push(FileAt { file, path }) }
+            }
+        }
+    }
+    out
+}
+
 /// Both versions have the same matching lines. One that moved still counts.
 priv fn Judge.diff_lines(mut j: Judge, h: History, st: Store, re: Regex, old: u32, new: u32) -> Verdict needs { std.sys.Fs } fails { Handoff } {
     let ta: Vec<u8> = []
@@ -219,6 +293,11 @@ priv fn Judge.diff_lines(mut j: Judge, h: History, st: Store, re: Regex, old: u3
     load_file(mut j.reader, h, st, old, mut ta)?
     load_file(mut j.reader, h, st, new, mut tb)?
     j.reader.tidy()
+    j.compare_lines(re, mut ta, mut tb)
+}
+
+/// Whether a line that git's diff calls changed matches.
+priv fn Judge.compare_lines(mut j: Judge, re: Regex, mut ta: Vec<u8>, mut tb: Vec<u8>) -> Verdict {
     // Git takes its diff giving up for a hit.
     if ta.len() > XDIFF_MAX_SIZE || tb.len() > XDIFF_MAX_SIZE { return .Yes }
     j.old.clear()
@@ -251,8 +330,7 @@ priv fn Judge.commit(mut j: Judge, h: History, st: Store, k: Case, settled: Map<
             let old = nth(ps, i * 3 + 1)
             let new = nth(ps, i * 3 + 2)
             if k.options.inside[nth(ps, i * 3).to_u64()] == 0 || old == 0 || new == 0 { continue }
-            let kind = k.options.kind(nth(ps, i * 3))
-            let v = j.pair(h, st, k, settled, old, new, kind, kind)?
+            let v = j.pair(h, st, k, settled, old, new, nth(ps, i * 3), nth(ps, i * 3))?
             if v == .Yes { return .Yes }
             if v == .AskGit { ask = true }
         }
@@ -273,15 +351,15 @@ priv fn Judge.moved(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u
     j.come.clear()
     j.gone_file.clear()
     j.come_file.clear()
-    j.gone_kind.clear()
-    j.come_kind.clear()
+    j.gone_path.clear()
+    j.come_path.clear()
     for i in 0..ps.len() / 12 {
         let path = nth(ps, i * 3)
         let old = nth(ps, i * 3 + 1)
         let new = nth(ps, i * 3 + 2)
         if o.inside[path.to_u64()] == 0 { continue }
-        if new == 0 { j.gone.push(rename_file(h, path, old, o.kind(path), mut j.names)); j.gone_file.push(old); j.gone_kind.push(o.kind(path)) }
-        else if old == 0 { j.come.push(rename_file(h, path, new, o.kind(path), mut j.names)); j.come_file.push(new); j.come_kind.push(o.kind(path)) }
+        if new == 0 { j.gone.push(rename_file(h, path, old, o.kind(path), mut j.names)); j.gone_file.push(old); j.gone_path.push(path) }
+        else if old == 0 { j.come.push(rename_file(h, path, new, o.kind(path), mut j.names)); j.come_file.push(new); j.come_path.push(path) }
     }
     // A file on one side is a sure hit if nothing on the other side could make up for it, whatever
     // git pairs it with.
@@ -289,8 +367,8 @@ priv fn Judge.moved(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u
         let blind = false
         for f in j.gone_file { if c.is_unsure(f) || k.records.has(f, BINARY) { blind = true } }
         for f in j.come_file { if c.is_unsure(f) || k.records.has(f, BINARY) { blind = true } }
-        for x in j.gone_kind { if x != AS_AUTO { blind = true } }
-        for x in j.come_kind { if x != AS_AUTO { blind = true } }
+        for x in j.gone_path { if o.kind(x) != AS_AUTO { blind = true } }
+        for x in j.come_path { if o.kind(x) != AS_AUTO { blind = true } }
         if !blind && !all {
             let there: Set<u64> = Set.new()
             for f in j.gone_file { let _ = there.insert(c.value(f)) }
@@ -326,13 +404,13 @@ priv fn Judge.moved(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u
     for n in 0..j.come.len() {
         let from: u32 = if pairing { j.matches[n].from } else { RENAME_NONE }
         let old: u32 = if from == RENAME_NONE { 0 } else { used[from.to_u64()] = true; j.gone_file[from.to_u64()] }
-        let v = j.pair(h, st, k, settled, old, j.come_file[n], if from == RENAME_NONE { AS_AUTO } else { j.gone_kind[from.to_u64()] }, j.come_kind[n])?
+        let v = j.pair(h, st, k, settled, old, j.come_file[n], if from == RENAME_NONE { NONE } else { j.gone_path[from.to_u64()] }, j.come_path[n])?
         if v == .Yes { return .Yes }
         if v == .AskGit { ask = true }
     }
     for n in 0..j.gone.len() {
         if used[n] { continue }
-        let v = j.pair(h, st, k, settled, j.gone_file[n], 0, j.gone_kind[n], AS_AUTO)?
+        let v = j.pair(h, st, k, settled, j.gone_file[n], 0, j.gone_path[n], NONE)?
         if v == .Yes { return .Yes }
         if v == .AskGit { ask = true }
     }
@@ -358,6 +436,7 @@ priv fn settle_pairs(h: History, st: Store, k: Case, commits: [(u64, Tally)], wo
             let old = nth(ps, i * 3 + 1)
             let new = nth(ps, i * 3 + 2)
             if o.inside[path.to_u64()] == 0 || old == 0 || new == 0 || (old & BLOB_MASK) == (new & BLOB_MASK) { continue }
+            if o.kind(path) == AS_CONVERTED { continue }
             let v = c.value(old)
             if v == 0 || v != c.value(new) || c.is_unsure(old) || c.is_unsure(new) || o.skips(k.records, old, o.kind(path)) || o.skips(k.records, new, o.kind(path)) { continue }
             let a = (old & BLOB_MASK).to_u64()
@@ -409,7 +488,7 @@ pub fn judge_all(h: History, st: Store, k: Case, commits: [u32], workers: u64, m
     let known: Map<u32, Tally> = Map.new()
     for i in 0..commits.len() {
         let t = k.tally(h, commits[i].to_u64(), mut known)
-        let v = t.verdict(k.options)
+        let v = t.verdict(k)
         if v is .Some(x) { out[i] = x }
         if v is .None || t.is_crowded(k.options) { hard.push((commits[i].to_u64(), t)); places.push(i) }
     }
@@ -428,7 +507,7 @@ pub fn judge_all(h: History, st: Store, k: Case, commits: [u32], workers: u64, m
                 if from >= hard.len() { break }
                 for i in from..std.num.min<u64>(from + step, hard.len()) {
                     let (c, t) = hard[i]
-                    if t.verdict(k.options) is .None {
+                    if t.verdict(k) is .None {
                         j.pairs.clear()
                         h.expand(c, mut j.pairs)
                         done.push((places[i], j.commit(h, st, k, settled, t)?))

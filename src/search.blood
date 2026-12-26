@@ -310,9 +310,10 @@ pub fn run_search(mut q: Query, style: Style, place: Place, st: Store, names: [s
             options: JudgeOptions {
                 lines: q.look is .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, inside: [], attrs: .None, loose,
             },
+            converted: Converted.new(), has_texts: false, config: place.config.clone(),
         },
         whole_records: Records.new(), keep: 0, near, crowded: [], converts: q.textconv && has_converters(place.config),
-        writer: Writer.new(store.dir, if store.home.is_empty() { "" } else { part_file(store.dir) }, setting("PICKAXE_BIG_FILE", BIG)),
+        writer: Writer.new(if store.home.is_empty() { "" } else { store.dir }, if store.home.is_empty() { "" } else { part_file(store.dir) }, setting("PICKAXE_BIG_FILE", BIG)),
     }
     if q.full_diff { limits = PathSpec.none() }
     let hits: Vec<u32> = []
@@ -485,7 +486,7 @@ priv fn Finder.learn_attributes(mut f: Finder, h: History, q: Query, place: Plac
 
 /// The hits among these commits, in the same order.
 priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store, q: Query, place: Place, limits: PathSpec, all: [u32], workers: u64, mut ask: bool, mut watch: Stopwatch) -> Vec<u32>
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let some: Vec<u32> = []
     let quiet = !f.case.counts.any && !f.converts && !f.whole()
     if quiet {
@@ -518,6 +519,12 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
     }
     watch.lap("versions")
     f.learn_attributes(h, q, place, st, these)?
+    f.case.has_texts = false
+    if f.converts {
+        let wanted = f.case.wanted_texts(h, batch)
+        if f.case.options.attrs is .Some(a) { f.case.has_texts = f.case.converted.fetch(h, a, place, wanted, f.writer.dir) }
+        watch.lap("converted files")
+    }
     let verdicts = judge_all(h, st, f.case, batch, workers, mut f.crowded)?
     let hits: Vec<u32> = []
     for i in 0..batch.len() {
