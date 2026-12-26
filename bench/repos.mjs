@@ -1,6 +1,7 @@
 // The repositories and the searches of the benchmark. Everything is fixed by the pinned commits: the
 // texts follow from a rule, which was written down before anything was timed.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { rng } from "./harness.mjs";
@@ -9,7 +10,7 @@ export const REPOS = [
   { name: "express", url: "https://github.com/expressjs/express", commit: "43fca52d28a422c8be48fd489cbd4f2d6152bab6" },
   { name: "git", url: "https://github.com/git/git", commit: "dec13ab65fd1479d0d70a320aeac692fd289dcf2" },
   { name: "rust", url: "https://github.com/rust-lang/rust", commit: "6f5af70d544a37fcfaffeca6e18b7dd13ba9deaf" },
-  { name: "snapshots", base: "git", snapshots: 3000 },
+  { name: "snapshots", base: "git", folder: "rust", snapshots: 3000 },
 ];
 
 // GIT is the git that is measured. One built from source may lack https, so GIT_FETCH can name another.
@@ -21,7 +22,7 @@ const git = (dir, args, input) => {
 };
 
 /** Makes a bare repository once, the way git likes it best: one pack, and a commit-graph with changed paths. */
-export function prepare(repo, data) {
+export async function prepare(repo, data) {
   const dir = path.join(data, `${repo.name}.git`);
   if (existsSync(dir)) return dir;
   const part = `${dir}.part`;
@@ -33,7 +34,7 @@ export function prepare(repo, data) {
     git(part, ["fetch", "-q", "--no-tags", repo.url, `${repo.commit}:refs/heads/bench`]);
   } else {
     git(part, ["fetch", "-q", "--no-tags", path.join(data, `${repo.base}.git`), "refs/heads/bench:refs/heads/bench"]);
-    git(part, ["fast-import", "--quiet"], snapshots(part, repo.snapshots));
+    await snapshots(part, repo.snapshots, path.join(data, `${repo.folder}.git`));
   }
   git(part, ["repack", "-adq"]);
   git(part, ["commit-graph", "write", "--reachable", "--changed-paths"]);
@@ -42,26 +43,95 @@ export function prepare(repo, data) {
   return dir;
 }
 
-/** What tools that save the working tree leave behind: commits without parents, each a whole tree with a few files being worked on. */
-function snapshots(dir, count) {
+const lines = (buffer) => buffer.toString("latin1").split("\n").filter(Boolean);
+const FOLDER = 25493;
+
+/**
+ * What tools that save the working tree leave behind: thousands of refs in a namespace of their own, each a commit
+ * whose parent is the commit that was checked out. Of 60, in an order drawn by a seeded generator:
+ *   14 change nothing, 14 change one or two files, 10 have the files of another commit (39 to 450 differ),
+ *   22 add a folder of 25,493 files (taken from rust) that is nearly the same each time, and change one file.
+ * Before them, 18 commits on the branch bring three large files: 12 versions of 8 MB, 5 of 12 MB and one of 50 MB.
+ */
+async function snapshots(dir, count, rust) {
   const rand = rng(20261226);
-  const commits = git(dir, ["rev-list", "--first-parent", `--max-count=${count}`, "refs/heads/bench"]).toString().trim().split("\n").reverse();
-  const out = [];
+  const some = (n) => Math.floor(rand() * n);
+  const words = [...new Set(git(dir, ["grep", "-IhoE", "[A-Za-z_]{4,16}", "refs/heads/bench", "--", "*.c"]).toString("latin1").split("\n"))].filter(Boolean);
+  const record = (i) => `{"id": ${i}, "name": "${words[some(words.length)]}-${words[some(words.length)]}", "size": ${some(1e6)}, "tags": ["${words[some(words.length)]}", "${words[some(words.length)]}"]}`;
+  const records = (bytes) => { const out = []; for (let n = 0; n < bytes; n += out.at(-1).length + 1) out.push(record(out.length)); return out; };
+
+  // The folder: the first files below tests/ in rust, as one tree.
+  const env = { ...process.env, GIT_INDEX_FILE: path.join(dir, "folder-index") };
+  const inRust = (args, input) => {
+    const r = spawnSync(process.env.GIT ?? "git", ["-C", rust, ...args], { input, env, maxBuffer: 1 << 30 });
+    if (r.status !== 0) throw new Error(`git ${args[0]}: ${r.stderr}`);
+    return r.stdout;
+  };
+  const entries = lines(inRust(["ls-tree", "-r", "refs/heads/bench", "--", "tests/"])).slice(0, FOLDER);
+  inRust(["update-index", "--index-info"], Buffer.from(entries.join("\n") + "\n", "latin1"));
+  const who = { GIT_AUTHOR_NAME: "Snapshot", GIT_AUTHOR_EMAIL: "snapshot@example.com", GIT_COMMITTER_NAME: "Snapshot", GIT_COMMITTER_EMAIL: "snapshot@example.com", GIT_AUTHOR_DATE: "1700000000 +0000", GIT_COMMITTER_DATE: "1700000000 +0000" };
+  Object.assign(env, who);
+  const folder = inRust(["write-tree"]).toString().trim();
+  const carrier = inRust(["commit-tree", folder, "-m", "folder"]).toString().trim();
+  rmSync(env.GIT_INDEX_FILE);
+  inRust(["update-ref", "refs/folder", carrier]);
+  git(dir, ["fetch", "-q", "--no-tags", rust, "refs/folder:refs/folder"]);
+  inRust(["update-ref", "-d", "refs/folder"]);
+  const work = Array.from({ length: 60 }, () => entries[some(entries.length)].split("\t")[1]);
+
+  const importer = spawn(process.env.GIT ?? "git", ["-C", dir, "fast-import", "--quiet", "--force"], { stdio: ["pipe", "inherit", "inherit"] });
+  const done = new Promise((yes, no) => importer.on("close", (code) => (code ? no(new Error(`fast-import: ${code}`)) : yes())));
+  const put = async (...parts) => { for (const p of parts) if (!importer.stdin.write(p)) await once(importer.stdin, "drain"); };
+  const file = async (name, data) => put(`M 100644 inline ${name}\ndata ${data.length}\n`, data, "\n");
+  let date = 1 + Number(git(dir, ["log", "-1", "--format=%ct", "refs/heads/bench"]));
+  let first = true;
+  const onBranch = async (name, data) => {
+    await put(`commit refs/heads/bench\ncommitter Data <data@example.com> ${date++} +0000\ndata 5\ndata\n${first ? "from refs/heads/bench^0\n" : ""}`);
+    first = false;
+    await file(name, data);
+  };
+  const renew = (list, share) => list.map((l, i) => (rand() < share ? record(i) : l));
+  let list = records(8e6);
+  for (let i = 0; i < 12; i++) { await onBranch("data/catalog.json", Buffer.from(`[${list.join(",")}]`)); list = renew(list, 0.05); }
+  list = records(12e6);
+  for (let i = 0; i < 5; i++) { await onBranch("data/records.jsonl", Buffer.from(list.join("\n") + "\n")); list = renew(list, 0.2); }
+  await onBranch("data/dump.json", Buffer.from(records(50e6).join(",\n")));
+  await put("checkpoint\n\n");
+
+  // The snapshots, on the newest 1,500 commits of the original's main line.
+  const main = lines(git(dir, ["rev-list", "--first-parent", "--max-count=1500", "refs/heads/bench"])).reverse();
+  const tree = new Map(lines(git(dir, ["log", "--no-walk", "--stdin", "--format=%H %T"], Buffer.from(main.join("\n") + "\n"))).map((l) => l.split(" ")));
+  const states = new Map();
   for (let i = 0; i < count; i++) {
-    const base = commits[Math.floor((i * commits.length) / count)];
-    const files = git(dir, ["ls-tree", "-r", "--format=%(objectmode) %(objectname) %(path)", base]).toString().trim().split("\n")
-      .filter((l) => l.startsWith("100644") && /\.(c|h|sh|txt|adoc)$/.test(l));
-    const head = `commit refs/snapshots/s${String(i).padStart(5, "0")}\ncommitter Snapshot <snapshot@example.com> ${1700000000 + i * 600} +0000\ndata 9\nsnapshot\n`;
-    out.push(Buffer.from(`${head}M 040000 ${git(dir, ["rev-parse", `${base}^{tree}`]).toString().trim()} \n`));
-    for (let k = 0; k < 3; k++) {
-      const [mode, id, file] = files[Math.floor(rand() * files.length)].split(" ");
-      const lines = git(dir, ["cat-file", "blob", id]).toString("latin1").split("\n");
-      lines.splice(Math.floor(rand() * lines.length), 0, `work in progress ${i} ${k}`);
-      const text = Buffer.from(lines.join("\n"), "latin1");
-      out.push(Buffer.from(`M ${mode} inline ${file}\ndata ${text.length}\n`), text, Buffer.from("\n"));
+    const at = Math.floor((i * main.length) / count);
+    const base = main[at];
+    const kind = some(60);
+    await put(`commit refs/snapshots/s${String(i).padStart(5, "0")}\ncommitter Snapshot <snapshot@example.com> ${date + i * 60} +0000\ndata 9\nsnapshot\nfrom ${base}\n`);
+    if (kind < 14) continue;
+    if (kind < 38 && kind >= 28) {
+      for (let tries = 0; tries < 20; tries++) {
+        const other = main[Math.max(0, at - 1 - some(60))];
+        const n = lines(git(dir, ["diff-tree", "-r", "--name-only", base, other])).length;
+        if (n >= 39 && n <= 450) { await put(`M 040000 ${tree.get(other)} \n`); break; }
+      }
+      continue;
+    }
+    if (kind >= 38) {
+      await put(`M 040000 ${folder} snapshot-worktree\n`);
+      for (let k = 0; k < 3; k++) states.set(work[some(work.length)], i);
+      for (const [name, version] of states) await file(`snapshot-worktree/${name}`, Buffer.from(`// work in progress ${version}\nfn changed_${version % 97}() {}\n`));
+    }
+    const files = lines(git(dir, ["ls-tree", "-r", "--format=%(objectname) %(path)", base])).filter((l) => /\.(c|h|sh|txt|adoc)$/.test(l));
+    for (let k = kind >= 38 ? 0 : some(2); k >= 0; k--) {
+      const [id, name] = files[some(files.length)].split(" ");
+      const text = git(dir, ["cat-file", "blob", id]).toString("latin1").split("\n");
+      text.splice(some(text.length), 0, `work in progress ${i} ${k}`);
+      await file(name, Buffer.from(text.join("\n"), "latin1"));
     }
   }
-  return Buffer.concat(out);
+  importer.stdin.end();
+  await done;
+  git(dir, ["update-ref", "-d", "refs/folder"]);
 }
 
 const WORD = "[A-Za-z_][A-Za-z0-9_]{7,39}";
