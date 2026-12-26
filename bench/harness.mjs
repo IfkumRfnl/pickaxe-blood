@@ -5,10 +5,12 @@
 //   interleaved      contenders take turns (A B, B A, ...), so drift hits all of them
 //   all cores        nobody is pinned: using the whole machine is part of what is compared
 //   warm cache       the repository is read once before anything is timed
-//   honest summary   median over the rounds, with the 25th and 75th percentile next to it
+//   honest summary   median over the rounds, with the 25th and 75th percentile next to it. Several
+//                    searches are put together by their geometric mean: one that got twice as slow
+//                    counts the same whether it takes a minute or a millisecond
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, openSync, readFileSync, readSync, readdirSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -29,10 +31,29 @@ function warm(at) {
   }
 }
 
+/** The most memory a program held, in MB: all of it, and without what is only mapped files. Linux only. */
+function memory(cmd, args, options) {
+  if (process.platform !== "linux") return undefined;
+  const script = `
+import os, re, subprocess, sys, time
+p = subprocess.Popen(sys.argv[1:], stdout=subprocess.DEVNULL)
+own = 0
+while p.poll() is None:
+    try: own = max(own, int(re.search(r"RssAnon:\\s*(\\d+)", open(f"/proc/{p.pid}/status").read()).group(1)))
+    except (OSError, AttributeError): pass
+    time.sleep(0.002)
+import resource
+print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024, own // 1024)`;
+  const r = spawnSync("python3", ["-c", script, cmd, ...args], { ...options, encoding: "utf8" });
+  const [all, own] = r.stdout.trim().split(" ").map(Number);
+  return { all, own };
+}
+
 /**
- * groups: [{ name, cwd, searches: { name: args }, contenders, sizes }], in every group the port
- * first and the original second. A contender has modes; "first" ones start with `before`, "later"
- * ones after one search that is not timed, and "both" stands for the two of them.
+ * groups: [{ name, cwd, contenders, parts, sizes, first }], in every group the port first and the
+ * original second. A part is a set of searches with the contenders' modes for it:
+ *   { name, searches: { name: args }, modes: [{ workload, env, before, aside }], rounds: [port, original] }
+ * `keep` names a file where the times of an original that takes many minutes are kept between runs.
  */
 export function benchPrograms({ dir, title, contenders, groups, notes = [] }) {
   const workloads = [];
@@ -41,63 +62,78 @@ export function benchPrograms({ dir, title, contenders, groups, notes = [] }) {
   for (const g of groups) {
     console.log(`\n${g.name}`);
     warm(g.cwd);
-    const names = Object.keys(g.searches);
-    const expected = new Map(); // search -> sha256 of the output and exit code
-    const times = new Map(); // "contender/mode" -> search -> ns of each round
-    const once = (c, mode, name, record = true) => {
-      const start = process.hrtime.bigint();
-      const r = spawnSync(c.cmd, [...(c.args ?? []), ...g.searches[name]], { cwd: g.cwd, env: mode.env, maxBuffer: 1 << 30 });
-      const ns = Number(process.hrtime.bigint() - start);
-      if (r.error) throw r.error;
-      const sha = createHash("sha256").update(r.stdout).update(String(r.status)).digest("hex");
-      if (r.status !== 0) throw new Error(`${c.name} ${g.searches[name].join(" ")}\nexit ${r.status}\n${r.stderr}`);
-      if (!expected.has(name)) {
-        expected.set(name, sha);
-        answers.update(sha);
-        bytes += r.stdout.length;
-      } else if (expected.get(name) !== sha) {
-        throw new Error(`parity failed, nothing is recorded: ${g.name}, ${c.name} (${mode.workload}), ${g.searches[name].join(" ")}`);
-      }
-      if (!record) return;
-      const key = `${c.name}/${mode.workload}`;
-      if (!times.has(key)) times.set(key, new Map(names.map((n) => [n, []])));
-      times.get(key).get(name).push(ns);
-    };
-    const rounds = Math.max(...g.contenders.map((c) => c.rounds));
-    for (let round = 0; round < rounds; round++) {
-      for (const c of round % 2 ? [...g.contenders].reverse() : g.contenders) {
-        if (round >= c.rounds) continue;
-        for (const mode of c.modes) {
-          if (mode.workload === "later") once(c, mode, names[0], false);
-          for (const name of names) {
-            mode.before?.();
-            once(c, mode, name);
+    const own = [];
+    for (const part of g.parts) {
+      const names = Object.keys(part.searches);
+      const expected = new Map(); // search -> sha256 of the output and exit code
+      const times = new Map(); // "contender/mode" -> search -> ns of each round
+      const kept = part.keep && existsSync(part.keep) ? JSON.parse(readFileSync(part.keep, "utf8")) : {};
+      const note = (key, name, ns) => {
+        if (!times.has(key)) times.set(key, new Map(names.map((n) => [n, []])));
+        times.get(key).get(name).push(ns);
+      };
+      const check = (c, workload, name, sha, length) => {
+        if (!expected.has(name)) {
+          expected.set(name, sha);
+          answers.update(sha);
+          bytes += length;
+        } else if (expected.get(name) !== sha) {
+          throw new Error(`parity failed, nothing is recorded: ${g.name}, ${c.name} (${workload}), ${part.searches[name].join(" ")}`);
+        }
+      };
+      const once = (c, mode, name) => {
+        const key = `${c.name}/${mode.workload}`;
+        const id = part.searches[name].join(" ");
+        if (c.keep && kept[id]) { check(c, mode.workload, name, kept[id].sha, 0); note(key, name, kept[id].ns); return; }
+        const start = process.hrtime.bigint();
+        const r = spawnSync(c.cmd, [...(c.args ?? []), ...part.searches[name]], { cwd: g.cwd, env: mode.env, maxBuffer: 1 << 30 });
+        const ns = Number(process.hrtime.bigint() - start);
+        if (r.error) throw r.error;
+        const sha = createHash("sha256").update(r.stdout).update(String(r.status)).digest("hex");
+        if (r.status !== 0) throw new Error(`${c.name} ${id}\nexit ${r.status}\n${r.stderr}`);
+        check(c, mode.workload, name, sha, r.stdout.length);
+        note(key, name, ns);
+        if (c.keep && part.keep) { kept[id] = { ns, sha }; writeFileSync(part.keep, JSON.stringify(kept, null, 2)); }
+      };
+      const [port, original] = g.contenders;
+      const sides = [{ ...port, modes: part.modes, rounds: part.rounds[0] }, { ...original, modes: [{ workload: "both", env: original.env }], rounds: part.rounds[1], keep: Boolean(part.keep) }];
+      for (let round = 0; round < Math.max(...part.rounds); round++) {
+        for (const c of round % 2 ? [...sides].reverse() : sides) {
+          if (round >= c.rounds) continue;
+          for (const mode of c.modes) {
+            for (const name of names) {
+              mode.before?.();
+              once(c, mode, name);
+            }
           }
         }
       }
+      const summary = (name, key) => {
+        const by = [...times.get(key).values()];
+        // One sample is one round: the geometric mean over its searches.
+        const s = by[0].map((_, i) => Math.exp(by.reduce((sum, t) => sum + Math.log(t[i]), 0) / by.length)).sort((x, y) => x - y);
+        return { name, ns: quantile(s, 0.5), p25: quantile(s, 0.25), p75: quantile(s, 0.75), samples: s.length };
+      };
+      const each = (key) => Object.fromEntries([...times.get(key)].map(([n, t]) => [n, Math.round(quantile([...t].sort((x, y) => x - y), 0.5) / 1e4) / 100]));
+      for (const mode of part.modes) {
+        if (mode.aside) continue;
+        const results = [summary(contenders[0].name, `${port.name}/${mode.workload}`), summary(contenders[1].name, `${original.name}/both`)];
+        const w = { name: `${g.name}, ${part.name}${mode.workload}`, unit: "ns/search", results, speedup: results[1].ns / results[0].ns };
+        workloads.push(w);
+        own.push(w);
+        for (const r of w.results) console.log(`  ${w.name.padEnd(36)} ${r.name.padEnd(10)} ${(r.ns / 1e6).toFixed(1).padStart(10)} ms   p25 ${(r.p25 / 1e6).toFixed(1)}  p75 ${(r.p75 / 1e6).toFixed(1)}   ${(r.ns / w.results[0].ns).toFixed(1)}x`);
+      }
+      const last = own.at(-1);
+      last.searches = Object.fromEntries(names.map((n) => [n, part.searches[n].join(" ")]));
+      last.ms = Object.fromEntries([...times.keys()].map((k) => [k.replace("/both", ""), each(k)]));
+      console.table(last.ms);
     }
-    const summary = (name, key) => {
-      const by = [...times.get(key).values()];
-      // One sample is one round: the mean over its searches.
-      const s = by[0].map((_, i) => by.reduce((sum, t) => sum + t[i], 0) / by.length).sort((x, y) => x - y);
-      return { name, ns: quantile(s, 0.5), p25: quantile(s, 0.25), p75: quantile(s, 0.75), samples: s.length };
-    };
-    const each = (key) => Object.fromEntries([...times.get(key)].map(([n, t]) => [n, Math.round(quantile([...t].sort((x, y) => x - y), 0.5) / 1e4) / 100]));
-    const [port, ...others] = g.contenders;
-    for (const mode of port.modes) {
-      if (mode.aside) continue;
-      const results = [summary(contenders[0].name, `${port.name}/${mode.workload}`), ...others.map((c, i) => summary(contenders[i + 1].name, `${c.name}/both`))];
-      workloads.push({ name: `${g.name}, ${mode.workload}`, unit: "ns/search", results, speedup: results[1].ns / results[0].ns });
-    }
-    const last = workloads.at(-1);
-    last.sizes = g.sizes();
-    last.searches = Object.fromEntries(names.map((n) => [n, g.searches[n].join(" ")]));
-    last.ms = Object.fromEntries([...times.keys()].map((k) => [k.replace("/both", ""), each(k)]));
-    for (const w of workloads.slice(-2)) {
-      for (const r of w.results) console.log(`  ${w.name.padEnd(20)} ${r.name.padEnd(10)} ${(r.ns / 1e6).toFixed(1).padStart(10)} ms   p25 ${(r.p25 / 1e6).toFixed(1)}  p75 ${(r.p75 / 1e6).toFixed(1)}   ${(r.ns / w.results[0].ns).toFixed(1)}x`);
-    }
-    console.table(last.ms);
-    console.log(`  index ${(last.sizes.index / 1e6).toFixed(1)} MB, repository ${(last.sizes.repository / 1e6).toFixed(1)} MB`);
+    const [port, original] = g.contenders;
+    const { args, env, later } = g.first();
+    const mb = { first: memory(port.cmd, args, { cwd: g.cwd, env }), later: memory(port.cmd, args, { cwd: g.cwd, env: later }) };
+    if (g.gitMemory) mb.git = memory(original.cmd, [...original.args, ...args], { cwd: g.cwd, env: original.env });
+    Object.assign(own[0], { sizes: g.sizes(), memory: mb });
+    console.log(`  index ${(own[0].sizes.index / 1e6).toFixed(1)} MB, repository ${(own[0].sizes.repository / 1e6).toFixed(1)} MB; memory ${JSON.stringify(mb)}`);
   }
 
   const report = {
@@ -107,7 +143,7 @@ export function benchPrograms({ dir, title, contenders, groups, notes = [] }) {
     contenders,
     source: sourceHash(path.dirname(dir)),
     parity: { sha256: answers.digest("hex"), bytes },
-    method: { rounds: groups.map((g) => `${g.name}: ${g.contenders.map((c) => `${c.name} ${c.rounds}`).join(", ")}`), notes },
+    method: { rounds: groups.flatMap((g) => g.parts.map((p) => `${g.name}, ${p.name || "whole history"}: pickaxe ${p.rounds[0]}, git ${p.rounds[1]}`)), notes },
     workloads,
   };
   writeFileSync(path.join(dir, "results.json"), JSON.stringify(report, null, 2) + "\n");

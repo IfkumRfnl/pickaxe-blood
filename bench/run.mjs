@@ -30,28 +30,40 @@ env.PICKAXE_NO_GIT = "1";
 
 const size = (at) => statSync(at).isDirectory() ? readdirSync(at).reduce((sum, f) => sum + size(path.join(at, f)), 0) : statSync(at).size;
 const only = process.env.ONLY?.split(",");
-const groups = REPOS.filter((r) => !only || only.includes(r.name)).map((repo) => {
-  const cwd = prepare(repo, data);
+const groups = [];
+for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
+  const cwd = await prepare(repo, data);
   const cache = path.join(data, "cache", repo.name);
   const withIndex = { ...env, PICKAXE_CACHE_DIR: cache };
+  const alone = { ...env, PICKAXE_CACHE_DIR: path.join(data, "cache", "none"), PICKAXE_NO_INDEX: "1" };
   const forget = () => rmSync(cache, { recursive: true, force: true });
-  // git takes minutes per search in the two big ones, and one round of it is enough to see the difference.
-  const long = repo.name === "rust" || repo.name === "snapshots";
-  return {
+  const all = searches(repo, cwd, data);
+  const pick = (names) => Object.fromEntries(Object.entries(all).filter(([n]) => names.includes(n)));
+  const whole = ["common", "rare", "absent", "recent", "regex", "folder"];
+  // The usual setup of someone who has searched nothing but single files here so far: there is no index.
+  const bare = { ...env, PICKAXE_CACHE_DIR: path.join(data, "cache", "bare") };
+  spawnSync(exe, ["log", "-1", "-Sx", "--", all.file.at(-1)], { cwd, env: bare });
+  const paths = (name, searches) => ({ name: `${name}, `, searches, rounds: [15, repo.snapshots ? 5 : 15], modes: [{ workload: "no index", env: bare }, { workload: "with index", env: withIndex }] });
+  groups.push({
     name: repo.name,
     cwd,
-    searches: searches(repo, cwd, data),
-    contenders: [
-      { name: "pickaxe", rounds: 5, modes: [
+    contenders: [{ name: "pickaxe", cmd: exe }, { name: "git", cmd: gitCommand, args: ["-c", "core.deltaBaseCacheLimit=2g"], env }],
+    parts: [
+      { name: "", searches: pick(whole), modes: [
         { workload: "first", env: withIndex, before: forget },
         { workload: "later", env: withIndex },
-        { workload: "no index", env: { ...env, PICKAXE_NO_INDEX: "1" }, aside: true },
-      ], cmd: exe },
-      { name: "git", rounds: long ? 1 : repo.name === "git" ? 3 : 5, modes: [{ workload: "both", env }], cmd: gitCommand, args: ["-c", "core.deltaBaseCacheLimit=2g"] },
+        { workload: "no index", env: alone, aside: true },
+        // git takes minutes per search with all the snapshots. One round of it, in the first of several runs, is enough.
+      ], rounds: [5, repo.name === "express" ? 5 : repo.name === "git" ? 3 : 1], keep: repo.snapshots && path.join(data, `git-${repo.name}.json`) },
+      paths("one file", pick(["file"])),
+      paths("small folder", pick(["small"])),
+      ...(repo.snapshots ? [paths("one file, main line", pick(["file, main line"])), paths("small folder, main line", pick(["small, main line"]))] : []),
     ],
-    sizes: () => ({ repository: size(cwd), index: size(cache) }),
-  };
-});
+    first: () => { forget(); return { args: all.absent, env: withIndex, later: withIndex }; },
+    gitMemory: !repo.snapshots,
+    sizes: () => ({ repository: size(cwd), packs: size(path.join(cwd, "objects/pack")), index: size(cache) }),
+  });
+}
 
 const version = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8", env, shell: process.platform === "win32" }).trim().split(" (")[0];
 benchPrograms({
@@ -68,5 +80,8 @@ benchPrograms({
     "git runs with core.deltaBaseCacheLimit=2g, which makes it 18% faster on git/git than its default",
     "packed into one pack, with a commit-graph that has changed-path filters, everything in the page cache",
     "first: the index does not exist, and building and saving it counts. later: it does",
+    "one file, small folder: without any index, and with the one that a search of the whole history has left",
+    "a workload of several searches is their geometric mean",
+    "with all 3,000 snapshots git ran each search of the whole history once, in the first of three runs",
   ],
 });
