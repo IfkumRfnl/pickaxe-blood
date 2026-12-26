@@ -16,6 +16,7 @@ CASES = [
     ("plain", BASE, "r", ["-Sfoo", "-Gfoo -- d", "-Sfoo --all --oneline"]),
     ("dot-bare", BASE + MAILMAP + "cd ..; git clone -q --bare r x/.bare; echo 'gitdir: ./.bare' > x/.git; mkdir -p x/d", "x", ["-Sfoo --format='%h %aN'"]),
     ("dot-bare, below", BASE + "cd ..; git clone -q --bare r x/.bare; echo 'gitdir: ./.bare' > x/.git; mkdir -p x/d", "x/d", ["-Sfoo -- a", "-Sfoo -- b"]),
+    ("options behind a path", BASE, "r", ["-Sfoo HEAD d", "HEAD d -Sfoo", "HEAD -Sfoo d", "-Sfoo d --decorate", "d -Sfoo --oneline", "-Sfoo d --all"]),
     ("two sides with a path", BASE + "git branch side HEAD~2; git checkout -q side; echo foo > d/c; git add .; c 5; git merge -q main -m m; echo foo2 >> d/c; git add .; c 6", "r", ["-Sfoo main...side -- d", "-Sfoo main...side"]),
     ("doubtful commits and -z", BASE + "printf 'x\\303\\251\\n' > u; git add .; c 5; printf 'x\\303\\251\\ny\\n' > v; git add .; c 6", "r", ["LC_ALL=en_US.UTF-8 ! -Gx. -z", "LC_ALL=en_US.UTF-8 ! -Gx. -z --oneline", "LC_ALL=en_US.UTF-8 ! -Gx.", "LC_ALL=en_US.UTF-8 ! -G'\u00e9?'", "LC_ALL=C.UTF-8 ! -G'\u00e9?'", "LC_ALL=C ! -G'\u00e9?'", "LC_ALL=en_US.UTF-8 ! -G'(\u00e9y)*'"]),
     ("a branch whose commit is gone", BASE + "cd ..; git clone -q --bare r b.git; git -C b.git update-ref refs/heads/main HEAD~1; cd b.git; "

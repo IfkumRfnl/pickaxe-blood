@@ -21,6 +21,8 @@ pub struct Query {
     as_text: bool = false
     textconv: bool = true
     revs: Vec<RevArg>
+    /// How many of those came before the last option.
+    before_options: u64 = 0
     paths: Vec<str>
     walk: WalkOptions
     /// `--since` and friends that need git's own idea of dates: option and value.
@@ -170,6 +172,7 @@ pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
                 if q.git_does.is_empty() { q.git_does = one }
             }
         }
+        q.before_options = q.revs.len()
         if !choosing { for k in first..i + 1 { q.show_args.push(args[k].clone()) } }
         i += 1
     }
