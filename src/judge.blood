@@ -485,18 +485,30 @@ pub fn judge_all(h: History, st: Store, k: Case, commits: [u32], workers: u64, m
     // What the numbers settle, commit by commit; then the rest.
     let hard: Vec<(u64, Tally)> = []
     let places: Vec<u64> = []
-    let known: Map<u32, Tally> = Map.new()
-    for i in 0..commits.len() {
-        let t = k.tally(h, commits[i].to_u64(), mut known)
-        let v = t.verdict(k)
-        if v is .Some(x) { out[i] = x }
-        if v is .None || t.is_crowded(k.options) { hard.push((commits[i].to_u64(), t)); places.push(i) }
+    // Long stretches, because a patch needs the numbers of the commit it builds on.
+    let stretches = if commits.len() < 10_000 { 1 } else { workers }
+    let tallies: Vec<Vec<(u64, Tally)>> = std.tasks.run_workers(stretches, |w: u64| -> Vec<(u64, Tally)> {
+        let some: Vec<(u64, Tally)> = []
+        let known: Map<u32, Tally> = Map.new()
+        for i in commits.len() * w / stretches..commits.len() * (w + 1) / stretches {
+            let t = k.tally(h, commits[i].to_u64(), mut known)
+            if !(t.verdict(k) is .Some(.No)) || t.is_crowded(k.options) { some.push((i, t)) }
+        }
+        some
+    })
+    for list in tallies {
+        for one in list {
+            let (i, t) = one
+            let v = t.verdict(k)
+            if v is .Some(x) { out[i] = x }
+            if v is .None || t.is_crowded(k.options) { hard.push((commits[i].to_u64(), t)); places.push(i) }
+        }
     }
     if hard.len() == 0 { return out }
     let settled = settle_pairs(h, st, k, hard, workers)?
     let next = std.sync.Atomic.new(0u64)
-    let step: u64 = 8
-    let few = if hard.len() < 64 { 1 } else { workers }
+    let step: u64 = if hard.len() < 64 { 1 } else { 8 }
+    let few = std.num.min<u64>(workers, (hard.len() + 1) / 2)
     let parts: Vec<Result<(Vec<(u64, Verdict)>, Vec<(u64, u64)>), Handoff>> = std.tasks.run_workers(few, |_w: u64| -> Result<(Vec<(u64, Verdict)>, Vec<(u64, u64)>), Handoff> {
         let done: Vec<(u64, Verdict)> = []
         let j = Judge.new(k.probe)

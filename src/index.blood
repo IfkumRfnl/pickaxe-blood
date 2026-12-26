@@ -362,8 +362,9 @@ pub fn Index.search(x: Index, h: History, r: Records, st: Store, probe: Probe, t
     }
     if todo.len() == 0 { return .Some([]) }
     if again && !x.whole { return .None }
-    // The big ones first: one of them can take as long as all the rest.
-    if again { todo.sort_by(|a: (u32, BlockRef), b: (u32, BlockRef)| -> std.Ordering { if (a.1.len == 0) != (b.1.len == 0) { if a.1.len == 0 { .Less } else { .Greater } } else { b.1.text.cmp(a.1.text) } }) }
+    // The largest first, and before them those that have to be read again: one of them at the end
+    // would keep all others waiting.
+    todo.sort_by(|a: (u32, BlockRef), b: (u32, BlockRef)| -> std.Ordering { if (a.1.len == 0) != (b.1.len == 0) { if a.1.len == 0 { .Less } else { .Greater } } else { b.1.text.cmp(a.1.text) } })
     let next = std.sync.Atomic.new(0u64)
     let few = if again { workers } else { std.num.min<u64>(workers, (todo.len() + 1) / 2) }
     let blobs = std.num.max<u64>(x.have.blobs, h.blobs.len())

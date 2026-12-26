@@ -405,6 +405,13 @@ pub fn Counts.add(mut c: Counts, bases: Table, done: [BlockDone]) {
     for d in done { if d.hits.len() > 0 { c.any = true } }
     if !c.any { return }
     let n = bases.size() / 4
+    if c.count.len() == 0 {
+        c.count = Vec.filled<i64>(n, 0)
+        c.sum = Vec.filled<u64>(n, 0)
+        c.unsure = Vec.filled<bool>(n, false)
+        c.touched = Vec.filled<bool>(n, false)
+        c.summed = Vec.filled<bool>(n, false)
+    }
     while c.count.len() < n {
         c.count.push(0)
         c.sum.push(0)
