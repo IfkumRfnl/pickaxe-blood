@@ -51,14 +51,33 @@ const FOLDER = 25493;
  * whose parent is the commit that was checked out. Of 60, in an order drawn by a seeded generator:
  *   14 change nothing, 14 change one or two files, 10 have the files of another commit (39 to 450 differ),
  *   22 add a folder of 25,493 files (taken from rust) that is nearly the same each time, and change one file.
- * Before them, 18 commits on the branch bring three large files: 12 versions of 8 MB, 5 of 12 MB and one of 50 MB.
+ * Before them, 54 commits on the branch bring what a project with machine learning in it has: 10 models in 53 versions of
+ * 1 to 100 MB, 496 MB together, and 300 pictures of 2 to 60 KB. A model is a short list of names, then its numbers: nearly
+ * random bytes with zeros among them. The next version of one has the same names and other numbers.
  */
 async function snapshots(dir, count, rust) {
   const rand = rng(20261226);
   const some = (n) => Math.floor(rand() * n);
   const words = [...new Set(git(dir, ["grep", "-IhoE", "[A-Za-z_]{4,16}", "refs/heads/bench", "--", "*.c"]).toString("latin1").split("\n"))].filter(Boolean);
-  const record = (i) => `{"id": ${i}, "name": "${words[some(words.length)]}-${words[some(words.length)]}", "size": ${some(1e6)}, "tags": ["${words[some(words.length)]}", "${words[some(words.length)]}"]}`;
-  const records = (bytes) => { const out = []; for (let n = 0; n < bytes; n += out.at(-1).length + 1) out.push(record(out.length)); return out; };
+  // The numbers of a seeded generator, four bytes at a time. In a model they are floats around zero, of which one in sixteen
+  // is zero itself.
+  const noise = (bytes, model) => {
+    const out = Buffer.alloc(bytes);
+    for (let i = 0; i + 4 <= bytes; i += 4) {
+      const x = Math.floor(rand() * 2 ** 32);
+      if (model && x % 16 === 0) continue;
+      out.writeUInt32LE(model ? ((x & 0x807fffff) | ((118 + (x >>> 23) % 8) << 23)) >>> 0 : x, i);
+    }
+    return out;
+  };
+  const model = (names, bytes) => {
+    const head = Buffer.from(JSON.stringify(Object.fromEntries(names.map((name, i) => [name, { dtype: "F32", shape: [names.length, 256], data_offsets: [i * 1024, (i + 1) * 1024] }]))));
+    const size = Buffer.alloc(8);
+    size.writeUInt32LE(head.length);
+    return Buffer.concat([size, head, noise(bytes - head.length - 8, true)]);
+  };
+  // What a PNG begins with. The rest is packed, so it looks like chance.
+  const picture = (bytes) => Buffer.concat([Buffer.from("89504e470d0a1a0a0000000d49484452000002000000020008060000", "hex"), noise(bytes, false)]);
 
   // The folder: the first files below tests/ in rust, as one tree.
   const env = { ...process.env, GIT_INDEX_FILE: path.join(dir, "folder-index") };
@@ -85,17 +104,19 @@ async function snapshots(dir, count, rust) {
   const file = async (name, data) => put(`M 100644 inline ${name}\ndata ${data.length}\n`, data, "\n");
   let date = 1 + Number(git(dir, ["log", "-1", "--format=%ct", "refs/heads/bench"]));
   let first = true;
-  const onBranch = async (name, data) => {
+  const onBranch = async (files) => {
     await put(`commit refs/heads/bench\ncommitter Data <data@example.com> ${date++} +0000\ndata 5\ndata\n${first ? "from refs/heads/bench^0\n" : ""}`);
     first = false;
-    await file(name, data);
+    for (const [name, data] of files) await file(name, data);
   };
-  const renew = (list, share) => list.map((l, i) => (rand() < share ? record(i) : l));
-  let list = records(8e6);
-  for (let i = 0; i < 12; i++) { await onBranch("data/catalog.json", Buffer.from(`[${list.join(",")}]`)); list = renew(list, 0.05); }
-  list = records(12e6);
-  for (let i = 0; i < 5; i++) { await onBranch("data/records.jsonl", Buffer.from(list.join("\n") + "\n")); list = renew(list, 0.2); }
-  await onBranch("data/dump.json", Buffer.from(records(50e6).join(",\n")));
+  await onBranch(Array.from({ length: 300 }, (_, i) => [`pictures/${String(i).padStart(3, "0")}.png`, picture(2000 + some(58000))]));
+  // Megabytes, how many models of that size, and how many versions of each.
+  for (const [size, count, versions] of [[100, 1, 1], [45, 1, 3], [20, 1, 6], [8, 2, 5], [3, 2, 6], [1.2, 3, 0]]) {
+    for (let k = 0; k < count; k++) {
+      const names = Array.from({ length: 40 + some(200) }, (_, i) => `layers.${i}.${words[some(words.length)]}.weight`);
+      for (let v = 0; v < (versions || 6 + k); v++) await onBranch([[`models/${size}m-${k}.safetensors`, model(names, size * 1e6)]]);
+    }
+  }
   await put("checkpoint\n\n");
 
   // The snapshots, on the newest 1,500 commits of the original's main line.

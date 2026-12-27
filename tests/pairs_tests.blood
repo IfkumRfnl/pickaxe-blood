@@ -112,7 +112,7 @@ test "pairs: a patch is only done when the list it builds on is" {
     r.cover(h.blobs.len())
     // Only the files of the patches have records.
     for c in 1u64..3 { let list = h.list_of(c); for i in 0..list.len() / 12 { for side in 1u64..3 { let f = nth(list, i * 3 + side); if f != 0 { r.base.set((f & BLOB_MASK).to_u64(), NONE) } } } }
-    assert finish_commits(mut h, r).len() == 0
+    assert finish_commits(mut h, r, 500).len() == 0
     for b in 0..h.blobs.len() { r.base.set(b, NONE) }
-    assert finish_commits(mut h, r).len() == 3
+    assert finish_commits(mut h, r, 500).len() == 3
 }

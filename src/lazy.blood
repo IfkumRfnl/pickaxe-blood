@@ -434,6 +434,7 @@ pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u
         for n in 0..count { s.read(s.parent(c, n).to_u64())? }
     } else {
         if (s.state[c] & FIRST_KNOWN) == 0 { s.look_ahead(w, c)? }
+        if s.too_many { return }
         if (s.state[c] & FIRST_KNOWN) == 0 { s.compare_first(c)? }
         for n in 0..count {
             if n == 1 && s.first_parent { break }
@@ -458,7 +459,8 @@ priv fn LazyCommits.look_ahead(mut s: LazyCommits, w: Walk, c: u64) needs { std.
         let starts: Vec<u32> = [c.to_u32()]
         for i in w.heap { if !w.has(i.2.to_u64(), UNINTERESTING) { starts.push(i.2) } }
         s.survey(move starts, oldest)?
-        if (s.state[c] & FIRST_KNOWN) != 0 { return }
+        // Then this way is given up, and what the scouts have so far is good for nothing.
+        if s.too_many || (s.state[c] & FIRST_KNOWN) != 0 { return }
     }
     let tasks: Vec<Task> = []
     let trees: Vec<u8> = []

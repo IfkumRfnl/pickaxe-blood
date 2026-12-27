@@ -36,8 +36,9 @@ DIRS = [b"", b"", b"", b"src/", b"src/", b"src/util/", b"lib/", b"docs/", b"a b/
 HIGH_DIRS = [b"d\xc3\xa9p/", b"lat\xe9/", b"src/\xe6\x97\xa5/", b"\xff\xfe/"]
 FOLDERS = [b"snapshot-worktree", b"snapshot-worktree", b"node_modules", b"src", b"sr", b"src-x", b"lib/gen", b"a b/c", b"t/tmp", b"\xc3\xbcber"]
 FOLDER_WORD, MAIN_WORD, BOTH_WORD = b"infolderonly", b"inmainonly", b"inbothofthem"
-MARKS = [b"atthestart", b"attheend", b"acrossacut", b"a cut\nin two", b"x" * 7, b"a text that is longer than fifty bytes, so no part of that size holds all of it"]
-CUTS = [50, 500, 5000, 8192]
+MARKS = [b"atthestart", b"attheend", b"acrossacut", b"a cut\nin two", b"x" * 7, b"a text that is longer than fifty bytes, so no part of that size holds all of it",
+         b"qzjxkvwqzjkxwvqz", b"zqkj\tvwxq m\xc3\xbcqzj \tqkzzjxq", b"QzJxKvW_0123456789"]
+CUTS = [40, 50, 64, 300, 500, 2000, 5000, 8192]   # among them the sizes that common.py's SETTINGS cut at
 SHAPES = ("snapshots", "saves", "long")   # variants that say nothing about storage
 STEMS = [b"main", b"util", b"readme", b"README", b"Makefile", b"data", b"notes", b"index", b"foo", b"x"]
 SUFFIXES = [b".c", b".c", b".h", b".py", b".txt", b".md", b"", b".bin", b".C"]
@@ -325,7 +326,7 @@ class Builder:
             self.words += rng.sample(ODD_WORDS, 2)
         self.crlf = rng.random() < 0.1
         self.big = rng.random() < 0.12   # files beyond the 8000 bytes git looks at for NUL
-        self.long = rng.random() < 0.2 or variant == "long" or "long" in shapes
+        self.long = rng.random() < 0.35 or variant == "long" or "long" in shapes
         self.saving = not plain and rng.random() < 0.16 or variant == "saves" or "saves" in shapes
         self.high = rng.random() < 0.3   # many names with bytes over 127
         self.attributes = []             # lines about the snapshots' folder
@@ -354,7 +355,9 @@ class Builder:
         r = rng.random()
         if r < 0.05:
             return b""
-        if self.long and r < 0.4:
+        if r < 0.09:
+            return self.model(rng.randint(20, 900))
+        if self.long and r < 0.45:
             return self.maybe_binary(self.long_text())
         eol = b"\r\n" if self.crlf and rng.random() < 0.6 else b"\n"
         lines = [self.line() for _ in range(pick(rng, [(5, rng.randint(1, 6)), (5, rng.randint(6, 30)), (1, rng.randint(30, 90))]))]
@@ -367,16 +370,21 @@ class Builder:
         return self.maybe_binary(data)
 
     def long_text(self):
-        """Lines, one line, or a few long ones; no two parts the same, and marks at both ends and across the cuts."""
+        """Lines, one line, or a few long ones, no two parts the same; or a filler that is the same all over, where a mark has
+        runs of letters that are nowhere else; or bytes like those of a model. With marks at both ends and across the cuts."""
         rng = self.rng
         size = pick(rng, [(3, rng.randint(60, 900)), (3, rng.randint(900, 6000)), (2, rng.randint(6000, 20000)), (0.2, 70000)])
-        kind = pick(rng, [(4, "lines"), (3, "one line"), (2, "long lines")])
+        kind = pick(rng, [(4, "lines"), (3, "one line"), (2, "long lines"), (4, "filler"), (4, "model")])
         some, items, length = [self.line() for _ in range(12)], [], 0
         while length < size:
             items.append(b"%s %x" % (rng.choice(some), len(items) * 7919))
             length += len(items[-1]) + 1
         if kind == "lines":
             data = b"\n".join(items)
+        elif kind == "filler":
+            data = (b"a" * rng.choice([16, 16, 100]) + b"\n") * (size // 17 + 1)
+        elif kind == "model":
+            data = self.model(size)
         else:
             data = b",".join(x.replace(b"\n", b" ") for x in items)
             if kind == "long lines":
@@ -393,6 +401,18 @@ class Builder:
             self.put_mark(data, at)
         if rng.random() < 0.3:
             data += b"\n"
+        return bytes(data)
+
+    def model(self, size):
+        """Nearly random bytes, zeros among them, and here and there a word: what a picture or a model looks like."""
+        rng = self.rng
+        data = bytearray(rng.randbytes(size))
+        for _ in range(rng.randint(0, size // 100 + 2)):
+            at = rng.randrange(size)
+            word = rng.choice(self.words + MARKS)
+            data[at:at + len(word)] = word
+        if rng.random() < 0.9:
+            data[rng.randrange(len(data))] = 0
         return bytes(data)
 
     def put_mark(self, data, at):

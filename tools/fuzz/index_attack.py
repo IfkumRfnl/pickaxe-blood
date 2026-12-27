@@ -19,7 +19,7 @@ import time
 import gen_query
 import gen_repo
 from common import Settings, base_env, files_below, finish, new_scratch, put_files, run, side_job, start
-from compare import Asker, Tally, difference, options, run_seeds, save_failure, summary
+from compare import Asker, Tally, difference, options, run_seeds, save_failure, stopped_halfway, summary
 from graphs import NEVER
 
 
@@ -84,6 +84,8 @@ class Attack:
         kind = difference(want, got, self.o.stderr)
         if kind and before is not None and not difference(before, got, self.o.stderr):
             return True
+        if kind and before is not None and stopped_halfway(got) and before.out.startswith(got.out):
+            return True   # it says itself that this is not all
         if kind and difference(self.asker.git(query), got, self.o.stderr):
             want = self.asker.git(query)
             self.tally["different"] += 1

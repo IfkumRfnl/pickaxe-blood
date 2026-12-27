@@ -132,6 +132,10 @@ def difference(want, got, compare_stderr=True):
         # DESIGN.md, "Differences": git stopped at an object the repository lacks and the program never needed.
         difference.lacking += 1
         return None
+    if stopped_halfway(got) and want.code == 128 and any(x in want.err for x in GIT_LACKS) and got.out.startswith(want.out):
+        # The same, but later on the object was needed: git has said less by then, and the program stops with an error as well.
+        difference.lacking += 1
+        return None
     if got.out != want.out:
         return "stdout"
     # A git that dies of a signal while it runs for the program is reported the way shells do.
@@ -144,6 +148,11 @@ def difference(want, got, compare_stderr=True):
     if got.err != want.err and (compare_stderr or want.code):
         return "stderr"
     return None
+
+
+def stopped_halfway(got):
+    """The program had printed something, had to leave the rest to git, and git began in another way."""
+    return got.code == 128 and got.err == b"pickaxe: stopped halfway: the repository changed during the search\n"
 
 
 difference.lacking = 0

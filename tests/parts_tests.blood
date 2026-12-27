@@ -60,7 +60,7 @@ priv fn without(d: [u8], cut: [u64]) -> Vec<u8> {
 
 test "lines: what is left on both sides is the same" {
     let dice = Dice { at: 11 }
-    let diff = LineDiff.new()
+    let diff = LineDiff.new(if dice.roll(2) == 0 { 16_384 } else { 4 })
     for _ in 0..3000 {
         let len = dice.roll(300)
         let a = dice.text(len, "ab\n\n")
@@ -79,29 +79,29 @@ test "lines: what is left on both sides is the same" {
 test "filter: a column that holds the text is never ruled out, and damage is noticed" {
     let dice = Dice { at: 13 }
     let texts: Vec<Vec<u8>> = []
-    let bits: Vec<Vec<u8>> = []
+    let bits: Vec<Column> = []
     for _ in 0..21 {
         let t = dice.text(400, "abcdefghijklmnopqrstuvwxyzABC_ \n")
-        bits.push(block_bits(t))
+        bits.push(Column { bits: block_bits(t), readable: false, reach: 32 })
         texts.push(move t)
     }
     let scratch = std.compress.zstd.CompressScratch.new()
     let chunk: Vec<u8> = []
-    let place = make_chunk(bits, mut scratch, mut chunk)
+    let place = make_chunk(bits, 4096, mut scratch, mut chunk)
     let ruled_out: u64 = 0
     for k in 0..21 {
         for _ in 0..40 {
             let from = dice.roll(380)
             let word = std.slice.to_vec(texts[k][from..from + 3 + dice.roll(12)])
             let can: Vec<bool> = []
-            assert columns_with(place, chunk, [move word], mut can)
+            assert columns_with(place, chunk, [move word], 32, mut can)
             assert can[k]
             for c in can { if !c { ruled_out += 1 } }
         }
     }
     assert ruled_out > 10_000
     let again = unpack_chunk(place, chunk)
-    for k in 0..21 { assert std.bytes.eq(again[k], bits[k]) }
+    for k in 0..21 { assert std.bytes.eq(again[k].bits, bits[k].bits) }
     for _ in 0..200 {
         let at = dice.roll(chunk.len())
         chunk[at] ^= 4
@@ -111,23 +111,81 @@ test "filter: a column that holds the text is never ruled out, and damage is not
     assert unpack_chunk(place, chunk.view_of()[0..chunk.len() - 1]).len() == 0
 }
 
-test "filter: large texts get a column for each slice, and lose nothing at the cuts" {
-    let dice = Dice { at: 17 }
-    let text = dice.text(1_000_000, "abcdefghijklmnopqrstuvwxyz\n")
-    let columns = slices_of(text)
-    assert columns.len() > 2 && columns.len() < 6
-    assert slices_of(b"").len() == 1
+/// Sizes for the filter, everything else as usual.
+priv fn cut_at(slice: u64, columns: u64, enough: u64) -> Sizes { Sizes { slice, columns, enough, ..Sizes.usual() } }
+
+/// Packs the columns of a text and asks for others. For each: whether some column may hold it.
+priv fn answers(text: [u8], z: Sizes, asked: u64, words: [Vec<u8>]) -> Vec<bool> {
     let scratch = std.compress.zstd.CompressScratch.new()
     let chunk: Vec<u8> = []
-    let place = make_chunk(columns, mut scratch, mut chunk)
-    for k in 1u64..4 {
-        for back in 0u64..6 {
-            let from = k * 262_144 - back
-            let can: Vec<bool> = []
-            assert columns_with(place, chunk, [std.slice.to_vec(text.view_of()[from..from + 3])], mut can)
-            assert can[k - 1] || can[k]
-        }
+    let place = make_chunk(slices_of(text, z), z.rows, mut scratch, mut chunk)
+    let out: Vec<bool> = []
+    for w in words {
+        let can: Vec<bool> = []
+        assert columns_with(place, chunk, [w.clone()], asked, mut can)
+        let some = false
+        for c in can { if c { some = true } }
+        out.push(some)
     }
+    out
+}
+
+test "filter: large texts get a column for each slice" {
+    let dice = Dice { at: 17 }
+    let text = dice.text(1_000_000, "abcdefghijklmnopqrstuvwxyz\n")
+    let columns = slices_of(text, Sizes.usual())
+    assert columns.len() > 2 && columns.len() < 6
+    assert slices_of(b"", Sizes.usual()).len() == 1
+}
+
+test "filter: a long text across a cut is found where nothing else has its runs" {
+    let dice = Dice { at: 41 }
+    for round in 0u64..60 {
+        // Lines of one letter, and rare words around every cut. A word that lost a run at a cut has it nowhere else.
+        let z = if round == 0 { Sizes.usual() } else { cut_at(150 + dice.roll(400), 64, 1 + dice.roll(40)) }
+        let len: u64 = if round == 0 { 600_000 } else { 3000 }
+        let text: Vec<u8> = []
+        while text.len() < len { text.push(if text.len() % 17 == 16 { '\n' } else { 'a' }) }
+        let words: Vec<Vec<u8>> = []
+        for k in 1..len / z.slice {
+            // One word per cut, or they would write over each other.
+            let word = dice.text(3 + dice.roll(60), "qzjxkvwQZ0123")
+            let at = k * z.slice - dice.roll(word.len() + 2)
+            for i in 0..word.len() { text[at + i] = word[i] }
+            words.push(move word)
+        }
+        // Asked with more runs than the columns were made for, and with fewer.
+        for asked in [z.enough, 1, 200] { for yes in answers(text, z, asked, words) { assert yes } }
+        let absent: Vec<Vec<u8>> = [std.bytes.of_str("plmoknijb"), std.bytes.of_str("baaaaaaaaaaa")]
+        for yes in answers(text, z, 32, absent) { assert !yes }
+    }
+}
+
+test "filter: a slice with a NUL knows the printable stretches, and rules out nothing else" {
+    let dice = Dice { at: 43 }
+    let ruled_out: u64 = 0
+    for _ in 0..60 {
+        let z = cut_at(200 + dice.roll(900), 64, 1 + dice.roll(40))
+        let text: Vec<u8> = []
+        for _ in 0..4000 { text.push(dice.roll(256).to_u8()) }
+        let words: Vec<Vec<u8>> = []
+        for k in 1..4000 / z.slice {
+            // Printable, or with a tab, a letter beyond ASCII or a NUL's neighbour in it.
+            let word = dice.text(3 + dice.roll(50), if dice.roll(3) == 0 { "ab c" } else { "abcdefghij  \t\u{e9}" })
+            let at = k * z.slice - dice.roll(word.len() + 2)
+            for i in 0..word.len() { text[at + i] = word[i] }
+            words.push(move word)
+        }
+        words.push(std.slice.to_vec(text.view_of()[3960..4000]))
+        words.push(std.slice.to_vec(text.view_of()[0..30]))
+        for asked in [z.enough, 2, 200] { for yes in answers(text, z, asked, words) { assert yes } }
+        // Too short to be in it, or nowhere printable for long enough: that cannot be ruled out.
+        let blind: Vec<Vec<u8>> = [std.bytes.of_str("ZQX"), std.bytes.of_str("ZQX\tZQX"), std.bytes.of_str("\u{e9}\u{e9}\u{e9}")]
+        for yes in answers(text, z, 32, blind) { assert yes }
+        let absent: Vec<Vec<u8>> = [std.bytes.of_str("ZQX_ZQX_no_such_word"), std.bytes.of_str("\u{e9}ZQX_ZQX_no\t")]
+        for yes in answers(text, cut_at(z.slice, 64, 32), 32, absent) { if !yes { ruled_out += 1 } }
+    }
+    assert ruled_out > 110
 }
 
 test "index: a block comes back as it was packed" {

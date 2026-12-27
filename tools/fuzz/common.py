@@ -26,12 +26,56 @@ def pick(rng, table):
     return table[-1][1]
 
 
-# Switches of the program for tests, drawn at random. None: not set. Its answer may depend on none of them, not even when
-# an index was written with other ones. A program that does not know them ignores them.
+# Switches of the program for tests, drawn at random: every size that decides which way it takes, see src/sizes.blood. The
+# usual ones are for large repositories. Here they are small enough for each way to be taken in most of the generated ones, and
+# often enough usual for the ways to meet. None: not set. The answer may depend on none of them, not even when an index was
+# written with other ones. A program that does not know them ignores them.
+def _some(*values, usual=2):
+    return [(usual, None)] + [(1, v) for v in values]
+
+
 SETTINGS = {
-    "PICKAXE_NEIGHBOUR": [(3, None), (3, "1"), (3, "2"), (2, "8"), (0.5, "40")],   # least number of changed files for a neighbour
-    "PICKAXE_BIG_FILE": [(3, None), (2, "50"), (3, "500"), (2, "5000")],            # bytes from which on a file is a big one
+    # The filter: bytes per column, columns per chunk, runs asked for, bytes of rows packed together.
+    "PICKAXE_SLICE": _some("40", "64", "300", "2000"),
+    "PICKAXE_COLUMNS": _some("2", "8", "40"),
+    "PICKAXE_ENOUGH": _some("1", "4", "60"),
+    "PICKAXE_ROWS": _some("1", "700"),
+    # Blocks, records with a block to themselves, those without a text, and the room for the others in percent of the packs.
+    "PICKAXE_BLOCK": _some("1", "100", "1000"),
+    "PICKAXE_BIG_FILE": [(3, None), (2, "50"), (3, "500"), (2, "5000")],
+    "PICKAXE_HUGE_FILE": _some("1", "200", "2000"),
+    "PICKAXE_ROOM": _some("1", "1000000"),
+    "PICKAXE_WORTH": _some("1", "1", "1", "1000"),
+    # Segments: how many are merged, and how large they are at most; when a file goes that none names; all indexes together.
+    "PICKAXE_CHAIN": _some("1", "2", "3"),
+    "PICKAXE_TAIL": _some("1", "5000", usual=4),
+    "PICKAXE_AGE": _some("1", usual=5),
+    "PICKAXE_LIMIT": _some("5000", "100000", usual=10),
+    "PICKAXE_TEXTS": _some("1", "100", usual=4),
+    # Versions of a file for one core, and lines looked ahead when two are compared.
+    "PICKAXE_GROUP": _some("1", "3"),
+    "PICKAXE_WINDOW": _some("1", "4", "16"),
+    # Changed files: least number for a neighbour, how far away it may be, and too many for renames.
+    "PICKAXE_NEIGHBOUR": [(3, None), (3, "1"), (3, "2"), (2, "8"), (0.5, "40")],
+    "PICKAXE_FAR": _some("1", "4", usual=4),
+    "PICKAXE_CROWD": _some("1", "3", usual=8),
+    # Commits: in the first batch, for all cores to judge, read one by one before the graph is, and before all are.
+    "PICKAXE_BATCH": _some("1", "7", "30"),
+    "PICKAXE_MANY": _some("1", "20"),
+    "PICKAXE_SINGLE": _some("1", "5"),
+    "PICKAXE_EVERY": _some("2", "10"),
+    "PICKAXE_ALONE": _some("1"),
+    # The way for searches with path limits.
     "PICKAXE_WAY": [(3, None), (2, "direct"), (2, "index"), (1, "far"), (1, "short")],
+    "PICKAXE_AHEAD": _some("1", "4"),
+    "PICKAXE_ROUNDS": _some("1", "4"),
+    "PICKAXE_STEPS": _some("1", "20"),
+    "PICKAXE_SAMPLES": _some("1", "9"),
+    # What a reader keeps, buffers that are given back, cells for a regular expression, bytes printed at once.
+    "PICKAXE_MEMORY": _some("1", "3000"),
+    "PICKAXE_SPARE": _some("1", "500"),
+    "PICKAXE_CELLS": _some("1", "400"),
+    "PICKAXE_PRINT": _some("1", "200"),
 }
 
 

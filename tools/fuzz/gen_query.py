@@ -70,7 +70,7 @@ class Maker:
             if kind == "span":
                 line = rng.choice(line.split(b"\n"))
                 a = rng.randrange(len(line) + 1)
-                s = line[a:a + rng.randint(2, 12)]
+                s = line[a:a + (rng.randint(2, 12) if rng.random() < 0.7 else rng.randint(12, 80))]
             else:
                 s = line if kind == "long" else line[:rng.randint(2, 30)]
         elif kind == "char":
