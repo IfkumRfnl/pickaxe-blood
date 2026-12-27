@@ -1,6 +1,6 @@
 """converters.py PICKAXE COUNT [SEED [WAY]] : a repository with files that a program converts for git's diff, and that program fails
 on some of them. git stops there with an error, and so must pickaxe: the same hits before, the same words, the same code.
-WAY is direct or index: every question goes that way."""
+WAY is direct or index: every question goes that way, for direct with a path."""
 import os, random, re, shutil, subprocess, sys, tempfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -29,7 +29,8 @@ def query():
     a+=rng.choice([[],[],["-n1"],["-n2"],["-n%d"%rng.randint(3,20)]])+rng.choice([[],[],[],["--reverse"],["--skip=3"]])
     a+=rng.choice([["--oneline"],["--format=%h %s"],["--format=%H","-z"],[],["--oneline","-p"],["--stat"]])
     if rng.random()<.1: a.append("--no-textconv")
-    return a+rng.choice([[],[],[],["--","sub"],["--","*.doc"],["--","x.doc","a.txt"]])
+    # Without a path there is no direct way.
+    return a+rng.choice(([] if sys.argv[4:]==["direct"] else [[],[],[]])+[["--","sub"],["--","*.doc"],["--","x.doc","a.txt"]])
 def one(x):
     R,a,extra=x; e=dict(os.environ,LC_ALL="C",**extra)
     name=lambda b: re.sub(rb"[^\s']*git-blob-\w+",b"TEMP",b)

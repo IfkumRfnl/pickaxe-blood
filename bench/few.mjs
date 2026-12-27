@@ -1,0 +1,72 @@
+// node bench/few.mjs      searches that end after a few hits: -n1, -n5 and -n20, against git
+//
+// Outside of the chart. Run it after bench/run.mjs, which builds the program and makes the repositories, and with the same
+// GIT. The words are those of the benchmark. Prints the table for DESIGN.md. Nothing is printed for a repository where an
+// output differs from git's.
+import { spawnSync } from "node:child_process";
+import { rmSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { REPOS, prepare, searches } from "./repos.mjs";
+
+const data = path.join(path.dirname(fileURLToPath(import.meta.url)), ".data");
+const exe = path.join(data, "pickaxe");
+const git = path.resolve(process.env.GIT ?? "git");
+const env = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|PICKAXE_|LC_|LANG|TZ)/.test(k))),
+  GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", LC_ALL: "C", TZ: "UTC", PICKAXE_NO_GIT: "1",
+  PATH: path.dirname(git) + path.delimiter + process.env.PATH,
+};
+const only = process.env.ONLY?.split(",");
+
+const time = (cmd, args, cwd, more) => {
+  const start = process.hrtime.bigint();
+  const r = spawnSync(cmd, args, { cwd, env: { ...env, ...more }, maxBuffer: 1 << 30 });
+  const ms = Number(process.hrtime.bigint() - start) / 1e6;
+  if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")}: exit ${r.status} ${r.stderr}`);
+  return { ms, out: r.stdout };
+};
+const median = (list) => list.sort((a, b) => a - b)[list.length >> 1];
+const show = (ms) => (ms < 9.95 ? `${ms.toFixed(1)} ms` : ms < 995 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
+
+console.log("| Repository | Search | Hits | git | No index | With one |\n|---|---|---|---|---|---|");
+for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
+  const cwd = await prepare(repo, data);
+  const cache = path.join(data, "cache", `few-${repo.name}`);
+  rmSync(cache, { recursive: true, force: true });
+  const all = searches(repo, cwd, data);
+  time(exe, all.absent, cwd, { PICKAXE_CACHE_DIR: cache });
+  const word = all.common.find((a) => a.startsWith("-S")).slice(2);
+  const kinds = {
+    "common, `-S`": all.common,
+    "common, `-G`": all.common.map((a) => (a.startsWith("-S") ? `-G${word}` : a)),
+    "rare, `-S`": all.rare,
+    "rare, `-G`": all.regex,
+  };
+  const rows = [];
+  for (const [name, args] of Object.entries(kinds)) {
+    let hits = Infinity;
+    for (const [i, n] of [1, 5, 20].entries()) {
+      // With fewer hits than were wanted before, every larger limit is the same search.
+      if (hits < [0, 1, 5][i]) continue;
+      const wanted = [args[0], `-n${n}`, ...args.slice(1)];
+      const modes = { git: [git, ["-c", "core.deltaBaseCacheLimit=2g", ...wanted], {}], none: [exe, wanted, { PICKAXE_NO_INDEX: "1" }], index: [exe, wanted, { PICKAXE_CACHE_DIR: cache }] };
+      const times = { git: [], none: [], index: [] };
+      let answer;
+      for (let round = 0; round < 7; round++) {
+        for (const [who, [cmd, a, more]] of Object.entries(modes)) {
+          if (times[who][0] > 10000 || (times[who][0] > 1000 && round > 2)) continue; // what takes git long needs no seven rounds
+          const { ms, out } = time(cmd, a, cwd, more);
+          answer ??= out;
+          if (!out.equals(answer)) throw new Error(`parity failed: ${repo.name} ${wanted.join(" ")}`);
+          times[who].push(ms);
+        }
+      }
+      hits = answer.toString("latin1").split("\n").length - 1;
+      const [g, a, b] = [median(times.git), median(times.none), median(times.index)];
+      const mark = (x) => (x > g ? `${show(x)}, git is ${(x / g).toFixed(1)}x as fast` : show(x));
+      rows.push(`| ${repo.name} | ${name}, \`-n${n}\` | ${hits} | ${show(g)} | ${mark(a)} | ${mark(b)} |`);
+    }
+  }
+  console.log(rows.join("\n"));
+}
