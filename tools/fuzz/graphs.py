@@ -55,7 +55,8 @@ def write_graph(git, env, top, gitdir, rng, commits, kind, latest=0):
             write("--split=no-merge", bloom=bloom, version=rng.choice([1, 2]) if kind == "mixed" else version,
                   some=None if last else commits[:max(1, len(commits) * (i + 1) // layers)])
     elif kind.startswith("damaged"):
-        if write(bloom=kind.endswith("bloom") or rng.random() < 0.5):
+        written = write(bloom=kind.endswith("bloom") or rng.random() < 0.5)
+        if written and os.path.exists(os.path.join(gitdir, "objects/info/commit-graph")):   # git may have been too slow to write one
             said.append(damage(os.path.join(gitdir, "objects/info/commit-graph"), rng, kind.endswith("bloom")))
     if "filters" in " ".join(said) and rng.random() < 0.25:   # what git may read
         value = rng.choice(["changedPathsVersion = 0", "changedPathsVersion = 1", "changedPathsVersion = 2", "changedPathsVersion = -1", "readChangedPaths = false", "readChangedPaths = true"])
