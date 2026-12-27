@@ -90,6 +90,8 @@ class Maker:
         s = s.replace(b"\0", b"")[:200]
         if rng.random() < 0.08:
             s = s.swapcase()
+        if "attributes" in repo.features and rng.random() < 0.3:
+            s = s.upper()   # what the program that converts files makes of them: often it is nowhere else
         return s or b"foo"
 
     def regex(self, strict=False):

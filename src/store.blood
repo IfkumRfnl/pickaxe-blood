@@ -330,6 +330,23 @@ pub fn Reader.load_oid(mut r: Reader, st: Store, oid: [u8]) -> u64 needs { std.s
     r.load(st, loc)?
 }
 
+/// How long an object is. A large one is not unpacked for that.
+pub fn Reader.size_of(mut r: Reader, st: Store, oid: [u8]) -> u64 needs { std.sys.Fs } fails { Handoff } {
+    let loc = st.locate(oid)
+    if loc != 0 {
+        let e = st.entry(loc)?
+        if e.kind != 6 && e.kind != 7 { return e.size }
+        // A delta begins with the length of its base and its own.
+        let delta: Vec<u8> = []
+        r.unzip(st.packs[(loc >> 48) - 1].data, e.body, e.size, mut delta)?
+        let at: u64 = 0
+        let _ = delta_varint(delta, mut at)
+        return delta_varint(delta, mut at)
+    }
+    let slot = r.load_oid(st, oid)?
+    r.data[slot].len()
+}
+
 /// A loose object that an earlier `load_loose_file` already brought in.
 priv fn Reader.load_loose(mut r: Reader, _st: Store, oid: [u8]) -> u64 fails { Handoff } {
     let slot = r.find(LOOSE | (std.bytes.load_u64_be(oid, 0) >> 16), std.bytes.load_u64_be(oid, 8))

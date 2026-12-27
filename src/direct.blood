@@ -11,6 +11,9 @@ struct Budget { files: u64, commits: u64, compared: u64, bytes: u64 }
 
 /// With an index that is there already.
 const INDEX_IS_THERE: Budget = Budget { files: 64, commits: 4_000, compared: 150_000, bytes: 1_000_000_000 }
+/// With one that is there and would have to read a lot. A folder that hardly ever changes costs less than
+/// that, and that it is none shows early.
+const FEW_CHANGES: Budget = Budget { files: 512, commits: 32, compared: 20_000, bytes: 1_000_000_000 }
 /// With one that would have to be made first, for later searches to profit from.
 const INDEX_TO_MAKE: Budget = Budget { files: 512, commits: 16_000, compared: 600_000, bytes: 4_000_000_000 }
 /// When there may be none.
@@ -51,8 +54,8 @@ priv fn few_files(mut r: Reader, st: Store, tree: [u8], limits: PathSpec, few: u
 }
 
 /// Answers the question, or `.None` when that is for the index to do. Then `sink` is ready to be
-/// told the whole answer from its beginning.
-pub fn run_direct(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, mut r: Reader, mut sink: Sink) -> Option<u8>
+/// told the whole answer from its beginning. `again`: the index has been asked, and has a lot to read.
+pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, mut r: Reader, mut sink: Sink) -> Option<u8>
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     // For tests: `direct` forces this way, `index` forbids it. `far` compares everything ahead at once,
     // and `short` gives up early on.
@@ -61,6 +64,7 @@ pub fn run_direct(q: Query, question: Question, style: Style, place: Place, st: 
     let budget = if way == "short" { Option<Budget>.Some(Budget { files: 4, commits: 5, compared: 1000, bytes: 1000 }) }
         else if way == "direct" || way == "far" { Option<Budget>.None }
         else if store.home.is_empty() { Option<Budget>.Some(NO_INDEX) }
+        else if again { Option<Budget>.Some(FEW_CHANGES) }
         else if path_exists("${store.dir}/head") { Option<Budget>.Some(INDEX_IS_THERE) }
         else { Option<Budget>.Some(INDEX_TO_MAKE) }
 
@@ -124,8 +128,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             let few = std.num.min<u64>(files.len() / 20, 8)
             for k in 0..few {
                 r.tidy()
-                let slot = r.load_oid(st, files.view_of()[k * 20..k * 20 + 20])?
-                sum += r.data[slot].len()
+                sum += r.size_of(st, files.view_of()[k * 20..k * 20 + 20])?
             }
             if few > 0 { bytes = std.num.max<u64>(bytes, sum / few) }
         }

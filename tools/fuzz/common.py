@@ -46,6 +46,7 @@ SETTINGS = {
     "PICKAXE_HUGE_FILE": _some("1", "200", "2000"),
     "PICKAXE_ROOM": _some("1", "1000000"),
     "PICKAXE_WORTH": _some("1", "1", "1", "1000"),
+    "PICKAXE_MUCH": _some("1", "1", "1000"),
     # Segments: how many are merged, and how large they are at most; when a file goes that none names; all indexes together.
     "PICKAXE_CHAIN": _some("1", "2", "3"),
     "PICKAXE_TAIL": _some("1", "5000", usual=4),

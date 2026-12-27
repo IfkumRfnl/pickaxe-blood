@@ -131,7 +131,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
         let st = Store { packs: move packs, dirs: dirs.clone(), sizes }
         let r = Reader.new(sizes.reader(16_000_000))
         let question = Question.read(mut q, place, st, mut r)?
-        if run_direct(q, question, style, place, st, names, from, store, mut r, mut sink)? is .Some(code) { .Ok(code) } else {
+        if run_direct(false, q, question, style, place, st, names, from, store, mut r, mut sink)? is .Some(code) { .Ok(code) } else {
             if !store.home.is_empty() && !fresh_index { store.names = map_index(store.dir, sizes, mut index_maps) }
             let files: Vec<[u8]> = []
             for k in 0..store.names.len() { files.push(index_maps[k].view_of()) }

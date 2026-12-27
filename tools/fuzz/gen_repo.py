@@ -6,9 +6,11 @@ can hold what git itself would refuse to write. git is started only for the file
 commit-graph, multi-pack-index, bitmaps, cruft packs, reftables.
 
 Kinds that Builder's `variant` can force: a kind of storage (loose, pack, midx, commit-graph, commit-graph-bloom, ...: see build), or
+some of these, with commas between them:
   snapshots   commits with whole trees, many without parents, each under a ref of its own
   saves       working trees saved as children of the main line, a large folder in some of them: see saves()
   converts    a program turns most files, or those of one kind, into the text that git compares
+  declared    attributes say which files are texts, whatever is in them
   long        files large enough to be cut into parts, with texts at their ends and across the likely cuts
 
 Run by hand: gen_repo.py SEED DIR [--git GIT] [--variant V]
@@ -41,7 +43,7 @@ FOLDER_WORD, MAIN_WORD, BOTH_WORD = b"infolderonly", b"inmainonly", b"inbothofth
 MARKS = [b"atthestart", b"attheend", b"acrossacut", b"a cut\nin two", b"x" * 7, b"a text that is longer than fifty bytes, so no part of that size holds all of it",
          b"qzjxkvwqzjkxwvqz", b"zqkj\tvwxq m\xc3\xbcqzj \tqkzzjxq", b"QzJxKvW_0123456789"]
 CUTS = [40, 50, 64, 300, 500, 2000, 5000, 8192]   # among them the sizes that common.py's SETTINGS cut at
-SHAPES = ("snapshots", "saves", "long", "converts")   # variants that say nothing about storage
+SHAPES = ("snapshots", "saves", "long", "converts", "declared")   # variants that say nothing about storage
 STEMS = [b"main", b"util", b"readme", b"README", b"Makefile", b"data", b"notes", b"index", b"foo", b"x"]
 SUFFIXES = [b".c", b".c", b".h", b".py", b".txt", b".md", b"", b".bin", b".C"]
 ODD_PATHS = [b"with space.txt", b"quo\"te.c", b"it's.c", b"tab\there.c", b"caf\xc3\xa9.txt", b"lat\xe9in.txt", b"-dash.c",
@@ -316,9 +318,12 @@ class Builder:
     def __init__(self, seed, commits=None, plain=False, variant=None, shapes=()):
         """shapes: any of SHAPES, whatever the variant is. plain: only what every git accepts, one pack or loose (for tests of the harness itself)."""
         rng = self.rng = random.Random(seed)
+        named = (variant or "").split(",")   # several shapes at once: "saves,converts"
+        if set(named) <= set(SHAPES):
+            variant, shapes = None, tuple(shapes) + tuple(named)
         self.odd = 0 if plain else pick(rng, [(5, 0.0), (4, 0.05), (1, 0.3)])
         self.plain = plain
-        self.variant = variant
+        self.variant, self.shapes = variant, shapes
         algo = "sha256" if not plain and rng.random() < 0.06 else "sha1"
         self.store = Store(algo)
         self.facts = Repo()
@@ -329,12 +334,14 @@ class Builder:
             self.words += rng.sample(ODD_WORDS, 2)
         self.crlf = rng.random() < 0.1
         self.big = rng.random() < 0.12   # files beyond the 8000 bytes git looks at for NUL
-        self.long = rng.random() < 0.35 or variant == "long" or "long" in shapes
-        self.saving = not plain and rng.random() < 0.16 or variant == "saves" or "saves" in shapes
+        self.long = rng.random() < 0.35 or "long" in shapes
+        self.saving = not plain and rng.random() < 0.16 or "saves" in shapes
         self.high = rng.random() < 0.3   # many names with bytes over 127
         self.attributes = []             # lines about the snapshots' folder
-        if not plain and rng.random() < 0.06 or variant == "converts" or "converts" in shapes:
+        if not plain and rng.random() < 0.06 or "converts" in shapes:
             self.attributes = [rng.choice([b"* diff=tc", b"*.c diff=tc", b"*.txt diff=tc\n*.bin diff=tc", b"src/** diff=tc\n*.md diff=tc", b"*.py diff=tc", b"m*.* diff=tc\n*.h -diff"])]
+        elif not plain and rng.random() < 0.05 or "declared" in shapes:
+            self.attributes = [rng.choice([b"* diff", b"* diff", b"*.c diff\n*.txt -diff", b"*.bin diff", b"src/** diff", b"* diff\n*.c !diff"])]
         self.nodes, self.parents = [], []   # (oid, files, date), and the parents as numbers of nodes
         self.blob_ids = {}
         self.children = set()
@@ -489,7 +496,7 @@ class Builder:
             lines = data.split(b"\n")
             i = rng.randrange(len(lines))
             kind = pick(rng, [(4, "insert"), (3, "delete"), (3, "word"), (3, "swap"), (2, "replace"), (1, "dup"), (1, "eof"),
-                              (0.5, "crlf"), (0.4, "binary"), (1, "move"), (0.3, "reverse"), (0.2, "empty")])
+                              (0.5, "crlf"), (1.5 if self.long else 0.4, "binary"), (1, "move"), (0.3, "reverse"), (0.2, "empty")])
             if kind == "insert":
                 lines.insert(i, self.line())
             elif kind == "delete":
@@ -1010,7 +1017,7 @@ class Builder:
                 refs[b"refs/remotes/origin/" + b] = any_commit()
         if rng.random() < 0.05:
             refs[b"refs/stash"] = any_commit()
-        if rng.random() < 0.12 or self.variant == "snapshots":
+        if rng.random() < 0.12 or "snapshots" in self.shapes:
             refs.update(self.snapshots())
             facts.features.append("snapshots")
         if not self.plain and rng.random() < 0.04:
@@ -1105,7 +1112,7 @@ class Builder:
         self.write_refs(gitdir, refs, pick(rng, [(4, "loose"), (4, "packed"), (3, "both")]))
 
         # Objects
-        variant = self.variant if self.variant and self.variant not in SHAPES else ("pack" if self.plain else pick(rng, [
+        variant = self.variant if self.variant else ("pack" if self.plain else pick(rng, [
             (4, "loose"), (5, "pack"), (3, "packs"), (4, "pack+loose"), (1.2, "alternates"), (0.8, "shallow"), (0.7, "partial"),
             (0.4, "missing"), (1.5, "midx"), (0.8, "midx-bitmap"), (1, "bitmap"), (0.8, "cruft"), (2, "commit-graph"),
             (1, "commit-graph-split"), (3, "commit-graph-bloom"), (2, "commit-graph-split-bloom"), (1.5, "commit-graph-part"),
