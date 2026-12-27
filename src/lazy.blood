@@ -79,10 +79,6 @@ pub struct LazyCommits {
     files: History
 }
 
-const AHEAD: u64 = 1024
-/// A walk that has asked this often, or come this far, is likely to go all the way.
-const ROUNDS: u64 = 200
-const STEPS: u64 = 3000
 const OTHER: u32 = 0x8000_0000
 
 /// `layers` are those of the commit-graph.
@@ -97,14 +93,14 @@ pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool
     for _ in 0..std.num.max<u64>(workers, 1) {
         scouts.push(Scout {
             // Little, so that it stays in the cache.
-            reader: Reader.new(5_000_000), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(),
+            reader: Reader.new(st.sizes.reader(5_000_000)), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(),
             commits: [], same: [], tasks: [], done: [], trouble: .None,
         })
     }
     LazyCommits {
         st, limits, first_parent, layers: move layers, total, place: Vec.filled<u32>(total, 0), others: Oids.new(), trees: [], other_place: [],
         from: [], dates: [], parent_at: [], parent_n: [], parents: [], state: [], later: Map.new(), filter,
-        reader: Reader.new(4_000_000), scouts, ahead: 1, rounds: 0, steps: 0, compared: 0, most, too_many: false,
+        reader: Reader.new(st.sizes.reader(4_000_000)), scouts, ahead: 1, rounds: 0, steps: 0, compared: 0, most, too_many: false,
         surveyed: false, oldest: -1, changed: Map.new(), files: History.new(),
     }
 }
@@ -245,8 +241,6 @@ priv fn LazyCommits.fill(mut s: LazyCommits, c: u64, date: i64, raw: [u8]) {
     for n in 1..raw.len() / 20 { let p = s.name(raw, n * 20); s.parents.push(p) }
 }
 
-const SAMPLES: u64 = 512
-
 /// Without a graph a commit has to be unpacked before its parents are known, one after the other.
 /// But whichever commit one starts from, its first parents soon lead to the line that the walk
 /// follows. So commits from all over the packs serve as starting points, and each core follows one
@@ -255,7 +249,7 @@ priv fn LazyCommits.read_far(mut s: LazyCommits, newest: i64, oldest: i64) needs
     let count: u64 = 0
     for p in s.st.packs { count += p.count }
     let starts: Vec<(i64, [u8; 20])> = []
-    let every = count / SAMPLES + 1
+    let every = count / s.st.sizes.samples + 1
     let raw: Vec<u8> = []
     for k in 0..s.st.packs.len() {
         let i = every / 2
@@ -458,7 +452,8 @@ pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u
 priv fn LazyCommits.look_ahead(mut s: LazyCommits, w: Walk, c: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     let oldest = s.oldest
     s.rounds += 1
-    if (s.ahead == AHEAD || s.rounds >= ROUNDS || s.steps >= STEPS) && !s.surveyed {
+    // A walk that has asked this often, or come this far, is likely to go all the way.
+    if (s.ahead >= s.st.sizes.ahead || s.rounds >= s.st.sizes.rounds || s.steps >= s.st.sizes.steps) && !s.surveyed {
         s.surveyed = true
         let starts: Vec<u32> = [c.to_u32()]
         for i in w.heap { if !w.has(i.2.to_u64(), UNINTERESTING) { starts.push(i.2) } }
@@ -486,7 +481,7 @@ priv fn LazyCommits.look_ahead(mut s: LazyCommits, w: Walk, c: u64) needs { std.
         at = s.parent(at, 0).to_u64()
     }
     s.steps += steps
-    if tasks.len() == s.ahead || steps == s.ahead * 64 { s.ahead = std.num.min<u64>(s.ahead * 2, AHEAD) }
+    if tasks.len() == s.ahead || steps == s.ahead * 64 { s.ahead = std.num.min<u64>(s.ahead * 2, s.st.sizes.ahead) }
     s.compare(tasks, trees)?
     s.compare_merges(tasks)?
 }

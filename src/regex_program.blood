@@ -97,6 +97,8 @@ pub struct Regex {
     /// Take surrogates for characters, as glibc's shortcut for `.` does.
     priv lax: bool
     priv icase: bool
+    /// Cells per table: 1 MB. A pattern that needs more starts its table over.
+    priv most_cells: u64
     /// Look up the category of characters.
     priv ctype: bool
     /// Every match contains one of the literals this finds. Searches nothing when it has none.
@@ -154,6 +156,7 @@ pub fn Regex.compile(pattern: [u8], icase: bool, utf8: bool) -> pickaxe.Regex fa
         chars: move chars
         lax: utf8 && !icase && !p.complex
         icase
+        most_cells: 1 << 18
         ctype: p.uses != 0
         scan: rx_scan(scanned, icase)
         scan_is_match

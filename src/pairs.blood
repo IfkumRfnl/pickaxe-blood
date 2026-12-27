@@ -11,11 +11,6 @@ namespace pickaxe
 /// many triples are taken away; these come next, and then the ones that are put in.
 const PATCH: u32 = 0x8000_0000
 
-/// Lists shorter than this are never patches.
-pub const NEIGHBOUR: u64 = 2048
-/// A patch on a similar commit may cost this many changed files to work out.
-const FAR: u64 = 512
-
 @inline
 pub fn History.is_patch(h: History, c: u64) -> bool { (h.pair_n.at(c) & PATCH) != 0 }
 
@@ -67,8 +62,6 @@ pub fn History.with_bases(h: History, commits: [u32]) -> Vec<u32> {
 
 /// See `History.done`.
 pub const CROWD: u8 = 2
-/// The least `diff.renameLimit` that no commit without `CROWD` can exceed.
-pub const CROWD_LIMIT: u64 = 500
 
 /// How many files came and how many went with a commit. `known` keeps the answers that patches build on.
 @overflow(wrap)
@@ -182,7 +175,7 @@ pub fn History.need_pairs(mut h: History, st: Store, commits: [u32], near: u64, 
     let step: u64 = std.num.clamp(count / (workers * 16), 4, 1024)
     let chunks = (count + step - 1) / step
     let next = std.sync.Atomic.new(0u64)
-    let budget = memory_share(192_000_000, workers)
+    let budget = st.sizes.share(workers)
     let parts: Vec<Result<Vec<Part>, Handoff>> = std.tasks.run_workers(std.num.min<u64>(workers, chunks), |_w: u64| -> Result<Vec<Part>, Handoff> {
         let done: Vec<Part> = []
         let r = Reader.new(budget)
@@ -228,7 +221,7 @@ pub fn History.need_pairs(mut h: History, st: Store, commits: [u32], near: u64, 
             .Near { base, own, parents } => {
                 if !h.take_patch(mut shelf, long[i], base, own, parents) {
                     let all = TreeDiffs.new()
-                    let r = Reader.new(6_000_000)
+                    let r = Reader.new(st.sizes.reader(6_000_000))
                     let w = TreeWalker.new()
                     diff_trees(mut r, st, mut w, h.tree_or_none(h.first_parent(long[i].to_u64())), h.trees.oid(long[i].to_u64()), PathSpec.none(), mut all)?
                     h.take_lists(all, [long[i]])
@@ -266,7 +259,7 @@ priv fn History.describe_all(h: History, st: Store, long: [u32], near: u64, work
     let known: Vec<u32> = []
     for c in 0..h.len() { if h.has_pairs(c) && (h.is_patch(c) || h.pair_n.at(c).to_u64() >= near) { known.push(c.to_u32()) } }
     let next = std.sync.Atomic.new(0u64)
-    let budget = memory_share(192_000_000, workers)
+    let budget = st.sizes.share(workers)
     let parts: Vec<Result<Vec<(u64, Long)>, Handoff>> = std.tasks.run_workers(std.num.min<u64>(workers, long.len()), |_w: u64| -> Result<Vec<(u64, Long)>, Handoff> {
         let done: Vec<(u64, Long)> = []
         let r = Reader.new(budget)
@@ -309,7 +302,7 @@ priv fn candidates(known: [u32], long: [u32], i: u64) -> Vec<u32> {
 priv fn History.describe(h: History, st: Store, mut r: Reader, mut w: TreeWalker, c: u32, among: [u32], near: u64) -> Long needs { std.sys.Fs } fails { Handoff } {
     let everywhere = PathSpec.none()
     let parent = h.first_parent(c.to_u64())
-    let best: u64 = FAR
+    let best: u64 = st.sizes.far
     let long: Long = .Whole { all: TreeDiffs.new() }
     let found = false
     for x in among {
@@ -326,7 +319,7 @@ priv fn History.describe(h: History, st: Store, mut r: Reader, mut w: TreeWalker
         if best <= 16 { break }
     }
     // Tests ask for patches where they do not pay.
-    if found && (best <= near / 8 || near < NEIGHBOUR) { return long }
+    if found && (best <= near / 8 || near < Sizes.usual().near) { return long }
     let all = TreeDiffs.new()
     diff_trees(mut r, st, mut w, h.tree_or_none(parent), h.trees.oid(c.to_u64()), everywhere, mut all)?
     r.tidy()

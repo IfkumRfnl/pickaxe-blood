@@ -20,11 +20,6 @@ pub struct BlockRef {
     blob: u32
 }
 
-/// Records of this size get a block of their own.
-pub const BIG: u64 = 1_048_576
-/// And from this size on the text is not kept at all.
-const HUGE: u64 = 8_388_608
-
 pub struct Writer {
     /// The file being written, or empty when there is to be no index, and the folder it is in.
     path: str
@@ -35,11 +30,11 @@ pub struct Writer {
     blocks: Vec<BlockRef>
     chunks: Vec<ChunkRef>
     /// Columns waiting to fill a chunk.
-    open: Vec<Vec<u8>>
-    big: u64
+    open: Vec<Column>
+    sizes: Sizes
 }
 
-pub fn Writer.new(dir: str, path: str, big: u64) -> Writer { Writer { path: path.clone(), dir: dir.clone(), made: false, failed: false, at: 0, blocks: [], chunks: [], open: [], big } }
+pub fn Writer.new(dir: str, path: str, sizes: Sizes) -> Writer { Writer { path: path.clone(), dir: dir.clone(), made: false, failed: false, at: 0, blocks: [], chunks: [], open: [], sizes } }
 
 @inline
 pub fn Writer.is_on(w: Writer) -> bool { !w.path.is_empty() && !w.failed }
@@ -51,10 +46,10 @@ pub fn Writer.drop_file(mut w: Writer) needs { std.sys.Fs } {
     w.path = ""
 }
 
-struct Drawer { blocks: Vec<BlockRef>, chunks: Vec<ChunkRef>, open: Vec<Vec<u8>> }
+struct Drawer { blocks: Vec<BlockRef>, chunks: Vec<ChunkRef>, open: Vec<Column> }
 
 /// What the workers share while they write.
-pub linear struct Desk { fd: Option<std.os.Fd>, at: std.sync.Atomic<u64>, failed: std.sync.Atomic<bool>, drawer: std.sync.Mutex<Drawer> }
+pub linear struct Desk { fd: Option<std.os.Fd>, at: std.sync.Atomic<u64>, failed: std.sync.Atomic<bool>, drawer: std.sync.Mutex<Drawer>, sizes: Sizes }
 
 /// What each of them has for itself.
 pub struct Pen { scratch: std.compress.zstd.CompressScratch, payload: Vec<u8>, packed: Vec<u8> }
@@ -131,9 +126,9 @@ pub fn Writer.during<R>(mut w: Writer, work: |Desk| -> Result<R, Handoff> from {
         }
     } else { .None }
     let drawer = Drawer { blocks: std.mem.take(mut w.blocks), chunks: std.mem.take(mut w.chunks), open: std.mem.take(mut w.open) }
-    let desk = Desk { fd: move fd, at: std.sync.Atomic.new(w.at), failed: std.sync.Atomic.new(w.failed), drawer: std.sync.Mutex.new(move drawer) }
+    let desk = Desk { fd: move fd, at: std.sync.Atomic.new(w.at), failed: std.sync.Atomic.new(w.failed), drawer: std.sync.Mutex.new(move drawer), sizes: w.sizes }
     let answer = work(desk)
-    let Desk { fd: file, at, failed, drawer: inside } = move desk
+    let Desk { fd: file, at, failed, drawer: inside, sizes: _ } = move desk
     match move file { .Some(f) => std.sys.Fs.close_quiet(move f), .None => {} }
     let Drawer { blocks, chunks, open } = std.sync.Mutex.into_inner(move inside)
     w.blocks = move blocks
@@ -176,25 +171,25 @@ pub fn Desk.write_text(d: Desk, mut p: Pen, k: Block, mut b: BlockRef) needs { s
     b.raw = p.payload.len().to_u32()
     b.text = k.text.len().to_u32()
     b.sum = std.hash.wyhash(p.packed, 5)
-    if p.payload.cap() > 8_000_000 { p.payload = []; p.packed = [] }
+    if p.payload.cap() > d.sizes.spare { p.payload = []; p.packed = [] }
 }
 
 /// Takes a finished block. The text of a huge one is left out.
 pub fn Desk.put(d: Desk, mut p: Pen, k: Block, big: bool) needs { std.sys.Fs } {
     if !d.is_on() { return }
     let b = BlockRef { from: 0, len: 0, raw: 0, text: k.text.len().to_u32(), sum: 0, chunk: 0, column: 0, columns: 0, blob: if big { k.entries[0] } else { NONE } }
-    if !big || (k.text.len() < HUGE && k.text.len() >= BIG) { d.write_text(mut p, k, mut b) }
-    d.file(mut p, b, slices_of(k.text))
+    if !big || k.text.len() < d.sizes.huge { d.write_text(mut p, k, mut b) }
+    d.file(mut p, b, slices_of(k.text, d.sizes))
 }
 
 /// Gives a block its columns, and writes the chunk that is full because of it.
-pub fn Desk.file(d: Desk, mut p: Pen, block: BlockRef, move columns: Vec<Vec<u8>>) needs { std.sys.Fs } {
+pub fn Desk.file(d: Desk, mut p: Pen, block: BlockRef, move columns: Vec<Column>) needs { std.sys.Fs } {
     let b = block
     b.columns = columns.len().to_u16()
     let number: u64 = 0
-    let full: Vec<Vec<u8>> = std.sync.Mutex.with(d.drawer) { mut s => {
-        let full: Vec<Vec<u8>> = []
-        if s.open.len() + columns.len() > COLUMNS {
+    let full: Vec<Column> = std.sync.Mutex.with(d.drawer) { mut s => {
+        let full: Vec<Column> = []
+        if s.open.len() + columns.len() > d.sizes.columns && s.open.len() > 0 {
             full = std.mem.take(mut s.open)
             number = s.chunks.len()
             s.chunks.push(ChunkRef { from: 0, len: 0, columns: 0, rows: 0, sum: 0 })
@@ -206,16 +201,16 @@ pub fn Desk.file(d: Desk, mut p: Pen, block: BlockRef, move columns: Vec<Vec<u8>
         full
     } }
     if full.len() == 0 { return }
-    let c = make_chunk(full, mut p.scratch, mut p.packed)
+    let c = make_chunk(full, d.sizes.rows, mut p.scratch, mut p.packed)
     c.from = d.write(p.packed)
     std.sync.Mutex.with(d.drawer) { mut s => { s.chunks[number] = c } }
 }
 
 /// Writes the last, half empty chunk.
 pub fn Desk.close_chunk(d: Desk, mut p: Pen) needs { std.sys.Fs } {
-    let last: Vec<Vec<u8>> = std.sync.Mutex.with(d.drawer) { mut s => std.mem.take(mut s.open) }
+    let last: Vec<Column> = std.sync.Mutex.with(d.drawer) { mut s => std.mem.take(mut s.open) }
     if last.len() == 0 { return }
-    let c = make_chunk(last, mut p.scratch, mut p.packed)
+    let c = make_chunk(last, d.sizes.rows, mut p.scratch, mut p.packed)
     c.from = d.write(p.packed)
     std.sync.Mutex.with(d.drawer) { mut s => s.chunks.push(c) }
 }

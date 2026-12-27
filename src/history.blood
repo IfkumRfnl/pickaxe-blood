@@ -217,7 +217,7 @@ priv fn Found.read(mut f: Found, st: Store, mut r: Reader, id: u64) needs { std.
 pub fn History.extend(mut h: History, st: Store, tips: [u8], use_graph: bool, workers: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     h.commits.ready()
     let found = Found.new()
-    let r = Reader.new(4_000_000)
+    let r = Reader.new(st.sizes.reader(4_000_000))
     let read_one: u64 = 0
     // Depth first, first parent first, emitting a commit once its parents are done: neighbours in
     // this order have neighbouring trees.
@@ -239,8 +239,8 @@ pub fn History.extend(mut h: History, st: Store, tips: [u8], use_graph: bool, wo
             }
             if !found.known(c) {
                 read_one += 1
-                if use_graph && (read_one == 64 || (read_one == 1 && graph_is_small(st.dirs))) { let _ = found.take_graph(st.dirs)? }
-                if read_one == 512 { all_packed_commits(st, workers, mut found)? }
+                if use_graph && (read_one == st.sizes.single || (read_one == 1 && graph_is_small(st.dirs))) { let _ = found.take_graph(st.dirs)? }
+                if read_one == st.sizes.every { all_packed_commits(st, workers, mut found)? }
                 if !found.known(c) { found.read(st, mut r, c)? }
                 while state.len() < found.ids.len() { state.push(0) }
             }
@@ -278,7 +278,7 @@ pub fn History.edge_sums(mut h: History, st: Store, edge: [u32], limits: PathSpe
     if edge.len() == 0 { return out }
     h.paths.ready()
     h.blobs.ready()
-    let r = Reader.new(48_000_000)
+    let r = Reader.new(st.sizes.reader(48_000_000))
     let w = TreeWalker.new()
     let sum: u64 = 0
     for n in 0..edge.len() {

@@ -4,6 +4,8 @@
 namespace pickaxe
 
 pub struct LineDiff {
+    /// So many lines ahead it looks for one that both have, before it goes on without.
+    most: u64
     /// Ranges of whole lines only in the old version, then only in the new one: from, to.
     gone: Vec<u64>
     come: Vec<u64>
@@ -22,8 +24,8 @@ pub struct LineDiff {
     eb: Vec<u64>
 }
 
-pub fn LineDiff.new() -> LineDiff {
-    LineDiff { gone: [], come: [], whole: true, table: Vec.filled<u32>(256, 0), last: Vec.filled<u32>(256, 0), next: [], size: 64, ha: [], hb: [], ea: [], eb: [] }
+pub fn LineDiff.new(most: u64) -> LineDiff {
+    LineDiff { most, gone: [], come: [], whole: true, table: Vec.filled<u32>(256, 0), last: Vec.filled<u32>(256, 0), next: [], size: 64, ha: [], hb: [], ea: [], eb: [] }
 }
 
 @inline
@@ -191,7 +193,7 @@ pub fn LineDiff.run(mut s: LineDiff, a: [u8], b: [u8]) {
             if cost < best { best = cost; ma = x; mb = y }
         }
         let found = false
-        if best < 64 || (best != std.u64.MAX && window >= 64) {
+        if best < 64 || (best != std.u64.MAX && window >= std.num.min<u64>(s.most, 64)) {
             let xa: u64 = if ma == 0 { i } else { s.ea[qa + ma - 1] }
             let xb: u64 = if mb == 0 { j } else { s.eb[qb + mb - 1] }
             let same = std.bytes.common_prefix_len(a[xa..ta], b[xb..tb])
@@ -208,7 +210,7 @@ pub fn LineDiff.run(mut s: LineDiff, a: [u8], b: [u8]) {
         }
         if !found {
             if na < window && nb < window { break }
-            if window < 16_384 { window *= 4; continue }
+            if window < s.most { window *= 4; continue }
             let xa = s.ea[qa + na - 1]
             let xb = s.eb[qb + nb - 1]
             add_range(mut s.gone, i, xa)

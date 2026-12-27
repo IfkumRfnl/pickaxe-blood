@@ -1,0 +1,108 @@
+/// Every size and number that decides which way the program takes. The usual ones suit repositories
+/// of up to a few gigabytes, so in a small one most of the ways are never taken. Tests set others:
+/// each of these can be given in the environment, and none of them may change an answer, not even
+/// when an index was written with different ones.
+namespace pickaxe
+
+@derive(Copy)
+pub struct Sizes {
+    /// The filter: how much text one column speaks for, how many columns make a chunk, how many runs
+    /// of a text are asked for, and how many bytes of rows are packed together.
+    slice: u64
+    columns: u64
+    enough: u64
+    rows: u64
+    /// Blocks: their size, from where on a record has one to itself, from where on its text is not
+    /// kept, and how many percent of the packs the index may take before other texts go as well.
+    block: u64
+    big: u64
+    huge: u64
+    room: u64
+    /// So much text of big records is worth finding out which of them can matter at all.
+    worth: u64
+    /// Segments: so many are merged when they are smaller than `tail` together, and files that no
+    /// list names go after so many seconds.
+    chain: u64
+    tail: u64
+    age: u64
+    /// All indexes together, in bytes.
+    limit: u64
+    /// Texts of converted files, all together.
+    texts: u64
+    /// Versions of a file that one core takes at a time, and how many lines ahead two of them are compared.
+    group: u64
+    window: u64
+    /// Lists of changed files: from where on they are patches, how far away a neighbour may be, and the
+    /// least number of files on either side that is too many for renames.
+    near: u64
+    far: u64
+    crowd: u64
+    /// Commits that are searched first, without an index and with one; from how many on all cores
+    /// judge them; how many are read one by one before the commit-graph is, and before all are.
+    first: u64
+    first_later: u64
+    many: u64
+    single: u64
+    every: u64
+    /// Bytes of tables that one core takes in alone.
+    alone: u64
+    /// A search with path limits: how many commits it looks ahead, after how many looks or steps it
+    /// looks at the whole way, and how many places in the packs it starts from.
+    ahead: u64
+    rounds: u64
+    steps: u64
+    samples: u64
+    /// What a reader keeps unpacked, or 0 for what is usual where it is used.
+    memory: u64
+    /// Buffers larger than this are given back.
+    spare: u64
+    /// Cells in a table of the regular expressions, and bytes that are printed at once.
+    cells: u64
+    print: u64
+}
+
+pub fn Sizes.usual() -> Sizes {
+    Sizes {
+        slice: 262_144, columns: 512, enough: 32, rows: 4096,
+        block: 131_072, big: 1_048_576, huge: 8_388_608, room: 40, worth: 4_000_000,
+        chain: 8, tail: 64_000_000, age: 600, limit: 4_000_000_000, texts: 64_000_000,
+        group: 96, window: 16_384, near: 2048, far: 512, crowd: 500,
+        first: 256, first_later: 8192, many: 10_000, single: 64, every: 512, alone: 500_000,
+        ahead: 1024, rounds: 200, steps: 3000, samples: 512,
+        memory: 0, spare: 8_000_000, cells: 1 << 18, print: 32_768,
+    }
+}
+
+/// A number from the environment, or the usual one.
+priv fn setting(name: str, usual: u64) -> u64 needs { std.sys.Env } {
+    let .Some(v) = std.sys.Env.var(name) else { return usual }
+    let n = std.num.parse_u64(v) ?? 0
+    if n == 0 { usual } else { n }
+}
+
+pub fn Sizes.read() -> Sizes needs { std.sys.Env } {
+    let u = Sizes.usual()
+    let s = Sizes {
+        slice: setting("PICKAXE_SLICE", u.slice), columns: setting("PICKAXE_COLUMNS", u.columns), enough: setting("PICKAXE_ENOUGH", u.enough), rows: setting("PICKAXE_ROWS", u.rows),
+        block: setting("PICKAXE_BLOCK", u.block), big: setting("PICKAXE_BIG_FILE", u.big), huge: setting("PICKAXE_HUGE_FILE", u.huge), room: setting("PICKAXE_ROOM", u.room), worth: setting("PICKAXE_WORTH", u.worth),
+        chain: setting("PICKAXE_CHAIN", u.chain), tail: setting("PICKAXE_TAIL", u.tail), age: setting("PICKAXE_AGE", u.age), limit: setting("PICKAXE_LIMIT", u.limit), texts: setting("PICKAXE_TEXTS", u.texts),
+        group: setting("PICKAXE_GROUP", u.group), window: setting("PICKAXE_WINDOW", u.window), near: setting("PICKAXE_NEIGHBOUR", u.near), far: setting("PICKAXE_FAR", u.far), crowd: setting("PICKAXE_CROWD", u.crowd),
+        first: setting("PICKAXE_BATCH", u.first), first_later: setting("PICKAXE_BATCH", u.first_later), many: setting("PICKAXE_MANY", u.many),
+        single: setting("PICKAXE_SINGLE", u.single), every: setting("PICKAXE_EVERY", u.every), alone: setting("PICKAXE_ALONE", u.alone),
+        ahead: setting("PICKAXE_AHEAD", u.ahead), rounds: setting("PICKAXE_ROUNDS", u.rounds), steps: setting("PICKAXE_STEPS", u.steps), samples: setting("PICKAXE_SAMPLES", u.samples),
+        memory: setting("PICKAXE_MEMORY", u.memory), spare: setting("PICKAXE_SPARE", u.spare), cells: setting("PICKAXE_CELLS", u.cells), print: setting("PICKAXE_PRINT", u.print),
+    }
+    // The one that is meant for users.
+    let mb = setting("PICKAXE_CACHE_MB", 0)
+    if mb > 0 && mb < 100_000_000 { s.limit = mb * 1_000_000 }
+    // A chunk counts its columns in 16 bits and its rows in groups of 64 and more.
+    s.columns = std.num.clamp(s.columns, 2, u.columns)
+    s.enough = std.num.min<u64>(s.enough, 1000)
+    s
+}
+
+/// What a reader may keep unpacked, where `usual` is usual.
+pub fn Sizes.reader(s: Sizes, usual: u64) -> u64 { if s.memory == 0 { usual } else { std.num.min<u64>(s.memory, usual) } }
+
+/// The same for each of the workers of a large step, of what they may keep together.
+pub fn Sizes.share(s: Sizes, workers: u64) -> u64 { s.reader(std.num.clamp(192_000_000 / std.num.max<u64>(workers, 1), 6_000_000, 48_000_000)) }

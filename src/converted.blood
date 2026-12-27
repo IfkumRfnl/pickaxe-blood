@@ -9,8 +9,6 @@
 namespace pickaxe
 
 const TEXTS_HEAD: str = "pickaxe-converted-1\n"
-/// Together the texts stay below this, unpacked.
-const TEXTS_MOST: u64 = 64_000_000
 
 /// A version at a path.
 @derive(Copy)
@@ -48,7 +46,7 @@ pub fn Converted.text(c: Converted, h: History, a: Attributes, config: Config, f
     c.texts.lookup(key_of(h.blobs.id((file & BLOB_MASK).to_u64()), name, a.driver(path), config))
 }
 
-priv fn Converted.load(mut c: Converted, dir: str) needs { std.sys.Env, std.sys.Fs } {
+priv fn Converted.load(mut c: Converted, dir: str, most: u64) needs { std.sys.Env, std.sys.Fs } {
     c.read = true
     if dir.is_empty() { return }
     let key = Git.find(cache_home() ?? "").key
@@ -60,7 +58,7 @@ priv fn Converted.load(mut c: Converted, dir: str) needs { std.sys.Env, std.sys.
     let body = d.view_of()[0..n - 8]
     if std.hash.wyhash(body, 17) != std.bytes.load_u64_le(d, n - 8) || std.bytes.load_u64_le(d, TEXTS_HEAD.len()) != c.git { return }
     let size = std.bytes.load_u64_le(d, TEXTS_HEAD.len() + 8)
-    if size > TEXTS_MOST * 2 { return }
+    if size > most * 2 { return }
     let all: Vec<u8> = []
     let scratch = std.compress.zstd.DecompressScratch.new()
     let got = match try std.compress.zstd.decompress_with_scratch_into(body[TEXTS_HEAD.len() + 16..body.len()], size, mut scratch, mut all) { .Ok(x) => x, .Err(_) => return }
@@ -75,8 +73,9 @@ priv fn Converted.load(mut c: Converted, dir: str) needs { std.sys.Env, std.sys.
     }
 }
 
-priv fn Converted.save(c: Converted, dir: str) needs { std.sys.Fs, std.sys.Clock } {
-    if dir.is_empty() || c.git == 0 || c.size > TEXTS_MOST { return }
+/// Together the texts stay below `most` bytes, unpacked.
+priv fn Converted.save(c: Converted, dir: str, most: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if dir.is_empty() || c.git == 0 || c.size > most { return }
     let all: Vec<u8> = []
     for key in c.texts.keys_view() {
         let .Some(text) = c.texts.get_view(key) else { continue }
@@ -95,10 +94,10 @@ priv fn Converted.save(c: Converted, dir: str) needs { std.sys.Fs, std.sys.Clock
 
 /// Makes sure that the texts of these versions are there. False when git had something to say about
 /// it; then it has to judge the commits itself. `dir` is where the texts are kept, or empty.
-pub fn Converted.fetch(mut c: Converted, h: History, a: Attributes, place: Place, wanted: [FileAt], dir: str) -> bool
+pub fn Converted.fetch(mut c: Converted, h: History, a: Attributes, place: Place, wanted: [FileAt], dir: str, most: u64) -> bool
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if wanted.len() == 0 { return true }
-    if !c.read { c.load(dir) }
+    if !c.read { c.load(dir, most) }
     let missing: Vec<Vec<u8>> = []
     let asked: Set<Vec<u8>> = Set.new()
     let input = std.bytes.Bytes.new()
@@ -132,6 +131,6 @@ pub fn Converted.fetch(mut c: Converted, h: History, a: Attributes, place: Place
         c.texts.insert(missing[i].clone(), std.slice.to_vec(out[at..end]))
         at = end + 1
     }
-    c.save(dir)
+    c.save(dir, most)
     true
 }

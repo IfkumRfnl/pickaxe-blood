@@ -13,6 +13,8 @@ pub struct JudgeOptions {
     /// Git looks for renames when it shows the commits, whether or not we do.
     git_renames: bool
     rename_limit: i64
+    /// No commit without `CROWD` can exceed this limit. See `Sizes.crowd`.
+    crowd: u64
     /// Which paths count, by path number.
     inside: Vec<u8>
     /// Only there when they could matter.
@@ -27,7 +29,7 @@ priv fn kind_for(file: u32, kind: u8) -> u8 { if (file >> BLOB_BITS) == MODE_FIL
 
 /// Whether -G leaves this version alone. `kind` is what the attributes say about its path.
 @inline
-priv fn JudgeOptions.skips(o: JudgeOptions, r: Records, file: u32, path_kind: u8) -> bool {
+pub fn JudgeOptions.skips(o: JudgeOptions, r: Records, file: u32, path_kind: u8) -> bool {
     if !o.lines || o.as_text || file == 0 { return false }
     let kind = kind_for(file, path_kind)
     kind == AS_BINARY || (kind == AS_AUTO && r.has(file, BINARY))
@@ -39,7 +41,7 @@ priv fn JudgeOptions.skips(o: JudgeOptions, r: Records, file: u32, path_kind: u8
 pub fn JudgeOptions.is_easy(o: JudgeOptions, h: History, c: u64) -> bool {
     let d = h.done.byte(c)
     if d == 0 { return false }
-    !o.git_renames || o.rename_limit <= 0 || ((d & CROWD) == 0 && o.rename_limit.to_u64() >= CROWD_LIMIT)
+    !o.git_renames || o.rename_limit <= 0 || ((d & CROWD) == 0 && o.rename_limit.to_u64() >= o.crowd)
 }
 
 @inline
@@ -170,11 +172,11 @@ pub struct Judge {
     needed: u64
 }
 
-pub fn Judge.new(probe: Probe) -> Judge {
+pub fn Judge.new(probe: Probe, sizes: Sizes) -> Judge {
     let regex: Vec<RegexScratch> = []
     if probe is .Lines { re } { regex.push(re.scratch()) }
     Judge {
-        reader: Reader.new(8_000_000), rename: RenameScratch.new(), diff: XdiffScratch.new(), regex,
+        reader: Reader.new(sizes.reader(8_000_000)), rename: RenameScratch.new(), diff: XdiffScratch.new(), regex,
         old: [], new: [], gone: [], come: [], gone_file: [], come_file: [], gone_path: [], come_path: [], matches: [], pairs: [], names: [], needed: 0,
     }
 }
@@ -265,24 +267,63 @@ priv fn Judge.converted_pair(mut j: Judge, h: History, st: Store, k: Case, old: 
     if counts[0] != counts[1] { .Yes } else { .No }
 }
 
-/// The converted files that have a say in the verdicts on these commits.
-pub fn Case.wanted_texts(k: Case, h: History, commits: [u32]) -> Vec<FileAt> {
+/// Per commit whether its list, or one that it builds on, has a file under the limits that is converted.
+/// `commits` has those that the lists of others build on before these. `many`: from how many on it
+/// takes all cores.
+pub fn Case.with_converted(k: Case, h: History, commits: [u32], many: u64, workers: u64) -> Vec<bool> needs { std.tasks.Tasks } {
+    let touched: Vec<bool> = Vec.filled<bool>(h.len(), false)
+    let some = false
+    let converts: Vec<bool> = Vec.with_capacity<bool>(h.paths.len())
+    for p in 0..h.paths.len() {
+        let yes = k.options.inside[p] != 0 && k.options.kind(p.to_u32()) == AS_CONVERTED
+        if yes { some = true }
+        converts.push(yes)
+    }
+    if !some { return touched }
+    let stretches = if commits.len() < many { 1 } else { workers }
+    let parts: Vec<Vec<u32>> = std.tasks.run_workers(stretches, |w: u64| -> Vec<u32> {
+        let out: Vec<u32> = []
+        for c in commits[commits.len() * w / stretches..commits.len() * (w + 1) / stretches] {
+            let list = h.list_of(c.to_u64())
+            for i in 0..list.len() / 12 { if converts[nth(list, i * 3).to_u64()] { out.push(c); break } }
+        }
+        out
+    })
+    for list in parts { for c in list { touched[c.to_u64()] = true } }
+    // A patch may be on a commit with a higher number, so its whole chain is followed.
+    for c in commits {
+        let at = h.base_of(c.to_u64())
+        while at != NONE && !touched[c.to_u64()] {
+            if touched[at.to_u64()] { touched[c.to_u64()] = true }
+            at = h.base_of(at.to_u64())
+        }
+    }
+    touched
+}
+
+/// The converted files that have a say in the verdicts on these commits, of which only the touched
+/// ones have any. Commits whose lists build on each other share the files, so each list is read once.
+pub fn Case.wanted_texts(k: Case, h: History, commits: [u32], touched: [bool]) -> Vec<FileAt> {
     let out: Vec<FileAt> = []
     let seen: Set<u64> = Set.new()
+    let read: Set<u32> = Set.new()
     let known: Map<u32, Tally> = Map.new()
-    let ps: Vec<u8> = []
     for c in commits {
+        if !touched[c.to_u64()] { continue }
         let t = k.tally(h, c.to_u64(), mut known)
         if t.changed > 0 || t.ask + t.may_hold == 0 { continue }
-        ps.clear()
-        h.expand(c.to_u64(), mut ps)
-        for i in 0..ps.len() / 12 {
-            let path = nth(ps, i * 3)
-            if k.options.inside[path.to_u64()] == 0 || k.options.kind(path) != AS_CONVERTED { continue }
-            for side in 1u64..3 {
-                let file = nth(ps, i * 3 + side)
-                if file != 0 && kind_for(file, AS_CONVERTED) == AS_CONVERTED && seen.insert((path.to_u64() << 32) | file.to_u64()) { out.push(FileAt { file, path }) }
+        let at = c
+        while at != NONE && read.insert(at) {
+            let list = h.list_of(at.to_u64())
+            for i in 0..list.len() / 12 {
+                let path = nth(list, i * 3)
+                if k.options.inside[path.to_u64()] == 0 || k.options.kind(path) != AS_CONVERTED { continue }
+                for side in 1u64..3 {
+                    let file = nth(list, i * 3 + side)
+                    if file != 0 && kind_for(file, AS_CONVERTED) == AS_CONVERTED && seen.insert((path.to_u64() << 32) | file.to_u64()) { out.push(FileAt { file, path }) }
+                }
             }
+            at = h.base_of(at.to_u64())
         }
     }
     out
@@ -457,8 +498,8 @@ priv fn settle_pairs(h: History, st: Store, k: Case, commits: [(u64, Tally)], wo
     let next = std.sync.Atomic.new(0u64)
     let parts: Vec<Result<Vec<(u64, Verdict)>, Handoff>> = std.tasks.run_workers(std.num.min<u64>(workers, chunks), |_w: u64| -> Result<Vec<(u64, Verdict)>, Handoff> {
         let done: Vec<(u64, Verdict)> = []
-        let j = Judge.new(k.probe)
-        j.reader.budget = memory_share(192_000_000, workers)
+        let j = Judge.new(k.probe, st.sizes)
+        j.reader.budget = st.sizes.share(workers)
         try {
             while true {
                 let g = next.fetch_add(1, std.sync.Ordering.Relaxed)
@@ -488,7 +529,7 @@ pub fn judge_all(h: History, st: Store, k: Case, commits: [u32], workers: u64, m
     let hard: Vec<(u64, Tally)> = []
     let places: Vec<u64> = []
     // Long stretches, because a patch needs the numbers of the commit it builds on.
-    let stretches = if commits.len() < 10_000 { 1 } else { workers }
+    let stretches = if commits.len() < st.sizes.many { 1 } else { workers }
     let tallies: Vec<Vec<(u64, Tally)>> = std.tasks.run_workers(stretches, |w: u64| -> Vec<(u64, Tally)> {
         let some: Vec<(u64, Tally)> = []
         let known: Map<u32, Tally> = Map.new()
@@ -513,7 +554,7 @@ pub fn judge_all(h: History, st: Store, k: Case, commits: [u32], workers: u64, m
     let few = std.num.min<u64>(workers, (hard.len() + 1) / 2)
     let parts: Vec<Result<(Vec<(u64, Verdict)>, Vec<(u64, u64)>), Handoff>> = std.tasks.run_workers(few, |_w: u64| -> Result<(Vec<(u64, Verdict)>, Vec<(u64, u64)>), Handoff> {
         let done: Vec<(u64, Verdict)> = []
-        let j = Judge.new(k.probe)
+        let j = Judge.new(k.probe, st.sizes)
         let much: Vec<(u64, u64)> = []
         try {
             while true {

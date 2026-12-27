@@ -30,9 +30,6 @@ priv const RX_EMPTY: u32 = 0x4000_0000
 priv const RX_DEAD: u32 = 0x4000_0001
 priv const RX_UNSURE: u32 = 0x4000_0002
 
-/// Cells per table: 1 MB. A pattern that needs more starts its table over.
-priv const RX_MAX_CELLS: u64 = 1 << 18
-
 /// `Any` looks for a match anywhere, `Lines` for one in any line of many, `Here` for the longest
 /// one from a given position.
 @derive(Copy, Eq)
@@ -144,7 +141,7 @@ priv fn rx_ends(re: pickaxe.Regex, state: Vec<u32>) -> bool {
 /// The row of a state, new or not.
 priv fn rx_row(re: pickaxe.Regex, mut t: RxTable, move state: Vec<u32>) -> u32 {
     if t.ids.get_cloned(state) is .Some(row) { return row }
-    if t.cells.len() + re.columns > RX_MAX_CELLS {
+    if t.cells.len() + re.columns > re.most_cells {
         // Rows handed out before are gone now; whoever gets this one holds no other.
         t.cells.clear()
         t.states.clear()

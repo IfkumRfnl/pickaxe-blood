@@ -13,9 +13,9 @@
 /// tables about commits, some rows of the filter, and a handful of blocks.
 namespace pickaxe
 
-const MAGIC: str = "pickaxe-segment-4\n"
+const MAGIC: str = "pickaxe-segment-5\n"
 /// The first line of `head`. Another version's list is no list.
-const HEAD: str = "pickaxe index 4"
+const HEAD: str = "pickaxe index 5"
 const SECTIONS: u64 = 25
 const FOOTER: u64 = 18 + 8 + 8 + 6 * 8 + 25 * 24 + 8
 
@@ -97,10 +97,11 @@ pub struct Index {
     have: Marks
     /// Whether the tables that not every search needs have been brought in.
     whole: bool
+    sizes: Sizes
 }
 
-pub fn Index.none(dir: str) -> Index {
-    Index { dir: dir.clone(), segments: [], names: [], have: Marks { commits: 0, parents: 0, pairs: 0, paths: 0, names: 0, blobs: 0 }, whole: false }
+pub fn Index.none(dir: str, sizes: Sizes) -> Index {
+    Index { dir: dir.clone(), segments: [], names: [], have: Marks { commits: 0, parents: 0, pairs: 0, paths: 0, names: 0, blobs: 0 }, whole: false, sizes }
 }
 
 /// The directory for all indexes.
@@ -143,8 +144,11 @@ pub fn index_dir(home: str, repo: Repo) -> str needs { std.sys.Fs } {
     "$home/${hex64(std.hash.wyhash(real, 7))}"
 }
 
+/// `History.done` was worked out for one `Sizes.crowd`, and says nothing about another.
+priv fn head_line(z: Sizes) -> str { if z.crowd == Sizes.usual().crowd { HEAD.clone() } else { "$HEAD crowd ${z.crowd}" } }
+
 /// Maps the files that `head` names, in order; none at all when anything is off.
-pub fn map_index(dir: str, mut maps: Vec<std.ReadMap>) -> Vec<str> needs { std.sys.Fs } {
+pub fn map_index(dir: str, z: Sizes, mut maps: Vec<std.ReadMap>) -> Vec<str> needs { std.sys.Fs } {
     let names: Vec<str> = []
     let .Some(d) = read_file("$dir/head") else { return names }
     let end = d.len()
@@ -153,7 +157,7 @@ pub fn map_index(dir: str, mut maps: Vec<std.ReadMap>) -> Vec<str> needs { std.s
     if unhex64(lossy(d.view_of()[end - 17..end - 1])) != .Some(std.hash.wyhash(body, 3)) { return names }
     let first = true
     for line in lossy(body).lines() {
-        if first { if line != HEAD { return names }; first = false; continue }
+        if first { if line != head_line(z) { return names }; first = false; continue }
         if line.is_empty() { continue }
         if line.len() != 24 || line.contains("/") { return [] }
         match (try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str("$dir/$line"))) {
@@ -174,7 +178,7 @@ priv fn Index.fetch(x: Index, from: u64, to: u64, workers: u64) -> Option<Vec<Ve
     let size: u64 = 0
     for s in x.segments { for k in from..to { size += s.section(k).len() } }
     let next = std.sync.Atomic.new(from)
-    let parts: Vec<Option<Vec<(u64, Vec<u8>)>>> = std.tasks.run_workers(if size < 500_000 { 1 } else { std.num.min<u64>(workers, to - from) }, |_w: u64| -> Option<Vec<(u64, Vec<u8>)>> {
+    let parts: Vec<Option<Vec<(u64, Vec<u8>)>>> = std.tasks.run_workers(if size < x.sizes.alone { 1 } else { std.num.min<u64>(workers, to - from) }, |_w: u64| -> Option<Vec<(u64, Vec<u8>)>> {
         let done: Vec<(u64, Vec<u8>)> = []
         while true {
             let k = next.fetch_add(1, std.sync.Ordering.Relaxed)
@@ -206,9 +210,9 @@ priv fn Index.total(x: Index, k: u64) -> u64 { let size: u64 = 0; for s in x.seg
 pub struct Loaded { index: Index, history: History, records: Records }
 
 /// The commits as the index has them, or `.None` when that is damaged. `Index.rest` brings the rest.
-pub fn Index.load(dir: str, names: [str], files: [[u8]], workers: u64) -> Option<Loaded> needs { std.tasks.Tasks } {
+pub fn Index.load(dir: str, sizes: Sizes, names: [str], files: [[u8]], workers: u64) -> Option<Loaded> needs { std.tasks.Tasks } {
     let h = History.new()
-    let x = Index.none(dir)
+    let x = Index.none(dir, sizes)
     let parent: u64 = 0
     for i in 0..files.len() {
         let id = unhex64(names[i][0..16]) ?? 0
@@ -332,12 +336,10 @@ priv fn BlockRef.load(b: BlockRef, d: [u8], blobs: u64, mut scratch: std.compres
     n == b.raw.to_u64() && k.unpack(b.text.to_u64(), blobs)
 }
 
-/// Runs a probe over all blocks that may matter. Big ones without a text are made again from the
-/// repository; `.None` says that this takes `Index.rest` first.
-pub fn Index.search(x: Index, h: History, r: Records, st: Store, probe: Probe, texts: [Vec<u8>], workers: u64) -> Option<Vec<BlockDone>> needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+/// Asks the filter which blocks may hold one of the texts. Answers them with the number of their segment.
+pub fn Index.ask(x: Index, texts: [Vec<u8>]) -> Vec<(u32, BlockRef)> fails { Handoff } {
     for s in x.segments { if !s.is_sound(S_BLOCKS) || !s.is_sound(S_CHUNKS) { fail Handoff { why: INDEX_DAMAGED } } }
     let todo: Vec<(u32, BlockRef)> = []
-    let again = false
     for i in 0..x.segments.len() {
         let s = x.segments[i]
         let data = s.section(S_DATA)
@@ -347,7 +349,7 @@ pub fn Index.search(x: Index, h: History, r: Records, st: Store, probe: Probe, t
         for k in 0..rows.len() / CHUNK_ROW {
             starts.push(may.len())
             let c = chunk_row(rows, k)
-            if !columns_with(c, piece(data, c.from, c.len), texts, mut may) { fail Handoff { why: INDEX_DAMAGED } }
+            if !columns_with(c, piece(data, c.from, c.len), texts, x.sizes.enough, mut may) { fail Handoff { why: INDEX_DAMAGED } }
         }
         let blocks = s.section(S_BLOCKS)
         for k in 0..blocks.len() / BLOCK_ROW {
@@ -356,25 +358,32 @@ pub fn Index.search(x: Index, h: History, r: Records, st: Store, probe: Probe, t
             let at = starts[b.chunk.to_u64()] + b.column.to_u64()
             for c in at..at + b.columns.to_u64() {
                 if c >= may.len() { fail Handoff { why: INDEX_DAMAGED } }
-                if may[c] { todo.push((i.to_u32(), b)); if b.len == 0 { again = true }; break }
+                if may[c] { todo.push((i.to_u32(), b)); break }
             }
         }
     }
-    if todo.len() == 0 { return .Some([]) }
-    if again && !x.whole { return .None }
+    todo
+}
+
+/// Runs a probe over some blocks. Big ones without a text are made again from the repository, which
+/// takes `Index.rest` first.
+pub fn Index.search(x: Index, h: History, r: Records, st: Store, probe: Probe, move todo: Vec<(u32, BlockRef)>, workers: u64) -> Vec<BlockDone> needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+    if todo.len() == 0 { return [] }
+    let again = false
+    for b in todo { if b.1.len == 0 { again = true } }
     // The largest first, and before them those that have to be read again: one of them at the end
     // would keep all others waiting.
     todo.sort_by(|a: (u32, BlockRef), b: (u32, BlockRef)| -> std.Ordering { if (a.1.len == 0) != (b.1.len == 0) { if a.1.len == 0 { .Less } else { .Greater } } else { b.1.text.cmp(a.1.text) } })
     let next = std.sync.Atomic.new(0u64)
     let few = if again { workers } else { std.num.min<u64>(workers, (todo.len() + 1) / 2) }
     let blobs = std.num.max<u64>(x.have.blobs, h.blobs.len())
-    let budget = memory_share(192_000_000, workers)
+    let budget = st.sizes.share(workers)
     let parts: Vec<Result<BlockDone, Handoff>> = std.tasks.run_workers(std.num.max<u64>(few, 1), |_w: u64| -> Result<BlockDone, Handoff> {
         let done = BlockDone.new()
         let scratch = std.compress.zstd.DecompressScratch.new()
         let k = Block.new()
         let reader = Reader.new(budget)
-        let s = LineDiff.new()
+        let s = LineDiff.new(st.sizes.window)
         try {
             while true {
                 let i = next.fetch_add(1, std.sync.Ordering.Relaxed)
@@ -387,7 +396,7 @@ pub fn Index.search(x: Index, h: History, r: Records, st: Store, probe: Probe, t
                     k.read(h, st, mut reader, mut s, b.blob, r.base.at(b.blob.to_u64()))?
                 } else if !b.load(x.segments[todo[i].0.to_u64()].section(S_DATA), blobs, mut scratch, mut k) { fail Handoff { why: INDEX_DAMAGED } }
                 done.take(k, probe)
-                if k.text.cap() > 8_000_000 { k = Block.new() }
+                if k.text.cap() > st.sizes.spare { k = Block.new() }
             }
             .Ok(move done)
         } catch { e => .Err(e) }
@@ -399,7 +408,7 @@ pub fn Index.search(x: Index, h: History, r: Records, st: Store, probe: Probe, t
             .Err(e) => fail e,
         }
     }
-    .Some(move all)
+    move all
 }
 
 /// The tables of a segment file on their way out.
@@ -413,7 +422,7 @@ priv fn Builder.add(mut b: Builder, d: Desk, k: u64, bytes: [u8]) needs { std.sy
 
 /// Marks the commits of which every file has its record by now: for a patch, those of the list it
 /// builds on as well. Answers the commits that are new among them.
-pub fn finish_commits(mut h: History, r: Records) -> Vec<u32> {
+pub fn finish_commits(mut h: History, r: Records, crowd: u64) -> Vec<u32> {
     let out: Vec<u32> = []
     let waiting: Vec<u32> = []
     for c in 0..h.len() {
@@ -444,9 +453,9 @@ pub fn finish_commits(mut h: History, r: Records) -> Vec<u32> {
     }
     let known: Map<u32, (u32, u32)> = Map.new()
     for c in out {
-        let few = !h.is_patch(c.to_u64()) && h.pair_count(c.to_u64()) <= CROWD_LIMIT * 2
+        let few = !h.is_patch(c.to_u64()) && h.pair_count(c.to_u64()) <= crowd * 2
         let (came, went) = if few { (0u32, 0u32) } else { h.came_and_went(c.to_u64(), mut known) }
-        h.done.d[c.to_u64()] = if came.to_u64() * went.to_u64() > CROWD_LIMIT * CROWD_LIMIT { 1 | CROWD } else { 1 }
+        h.done.d[c.to_u64()] = if came.to_u64() * went.to_u64() > crowd * crowd { 1 | CROWD } else { 1 }
     }
     out
 }
@@ -455,7 +464,7 @@ pub fn finish_commits(mut h: History, r: Records) -> Vec<u32> {
 pub struct Room {
     /// For all indexes together.
     limit: u64
-    /// For this one, as long as leaving out big texts can help.
+    /// For this one, as long as leaving out big texts can help; 0 when it does not matter.
     wanted: u64
 }
 
@@ -471,15 +480,15 @@ pub fn Index.save(mut x: Index, mut h: History, mut r: Records, mut w: Writer, k
 
     // A long chain is shortened by writing its last, small segments anew together with the rest.
     let from = x.segments.len()
-    if from >= 8 {
+    if from >= x.sizes.chain {
         let tail: u64 = 0
-        while from > 0 && tail + x.segments[from - 1].data.len() < 64_000_000 { tail += x.segments[from - 1].data.len(); from -= 1 }
-        if x.segments.len() - from < 2 { if x.segments.len() > 40 { w.drop_file(); return }; from = x.segments.len() }
+        while from > 0 && tail + x.segments[from - 1].data.len() < x.sizes.tail { tail += x.segments[from - 1].data.len(); from -= 1 }
+        if x.segments.len() - from < 2 { if x.segments.len() > x.sizes.chain * 5 { w.drop_file(); return }; from = x.segments.len() }
     }
     let m = if from < x.segments.len() { x.segments[from].before } else { x.have }
     let parent: u64 = if from == 0 { 0 } else { x.segments[from - 1].id }
 
-    let late: Vec<u32> = finish_commits(mut h, r)
+    let late: Vec<u32> = finish_commits(mut h, r, x.sizes.crowd)
     for c in h.fresh { late.push(c) }
     let late_blobs: Vec<u32> = std.slice.to_vec(r.fresh.view_of()[0..keep])
     for i in from..x.segments.len() {
@@ -548,7 +557,7 @@ pub fn Index.save(mut x: Index, mut h: History, mut r: Records, mut w: Writer, k
     for i in 0..from { names.push(x.names[i].clone()) }
     names.push(segment_name(std.bytes.load_u64_le(foot, FOOTER - 8)))
     // A failure leaves the index as it was: it is only ever a shortcut.
-    if (try write_index(x.dir, names, w.path)) is .Err(_) { w.drop_file() }
+    if (try write_index(x.dir, x.sizes, names, w.path)) is .Err(_) { w.drop_file() }
     w.made = false
 }
 
@@ -558,7 +567,7 @@ priv fn Index.move_blocks(x: Index, s: Segment, desk: Desk, mut pen: Pen) -> boo
     let data = s.section(S_DATA)
     let rows = s.section(S_BLOCKS)
     let chunk: u32 = NONE
-    let columns: Vec<Vec<u8>> = []
+    let columns: Vec<Column> = []
     for i in 0..rows.len() / BLOCK_ROW {
         let b = block_row(rows, i)
         if b.chunk != chunk {
@@ -571,8 +580,8 @@ priv fn Index.move_blocks(x: Index, s: Segment, desk: Desk, mut pen: Pen) -> boo
         let packed = piece(data, b.from, b.len)
         if packed.len() != b.len.to_u64() { return false }
         if b.len > 0 { b.from = desk.write(packed) }
-        let own: Vec<Vec<u8>> = []
-        for k in 0..b.columns.to_u64() { own.push(std.mem.take(mut columns[b.column.to_u64() + k])) }
+        let own: Vec<Column> = []
+        for k in 0..b.columns.to_u64() { own.push(std.mem.replace(mut columns[b.column.to_u64() + k], Column { bits: [], readable: false, reach: 0 })) }
         desk.file(mut pen, b, move own)
     }
     true
@@ -595,7 +604,7 @@ priv fn Writer.shed(mut w: Writer, h: History, size: u64, wanted: u64) needs { s
         total -= len.to_u64()
     }
     let old = match (try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(w.path))) { .Ok(m) => move m, .Err(_) => { w.failed = true; return } }
-    let slim = Writer.new(w.dir, part_file(w.dir), w.big)
+    let slim = Writer.new(w.dir, part_file(w.dir), w.sizes)
     let moved = try slim.during() { desk => {
         let d = old.view_of()
         for i in 0..w.blocks.len() { if w.blocks[i].len > 0 { w.blocks[i].from = desk.write(piece(d, w.blocks[i].from, w.blocks[i].len)) } }
@@ -622,9 +631,9 @@ pub fn place_file(dir: str, name: str, data: [u8]) needs { std.sys.Fs, std.sys.C
 /// A name for the file that is being written.
 pub fn part_file(dir: str) -> str needs { std.sys.Clock } { "$dir/${hex64(std.hash.wyhash(dir, std.perf.now_ns() ^ std.sys.Clock.wall().ns.to_u64()))}.part" }
 
-priv fn write_index(dir: str, names: Vec<str>, file: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+priv fn write_index(dir: str, z: Sizes, names: Vec<str>, file: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     std.sys.Fs.rename(file, "$dir/${names[names.len() - 1]}")?
-    let head = "$HEAD\n"
+    let head = "${head_line(z)}\n"
     for n in names { head.push(n); head.push("\n") }
     let sum = hex64(std.hash.wyhash(head, 3))
     head.push(sum)
@@ -635,15 +644,8 @@ priv fn write_index(dir: str, names: Vec<str>, file: str) needs { std.sys.Fs, st
     for e in std.sys.Fs.list(dir)? {
         if e.name == "head" || names.contains(e.name) || !(e.name.ends_with(".segment") || e.name.ends_with(".part")) { continue }
         let age = try { now - std.sys.Fs.stat_os(std.path.OsPath.from_str("$dir/${e.name}"))?.modified.ns } catch { std.sys.IoError { .. } => 0 }
-        if age > 600_000_000_000 { std.sys.Fs.remove("$dir/${e.name}") ?? () }
+        if age > z.age.to_i64() * 1_000_000_000 { std.sys.Fs.remove("$dir/${e.name}") ?? () }
     }
-}
-
-/// How large all indexes together may get, in bytes: PICKAXE_CACHE_MB, or 4 GB.
-pub fn index_limit() -> u64 needs { std.sys.Env } {
-    let n = std.num.parse_u64(std.sys.Env.var("PICKAXE_CACHE_MB") ?? "0") ?? 0
-    if n > 0 && n < 100_000_000 { return n * 1_000_000 }
-    4_000_000_000
 }
 
 /// Removes the indexes that were not added to for the longest time until the rest fits.

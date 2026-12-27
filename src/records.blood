@@ -4,10 +4,6 @@
 /// added hold. So the whole history can be counted without looking at a whole file twice.
 namespace pickaxe
 
-/// Differences are collected into blocks of about this many bytes, and a block is searched, packed
-/// and stored as one.
-pub const BLOCK: u64 = 131_072
-
 /// The last line of the old, or the new, lines has no line break in the file (one is stored).
 pub const OPEN_GONE: u32 = 1
 pub const OPEN_COME: u32 = 2
@@ -16,14 +12,15 @@ pub const BINARY: u32 = 4
 /// See `LineDiff.whole`.
 pub const WHOLE: u32 = 8
 
-/// One block of text, and which versions it belongs to.
+/// One block of text, and which versions it belongs to. Differences are collected into blocks of
+/// about 128 KB, and a block is searched, packed and stored as one.
 pub struct Block {
     text: Vec<u8>
     /// Per version: blob number, where its text starts, where the added lines start, flags.
     entries: Vec<u32>
 }
 
-pub fn Block.new() -> Block { Block { text: Vec.with_capacity<u8>(BLOCK + BLOCK / 4), entries: [] } }
+pub fn Block.new() -> Block { Block { text: Vec.with_capacity<u8>(163_840), entries: [] } }
 
 /// Which blobs to work through, grouped so that versions of one file stay together.
 pub struct Plan {
@@ -115,10 +112,8 @@ pub fn Records.note(mut r: Records, done: [BlockDone]) {
     for d in done { for f in d.flags { r.flags.d[f.0.to_u64()] = f.1 } }
 }
 
-const GROUP: u64 = 96
-
-/// Groups blobs by the file they first appeared as, given in `homes`, newest first as they come.
-pub fn Plan.new(paths: u64, blobs: [u32], homes: [u32]) -> Plan {
+/// Groups blobs by the file they first appeared as, given in `homes`, newest first as they come, at most `most` together.
+pub fn Plan.new(paths: u64, blobs: [u32], homes: [u32], most: u64) -> Plan {
     let starts: Vec<u32> = Vec.filled<u32>(paths + 1, 0)
     for p in homes { starts[p.to_u64() + 1] += 1 }
     for p in 1..starts.len() { starts[p] += starts[p - 1] }
@@ -134,7 +129,7 @@ pub fn Plan.new(paths: u64, blobs: [u32], homes: [u32]) -> Plan {
         let at = starts[p].to_u64()
         let to = starts[p + 1].to_u64()
         while at < to {
-            at = std.num.min<u64>(at + GROUP, to)
+            at = std.num.min<u64>(at + most, to)
             ends.push(at.to_u32())
         }
     }
@@ -233,9 +228,6 @@ pub fn BlockDone.take(mut d: BlockDone, k: Block, probe: Probe) {
     }
 }
 
-/// How much each of the workers may keep unpacked, of what they may keep together.
-pub fn memory_share(total: u64, workers: u64) -> u64 { std.num.clamp(total / std.num.max<u64>(workers, 1), 6_000_000, 48_000_000) }
-
 /// Reads a version and the one it is described against, and appends its record.
 pub fn Block.read(mut k: Block, h: History, st: Store, mut r: Reader, mut s: LineDiff, blob: u32, base: u32) needs { std.sys.Fs } fails { Handoff } {
     let id = h.blobs.id(blob.to_u64())
@@ -255,8 +247,24 @@ pub fn Block.read(mut k: Block, h: History, st: Store, mut r: Reader, mut s: Lin
     r.tidy()
 }
 
+/// Moves the last record to the end of another block when there is a NUL in it. The filter knows less
+/// about such a block, which should not be the price of a picture among the sources.
+priv fn Block.sort_out(mut k: Block, mut other: Block) {
+    let e = k.entries.len() - 4
+    let from = k.entries[e + 1].to_u64()
+    if std.bytes.find_byte(k.text, from, k.text.len(), 0) == k.text.len() { return }
+    let to = other.text.len().to_u32()
+    other.text.push_bytes(k.text.view_of()[from..k.text.len()])
+    other.entries.push(k.entries[e])
+    other.entries.push(to)
+    other.entries.push(to + (k.entries[e + 2] - k.entries[e + 1]))
+    other.entries.push(k.entries[e + 3])
+    k.text.truncate(from)
+    k.entries.truncate(e)
+}
+
 /// Takes the last record out into a block of its own when it is `big` bytes or more.
-priv fn Block.split(mut k: Block, big: u64) -> Option<Block> {
+priv fn Block.split(mut k: Block, big: u64, spare: u64) -> Option<Block> {
     let e = k.entries.len() - 4
     let from = k.entries[e + 1].to_u64()
     if k.text.len() - from < big { return .None }
@@ -264,8 +272,16 @@ priv fn Block.split(mut k: Block, big: u64) -> Option<Block> {
     k.text.truncate(from)
     k.entries.truncate(e)
     // One huge file should not cost its size for the rest of the search.
-    if k.text.cap() > 8_000_000 { let small = Block.new(); small.text.push_bytes(k.text); k.text = move small.text }
+    if k.text.cap() > spare { let small = Block.new(); small.text.push_bytes(k.text); k.text = move small.text }
     .Some(move own)
+}
+
+/// Searches a full block, gives it to the index, and starts it over.
+priv fn Block.hand_over(mut k: Block, probe: Probe, mut done: BlockDone, desk: Desk, mut pen: Pen) needs { std.sys.Fs } {
+    done.take(k, probe)
+    desk.put(mut pen, k, false)
+    k.text.clear()
+    k.entries.clear()
 }
 
 /// Reads the planned blobs on all cores, searches every block of differences, and hands it to the
@@ -275,14 +291,15 @@ pub fn build_records(
 ) -> Vec<BlockDone> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let next = std.sync.Atomic.new(0u64)
     let groups = plan.ends.len()
-    let budget = memory_share(192_000_000, workers)
-    let big = writer.big
+    let budget = st.sizes.share(workers)
+    let z = st.sizes
     writer.during() { desk => {
         let parts: Vec<Result<BlockDone, Handoff>> = std.tasks.run_workers(std.num.min<u64>(workers, groups), |_w: u64| -> Result<BlockDone, Handoff> {
             let done = BlockDone.new()
             let r = Reader.new(budget)
-            let s = LineDiff.new()
+            let s = LineDiff.new(z.window)
             let k = Block.new()
+            let odd = Block.new()
             let pen = Pen.new()
             try {
                 while true {
@@ -294,23 +311,19 @@ pub fn build_records(
                         k.read(h, st, mut r, mut s, blob, bases.at(blob.to_u64()))?
                         let flags = (k.entries[k.entries.len() - 1] & (BINARY | WHOLE)).to_u8()
                         if flags != 0 { done.flags.push((blob, flags)) }
-                        if k.split(big) is .Some(own) {
+                        if k.split(z.big, z.spare) is .Some(own) {
                             if own.text.len() >= 0xFFFF_FFFF { fail Handoff { why: "a file is too large" } }
                             done.take(own, probe)
                             desk.put(mut pen, own, true)
+                            continue
                         }
-                        if k.text.len() >= BLOCK {
-                            done.take(k, probe)
-                            desk.put(mut pen, k, false)
-                            k.text.clear()
-                            k.entries.clear()
-                        }
+                        k.sort_out(mut odd)
+                        if k.text.len() >= z.block { k.hand_over(probe, mut done, desk, mut pen) }
+                        if odd.text.len() >= z.block { odd.hand_over(probe, mut done, desk, mut pen) }
                     }
                 }
-                if k.entries.len() > 0 {
-                    done.take(k, probe)
-                    desk.put(mut pen, k, false)
-                }
+                if k.entries.len() > 0 { k.hand_over(probe, mut done, desk, mut pen) }
+                if odd.entries.len() > 0 { odd.hand_over(probe, mut done, desk, mut pen) }
                 .Ok(move done)
             } catch { e => .Err(e) }
         })
@@ -471,7 +484,7 @@ pub fn count_whole(h: History, st: Store, plan: Plan, probe: Probe, workers: u64
     let groups = plan.ends.len()
     let parts: Vec<Result<Vec<Hit>, Handoff>> = std.tasks.run_workers(workers, |_w: u64| -> Result<Vec<Hit>, Handoff> {
         let hits: Vec<Hit> = []
-        let r = Reader.new(memory_share(192_000_000, workers))
+        let r = Reader.new(st.sizes.share(workers))
         let scratch: Vec<RegexScratch> = []
         if probe is .WholeMatches { re } { scratch.push(re.scratch()) }
         let link = std.bytes.Bytes.new()
