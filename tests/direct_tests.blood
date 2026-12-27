@@ -41,3 +41,29 @@ test "graph: a file that is no graph is damaged" {
     assert (try GraphLayer.open(d, 0, 0)) is .Err(_)
     assert (try GraphLayer.open([], 0, 0)) is .Err(_)
 }
+
+/// A graph of one commit whose date is `offset` into the overflow table, which holds `overflow` bytes; `dates` is
+/// the size of the table of such offsets.
+priv fn dated_graph(offset: u32, dates: u64, overflow: u64) -> Vec<u8> {
+    let d: Vec<u8> = b"CGPH".to_vec()
+    d.push_bytes([1u8, 1, 5, 0])
+    let at: u64 = 8 + 6 * 12
+    for (name, size) in [("OIDF", 1024u64), ("OIDL", 20), ("CDAT", 36), ("GDA2", dates), ("GDO2", overflow), ("\0\0\0\0", 0)] {
+        d.push_bytes(name)
+        d.push_u64_be(at)
+        at += size
+    }
+    for _ in 0u64..256 { d.push_u32_be(1) }
+    for _ in 0u64..56 { d.push(0) }
+    d.push_u32_be(offset)
+    for _ in 0..dates - 4 + overflow + 20 { d.push(0) }
+    d
+}
+
+test "graph: dates that point past the table of large ones are damage, as in git" {
+    assert (try GraphLayer.open(dated_graph(7, 4, 0), 0, 0)) is .Ok(_)
+    assert (try GraphLayer.open(dated_graph(0x8000_0000, 4, 8), 0, 0)) is .Ok(_)
+    assert (try GraphLayer.open(dated_graph(0x8000_0000, 4, 0), 0, 0)) is .Err(_)
+    assert (try GraphLayer.open(dated_graph(0x8000_0001, 4, 8), 0, 0)) is .Err(_)
+    assert (try GraphLayer.open(dated_graph(7, 8, 0), 0, 0)) is .Err(_)
+}

@@ -55,6 +55,10 @@ pub fn GraphLayer.open(data: [u8], first: u64, layers: u64) -> GraphLayer fails 
     let ids_end: u64 = 0
     let commits_end: u64 = 0
     let ends_end: u64 = 0
+    // The dates that git sorts by, as offsets from the real ones, and the table of those too large for that.
+    let offsets: u64 = 0
+    let offsets_end: u64 = 0
+    let large: u64 = 0
     let before: u64 = 0
     if std.bytes.load_u32_be(data, 8 + chunks * 12) != 0 { fail Handoff { why: bad } }
     for k in 0..chunks {
@@ -71,6 +75,8 @@ pub fn GraphLayer.open(data: [u8], first: u64, layers: u64) -> GraphLayer fails 
         if starts_with_at(data, at, b"CDAT") { g.commits = from; commits_end = to }
         if starts_with_at(data, at, b"EDGE") { g.edges = from; g.edges_end = to }
         if starts_with_at(data, at, b"BASE") { g.bases = from; g.bases_end = to }
+        if starts_with_at(data, at, b"GDA2") { offsets = from; offsets_end = to }
+        if starts_with_at(data, at, b"GDO2") { large = (to - from) / 8 }
         if starts_with_at(data, at, b"BIDX") { g.filter_ends = from; ends_end = to }
         if starts_with_at(data, at, b"BDAT") { g.filters = from; g.filters_end = to }
     }
@@ -83,6 +89,14 @@ pub fn GraphLayer.open(data: [u8], first: u64, layers: u64) -> GraphLayer fails 
     }
     g.count = last.to_u64()
     if ids_end - g.ids != g.count * 20 || commits_end - g.commits != g.count * 36 { fail Handoff { why: bad } }
+    if offsets != 0 {
+        if (offsets_end - offsets) / 4 != g.count { fail Handoff { why: bad } }
+        // Git stops at a commit whose offset is said to be in a table that does not have it.
+        for i in 0..g.count {
+            let v = std.bytes.load_u32_be(data, offsets + i * 4)
+            if v >= 0x8000_0000 && (v & 0x7FFF_FFFF).to_u64() >= large { fail Handoff { why: bad } }
+        }
+    }
     if g.filter_ends != 0 && (ends_end - g.filter_ends) / 4 != g.count || g.filters != 0 && g.filters_end - g.filters < 12 { fail Handoff { why: bad } }
     if g.filter_ends == 0 || g.filters == 0 { g.filter_ends = 0; g.filters = 0 }
     g
