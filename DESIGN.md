@@ -407,4 +407,4 @@ Times of both on the same private repository with 1,300 commits. "First" builds 
 
 The last row is slower than git, which has its answer after one commit. So are some searches with `-n5` when there is no index: up to 407 ms on the M2 where git takes 196 ms.
 
-`blood build` makes a program for Apple's processors. For Intel Macs version 0.0.23 has no target.
+`blood build` makes a program for Apple's processors. Intel Macs are not an official target of Blood 0.0.25 ([anomalyco/blood#179](https://github.com/anomalyco/blood/issues/179)), but what it builds for `x86_64-apple-macosx15.0` runs there.
