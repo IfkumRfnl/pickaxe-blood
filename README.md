@@ -39,7 +39,7 @@ Revisions, ranges, `--all`, paths, dates, formats and the rest of `git log` work
 | | |
 |---|---|
 | `PICKAXE_NO_INDEX=1` | Neither read nor write an index |
-| `PICKAXE_CACHE_DIR` | Where the indexes are. By default `pickaxe` in your cache folder, never inside a repository. Delete it whenever you like |
+| `PICKAXE_CACHE_DIR` | Where the indexes are, one per repository, which all of its worktrees share. By default `pickaxe` in your cache folder, never inside a repository. Delete it whenever you like |
 | `PICKAXE_CACHE_MB` | How large all indexes together may get, 4000 by default |
 | `PICKAXE_NO_GIT=1` | Say why instead of handing a search to git, and exit with 125 |
 
@@ -83,4 +83,4 @@ git() {
 
 ---
 
-An independent port, built and tested on Blood 0.0.23 on Linux and Windows. [Git](https://github.com/git/git) is by Linus Torvalds, Junio C Hamano and [many others](https://github.com/git/git/graphs/contributors). Both are licensed under the [GPL, version 2 only](LICENSE).
+An independent port, built and tested on Blood 0.0.23 on Linux, macOS and Windows. [Git](https://github.com/git/git) is by Linus Torvalds, Junio C Hamano and [many others](https://github.com/git/git/graphs/contributors). Both are licensed under the [GPL, version 2 only](LICENSE).

@@ -65,7 +65,7 @@ Whether a commit is a hit then follows from sums. Its **tally** counts the chang
 
 ### The index
 
-One folder per repository in the user's cache folder, never inside the repository. It holds segments: files that are written once, under a new name, and never changed. A small `head` file lists the valid ones and is replaced by renaming. New commits add a small segment, and small ones are merged.
+One folder per repository in the user's cache folder, never inside the repository. All worktrees share it, so a new one starts with everything known. It holds segments: files that are written once, under a new name, and never changed. A small `head` file lists the valid ones and is replaced by renaming. New commits add a small segment, and small ones are merged.
 
 - Everything in it is stored under the hash of a commit, tree or file, so it can be incomplete but not out of date.
 - Which commits a search covers never comes from the index: refs, the walk and the path limits are read from the repository every time.
@@ -359,5 +359,19 @@ And on Windows as well as on macOS:
 - **Characters beyond ASCII.** Lines that have them are *unsure* wherever the locale could matter, which is safe and slower.
 
 Apple's git reads settings from its own places, and is then asked for them every time.
+
+On the same private repository with 1,300 commits, an M2 with git 2.56.0 and a Core i5-8279U with git 2.53.0. "First" builds the index in the first row and has one in the others:
+
+| Search | M2: git | First | Later | Core i5: git | First | Later |
+|---|---|---|---|---|---|---|
+| `-S`, whole history, 52 hits | 1.88 s | 543 ms | 14 ms | 2.42 s | 1.00 s | 34 ms |
+| `-S`, whole history, 302 hits | 1.99 s | 135 ms | 133 ms | 2.56 s | 210 ms | 207 ms |
+| `-G`, whole history, 4 hits | 1.31 s | 8 ms | 6 ms | 2.62 s | 18 ms | 19 ms |
+| `--all`, 1,469 and 680 refs | 6.36 s | 364 ms | 141 ms | 5.38 s | 966 ms | 250 ms |
+| One file | 10 ms | 5 ms | 5 ms | 34 ms | 20 ms | 19 ms |
+| `-G` with an operator, `-n5` | 196 ms | 74 ms | 73 ms | 332 ms | 162 ms | 160 ms |
+| `-G`, `-n1`, the newest commit is a hit | 12 ms | 14 ms | 14 ms | 23 ms | 32 ms | 31 ms |
+
+The last row is slower than git, which has its answer after one commit. So are some searches with `-n5` when there is no index: up to 407 ms on the M2 where git takes 196 ms.
 
 `blood build` makes a program for Apple's processors. For Intel Macs version 0.0.23 has no target.
