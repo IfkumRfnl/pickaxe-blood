@@ -43,6 +43,33 @@ Revisions, ranges, `--all`, paths, dates, formats and the rest of `git log` work
 | `PICKAXE_CACHE_MB` | How large all indexes together may get, 4000 by default |
 | `PICKAXE_NO_GIT=1` | Say why instead of handing a search to git, and exit with 125 |
 
+## Let `git log` use it
+
+git does not let anyone replace `git log`, but your shell does. With this in `~/.bashrc` or `~/.zshrc`, `git log -S` and `git log -G` are answered by `pickaxe` and every other command by git, for you and for coding agents whose shell loads that file. In a terminal the hits come through your pager, without colours:
+
+```sh
+# `git log -S` and `git log -G` are answered by pickaxe, everything else by git.
+git() {
+    local a skip= sub= pager=
+    if [ -t 1 ]; then pager=1; fi
+    for a in "$@"; do
+        if [ -n "$skip" ]; then skip=
+        elif [ -z "$sub" ]; then
+            case $a in -C|-c|--git-dir|--work-tree|--namespace) skip=1 ;; log) sub=1 ;; -P|--no-pager) pager= ;; -*) ;; *) break ;; esac
+        else
+            case $a in
+                --) break ;;
+                -S*|-G*)
+                    if [ -z "$pager" ]; then command pickaxe "$@"
+                    else (set -o pipefail; command pickaxe "$@" | LESS=${LESS-FRX} sh -c "$(command git var GIT_PAGER)"); fi
+                    return ;;
+            esac
+        fi
+    done
+    command git "$@"
+}
+```
+
 ## Where the speed comes from
 
 - **It searches what changed, not what is there.** Each version of a file is kept as the lines that differ from the version before it. The number of times a text occurs follows by addition.

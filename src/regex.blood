@@ -642,7 +642,9 @@ priv fn rx_next_odd(re: pickaxe.Regex, d: [u8], from: u64, to: u64) -> u64 {
     if !re.facts.wary { return rx_odd_case(d, from, to) }
     let at = from
     while true {
+        let start = at
         at = std.bytes.find_non_ascii(d, at, to)
+        if re.facts.wary_of_nul { at = std.bytes.find_byte(d, start, at, 0) }
         if at >= to { return to }
         // A line without the literals has no match under any rules.
         if re.facts.wary_everywhere { return at }
@@ -658,9 +660,13 @@ priv fn rx_is_odd(re: pickaxe.Regex, d: [u8]) -> bool { (re.facts.odd_case || re
 
 /// For a locale nobody here can know: where the rules for characters beyond ASCII could change
 /// the answer, texts with such characters are `Unsure`.
-pub fn Regex.distrust(mut re: pickaxe.Regex) {
-    if !re.facts.mode_matters && !re.facts.ctype_matters { return }
+///
+/// With `mac` they are for every pattern: there the search ends at a byte that is no character.
+/// And `$` matches before a NUL.
+pub fn Regex.distrust(mut re: pickaxe.Regex, mac: bool) {
+    if !mac && !re.facts.mode_matters && !re.facts.ctype_matters { return }
     re.facts.wary = true
+    re.facts.wary_of_nul = mac
     // A letter beyond ASCII may be the other case of one within.
     let everywhere = re.icase || re.scan.texts.is_empty() || re.facts.can_match_newline
     // And in a bracket its bytes may stand for themselves.

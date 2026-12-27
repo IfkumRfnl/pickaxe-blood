@@ -1055,6 +1055,9 @@ class Builder:
                 packed[name] = oid if where == "packed" else self.nodes[0][0]
             if where in ("loose", "stale"):
                 loose[name] = oid
+        if sys.platform == "darwin":    # no files with names that are not UTF-8: such refs can only be packed
+            for name in [n for n in loose if n.decode("utf8", "ignore").encode() != n]:
+                packed[name] = loose.pop(name)
         for name, oid in packed.items():
             seen = oid
             while self.store.objects[seen][0] == b"tag":

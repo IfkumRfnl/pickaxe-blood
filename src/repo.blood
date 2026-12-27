@@ -58,6 +58,20 @@ const FOREIGN: [str; 24] = [
     "GIT_PAGER_IN_USE", "GIT_REFERENCE_BACKEND",
 ]
 
+/// Where `Tools` also opens `tools`, git goes by the name on the disk. Whether all folders and the
+/// file of the path `below` have the names they are given here.
+pub fn stored_as_written(top: str, below: str) -> bool needs { std.sys.Fs } {
+    let dir: str = top.clone()
+    for name in below.split("/") {
+        if name.is_empty() { continue }
+        let found = false
+        for e in std.sys.Fs.list(dir) ?? [] { if e.name == name { found = true; break } }
+        if !found { return false }
+        dir = if dir.ends_with("/") { "$dir$name" } else { "$dir/$name" }
+    }
+    true
+}
+
 pub fn Repo.find(start: str) -> Repo needs { std.sys.Fs, std.sys.Env } fails { Handoff } {
     for name in FOREIGN {
         if std.sys.Env.var(name) is .Some(_) { fail Handoff { why: "$name is set" } }

@@ -253,13 +253,15 @@ test "paths: a limit is a file, a folder or a pattern" {
 }
 
 test "macOS: only operators that all regular expressions share" {
-    for good in ["a.*b", "x\\.y", "[a-z]+(foo|bar)?$", "^a{2}", "a\\{2\\}", ""] { assert plain_operators(good) }
+    for good in ["a.*b", "x\\.y", "[a-z]+(foo|bar)?$", "^a{2}", "a\\{2\\}", "(^|[^a-z])b", "a{2,}b{0,255}", "[]a]", "[^]|(*]", "[[:alpha:]_]", "\\(|\\)", "(a|b)(c)"] { assert plain_operators(good) }
     for bad in ["\\bword", "\\d", "\\<a", "a+?", "a{2}?", "(?:a)", "a\\+?", "\\"] { assert !plain_operators(bad) }
+    // Mistakes there, or something else.
+    for bad in ["", "|", "a|", "|a", "a||b", "(|a)", "(a|)", "()", "*a", "a|*b", "(+a)", "^*", "a)", "(a", "a{", "a{,3}", "a{x}", "a{256}", "a{1,256}", "a{1,2,3}", "[a", "[\\]]", "[[.a.]]", "[[=a=]]", "[[:<:]]a"] { assert !plain_operators(bad) }
 }
 
 test "regex: a distrusted locale is unsure of characters beyond ASCII, and only of those" {
     let re = Regex.compile("fo.b", false, true) catch { RegexError.Unsupported { .. } => { assert false; return } }
-    re.distrust()
+    re.distrust(false)
     let s = re.scratch()
     assert re.matches(mut s, b"foob") is .Yes
     assert re.matches(mut s, b"fob") is .No
@@ -267,9 +269,30 @@ test "regex: a distrusted locale is unsure of characters beyond ASCII, and only 
     assert !re.count(mut s, "a foob\nfo\u{e9}b\n", 0).sure
     assert re.count(mut s, "a foob\n\u{e9}b\n", 0).sure
     let plain = Regex.compile("foob", false, true) catch { RegexError.Unsupported { .. } => { assert false; return } }
-    plain.distrust()
+    plain.distrust(false)
     let t = plain.scratch()
     assert plain.matches(mut t, "\u{e9}foob") is .Yes
+}
+
+test "macOS: every pattern is unsure of lines with bytes beyond ASCII or a NUL" {
+    let re = Regex.compile("foob", false, true) catch { RegexError.Unsupported { .. } => { assert false; return } }
+    re.distrust(true)
+    let s = re.scratch()
+    assert re.next_line(mut s, b"a\nx foob\n", 0).verdict is .Yes
+    assert re.next_line(mut s, b"M\xffller foob\n", 0).verdict is .Unsure
+    assert re.next_line(mut s, b"foob\x00\n", 0).verdict is .Unsure
+    // Without the literal there is no match under any rules.
+    assert re.next_line(mut s, b"M\xffller\nfoo\x00b\n", 0).verdict is .No
+    let end = Regex.compile("[0-9]$", false, true) catch { RegexError.Unsupported { .. } => { assert false; return } }
+    end.distrust(true)
+    let t = end.scratch()
+    assert end.next_line(mut t, b"a\n5\x00\n", 0).verdict is .Unsure
+    assert end.next_line(mut t, b"a\nb\n", 0).verdict is .No
+}
+
+test "macOS: characters that a combining one may join, and those that stand alone" {
+    for good in ["", "foo", "\u{fc}ber", "a \u{2014} b \u{2192} c", "\u{416}\u{444}", "\u{4e2d}\u{6587}", "\u{30ab}", "\u{1f600}"] { assert stays_composed(good) }
+    for bad in ["cafe\u{301}", "\u{304b}\u{3099}", "\u{1112}\u{1161}", "\u{ac00}", "\u{915}\u{93c}", "\u{20d0}"] { assert !stays_composed(bad) }
 }
 
 test "refs: names that git refuses" {

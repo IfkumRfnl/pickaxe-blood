@@ -174,6 +174,13 @@ def _obey_modes():
             _libc.prctl(24, capability, 0, 0, 0)   # PR_CAPBSET_DROP; the loss happens at exec
 
 
+def memory_file(name):
+    if hasattr(os, "memfd_create"): return os.memfd_create(name)
+    fd, path = tempfile.mkstemp(prefix="pickaxe-" + name)    # macOS has none: a file without a name
+    os.unlink(path)
+    return fd
+
+
 def run(argv, env, cwd, timeout=30, full_disk=False, obey_modes=False):
     """Runs to the end. code is None when it did not finish in time, negative when a signal ended it."""
     if full_disk or obey_modes:
@@ -239,7 +246,7 @@ def _too_late(*_):
 def _run_fast(argv, env, cwd, timeout):
     """subprocess costs more than git does on a small repository, so: posix_spawn, and output into memory files.
     Changes the directory of this process; workers have one thread and only use absolute paths."""
-    out, err = os.memfd_create("out"), os.memfd_create("err")
+    out, err = memory_file("out"), memory_file("err")
     try:
         try:
             os.chdir(cwd)

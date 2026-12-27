@@ -265,6 +265,26 @@ What was decided on the way:
 - **The direct way for folders with many files** is only tried when the index has a lot to read. Trying it first cost a rare word in a large folder 7 to 25 ms of 37. As it is, a common word in a folder that does change a lot pays 5 to 15% more.
 - **The size of a version** comes from the pack's own header. Unpacking a few models to see how large they are took half a second.
 
+### Searches that end after a few hits
+
+`-n5` used to be judged like a search without a limit: with an index, the first batch had 8,192 commits, and in most repositories that is all of them. The counts are quick to look at, but a pattern that many versions have needs a diff for every commit, and on macOS git's opinion of many. `-G'reconstruct' -n5` took 1.55 s on a Mac where git took 0.31 s.
+
+- **With `-n` the first batch is small,** four commits for each hit that is wanted, and each batch after it is four times as large.
+- **When git prints the hits** (`-p`, `--stat`), the search ends at enough hits that need no confirmation.
+- **Only the doubtful commits go to git.** Before, all hits of a batch went along with them.
+- **A converter that fails** no longer ends in a hand-over, which did all the work twice and could keep nothing for the index. The commit that git stops at is found by halving. In a repository with 15,800 commits and one Word file with a password, a word that never occurs went from 5.0 s to 0.7 s; git takes 3.6 s to get to that file.
+
+On a Windows laptop, a private repository with 1,300 commits, medians of three:
+
+| Search | git | Before | Now |
+|---|---|---|---|
+| `-G` with an operator, common, `-n1` | 298 ms | 608 ms | 106 ms |
+| the same, `-n5` | 427 ms | 598 ms | 180 ms |
+| the same, `-n20` | 941 ms | 608 ms | 306 ms |
+| `-G`, common word, `-n5` | 255 ms | 48 ms | 21 ms |
+| `-S`, common word, `-n5` | 266 ms | 31 ms | 19 ms |
+| `-S`, the same, `-n3 -p`: git shows the commits | 265 ms | 298 ms | 283 ms |
+
 ## How it was compared with git
 
 Everything below ran on the final program, 1,236,353 comparisons in all, nearly all of them with sizes drawn at random (see below). "Answered here" leaves out what was handed to git, where the only question is whether the hand-over is clean.
@@ -291,7 +311,7 @@ git's own test scripts pass with `git log` replaced by this program, 28 of them,
 
 What the comparisons found is worth more than their number. The order in which a tag's commits were read changes the answer in a history with odd dates. git can walk *further* with a path limit than without one. For `A...B` git reads commits ahead to find where the sides part, and that decides which side of a merge it follows under a path limit. `é?` makes a whole character optional in one locale and its last byte in another. A name whose commit is gone is not a file name, even if there is such a file. None of these would have shown on a well-kept repository, and the last three were in the first version, whose 890,000 comparisons had not met them.
 
-To run it again: `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `cuts.py`, `config_fuzz.py`, `setups.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
+To run it again: `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `cuts.py`, `config_fuzz.py`, `setups.py`, `folders.py`, `converters.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
 
 ### Why 2.3 million comparisons did not see a wrong answer
 
@@ -315,7 +335,7 @@ The switches found another fault at once, older than all of this: when the direc
 
 - **Who owns a repository** cannot be seen from safe Blood code. Git decides once whether it trusts a repository, and its yes is remembered together with the user, `safe.directory`, the folders and the `config` file. If its folders are given to someone else later, but not that file, and nothing else about it changes, that is not noticed. Nothing from the repository is run by this program.
 - **A converter** (`diff.*.textconv`) that starts to give another text for the same file, while its command and git stay the same, is not noticed until its text is forgotten. Git's own `cachetextconv` works the same way. Deleting `converted` in the index folder forgets them.
-- **A converter that fails** on a file ends git's search with an error. Here a commit that is a hit through another file is shown without converting anything, so such a failure may stay unseen.
+- **A converter that fails** on a file ends git's search with an error, and this one too, after the same hits, with git's words and exit code. But a commit that is a hit through another file is shown without converting anything, so there such a failure may stay unseen.
 - **An index file that someone else cuts short during a search** ends that search with a crash, because it is mapped into memory. git has the same weakness with its packs. Pickaxe itself never changes a file in place, and a file that is damaged before the search is noticed.
 
 Kept on purpose: git's `%h` lengthens with the number of objects, unreachable ones included. A rename is no hit for `-S` although the file is new at its path. Merges are skipped unless asked for. `-S` with an empty text is an error.
@@ -327,7 +347,17 @@ The fuzzing and the benchmark ran on Linux on x86-64. On a Windows laptop with g
 - Where a program converts some files, the attributes of all files are looked up, which opens a file per folder. With `--all` over 3,000 snapshots that takes 0.1 seconds.
 - If `%APPDATA%\Git` exists, git is asked for its settings every time.
 
-Nobody has run it on macOS. The compiler accepts it, and no more than that is known. To look at first:
+What macOS does in its own way, found by comparing there, and what follows from it:
 
-- macOS: its regular expressions differ from glibc's, so patterns with operators such as `\b` or `a+?` go to git. Apple's git reads settings from its own places, and is then asked every time.
-- Both: lines with characters beyond ASCII are *unsure* wherever the locale could matter, which is safe and slower.
+- **Regular expressions.** Its library has more operators than glibc's, and other ideas of what is a mistake: `a|`, `()`, `a{,3}` or `a**` are errors there. A pattern that uses anything outside the common part goes to git (`plain_operators`).
+- **Bytes that are no character.** Its library stops at the first one and finds nothing behind it in that text, while `$` matches before a NUL. So a line with a byte beyond ASCII or a NUL is *unsure* for every pattern, and git is asked about that commit alone. `--pickaxe-regex`, which searches whole files, always goes to git.
+- **Accents.** With `core.precomposeunicode` git joins a letter and a combining accent in its arguments into one character. Arguments that hold a character which could be joined go to git (`stays_composed`).
+
+And on Windows as well as on macOS:
+
+- **Upper and lower case in folders.** `-C SRC` opens `src`, and git then goes by the name on the disk. A search from a folder that is written in another way goes to git, and so does one whose settings have an `includeIf "gitdir:"` condition that depends on it. `tools/fuzz/folders.py` compares such calls.
+- **Characters beyond ASCII.** Lines that have them are *unsure* wherever the locale could matter, which is safe and slower.
+
+Apple's git reads settings from its own places, and is then asked for them every time.
+
+`blood build` makes a program for Apple's processors. For Intel Macs version 0.0.23 has no target.

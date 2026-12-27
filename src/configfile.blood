@@ -291,6 +291,12 @@ priv fn ConfigReader.in_place(r: ConfigReader, condition: str, file: str, fold: 
         let hit = fits(p, plain, n, fold)
         // Only on Linux do we know that paths are spelled here as git spells them.
         if !fold && !(std.os.target() is .Linux) && hit != fits(p, plain, n, true) { fail Unusual { what: "a condition depends on upper and lower case" } }
+        if !(std.os.target() is .Linux) && (hit is .Some(true) || std.bytes.find_non_ascii(n, 0, n.len()) < n.len()) {
+            let root: u64 = if n.starts_with("/") { 1 } else { 3 }
+            if root == 3 && !(n.byte(0) >= 'A' && n.byte(0) <= 'Z') || !stored_as_written(n[0..root], n[root..n.len()]) {
+                fail Unusual { what: "a condition depends on how a folder is written" }
+            }
+        }
         let .Some(yes) = hit else { return false }
         if yes { return true }
     }

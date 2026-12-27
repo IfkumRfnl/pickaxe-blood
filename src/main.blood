@@ -84,6 +84,17 @@ priv fn run_git_from(args: [str], sent: u64, sum: u64) -> u8 needs { std.sys.Pro
     } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("pickaxe: git does not run"); 127 } }
 }
 
+/// With core.precomposeunicode git on macOS turns `e` and a combining accent in its arguments into
+/// one character. True when a text has only characters that this leaves alone wherever they stand.
+pub fn stays_composed(text: str) -> bool {
+    for n in text.chars() {
+        let safe = n < 0x300 || n >= 0x400 && n < 0x483 || n >= 0x2010 && n < 0x20D0 || n >= 0x2100 && n < 0x2C00
+            || n >= 0x3000 && n < 0x302A || n >= 0x30A0 && n < 0x3100 || n >= 0x4E00 && n < 0xA000 || n >= 0x1F000 && n < 0x1FB00
+        if !safe { return false }
+    }
+    true
+}
+
 /// Everything up to the search itself.
 priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
@@ -95,9 +106,16 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
         else { break }
     }
     if i < args.len() && args[i] == "log" { i += 1 }
-    for a in args { if a.contains("\u{FFFD}") { fail Handoff { why: "an argument is not UTF-8" } } }
+    for a in args {
+        if a.contains("\u{FFFD}") { fail Handoff { why: "an argument is not UTF-8" } }
+        if std.os.target() is .MacOs && !stays_composed(a) { fail Handoff { why: "an argument with characters that macOS may put together" } }
+    }
     let full = try { std.sys.Fs.resolve(dir)? } catch { std.sys.IoError { .. } => fail Handoff { why: "the directory does not exist" } }
     let repo = Repo.find(if std.os.target() is .Windows { full.replace("\\", "/") } else { full.clone() })?
+    if !std.os.linux() && !repo.prefix.is_empty() {
+        if std.os.target() is .MacOs && !stays_composed(repo.prefix) { fail Handoff { why: "a directory with characters that macOS may put together" } }
+        if !stored_as_written(repo.work_tree, repo.prefix) { fail Handoff { why: "the directory has another name on the disk" } }
+    }
     let home = index_home() ?? ""
     let config = Config.open(full, repo, home)?
     config.refuse_special()?
