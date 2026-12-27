@@ -169,10 +169,10 @@ The times are medians over the rounds, and a workload of several searches is the
 
 | Repository | git | First search | Later | Index | Packs | Memory, first search | git |
 |---|---|---|---|---|---|---|---|
-| express, 6,200 commits | 290 ms | 94 ms, 3.1x | 7.6 ms, 38x | 5.9 MB | 11 MB | 113 MB, 101 MB without mapped files | 84 MB |
-| git, 83,000 commits | 11.3 s | 1.9 s, 5.9x | 65 ms, 173x | 131 MB | 337 MB | 781 MB, 382 MB without mapped files | 2378 MB |
-| rust, 353,000 commits | 57.2 s | 10.0 s, 5.7x | 289 ms, 198x | 439 MB | 1229 MB | 1952 MB, 626 MB without mapped files | 3481 MB |
-| git and 3,000 snapshots, `--all` | 2 min 14 s | 2.9 s, 46x | 78 ms, 1,732x | 284 MB | 870 MB | 1351 MB, 878 MB without mapped files | not measured |
+| express, 6,200 commits | 440 ms | 131 ms, 3.4x | 11 ms, 40x | 5.9 MB | 11 MB | 108 MB, 96 MB without mapped files | 84 MB |
+| git, 83,000 commits | 15.9 s | 2.4 s, 6.6x | 86 ms, 184x | 131 MB | 337 MB | 800 MB, 401 MB without mapped files | 2378 MB |
+| rust, 353,000 commits | 1 min 11 s | 13.4 s, 5.3x | 395 ms, 180x | 439 MB | 1228 MB | 1933 MB, 607 MB without mapped files | 3476 MB |
+| git and 3,000 snapshots, `--all` | 2 min 53 s | 4.9 s, 36x | 115 ms, 1,513x | 284 MB | 870 MB | 1274 MB, 855 MB without mapped files | not measured |
 
 Memory is the largest resident size of the search for the absent word. A mapped pack counts in it as far as it has been read, though the system can take that back at any time.
 
@@ -180,42 +180,44 @@ One file or one small folder, without any index and with a large one beside it. 
 
 | Repository | Path | git | No index | With one |
 |---|---|---|---|---|
-| express | `lib/response.js` | 26 ms | 11 ms, 2.2x | 11 ms, 2.3x |
-| express | `examples` | 37 ms | 15 ms, 2.5x | 14 ms, 2.8x |
-| git | `odb/source-files.c` | 51 ms | 22 ms, 2.3x | 22 ms, 2.3x |
-| git | `odb` | 213 ms | 45 ms, 4.8x | 43 ms, 4.9x |
-| rust | `compiler/rustc_span/src/symbol.rs` | 350 ms | 111 ms, 3.1x | 112 ms, 3.1x |
-| rust | `compiler/rustc_trait_selection` | 1.6 s | 276 ms, 5.8x | 453 ms, 3.5x |
-| snapshots, `--all` | `odb/source-files.c` | 152 ms | 46 ms, 3.3x | 46 ms, 3.3x |
-| snapshots, `--all` | `odb` | 342 ms | 71 ms, 4.8x | 71 ms, 4.8x |
-| snapshots, main line | `odb/source-files.c` | 40 ms | 18 ms, 2.3x | 18 ms, 2.2x |
-| snapshots, main line | `odb` | 197 ms | 39 ms, 5.1x | 38 ms, 5.2x |
+| express | `lib/response.js` | 40 ms | 19 ms, 2.1x | 18 ms, 2.2x |
+| express | `examples` | 68 ms | 25 ms, 2.7x | 22 ms, 3.1x |
+| git | `odb/source-files.c` | 62 ms | 29 ms, 2.2x | 30 ms, 2.1x |
+| git | `odb` | 286 ms | 64 ms, 4.5x | 63 ms, 4.5x |
+| rust | `compiler/rustc_span/src/symbol.rs` | 455 ms | 131 ms, 3.5x | 130 ms, 3.5x |
+| rust | `compiler/rustc_trait_selection` | 2.1 s | 366 ms, 5.8x | 571 ms, 3.7x |
+| snapshots, `--all` | `odb/source-files.c` | 223 ms | 74 ms, 3.0x | 71 ms, 3.1x |
+| snapshots, `--all` | `odb` | 586 ms | 107 ms, 5.5x | 106 ms, 5.5x |
+| snapshots, main line | `odb/source-files.c` | 79 ms | 34 ms, 2.3x | 35 ms, 2.2x |
+| snapshots, main line | `odb` | 362 ms | 74 ms, 4.9x | 76 ms, 4.8x |
 
 Each search of the whole history on its own:
 
 | Repository | Contender | common | rare | absent | recent | `-G` | one large folder |
 |---|---|---|---|---|---|---|---|
-| express | git | 420 ms | 314 ms | 300 ms | 257 ms | 708 ms | 83 ms |
-|  | first | 132 ms | 114 ms | 113 ms | 123 ms | 121 ms | 27 ms |
-|  | later | 17 ms | 5.2 ms | 3.0 ms | 5.1 ms | 7.1 ms | 20 ms |
-|  | no index at all | 74 ms | 61 ms | 56 ms | 59 ms | 63 ms | 27 ms |
-| git | git | 12.5 s | 11.8 s | 11.2 s | 12.5 s | 23.6 s | 4.3 s |
-|  | first | 2.4 s | 2.3 s | 2.4 s | 2.3 s | 2.3 s | 740 ms |
-|  | later | 244 ms | 27 ms | 17 ms | 186 ms | 30 ms | 125 ms |
-|  | no index at all | 1.5 s | 1.4 s | 1.4 s | 1.4 s | 1.4 s | 668 ms |
-| rust | git | 1 min 26 s | 1 min 8 s | 1 min 14 s | 1 min 15 s | 2 min 46 s | 6.4 s |
-|  | first | 11.2 s | 11.0 s | 10.7 s | 11.3 s | 10.9 s | 5.7 s |
-|  | later | 621 ms | 211 ms | 129 ms | 235 ms | 267 ms | 542 ms |
-|  | no index at all | 7.9 s | 7.8 s | 8.2 s | 7.8 s | 7.5 s | 5.8 s |
-| snapshots | git | 3 min 37 s | 3 min 48 s | 3 min 42 s | 3 min 39 s | 6 min 59 s | 5.8 s |
-|  | first | 3.6 s | 3.6 s | 3.6 s | 3.6 s | 3.6 s | 1.0 s |
-|  | later | 190 ms | 35 ms | 21 ms | 241 ms | 44 ms | 140 ms |
-|  | no index at all | 2.4 s | 2.5 s | 2.4 s | 2.4 s | 2.4 s | 937 ms |
+| express | git | 554 ms | 446 ms | 499 ms | 439 ms | 1.1 s | 137 ms |
+|  | first | 184 ms | 148 ms | 163 ms | 161 ms | 158 ms | 42 ms |
+|  | later | 23 ms | 8.0 ms | 4.5 ms | 6.6 ms | 9.6 ms | 27 ms |
+|  | no index at all | 102 ms | 83 ms | 84 ms | 84 ms | 85 ms | 38 ms |
+| git | git | 18.6 s | 16.2 s | 16.0 s | 17.6 s | 32.3 s | 6.1 s |
+|  | first | 3.1 s | 3.0 s | 2.9 s | 2.9 s | 2.9 s | 886 ms |
+|  | later | 313 ms | 38 ms | 22 ms | 240 ms | 38 ms | 165 ms |
+|  | no index at all | 1.8 s | 1.7 s | 1.7 s | 1.7 s | 1.7 s | 815 ms |
+| rust | git | 1 min 49 s | 1 min 26 s | 1 min 30 s | 1 min 27 s | 3 min 15 s | 8.9 s |
+|  | first | 16.0 s | 14.6 s | 15.5 s | 14.9 s | 14.2 s | 7.6 s |
+|  | later | 935 ms | 309 ms | 159 ms | 308 ms | 363 ms | 746 ms |
+|  | no index at all | 10.6 s | 9.5 s | 10.3 s | 10.6 s | 10.4 s | 7.5 s |
+| snapshots | git | 4 min 46 s | 4 min 44 s | 4 min 39 s | 4 min 41 s | 8 min 44 s | 8.1 s |
+|  | first | 6.2 s | 6.0 s | 6.0 s | 5.9 s | 5.7 s | 1.6 s |
+|  | later | 287 ms | 50 ms | 30 ms | 381 ms | 69 ms | 228 ms |
+|  | no index at all | 3.8 s | 3.6 s | 3.8 s | 3.7 s | 3.7 s | 1.4 s |
 
 
 Five rounds each for pickaxe, 15 for the single files and folders. git had five on express, three on git, one on rust and one with the snapshots, where a round takes it 20 minutes; that one was timed once for all three runs of the benchmark, of which the middle one is kept.
 
-What the table shows as well: the first search of a very large folder in rust takes about as long as git, because it makes the index for all that follow. And there is a search where git is faster: `-n1` or a short range at the newest end of the history with a very common text. With an index the whole history is asked first, which takes 143 ms for `repository` in git's own, while git needs 12 to get to the newest hit and stops there.
+These times come from another cloud machine than the ones in the sections below, a slower one for git as well. So the program was also compared with the third version on it, in turns: 58 searches, first, later and without an index, on all four repositories. The new times are 0.99 of the old ones (geometric mean), and none is more than 7% longer.
+
+What the table shows as well: the first search of a very large folder in rust takes about as long as git, because it makes the index for all that follow. And there is a search where git is faster: a few hits of a very common text at the newest end of the history, see "Searches that end after a few hits".
 
 Jujutsu 0.46 has the closest thing to a rival, `jj log -r 'diff_lines(...)'`. It is not in the chart, because it answers another question: with its own diff, and merges compared with a merge of their parents, 20 of 84 commits on express were different from `git log -G`. It took 1.9 s where git took 0.8 s. The other tools we found are front ends that run git.
 
@@ -286,25 +288,54 @@ On a Windows laptop, a private repository with 1,300 commits, medians of three:
 | `-S`, the same, `-n3 -p`: git shows the commits | 265 ms | 298 ms | 283 ms |
 | `-S`, the same, `-n3 --author=…`: git picks from the commits | 263 ms | 296 ms | 298 ms |
 
+Against git 2.98 on the four repositories of the benchmark, with its words, by `bench/few.mjs`: git / pickaxe without any index / with one. Medians of seven, of three where a search takes a second or more, and one run where it takes more than ten. Every output was compared. The rare words have one or two hits, so a larger limit than `-n5` changes nothing for them. Where git is the fastest of the three, its time is bold.
+
+| Repository | Search | `-n1` | `-n5` | `-n20` |
+|---|---|---|---|---|
+| express | common, `-S` | **5.4 ms** / 12 ms / 14 ms | **12 ms** / 15 ms / 14 ms | 32 ms / 29 ms / 14 ms |
+|  | common, `-G` | **5.8 ms** / 12 ms / 15 ms | **13 ms** / 14 ms / 16 ms | 43 ms / 33 ms / 22 ms |
+|  | rare, `-S` | 252 ms / 92 ms / 8.2 ms | 464 ms / 90 ms / 8.4 ms | the same as `-n5` |
+|  | rare, `-G` | 281 ms / 50 ms / 8.5 ms | 1.2 s / 98 ms / 12 ms | the same as `-n5` |
+| git | common, `-S` | **18 ms** / 73 ms / 219 ms | **60 ms** / 88 ms / 224 ms | 123 ms / 90 ms / 210 ms |
+|  | common, `-G` | **8.5 ms** / 79 ms / 241 ms | **69 ms** / 87 ms / 223 ms | 187 ms / 108 ms / 224 ms |
+|  | rare, `-S` | 17.0 s / 2.2 s / 37 ms | 17.4 s / 2.1 s / 38 ms | the same as `-n5` |
+|  | rare, `-G` | 39.3 s / 2.2 s / 37 ms | 40.3 s / 1.9 s / 37 ms | the same as `-n5` |
+| rust | common, `-S` | **92 ms** / 315 ms / 471 ms | **112 ms** / 289 ms / 476 ms | **264 ms** / 328 ms / 468 ms |
+|  | common, `-G` | **8.5 ms** / 260 ms / 502 ms | **140 ms** / 326 ms / 510 ms | **216 ms** / 449 ms / 529 ms |
+|  | rare, `-S` | 59.8 s / 10.3 s / 232 ms | 1 min 35 s / 9.8 s / 207 ms | the same as `-n5` |
+|  | rare, `-G` | 1 min 38 s / 9.5 s / 261 ms | 3 min 11 s / 9.4 s / 266 ms | the same as `-n5` |
+| snapshots | common, `-S` | **123 ms** / 146 ms / 172 ms | 1.1 s / 147 ms / 182 ms | 3.7 s / 163 ms / 180 ms |
+|  | common, `-G` | 181 ms / 148 ms / 178 ms | 2.1 s / 159 ms / 186 ms | 7.1 s / 161 ms / 174 ms |
+|  | rare, `-S` | 5 min 6 s / 3.3 s / 44 ms | 4 min 54 s / 3.7 s / 47 ms | the same as `-n5` |
+|  | rare, `-G` | 8 min 52 s / 3.3 s / 64 ms | 9 min 58 s / 3.4 s / 62 ms | the same as `-n5` |
+
+**With a common word, git is often faster.** It looks at the newest commits, finds what it needs there and stops. This program has a start that does not depend on the limit: it reads the list of commits, and with an index it asks the whole history first, which for a common word means reading many blocks. That comes to 10 to 20 ms on express, 70 to 240 ms on git and 260 to 530 ms on rust, so that git wins `-n1` there by 2x to 59x and most searches with `-n5`. The more hits are wanted, and the longer git has to look for them, the sooner that turns around: at `-n20` git is ahead on rust alone, by up to 2.4x, and on git only of the search with an index. With the snapshots and `--all`, `-n1` is about even, and from `-n5` on git pays for the folders that they add. For a rare word the limit does not help git at all: it goes on to the commit that has the word, or to the end.
+
 ## How it was compared with git
 
-Everything below ran on the final program, 1,236,353 comparisons in all, nearly all of them with sizes drawn at random (see below). "Answered here" leaves out what was handed to git, where the only question is whether the hand-over is clean.
+Everything below ran on the final program, 671,997 comparisons in all, nearly all of them with sizes drawn at random (see below). "Answered here" leaves out what was handed to git, where the only question is whether the hand-over is clean.
 
 | What | Comparisons | Answered here | Wrong answers |
 |---|---|---|---|
-| Generated repositories, git 2.98.0, most questions with and without an index | 210,227 | 105,757 | 0 |
-| Generated repositories, git 2.56.1 | 85,744 | 42,825 | 0 |
-| Generated repositories of the kinds that this version is about: files that are cut, bytes like a model's, attributes that call them texts, converters, saved working trees | 205,878 | 84,999 | 0 |
-| Attacks on the index: every table damaged, files cut, swapped, removed, from the version before, not writable, eight processes at once, killed while saving, refs and objects changing underneath | 205,492 | 137,686 | 0 |
-| The walk alone, both ways to search: tangled histories with odd dates, ranges, path limits and commit-graphs | 519,240 | 481,222 | 0 |
-| Real repositories (express, git, rust, 3,000 snapshots), random texts, options and ranges | 4,204 | 2,737 | 0 |
-| Real repositories, one file, folder or pattern, all ways to search | 1,985 | 1,755 | 0 |
-| Texts across the cuts of large files, at the usual sizes | 2,688 | 2,688 | 0 |
-| Settings, owners of repositories, and setups that no generator reaches: `core.worktree`, submodules, odd refs, full disks, ... | 895 | most | 0 |
+| Generated repositories, nearly every question with `-n1` to `-n60`, git 2.98.0 and 2.56.1 | 198,789 | 110,309 | 0 |
+| Generated repositories, all kinds of questions, git 2.98.0, most of them with and without an index | 74,658 | 37,566 | 0 |
+| Generated repositories, git 2.56.1 | 45,344 | 22,686 | 0 |
+| Generated repositories of certain kinds: files that are cut, bytes like a model's, attributes that call them texts, converters, saved working trees | 90,407 | 44,653 | 0 |
+| Attacks on the index: every table damaged, files cut, swapped, removed, not writable, eight processes at once, killed while saving, refs and objects changing underneath; a quarter of them with few hits wanted | 101,467 | 66,728 | 0 |
+| The walk alone, both ways to search: tangled histories with odd dates, ranges, path limits and commit-graphs | 144,840 | 134,051 | 0 |
+| Real repositories (express, git, rust, 3,000 snapshots), random texts, options and ranges | 4,311 | most | 0 |
+| Real repositories, one file, folder or pattern, all ways to search | 4,885 | 4,455 | 0 |
+| Texts across the cuts of large files, at the usual sizes | 360 | 360 | 0 |
+| Converters that fail on some files, half of them the direct way | 3,000 | about 85% | 0 |
+| Settings, owners of repositories, git's own cases for `-S` and `-G`, and setups that no generator reaches: `core.worktree`, submodules, odd refs, full disks, ... | 3,936 | most | 0 |
+
+Before that, the second and third version had 2.3 and 1.2 million comparisons of the same kinds.
 
 The generated repositories have merges, octopuses, renames, copies, mode changes, binary and empty files, odd names and encodings, submodules, symbolic links, equal and backwards dates, loose and packed objects, every kind of commit-graph with and without changed-path filters, saved working trees with every trap for a patch that we could think of, files large enough to be cut, and attributes, mailmaps and settings at random. Every size that decides which way the program takes has a switch, see below.
 
-Two comparisons did differ and were not wrong answers: a byte on stderr that is listed below, and one where git printed memory it never set, after a commit message in UTF-16. Three more of the second kind the harness recognised by itself: git's answer changes when the C library fills new memory with something else.
+Two wrong answers were found on the way and put right, both with a test. With `-n` the search ended at enough hits, though `--author`, `--grep` or `--diff-filter` made git leave some of them out: `-n1 --author=...` could print nothing. No question of the fuzzers had asked for that often enough, so there is `--few-hits` now, which shows that mistake about once in 3,500 comparisons. And git's `%B` prints what is left over from earlier commits when one has no message at all. Once something was printed, git was asked about that commit alone, without the ones before it.
+
+On a disk that is full, git cannot convert a file and ends with an error before it prints anything. This program does too, but may have printed correct hits before.
 
 The parts were compared on their own as well: 13,446 random configurations with what `git config --list` says, and in the first version 6.8 million rendered commits, 1.9 million pairs of pattern and text, 387,000 line diffs and 150,000 sets of renames, each with git's code or with glibc. Zero differences.
 
