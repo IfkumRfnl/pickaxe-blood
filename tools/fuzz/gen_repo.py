@@ -8,6 +8,7 @@ commit-graph, multi-pack-index, bitmaps, cruft packs, reftables.
 Kinds that Builder's `variant` can force: a kind of storage (loose, pack, midx, commit-graph, commit-graph-bloom, ...: see build), or
   snapshots   commits with whole trees, many without parents, each under a ref of its own
   saves       working trees saved as children of the main line, a large folder in some of them: see saves()
+  converts    a program turns most files, or those of one kind, into the text that git compares
   long        files large enough to be cut into parts, with texts at their ends and across the likely cuts
 
 Run by hand: gen_repo.py SEED DIR [--git GIT] [--variant V]
@@ -16,6 +17,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import struct
 import sys
 import zlib
@@ -39,7 +41,7 @@ FOLDER_WORD, MAIN_WORD, BOTH_WORD = b"infolderonly", b"inmainonly", b"inbothofth
 MARKS = [b"atthestart", b"attheend", b"acrossacut", b"a cut\nin two", b"x" * 7, b"a text that is longer than fifty bytes, so no part of that size holds all of it",
          b"qzjxkvwqzjkxwvqz", b"zqkj\tvwxq m\xc3\xbcqzj \tqkzzjxq", b"QzJxKvW_0123456789"]
 CUTS = [40, 50, 64, 300, 500, 2000, 5000, 8192]   # among them the sizes that common.py's SETTINGS cut at
-SHAPES = ("snapshots", "saves", "long")   # variants that say nothing about storage
+SHAPES = ("snapshots", "saves", "long", "converts")   # variants that say nothing about storage
 STEMS = [b"main", b"util", b"readme", b"README", b"Makefile", b"data", b"notes", b"index", b"foo", b"x"]
 SUFFIXES = [b".c", b".c", b".h", b".py", b".txt", b".md", b"", b".bin", b".C"]
 ODD_PATHS = [b"with space.txt", b"quo\"te.c", b"it's.c", b"tab\there.c", b"caf\xc3\xa9.txt", b"lat\xe9in.txt", b"-dash.c",
@@ -269,6 +271,7 @@ class Repo:
 
     def __init__(self):
         self.words, self.lines, self.paths, self.dirs = [], [], [], []
+        self.cuts = []             # texts that lie across a place where something may be cut in two
         self.branches, self.tags, self.remotes, self.refs = [], [], [], []
         self.commits, self.others, self.people, self.subjects, self.dates = [], [], [], [], []
         self.renamed = []
@@ -330,6 +333,8 @@ class Builder:
         self.saving = not plain and rng.random() < 0.16 or variant == "saves" or "saves" in shapes
         self.high = rng.random() < 0.3   # many names with bytes over 127
         self.attributes = []             # lines about the snapshots' folder
+        if not plain and rng.random() < 0.06 or variant == "converts" or "converts" in shapes:
+            self.attributes = [rng.choice([b"* diff=tc", b"*.c diff=tc", b"*.txt diff=tc\n*.bin diff=tc", b"src/** diff=tc\n*.md diff=tc", b"*.py diff=tc", b"m*.* diff=tc\n*.h -diff"])]
         self.nodes, self.parents = [], []   # (oid, files, date), and the parents as numbers of nodes
         self.blob_ids = {}
         self.children = set()
@@ -414,6 +419,27 @@ class Builder:
         if rng.random() < 0.9:
             data[rng.randrange(len(data))] = 0
         return bytes(data)
+
+    def texts_at_cuts(self):
+        """Pieces of files that begin before a multiple of one of the CUTS and end behind it: what a search misses when each
+        side only knows its own part. Most are of files where such a piece is nowhere else."""
+        rng, out = self.rng, []
+        blobs = [data for kind, data in self.store.objects.values() if kind == b"blob" and len(data) > CUTS[0]]
+        for _ in range(60 if blobs else 0):
+            data, size = rng.choice(blobs), rng.choice(CUTS)
+            if len(data) <= size:
+                continue
+            at = size * rng.randint(1, len(data) // size)
+            text = data[max(0, at - rng.randint(1, 40)):at + rng.randint(1, 40)]
+            # The longest part without what no argument, or no line, can hold; if possible one across the cut.
+            text = max(re.split(rb"[\0\n]+", text), key=len) if rng.random() < 0.9 else text.replace(b"\0", b"")
+            try:
+                text.decode()
+            except UnicodeDecodeError:
+                text = max(re.findall(rb"[ -~]+", text) or [b""], key=len)
+            if len(text) > 3 and len(set(text)) > 1:
+                out.append(text)
+        return out
 
     def put_mark(self, data, at):
         """Writes a mark over what is there: at 0 the start, at -1 the end, else so that it lies across that place."""
@@ -1197,6 +1223,7 @@ class Builder:
             facts.words += SUBMODULE_WORDS
         if self.saving:
             facts.words += [FOLDER_WORD, MAIN_WORD, BOTH_WORD]
+        facts.cuts = self.texts_at_cuts()
         if self.long:
             facts.words += MARKS * 2
             facts.features.append("long")

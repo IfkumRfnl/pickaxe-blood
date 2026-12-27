@@ -12,7 +12,7 @@ import shutil
 import sys
 
 import gen_repo
-from common import base_env, new_scratch
+from common import Settings, base_env, new_scratch
 from compare import Asker, Tally, check, options, run_seeds, save_failure, shrink, summary
 from gen_query import Query
 from graphs import write_graph
@@ -90,11 +90,12 @@ def walk_seed(o, seed, deadline):
         repo = build(rng, root, o.git)
         asker = Asker(o, repo)
         tally["repositories"] += 1
+        settings = Settings(random.Random("settings%d" % seed), o.set)
         for i in range(o.queries):
             query, want = question(rng, len(repo.commits)), None
             for way in ([o.set["PICKAXE_WAY"]] if "PICKAXE_WAY" in o.set else ["direct", "index"]):
                 index = rng.random() < 0.5
-                asker.settings = {**o.set, "PICKAXE_WAY": way}
+                asker.settings = {**settings.next(), "PICKAXE_WAY": way}
                 if index:
                     asker.remember()
                 kind, want, got = check(asker, query, index, True, want)

@@ -33,7 +33,7 @@ class Attack:
         variant = o.variant or self.rng.choice(["loose", "pack", "packs", "pack+loose", "midx", "commit-graph", "commit-graph-split", "bitmap",
                                                 "commit-graph-bloom", "commit-graph-split-bloom", "alternates", "worktree", "shallow", "reftable"])
         self.variant = variant
-        shapes = [s for s, chance in (("long", 0.5), ("saves", 0.3)) if self.rng.random() < chance]
+        shapes = [s for s, chance in (("long", 0.5), ("saves", 0.3), ("converts", 0.15)) if self.rng.random() < chance]
         self.builder = gen_repo.Builder(seed, commits=o.commits or self.rng.randint(5, 60), variant=variant, shapes=shapes)
         self.settings = Settings(random.Random("settings%d" % seed), o.set)
         self.repo = self.builder.build(self.root, o.git)

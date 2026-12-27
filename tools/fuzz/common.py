@@ -79,15 +79,27 @@ SETTINGS = {
 }
 
 
-class Settings:
-    """Draws the switches for one repository: half the time the same ones for all its questions, else new ones each time."""
+# For real repositories: a thousandth of the usual size there would mean millions of pieces. Not named: as above.
+LARGE = {
+    "PICKAXE_SLICE": _some("5000", "50000"), "PICKAXE_COLUMNS": _some("40", "200"),
+    "PICKAXE_BLOCK": _some("10000"), "PICKAXE_BIG_FILE": _some("5000", "100000"), "PICKAXE_HUGE_FILE": _some("20000", "1000000"),
+    "PICKAXE_LIMIT": [(1, None)], "PICKAXE_NEIGHBOUR": _some("200"), "PICKAXE_FAR": _some("50"), "PICKAXE_CROWD": [(1, None)],
+    "PICKAXE_BATCH": _some("100", "3000"), "PICKAXE_MANY": _some("20"), "PICKAXE_AHEAD": _some("50"), "PICKAXE_SAMPLES": _some("50"),
+    "PICKAXE_MEMORY": _some("1000000"), "PICKAXE_SPARE": _some("50000"), "PICKAXE_CELLS": _some("5000"),
+}
 
-    def __init__(self, rng, pinned=None):
+
+class Settings:
+    """Draws the switches for one repository: half the time the same ones for all its questions, else new ones each time.
+    large: it is a real one."""
+
+    def __init__(self, rng, pinned=None, large=False):
         self.rng, self.pinned = rng, pinned or {}
+        self.table = {**SETTINGS, **LARGE} if large else SETTINGS
         self.steady = self.draw() if rng.random() < 0.5 else None
 
     def draw(self):
-        drawn = {name: pick(self.rng, table) for name, table in SETTINGS.items()}
+        drawn = {name: pick(self.rng, table) for name, table in self.table.items()}
         drawn.update(self.pinned)
         return {name: value for name, value in drawn.items() if value}
 

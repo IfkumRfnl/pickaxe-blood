@@ -57,7 +57,7 @@ class Maker:
         rng, repo = self.rng, self.repo
         words = repo.words or [b"foo"]
         kind = pick(rng, [(45, "word"), (12, "part"), (14, "span"), (4, "lines"), (6, "char"), (4, "repeat"), (6, "absent"), (3, "odd"),
-                          (3, "meta"), (3, "two"), (1, "long")])
+                          (3, "meta"), (3, "two"), (1, "long"), (30 if repo.cuts else 0, "cut")])
         s = b""
         if kind == "word":
             s = rng.choice(words)
@@ -73,6 +73,8 @@ class Maker:
                 s = line[a:a + (rng.randint(2, 12) if rng.random() < 0.7 else rng.randint(12, 80))]
             else:
                 s = line if kind == "long" else line[:rng.randint(2, 30)]
+        elif kind == "cut":
+            s = rng.choice(repo.cuts)
         elif kind == "char":
             s = rng.choice([b"a", b"x", b" ", b"\n", b"\t", b";", b"0", b"F", b"\xc3", b"\r"])
         elif kind == "repeat":

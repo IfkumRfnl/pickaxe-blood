@@ -310,7 +310,7 @@ class Tally(collections.Counter):
 def ask_all(o, asker, rng, tally, reports, label, deadline):
     maker = gen_query.Maker(rng, asker.repo)
     dice = random.Random("settings " + label)
-    settings = Settings(dice, o.set)
+    settings = Settings(dice, o.set, large=not asker.repo.root)
     answered = 0
     for q in range(o.queries):
         if q >= 8 and not answered and asker.repo.root:   # the whole repository is of a kind that goes to git
