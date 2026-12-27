@@ -320,10 +320,14 @@ The switches found another fault at once, older than all of this: when the direc
 
 Kept on purpose: git's `%h` lengthens with the number of objects, unreachable ones included. A rename is no hit for `-S` although the file is new at its path. Merges are skipped unless asked for. `-S` with an empty text is an error.
 
-## Not tested
+## Windows and macOS
 
-Only Linux on x86-64 could be run here. The second version gave the right answers on one Windows laptop, and an ordinary search started no process there. This one goes there next. The compiler accepts the program for Windows (x86-64) and macOS, and no more than that is known. To look at first:
+The fuzzing and the benchmark ran on Linux on x86-64. On a Windows laptop with git 2.56.1 the finished program gave the same answers as git in 2,000 comparisons on several repositories: random searches, 540 with texts at the cuts of large text and binary files, paths with backslashes and drive letters, a linked worktree, and eight searches at once that all write the index. An ordinary search starts no process there either. Two things cost more than on Linux:
 
-- Windows: how long it takes to look up the attributes of all files where a program converts some, which opens a file per folder. If `%APPDATA%\Git` exists, git is asked for its settings every time.
+- Where a program converts some files, the attributes of all files are looked up, which opens a file per folder. With `--all` over 3,000 snapshots that takes 0.1 seconds.
+- If `%APPDATA%\Git` exists, git is asked for its settings every time.
+
+Nobody has run it on macOS. The compiler accepts it, and no more than that is known. To look at first:
+
 - macOS: its regular expressions differ from glibc's, so patterns with operators such as `\b` or `a+?` go to git. Apple's git reads settings from its own places, and is then asked every time.
 - Both: lines with characters beyond ASCII are *unsure* wherever the locale could matter, which is safe and slower.

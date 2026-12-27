@@ -56,4 +56,4 @@ Revisions, ranges, `--all`, paths, dates, formats and the rest of `git log` work
 
 ---
 
-An independent port, built and tested on Blood 0.0.23 on Linux. [Git](https://github.com/git/git) is by Linus Torvalds, Junio C Hamano and [many others](https://github.com/git/git/graphs/contributors). Both are licensed under the [GPL, version 2 only](LICENSE).
+An independent port, built and tested on Blood 0.0.23 on Linux and Windows. [Git](https://github.com/git/git) is by Linus Torvalds, Junio C Hamano and [many others](https://github.com/git/git/graphs/contributors). Both are licensed under the [GPL, version 2 only](LICENSE).
