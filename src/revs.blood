@@ -80,6 +80,18 @@ priv fn parents_in(d: [u8]) -> Vec<u8> {
     out
 }
 
+/// Whether git could take a word for a revision that `resolve_commit` finds not simple. With an operator in it
+/// that is not worth finding out; `../` at the start is none.
+pub fn may_be_revision(refs: Refs, word: str) -> bool needs { std.sys.Fs } fails { Handoff } {
+    if [":", "^", "~", "@{"].any({ o => word.contains(o) }) || word.contains("..") && !word.starts_with("../") { return true }
+    if !is_ref_name("refs/heads/$word") { return false }
+    for k in 0u64..6 {
+        if k == 0 && !word.starts_with("refs/") { continue }
+        if refs.lookup(if k == 5 { "refs/remotes/$word/HEAD" } else { "${PLACES[k]}$word" })? is .Some(_) { return true }
+    }
+    false
+}
+
 const PLACES: [str; 6] = ["", "refs/", "refs/tags/", "refs/heads/", "refs/remotes/", "refs/remotes/"]
 
 /// The commit that `name` stands for. Only what is certain is answered: a name that git would warn

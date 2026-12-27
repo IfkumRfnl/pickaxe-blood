@@ -181,6 +181,7 @@ pub fn Question.read(mut q: Query, place: Place, st: Store, mut r: Reader) -> Qu
             }
             // Without `--`, everything from the first word that is no revision on is a path.
             if q.dashdash || !word_is_path || text.starts_with("^") || !(as_rev.starts_with("there is no revision") || as_rev.ends_with("is not simple")) { fail Handoff { why: as_rev } }
+            if as_rev.ends_with("is not simple") && may_be_revision(refs, word)? { fail Handoff { why: as_rev } }
             if q.before_options > n { fail Handoff { why: "an option comes after a path" } }
             for k in n..q.revs.len() {
                 if q.revs[k].kind != .Name || !path_exists(join(place.dir, q.revs[k].text)) { fail Handoff { why: "${q.revs[k].text} is neither a revision nor a file" } }
