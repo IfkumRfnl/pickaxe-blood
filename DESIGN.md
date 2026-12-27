@@ -270,8 +270,8 @@ What was decided on the way:
 `-n5` used to be judged like a search without a limit: with an index, the first batch had 8,192 commits, and in most repositories that is all of them. The counts are quick to look at, but a pattern that many versions have needs a diff for every commit, and on macOS git's opinion of many. `-G'reconstruct' -n5` took 1.55 s on a Mac where git took 0.31 s.
 
 - **With `-n` the first batch is small,** four commits for each hit that is wanted, and each batch after it is four times as large.
-- **When git prints the hits** (`-p`, `--stat`), the search ends at enough hits that need no confirmation.
-- **Only the doubtful commits go to git.** Before, all hits of a batch went along with them.
+- **When git prints the hits** (`-p`, `--stat`), the search ends at enough hits that need no confirmation. An option that can make git leave out a hit (`--author`, `--grep`, `--diff-filter`, and every one that is not on the short list in `only_shows`) takes that shortcut away: a hit is then only enough once git has printed it.
+- **Only the doubtful commits go to git.** Before, all hits of a batch went along with them. Doubtful is also a commit with a converted file that we have no text of, even when another file makes it a hit: git converts them all and stops if that fails.
 - **A converter that fails** no longer ends in a hand-over, which did all the work twice and could keep nothing for the index. The commit that git stops at is found by halving. In a repository with 15,800 commits and one Word file with a password, a word that never occurs went from 5.0 s to 0.7 s; git takes 3.6 s to get to that file.
 
 On a Windows laptop, a private repository with 1,300 commits, medians of three:
@@ -284,6 +284,7 @@ On a Windows laptop, a private repository with 1,300 commits, medians of three:
 | `-G`, common word, `-n5` | 255 ms | 48 ms | 21 ms |
 | `-S`, common word, `-n5` | 266 ms | 31 ms | 19 ms |
 | `-S`, the same, `-n3 -p`: git shows the commits | 265 ms | 298 ms | 283 ms |
+| `-S`, the same, `-n3 --author=…`: git picks from the commits | 263 ms | 296 ms | 298 ms |
 
 ## How it was compared with git
 
@@ -311,7 +312,7 @@ git's own test scripts pass with `git log` replaced by this program, 28 of them,
 
 What the comparisons found is worth more than their number. The order in which a tag's commits were read changes the answer in a history with odd dates. git can walk *further* with a path limit than without one. For `A...B` git reads commits ahead to find where the sides part, and that decides which side of a merge it follows under a path limit. `é?` makes a whole character optional in one locale and its last byte in another. A name whose commit is gone is not a file name, even if there is such a file. None of these would have shown on a well-kept repository, and the last three were in the first version, whose 890,000 comparisons had not met them.
 
-To run it again: `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `cuts.py`, `config_fuzz.py`, `setups.py`, `folders.py`, `converters.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
+To run it again: `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `cuts.py`, `config_fuzz.py`, `setups.py`, `folders.py`, `converters.py`, `few.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
 
 ### Why 2.3 million comparisons did not see a wrong answer
 
@@ -335,7 +336,6 @@ The switches found another fault at once, older than all of this: when the direc
 
 - **Who owns a repository** cannot be seen from safe Blood code. Git decides once whether it trusts a repository, and its yes is remembered together with the user, `safe.directory`, the folders and the `config` file. If its folders are given to someone else later, but not that file, and nothing else about it changes, that is not noticed. Nothing from the repository is run by this program.
 - **A converter** (`diff.*.textconv`) that starts to give another text for the same file, while its command and git stay the same, is not noticed until its text is forgotten. Git's own `cachetextconv` works the same way. Deleting `converted` in the index folder forgets them.
-- **A converter that fails** on a file ends git's search with an error, and this one too, after the same hits, with git's words and exit code. But a commit that is a hit through another file is shown without converting anything, so there such a failure may stay unseen.
 - **An index file that someone else cuts short during a search** ends that search with a crash, because it is mapped into memory. git has the same weakness with its packs. Pickaxe itself never changes a file in place, and a file that is damaged before the search is noticed.
 
 Kept on purpose: git's `%h` lengthens with the number of objects, unreachable ones included. A rename is no hit for `-S` although the file is new at its path. Merges are skipped unless asked for. `-S` with an empty text is an error.

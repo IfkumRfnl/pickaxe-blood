@@ -310,8 +310,9 @@ pub fn Case.with_converted(k: Case, h: History, commits: [u32], many: u64, worke
     touched
 }
 
-/// The converted files that have a say in the verdicts on these commits, of which only the touched
-/// ones have any. Commits whose lists build on each other share the files, so each list is read once.
+/// The converted files of these commits, of which only the touched ones have any. Those of a commit
+/// that is a hit anyway are wanted too: git reads them all, and ends with an error if that fails.
+/// Commits whose lists build on each other share the files, so each list is read once.
 pub fn Case.wanted_texts(k: Case, h: History, commits: [u32], touched: [bool]) -> Vec<FileAt> {
     let out: Vec<FileAt> = []
     let seen: Set<u64> = Set.new()
@@ -320,7 +321,7 @@ pub fn Case.wanted_texts(k: Case, h: History, commits: [u32], touched: [bool]) -
     for c in commits {
         if !touched[c.to_u64()] { continue }
         let t = k.tally(h, c.to_u64(), mut known)
-        if t.changed > 0 || t.ask + t.may_hold == 0 { continue }
+        if t.ask + t.may_hold == 0 { continue }
         let at = c
         while at != NONE && read.insert(at) {
             let list = h.list_of(at.to_u64())

@@ -36,7 +36,7 @@ pub struct Query {
     abbrev: Option<u64> = .None
     /// What else to show or to filter by, for git to do on the commits we found. Empty most of the time.
     git_does: str
-    /// Git, when it prints them, leaves out some of the hits.
+    /// One of these options can make git leave out some of the hits.
     git_drops: bool = false
     /// The arguments without everything that chooses commits, for that same purpose.
     show_args: Vec<str>
@@ -80,6 +80,14 @@ priv fn git_can_finish(a: str) -> bool {
     if a.len() >= 2 && (a.starts_with("-U") || a.starts_with("-M")) {
         for i in 2..a.len() { let c = a.byte(i); if (c < '0' || c > '9') && !(c == '%' && a.starts_with("-M")) { return false } }
         return a.len() > 2 || a == "-M"
+    }
+    false
+}
+
+/// Those of them that only say what is shown of a hit. All others may make git drop some.
+priv fn only_shows(a: str) -> bool {
+    for exact in ["-p", "-u", "--patch", "--stat", "--shortstat", "--numstat", "--summary", "--compact-summary", "--name-only", "--name-status", "--raw", "--patch-with-stat", "--patch-with-raw"] {
+        if a == exact { return true }
     }
     false
 }
@@ -170,7 +178,7 @@ pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
             if !taken {
                 if !git_can_finish(one) { fail Handoff { why: "the option $a is not done here" } }
                 if one == "--full-diff" { q.full_diff = true }
-                if one.starts_with("--diff-filter=") { q.git_drops = true }
+                if !only_shows(one) { q.git_drops = true }
                 if one.starts_with("--author=") || one.starts_with("--committer=") || one.starts_with("--grep=") || one == "--invert-grep" { by_message = true }
                 if q.git_does.is_empty() { q.git_does = one }
             }
@@ -181,7 +189,6 @@ pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
     }
     if q.look is .None { fail Handoff { why: "there is no -S or -G" } }
     if q.pickaxe_regex && (q.look is .Lines) { fail Handoff { why: "-G and --pickaxe-regex are both given" } }
-    if by_message { q.git_drops = true }
     // These would count commits before the message has a say.
     if by_message && (q.skip > 0 || (q.reverse && q.max_count >= 0)) { fail Handoff { why: "a limit on the number of commits together with one on messages" } }
     q

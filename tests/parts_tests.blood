@@ -331,7 +331,7 @@ priv fn stops_at_one(more: Vec<str>) -> bool fails { Handoff, Unsupported } {
 
 test "-n: a hit is only enough when git will not leave it out" {
     for a in ["--oneline", "-p", "--stat", "--skip=2", "--name-only"] { assert stops_at_one([a.clone()])? }
-    for a in ["--author=A", "--committer=C", "--grep=x", "--diff-filter=A", "--reverse"] {
+    for a in ["--author=A", "--committer=C", "--grep=x", "--diff-filter=A", "--invert-grep", "--find-renames=90", "--reverse"] {
         assert !stops_at_one([a.clone()])?
         assert !stops_at_one([a.clone(), "--format=%h"])?
     }

@@ -659,8 +659,9 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
     f.learn_attributes(h, st, q, place, these, workers)?
     f.case.has_texts = false
     f.case.silent = Set.new()
+    let touched: Vec<bool> = []
     if f.converts {
-        let touched = f.case.with_converted(h, these, st.sizes.many, workers)
+        touched = f.case.with_converted(h, these, st.sizes.many, workers)
         // Without a single hit only these commits can be one, and those that git may say something about.
         if !f.case.counts.any && !f.whole() {
             for c in batch { if touched[c.to_u64()] || !f.case.options.is_easy(h, c.to_u64()) { few.push(c) } }
@@ -675,8 +676,11 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
     let hits: Vec<u32> = []
     for i in 0..batch.len() {
         if verdicts[i] != .No { hits.push(batch[i]) }
-        // Options that change how git pairs files can still make a miss of what the counts call a hit.
-        if verdicts[i] == .AskGit || (verdicts[i] == .Yes && f.case.options.loose) { f.doubtful.push(batch[i]) } else if verdicts[i] == .Yes { f.sure += 1 }
+        if verdicts[i] == .No { continue }
+        // Options that change how git pairs files can still make a miss of what the counts call a hit,
+        // and so can a converted file that we have no text of: git ends with an error if its program fails.
+        let unread = f.converts && !f.case.has_texts && touched[batch[i].to_u64()]
+        if verdicts[i] == .AskGit || f.case.options.loose || unread { f.doubtful.push(batch[i]) } else { f.sure += 1 }
     }
     watch.lap("judging")
     hits
