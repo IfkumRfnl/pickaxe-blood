@@ -134,15 +134,14 @@ pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, name: str, mut passe
         if i < name.len() && name.byte(i) != '^' && name.byte(i) != '~' { fail Handoff { why: "the revision $name is not simple" } }
         if digits == 0 { n = 1 }
         if op == '^' && n == 0 { continue }
-        for step in 0..(if op == '~' { n } else { 1 }) {
+        for _ in 0..(if op == '~' { n } else { 1 }) {
             passed.push_bytes(oid)
             let slot = r.load_oid(st, oid)?
             let ps = parents_in(r.data[slot])
             r.tidy()
             let k: u64 = if op == '^' { n } else { 1 }
             if ps.len() < k * 20 { fail Handoff { why: "there is no revision $name" } }
-            oid = ps.view_of()[(k - 1) * 20..k * 20].to_vec()
-            let _ = step
+            oid = ps[(k - 1) * 20..k * 20].to_vec()
         }
     }
     oid

@@ -34,8 +34,8 @@ priv fn key_of(oid: [u8], path: [u8], driver: str, config: Config) -> Vec<u8> {
     b.push_byte(0)
     b.push_str(config.get("diff.$driver.textconv") ?? "")
     b.push_byte(0)
-    b.push_bytes(path[from..path.len()])
-    let key: Vec<u8> = std.slice.to_vec(oid)
+    b.push_bytes(path[from..])
+    let key: Vec<u8> = oid.to_vec()
     key.push_u64_le(std.hash.wyhash(b, 11))
     key
 }
@@ -55,26 +55,25 @@ priv fn Converted.load(mut c: Converted, dir: str, most: u64) needs { std.sys.En
     let .Some(d) = read_file("$dir/converted") else { return }
     let n = d.len()
     if n < TEXTS_HEAD.len() + 24 || !starts_with_at(d, 0, TEXTS_HEAD) { return }
-    let body = d.view_of()[0..n - 8]
+    let body = d[0..n - 8]
     if std.hash.wyhash(body, 17) != std.bytes.load_u64_le(d, n - 8) || std.bytes.load_u64_le(d, TEXTS_HEAD.len()) != c.git { return }
     let size = std.bytes.load_u64_le(d, TEXTS_HEAD.len() + 8)
     if size > most * 2 { return }
     let all: Vec<u8> = []
     let scratch = std.compress.zstd.DecompressScratch.new()
-    let got = match try std.compress.zstd.decompress_with_scratch_into(body[TEXTS_HEAD.len() + 16..body.len()], size, mut scratch, mut all) { .Ok(x) => x, .Err(_) => return }
-    if got != size { return }
+    if (std.compress.zstd.decompress_with_scratch_into(body[TEXTS_HEAD.len() + 16..], size, mut scratch, mut all) ?? std.u64.MAX) != size { return }
     let at: u64 = 0
     while at + 32 <= all.len() {
         let len = std.bytes.load_u32_le(all, at + 28).to_u64()
         if at + 32 + len > all.len() { return }
-        c.texts.insert(std.slice.to_vec(all.view_of()[at..at + 28]), std.slice.to_vec(all.view_of()[at + 32..at + 32 + len]))
+        c.texts.insert(all[at..at + 28].to_vec(), all[at + 32..at + 32 + len].to_vec())
         c.size += len + 32
         at += 32 + len
     }
 }
 
 /// Together the texts stay below `most` bytes, unpacked.
-priv fn Converted.save(c: Converted, dir: str, most: u64) needs { std.sys.Fs, std.sys.Clock } {
+priv fn Converted.save(c: Converted, dir: str, most: u64) needs { std.sys.Fs } {
     if dir.is_empty() || c.git == 0 || c.size > most { return }
     let all: Vec<u8> = []
     for key in c.texts.keys_view() {
@@ -89,7 +88,9 @@ priv fn Converted.save(c: Converted, dir: str, most: u64) needs { std.sys.Fs, st
     out.push_u64_le(all.len())
     out.push_bytes(std.compress.zstd.compress(all))
     out.push_u64_le(std.hash.wyhash(out, 17))
-    if (try std.sys.Fs.make_dir_all(dir)) is .Ok(_) { let _ = try place_file(dir, "converted", out) }
+    // This may fail: what is not kept is asked of git again.
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    place_file(dir, "converted", out) ?? ()
 }
 
 /// Makes sure that the texts of these versions are there. False when git had something to say about
@@ -128,7 +129,7 @@ pub fn Converted.fetch(mut c: Converted, h: History, a: Attributes, place: Place
         let end = std.bytes.find(out, at, out.len(), between)
         if i + 1 == missing.len() { if end < out.len() || out.len() <= at - 1 { return false }; end = out.len() - 1 } else if end >= out.len() { return false }
         c.size += end - at + 32
-        c.texts.insert(missing[i].clone(), std.slice.to_vec(out[at..end]))
+        c.texts.insert(missing[i].clone(), out[at..end].to_vec())
         at = end + 1
     }
     c.save(dir, most)

@@ -117,10 +117,10 @@ pub fn Block.unpack(mut k: Block, text: u64, blobs: u64) -> bool {
 }
 
 /// Lets `work` write from many threads.
-pub fn Writer.during<R>(mut w: Writer, work: |Desk| -> Result<R, Handoff> from { work }) -> R needs { std.sys.Fs } fails { Handoff } {
+pub fn Writer.during<R>(mut w: Writer, work: Desk -> Result<R, Handoff> from { work }) -> R needs { std.sys.Fs } fails { Handoff } {
     let fd: Option<std.os.Fd> = if w.is_on() {
         if !w.made { std.sys.Fs.make_dir_all(w.dir) ?? () }
-        match (try std.sys.Fs.open(w.path, if w.made { std.sys.OpenHow.WriteOnly } else { std.sys.OpenHow.CreateNew })) {
+        match (try std.sys.Fs.open(w.path, if w.made { .WriteOnly } else { .CreateNew })) {
             .Ok(f) => { w.made = true; .Some(move f) },
             .Err(_) => { w.failed = true; .None },
         }
@@ -134,20 +134,20 @@ pub fn Writer.during<R>(mut w: Writer, work: |Desk| -> Result<R, Handoff> from {
     w.blocks = move blocks
     w.chunks = move chunks
     w.open = move open
-    w.at = at.load(std.sync.Ordering.Acquire)
-    w.failed = w.failed || failed.load(std.sync.Ordering.Acquire)
+    w.at = at.load(.Acquire)
+    w.failed = w.failed || failed.load(.Acquire)
     match move answer { .Ok(r) => r, .Err(e) => fail e }
 }
 
 @inline
-pub fn Desk.is_on(d: Desk) -> bool { d.fd is .Some(_) && !d.failed.load(std.sync.Ordering.Relaxed) }
+pub fn Desk.is_on(d: Desk) -> bool { d.fd is .Some(_) && !d.failed.load(.Relaxed) }
 
 /// Writes bytes at a place of their own and answers where.
 pub fn Desk.write(d: Desk, bytes: [u8]) -> u64 needs { std.sys.Fs } {
     let .Some(fd) = d.fd else { return 0 }
-    let from = d.at.fetch_add(bytes.len(), std.sync.Ordering.Relaxed)
+    let from = d.at.fetch_add(bytes.len(), .Relaxed)
     let ok = try { std.sys.write_at_non_append_fd(fd, from, bytes)? == bytes.len() } catch { std.sys.IoError { .. } => false }
-    if !ok { d.failed.store(true, std.sync.Ordering.Relaxed) }
+    if !ok { d.failed.store(true, .Relaxed) }
     from
 }
 

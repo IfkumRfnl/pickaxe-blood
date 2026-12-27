@@ -23,7 +23,7 @@ pub fn index_may_list(path: str, name: [u8]) -> bool needs { std.sys.Fs } {
         let order: std.Ordering = .Less
         while left > 0 && at + 64 < d.len() {
             // Times, mode, size and id take 60 bytes, the flags two or four.
-            let from = at + (if (d.view_of()[at + 60] & 0x40) != 0 { 64 } else { 62 })
+            let from = at + (if (d.byte(at + 60) & 0x40) != 0 { 64 } else { 62 })
             let end = std.bytes.find_byte(d, from, d.len(), 0)
             if end == d.len() { break }
             order = std.bytes.cmp(d.view_of()[from..end], name)

@@ -28,8 +28,7 @@ priv fn commonness(c: u8) -> u8 {
 pub fn lower_byte(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
 
 pub fn Needle.new(pattern: [u8], fold: bool) -> Needle {
-    let text: Vec<u8> = []
-    for i in 0..pattern.len() { text.push(if fold { lower_byte(pattern[i]) } else { pattern[i] }) }
+    let text = [if fold { lower_byte(c) } else { c } for c in pattern]
     let p1: u64 = 0
     for i in 1..text.len() { if commonness(text[i]) < commonness(text[p1]) { p1 = i } }
     let p2: u64 = if p1 == 0 && text.len() > 1 { 1 } else { 0 }
@@ -55,7 +54,7 @@ pub fn Needle.find(n: Needle, d: [u8], from: u64) -> u64 {
     // Starts are tried in from..last.
     let last = end - len + 1
     let at = from
-    let far = std.num.max<u64>(n.p1, n.p2)
+    let far = std.num.max(n.p1, n.p2)
     let c1 = n.text[n.p1]
     let c2 = n.text[n.p2]
     // Folding sets bit 5, which joins a letter with its other case (and a few symbols, sorted out by `here`).

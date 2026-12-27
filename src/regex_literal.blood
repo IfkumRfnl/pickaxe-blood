@@ -65,7 +65,7 @@ priv fn rx_sequence_text(p: RxParser, id: u32, depth: u64) -> RxText {
             for x in run {
                 for y in part.exact {
                     let xy = x.clone()
-                    for c in y { xy.push(c) }
+                    xy.push_bytes(y)
                     rx_add_text(mut grown, xy)
                 }
             }
@@ -166,7 +166,7 @@ priv fn rx_scan(texts: Vec<Vec<u8>>, fold: bool) -> RxScan {
         let offset: u64 = 0
         let best: u64 = 0
         for at in 0..=(t.len() - s.window) {
-            let score = rx_score([rx_piece(t, at, s.window)])
+            let score = rx_score([t[at..at + s.window].to_vec()])
             if score > best {
                 best = score
                 offset = at
@@ -179,12 +179,6 @@ priv fn rx_scan(texts: Vec<Vec<u8>>, fold: bool) -> RxScan {
         }
     }
     s
-}
-
-priv fn rx_piece(t: Vec<u8>, at: u64, len: u64) -> Vec<u8> {
-    let out: Vec<u8> = []
-    for i in at..at + len { out.push(t[i]) }
-    out
 }
 
 priv fn rx_mark(mut s: RxScan, w: u64, b: u8, k: u64) {

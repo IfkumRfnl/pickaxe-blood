@@ -84,7 +84,7 @@ pub fn Git.find(home: str) -> Git needs { std.sys.Env, std.sys.Fs } {
     }
     if g.key.is_empty() || g.key.contains("\n") || home.is_empty() { return g }
     let .Some(d) = read_file("$home/$GIT_NOTE") else { return g }
-    let text = match try std.text.from_utf8_slice(d) { .Ok(t) => t, .Err(_) => return g }
+    let .Ok(text) = try std.text.from_utf8_slice(d) else { return g }
     let lines = text.split("\n")
     if lines.len() != 8 || lines[0] != GIT_NOTE_HEAD || lines[1] != g.key || version_number(lines[2]) < OLDEST { return g }
     if lines[6] != hex64(std.hash.wyhash(std.text.join(lines.slice(0, 6), "\n"), 5)) { return g }
@@ -96,13 +96,12 @@ pub fn Git.find(home: str) -> Git needs { std.sys.Env, std.sys.Fs } {
     g
 }
 
-/// Keeps what was learnt. Without the note the next run asks again.
-pub fn Git.note(g: Git, home: str, version: str) needs { std.sys.Fs, std.sys.Clock } {
+/// Keeps what was learnt. This may fail: without the note the next run asks again.
+pub fn Git.note(g: Git, home: str, version: str) needs { std.sys.Fs } {
     if g.key.is_empty() || home.is_empty() { return }
     let lines: Vec<str> = [GIT_NOTE_HEAD, g.key.clone(), version.clone(), g.system_config.clone(), g.system_attributes.clone(), if g.alike { "alike" } else { "different" }]
     for l in lines { if l.contains("\n") { return } }
     let text = std.text.join(lines, "\n")
-    if (try std.sys.Fs.make_dir_all(home)) is .Ok(_) {
-        let _ = try place_file(home, GIT_NOTE, "$text\n${hex64(std.hash.wyhash(text, 5))}\n")
-    }
+    std.sys.Fs.make_dir_all(home) ?? ()
+    place_file(home, GIT_NOTE, "$text\n${hex64(std.hash.wyhash(text, 5))}\n") ?? ()
 }

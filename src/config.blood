@@ -16,7 +16,7 @@ pub struct Config {
 /// The settings that count in a repository, or a `Handoff` if git does not trust it, is too old or
 /// has something to say. Usually no process is started. `home` is where notes may be kept, or empty.
 pub fn Config.open(dir: str, repo: Repo, home: str) -> Config
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Handoff } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Handoff } {
     // Git stops at an odd value as soon as it needs to know.
     let _ = try { switched_on("GIT_ATTR_NOSYSTEM")? } catch { Unusual { what } => fail Handoff { why: what } }
     let notes = cache_home() ?? ""
@@ -63,10 +63,7 @@ priv fn run_changed(dir: str, args: [str], without: [str], with: [(str, str)]) -
     needs { std.sys.Process, std.sys.Env } fails { Handoff } {
     let env: Vec<str> = []
     for e in std.sys.Env.vars() {
-        let gone = false
-        for w in without { if e.0 == w { gone = true } }
-        for w in with { if e.0 == w.0 { gone = true } }
-        if !gone { env.push("${e.0}=${e.1}") }
+        if !without.any({ w => w == e.0 }) && !with.any({ w => w.0 == e.0 }) { env.push("${e.0}=${e.1}") }
     }
     for w in with { env.push("${w.0}=${w.1}") }
     let cmd = std.sys.command("git")
@@ -79,7 +76,7 @@ priv fn run_changed(dir: str, args: [str], without: [str], with: [(str, str)]) -
         child.close_stdin()
         while (child.read_stdout_some(mut out) ?? 0) > 0 {}
         let end = std.sys.IoChild.close(move child)?
-        if end.status != (std.sys.Exit.Code { code: 0 }) { return .None }
+        if end.status != (.Code { code: 0 }) { return .None }
         .Some((move out, move end.stderr))
     } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
 }
@@ -98,7 +95,7 @@ priv fn ask_settings(dir: str) -> Listing needs { std.sys.Process, std.sys.Env }
         if l.starts_with("{\"event\":\"version\"") {
             let at = l.find("\"exe\":\"") ?? l.len()
             if at < l.len() {
-                let rest: str = l[at + 7..l.len()]
+                let rest: str = l[at + 7..]
                 version = rest[0..rest.find("\"") ?? 0].clone()
             }
         }
@@ -119,8 +116,8 @@ priv fn ask_places(dir: str) -> Option<(str, str)> needs { std.sys.Process, std.
     let config = ""
     let attributes = ""
     for l in lossy(out).lines() {
-        if l.starts_with("GIT_CONFIG_SYSTEM=") { config = l[18..l.len()].clone() }
-        if l.starts_with("GIT_ATTR_SYSTEM=") { attributes = l[16..l.len()].clone() }
+        if l.starts_with("GIT_CONFIG_SYSTEM=") { config = l[18..].clone() }
+        if l.starts_with("GIT_ATTR_SYSTEM=") { attributes = l[16..].clone() }
     }
     if config.is_empty() || attributes.is_empty() || config.contains("\u{FFFD}") || attributes.contains("\u{FFFD}") { return .None }
     .Some((config, attributes))
@@ -239,7 +236,7 @@ priv fn attribute_files(c: Config, system: str) -> Vec<str> needs { std.sys.Env,
     let xdg = xdg_for_git()?
     let home = home_for_git()?
     if c.get("core.attributesfile") is .Some(v) {
-        if v.starts_with("~/") && home is .Some(h) { files.push("$h${v[1..v.len()]}") }
+        if v.starts_with("~/") && home is .Some(h) { files.push("$h${v[1..]}") }
         else if is_absolute(v) { files.push(v) }
         else { fail Unusual { what: "core.attributesFile is unusual" } }
     } else if !xdg.is_empty() { files.push("$xdg/git/attributes") }
@@ -276,7 +273,7 @@ pub fn Config.get(c: Config, key: str) -> Option<str> {
 }
 
 pub fn Config.text(c: Config, key: str) -> Option<Vec<u8>> {
-    match c.get(key) { .Some(v) => .Some(std.bytes.of_str(v)), .None => .None }
+    c.get(key).map { move v => std.text.into_bytes(move v).into_vec() }
 }
 
 priv fn lower_text(s: str) -> str {
@@ -353,11 +350,8 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
     for n in 0..k.len() { if k.byte(n) == '.' { dots += 1 } }
     let ok = true
     if c.alone[i] {
-        let flags = false
-        for name in ["core.bare", "core.filemode", "core.ignorecase", "core.symlinks", "core.logallrefupdates", "log.abbrevcommit", "log.mailmap", "diff.renames", "extensions.worktreeconfig"] {
-            if k == name { flags = true }
-        }
-        if !flags { fail Handoff { why: "the setting $k has no value" } }
+        let flags = ["core.bare", "core.filemode", "core.ignorecase", "core.symlinks", "core.logallrefupdates", "log.abbrevcommit", "log.mailmap", "diff.renames", "extensions.worktreeconfig"]
+        if !flags.any({ name => name == k }) { fail Handoff { why: "the setting $k has no value" } }
     }
     if k.starts_with("diff.") && dots > 1 {
         if k.ends_with(".cachetextconv") { let _ = read_flag(k, v)? }

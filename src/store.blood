@@ -63,7 +63,7 @@ priv fn PackView.before(p: PackView, i: u64, oid: [u8]) -> bool {
 pub fn PackView.lower_bound(p: PackView, oid: [u8]) -> u64 {
     let first = oid[0].to_u64()
     let lo: u64 = if first == 0 { 0 } else { std.bytes.load_u32_be(p.idx, 8 + (first - 1) * 4).to_u64() }
-    let hi: u64 = std.num.min<u64>(std.bytes.load_u32_be(p.idx, 8 + first * 4).to_u64(), p.count)
+    let hi: u64 = std.num.min(std.bytes.load_u32_be(p.idx, 8 + first * 4).to_u64(), p.count)
     if lo >= hi { return hi }
     let next24 = (std.bytes.load_u32_be(oid, 0) & 0xFF_FFFF).to_u64()
     let guess = lo + (((hi - lo) * next24) >> 24)
@@ -71,7 +71,7 @@ pub fn PackView.lower_bound(p: PackView, oid: [u8]) -> u64 {
     if p.before(guess, oid) {
         lo = guess + 1
         while lo + step < hi && p.before(lo + step, oid) { lo += step + 1; step *= 2 }
-        hi = std.num.min<u64>(hi, lo + step)
+        hi = std.num.min(hi, lo + step)
     } else {
         hi = guess
         while hi >= lo + step && !p.before(hi - step, oid) { hi -= step; step *= 2 }
@@ -180,13 +180,10 @@ const LATELY: u64 = 512
 
 pub fn Reader.new(budget: u64) -> Reader {
     Reader {
-        scratch: std.compress.deflate.InflateScratch.new(), delta: [], chain: [], table: Vec.filled<u32>(1024, 0),
-        keys: [], keys2: [], age: [], kinds: [], data: [], spare: [], now: 1, held: 0, budget, lately: Vec.filled<Whereabouts>(LATELY, Whereabouts { a: 0, b: 0, c: 0, loc: 0 }),
+        scratch: std.compress.deflate.InflateScratch.new(), delta: [], chain: [], table: Vec.filled(1024, 0),
+        keys: [], keys2: [], age: [], kinds: [], data: [], spare: [], now: 1, held: 0, budget, lately: Vec.filled(LATELY, Whereabouts { a: 0, b: 0, c: 0, loc: 0 }),
     }
 }
-
-@inline
-pub fn Reader.bytes(r: Reader, slot: u64) -> [u8] { r.data[slot].view_of() }
 
 @inline
 @overflow(wrap)
@@ -208,7 +205,7 @@ priv fn Reader.find(mut r: Reader, key: u64, key2: u64) -> u64 {
 }
 
 priv fn Reader.reindex(mut r: Reader, size: u64) {
-    r.table = Vec.filled<u32>(size, 0)
+    r.table = Vec.filled(size, 0)
     for s in 0..r.keys.len() {
         let i = reader_hash(r.keys[s]) & (size - 1)
         while r.table[i] != 0 { i = (i + 1) & (size - 1) }
@@ -269,7 +266,7 @@ priv fn Reader.blank(mut r: Reader) -> Vec<u8> { r.spare.pop() ?? [] }
 pub fn Reader.unzip(mut r: Reader, d: [u8], body: u64, size: u64, mut out: Vec<u8>) fails { Handoff } {
     out.reserve(size + 16)
     let options = std.compress.deflate.Options { max_out: size, max_blocks: std.u64.MAX }
-    let got = match try std.compress.deflate.inflate_zlib_consumed_with_scratch_into(d[body..d.len()], options, mut r.scratch, mut out) { .Ok(x) => x.written, .Err(_) => std.u64.MAX }
+    let got = match try std.compress.deflate.inflate_zlib_consumed_with_scratch_into(d[body..], options, mut r.scratch, mut out) { .Ok(x) => x.written, .Err(_) => std.u64.MAX }
     if got != size { fail Handoff { why: "an object does not unpack" } }
 }
 
@@ -302,8 +299,7 @@ pub fn Reader.load(mut r: Reader, st: Store, loc: u64) -> u64 fails { Handoff } 
         slot = r.find(at, 0)
         if slot != NONE.to_u64() { kind = r.kinds[slot]; break }
     }
-    while r.chain.len() > 0 {
-        let next = r.chain.pop() ?? 0
+    while r.chain.try_pop() is .Some(next) {
         let e = st.entry(next)?
         let delta = std.mem.take(mut r.delta)
         delta.clear()
@@ -393,7 +389,7 @@ priv fn Reader.load_loose_file(mut r: Reader, st: Store, oid: [u8]) -> u64 needs
         }
         if size != n - nul - 1 { fail Handoff { why: "a loose object is damaged" } }
         let out = r.blank()
-        out.push_bytes(raw.view_of()[nul + 1..n])
+        out.push_bytes(raw[nul + 1..n])
         return r.keep(key, key2, kind, move out)
     }
     fail Handoff { why: OBJECT_MISSING }

@@ -7,16 +7,16 @@ namespace pickaxe
 priv fn slot_of(hash: u64, slots: u64) -> u64 { ((hash & 0xFFFF_FFFF) * slots) >> 32 }
 
 /// Slots for the index: a number plus one in each, 0 where nothing is. `hash_of` gives an entry's hash.
-priv fn make_slots(count: u64, hash_of: |u64| -> u64) -> Vec<u8> {
+priv fn make_slots(count: u64, hash_of: u64 -> u64) -> Vec<u8> {
     if count == 0 { return [] }
     let size = count + count / 2 + 1
-    let table: Vec<u32> = Vec.filled<u32>(size, 0)
+    let table: Vec<u32> = Vec.filled(size, 0)
     for k in 0..count {
         let i = slot_of(hash_of(k), size)
         while table[i] != 0 { i += 1; if i == size { i = 0 } }
         table[i] = (k + 1).to_u32()
     }
-    let out: Vec<u8> = Vec.with_capacity<u8>(size * 4)
+    let out: Vec<u8> = Vec.with_capacity(size * 4)
     for x in table { out.push_u32_le(x) }
     out
 }
@@ -33,13 +33,13 @@ pub struct Oids {
     stale: bool
 }
 
-pub fn Oids.new() -> Oids { Oids { raw: [], slots: [], known: 0, table: Vec.filled<u32>(64, 0), stale: false } }
+pub fn Oids.new() -> Oids { Oids { raw: [], slots: [], known: 0, table: Vec.filled(64, 0), stale: false } }
 
 @inline
 pub fn Oids.len(o: Oids) -> u64 { o.raw.len() / 20 }
 
 @inline
-pub fn Oids.id(o: Oids, k: u64) -> [u8] { o.raw.view_of()[k * 20..k * 20 + 20] }
+pub fn Oids.id(o: Oids, k: u64) -> [u8] { o.raw[k * 20..k * 20 + 20] }
 
 @inline
 priv fn oid_slot(oid: [u8], at: u64, mask: u64) -> u64 { std.bytes.load_u64_le(oid, at) & mask }
@@ -47,14 +47,13 @@ priv fn oid_slot(oid: [u8], at: u64, mask: u64) -> u64 { std.bytes.load_u64_le(o
 priv fn Oids.find_slot(o: Oids, oid: [u8], at: u64) -> u32 {
     let size = o.slots.len() / 4
     let i = slot_of(std.bytes.load_u32_le(oid, at + 4).to_u64(), size)
-    while true {
+    loop {
         let t = nth(o.slots, i)
         if t == 0 { return NONE }
         if same_oid(o.raw, (t - 1).to_u64() * 20, oid, at) { return t - 1 }
         i += 1
         if i == size { i = 0 }
     }
-    NONE
 }
 
 /// The number of an id, or `NONE`.
@@ -63,13 +62,12 @@ pub fn Oids.find(o: Oids, oid: [u8], at: u64) -> u32 {
     let mask = o.table.len() - 1
     let i = oid_slot(oid, at, mask)
     let raw: [u8] = o.raw
-    while true {
+    loop {
         let t = o.table[i]
         if t == 0 { return NONE }
         if same_oid(raw, (t - 1).to_u64() * 20, oid, at) { return t - 1 }
         i = (i + 1) & mask
     }
-    NONE
 }
 
 /// The number of this id, and whether it is new.
@@ -100,7 +98,7 @@ pub fn Oids.ready(mut o: Oids) {
 }
 
 priv fn Oids.rehash(mut o: Oids, size: u64) {
-    let table: Vec<u32> = Vec.filled<u32>(size, 0)
+    let table: Vec<u32> = Vec.filled(size, 0)
     for k in o.known..o.len() {
         let i = oid_slot(o.raw, k * 20, size - 1)
         while table[i] != 0 { i = (i + 1) & (size - 1) }
@@ -110,13 +108,13 @@ priv fn Oids.rehash(mut o: Oids, size: u64) {
 }
 
 /// The slots for all ids there are.
-pub fn Oids.make_slots(o: Oids) -> Vec<u8> { make_slots(o.len(), |k: u64| -> u64 { nth(o.raw, k * 5 + 1).to_u64() }) }
+pub fn Oids.make_slots(o: Oids) -> Vec<u8> { make_slots(o.len()) { k => nth(o.raw, k * 5 + 1).to_u64() } }
 
 /// Byte strings, numbered in order of arrival.
 /// See `Oids` for the last four.
 pub struct Names { text: Vec<u8>, ends: Table, hashes: Table, slots: Vec<u8>, known: u64, table: Vec<u32>, stale: bool }
 
-pub fn Names.new() -> Names { Names { text: [], ends: Table.new(), hashes: Table.new(), slots: [], known: 0, table: Vec.filled<u32>(64, 0), stale: false } }
+pub fn Names.new() -> Names { Names { text: [], ends: Table.new(), hashes: Table.new(), slots: [], known: 0, table: Vec.filled(64, 0), stale: false } }
 
 @inline
 pub fn Names.len(n: Names) -> u64 { n.ends.size() / 4 }
@@ -124,7 +122,7 @@ pub fn Names.len(n: Names) -> u64 { n.ends.size() / 4 }
 @inline
 pub fn Names.at(n: Names, i: u64) -> [u8] {
     let from: u64 = if i == 0 { 0 } else { n.ends.at(i - 1).to_u64() }
-    n.text.view_of()[from..n.ends.at(i).to_u64()]
+    n.text[from..n.ends.at(i).to_u64()]
 }
 
 pub fn Names.add(mut n: Names, name: [u8]) -> (u32, bool) {
@@ -168,7 +166,7 @@ pub fn Names.ready(mut n: Names) {
 }
 
 priv fn Names.rehash(mut n: Names, size: u64) {
-    let table: Vec<u32> = Vec.filled<u32>(size, 0)
+    let table: Vec<u32> = Vec.filled(size, 0)
     for j in n.known..n.len() {
         let i = n.hashes.at(j).to_u64() & (size - 1)
         while table[i] != 0 { i = (i + 1) & (size - 1) }
@@ -177,4 +175,4 @@ priv fn Names.rehash(mut n: Names, size: u64) {
     n.table = move table
 }
 
-pub fn Names.make_slots(n: Names) -> Vec<u8> { make_slots(n.len(), |k: u64| -> u64 { n.hashes.at(k).to_u64() }) }
+pub fn Names.make_slots(n: Names) -> Vec<u8> { make_slots(n.len()) { k => n.hashes.at(k).to_u64() } }

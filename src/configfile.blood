@@ -62,7 +62,7 @@ priv fn ConfigText.value(mut t: ConfigText, mut out: Vec<u8>) -> bool {
     let comment = false
     // Where the white space began that is dropped if nothing follows it. Zero means there is none.
     let keep: u64 = 0
-    while true {
+    loop {
         let c = t.next()
         if c == '\n' {
             if quoted { return false }
@@ -90,12 +90,11 @@ priv fn ConfigText.value(mut t: ConfigText, mut out: Vec<u8>) -> bool {
         if c == '"' { quoted = !quoted; continue }
         out.push(c)
     }
-    false
 }
 
 /// `[name]` or `[name "part"]`, after the bracket.
 priv fn ConfigText.section(mut t: ConfigText, mut name: Vec<u8>) -> bool {
-    while true {
+    loop {
         let c = t.next()
         if t.ended { return false }
         if c == ']' { return name.len() > 0 }
@@ -118,7 +117,6 @@ priv fn ConfigText.section(mut t: ConfigText, mut name: Vec<u8>) -> bool {
         if !is_key_byte(c) && c != '.' { return false }
         name.push(lower_byte(c))
     }
-    false
 }
 
 /// The settings in a file; `.None` when git would stop at a mistake in it.
@@ -129,7 +127,7 @@ priv fn parse_config(data: [u8]) -> Option<Vec<Setting>> {
     let out: Vec<Setting> = []
     let stem: Vec<u8> = []
     let comment = false
-    while true {
+    loop {
         let c = t.next()
         if c == '\n' {
             if t.ended { return .Some(out) }
@@ -158,7 +156,6 @@ priv fn parse_config(data: [u8]) -> Option<Vec<Setting>> {
         if stem.len() == 0 { return .None }
         out.push(Setting { key: move key, value: move value, has_value })
     }
-    .None
 }
 
 /// A key from the environment as git stores it: all but the middle in lower case.
@@ -241,7 +238,7 @@ priv fn ConfigReader.included(r: ConfigReader, value: [u8], file: str) -> str fa
     if p.is_empty() || p.starts_with("%(") || p.starts_with(":(") { fail Unusual { what: "an included path is unusual" } }
     if p.starts_with("~") {
         if p.len() > 1 && p.byte(1) != '/' { fail Unusual { what: "an included path names a user" } }
-        p = "${r.home()?}${p[1..p.len()]}"
+        p = "${r.home()?}${p[1..]}"
     }
     if starts_with_dir(p) { return p }
     if file.is_empty() { fail Unusual { what: "a relative include comes from no file" } }
@@ -252,7 +249,7 @@ priv fn ConfigReader.included(r: ConfigReader, value: [u8], file: str) -> str fa
 /// already differs from those: then git gives up at once.
 priv fn fits(pattern: [u8], plain: u64, text: [u8], fold: bool) -> Option<bool> {
     if text.len() < plain || !same_text(text[0..plain], pattern[0..plain], fold) { return .None }
-    .Some(wild_match(pattern[plain..pattern.len()], text[plain..text.len()], true, fold))
+    .Some(wild_match(pattern[plain..], text[plain..], true, fold))
 }
 
 /// `gitdir:` and `gitdir/i:`, as git's include_by_path().
@@ -265,7 +262,7 @@ priv fn ConfigReader.in_place(r: ConfigReader, condition: str, file: str, fold: 
         if p.len() > 1 && p.byte(1) != '/' { fail Unusual { what: "a condition names a user" } }
         let home = r.home()?
         if !is_dir(home) { fail Unusual { what: "HOME is no directory" } }
-        p = "${real_path(home)?}${p[1..p.len()]}"
+        p = "${real_path(home)?}${p[1..]}"
     }
     // What comes from the file's own path is no pattern.
     let plain: u64 = 0
@@ -273,7 +270,7 @@ priv fn ConfigReader.in_place(r: ConfigReader, condition: str, file: str, fold: 
         if file.is_empty() { fail Unusual { what: "a relative condition comes from no file" } }
         let folder = folder_of(real_path(file)?)
         plain = folder.len()
-        p = "${folder}${p[2..p.len()]}"
+        p = "${folder}${p[2..]}"
     } else if !starts_with_dir(p) { p = "**/$p" }
     if p.ends_with("/") { p.push("**") }
     if r.moved { fail Unusual { what: "core.worktree is set and a condition asks for the place" } }
@@ -293,7 +290,7 @@ priv fn ConfigReader.in_place(r: ConfigReader, condition: str, file: str, fold: 
         if !fold && !(std.os.target() is .Linux) && hit != fits(p, plain, n, true) { fail Unusual { what: "a condition depends on upper and lower case" } }
         if !(std.os.target() is .Linux) && (hit is .Some(true) || std.bytes.find_non_ascii(n, 0, n.len()) < n.len()) {
             let root: u64 = if n.starts_with("/") { 1 } else { 3 }
-            if root == 3 && !(n.byte(0) >= 'A' && n.byte(0) <= 'Z') || !stored_as_written(n[0..root], n[root..n.len()]) {
+            if root == 3 && !(n.byte(0) >= 'A' && n.byte(0) <= 'Z') || !stored_as_written(n[0..root], n[root..]) {
                 fail Unusual { what: "a condition depends on how a folder is written" }
             }
         }
@@ -327,13 +324,13 @@ priv fn ConfigReader.on_branch(r: ConfigReader, condition: str) -> bool needs { 
     if !head.target.starts_with("refs/heads/") { return false }
     let p = condition.clone()
     if p.ends_with("/") { p.push("**") }
-    wild_match(p, head.target[11..head.target.len()], true, false)
+    wild_match(p, head.target[11..], true, false)
 }
 
 priv fn ConfigReader.holds(r: ConfigReader, condition: str, file: str) -> bool needs { std.sys.Fs } fails { Unusual } {
-    if condition.starts_with("gitdir:") { return r.in_place(condition[7..condition.len()], file, false)? }
-    if condition.starts_with("gitdir/i:") { return r.in_place(condition[9..condition.len()], file, true)? }
-    if condition.starts_with("onbranch:") { return r.on_branch(condition[9..condition.len()])? }
+    if condition.starts_with("gitdir:") { return r.in_place(condition[7..], file, false)? }
+    if condition.starts_with("gitdir/i:") { return r.in_place(condition[9..], file, true)? }
+    if condition.starts_with("onbranch:") { return r.on_branch(condition[9..])? }
     // Git takes conditions it does not know for false, and every few years it learns a new one.
     fail Unusual { what: "a condition is of another kind" }
 }
@@ -357,7 +354,7 @@ priv fn ConfigReader.take(mut r: ConfigReader, s: Setting, scope: str, file: str
         let last = s.key.len()
         while s.key[last - 1] != '.' { last -= 1 }
         // Git looks at the condition first, and may stop there, whatever the setting is called.
-        if last > 10 && r.holds(config_text(s.key.view_of()[10..last - 1])?, file)? && std.bytes.eq(s.key.view_of()[last..s.key.len()], b"path") {
+        if last > 10 && r.holds(config_text(s.key[10..last - 1])?, file)? && std.bytes.eq(s.key[last..], b"path") {
             more = true
             r.by_condition = true
         }
@@ -398,8 +395,7 @@ struct OwnWords { per_worktree: bool, moved: bool, bare: bool }
 /// Whether git reads this as yes or no without a question.
 priv fn plain_flag(s: Setting) -> Option<bool> {
     if !s.has_value { return .Some(true) }
-    let v: Vec<u8> = []
-    for c in s.value { v.push(lower_byte(c)) }
+    let v = [lower_byte(c) for c in s.value]
     for w in ["true", "yes", "on", "1"] { if std.bytes.eq(v, w) { return .Some(true) } }
     for w in ["false", "no", "off", "0", ""] { if std.bytes.eq(v, w) { return .Some(false) } }
     .None

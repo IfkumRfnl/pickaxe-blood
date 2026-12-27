@@ -60,7 +60,7 @@ pub fn Style.new(config: PrettyConfig) -> Style fails { Unsupported } {
     if config.pretty is .Some(v) { s.pretty(v)? }
     if config.date is .Some(v) { s.date = DateMode.parse(v)? }
     // An unknown log.decorate is ignored.
-    if config.decorate is .Some(v) { s.refs = pretty_ref_style(v) ?? RefStyle.Off }
+    if config.decorate is .Some(v) { s.refs = pretty_ref_style(v) ?? .Off }
     s
 }
 
@@ -285,11 +285,10 @@ pub fn Format.uses_mailmap(f: Format) -> bool { f.mailmap }
 /// `notes.displayRef`, `GIT_NOTES_REF` or `GIT_NOTES_DISPLAY_REF` name, exists.
 pub fn Format.shows_notes(f: Format) -> bool { f.notes }
 
-
 /// Which locale setting would change the dates.
 pub fn Format.locale(f: Format) -> DateLocale {
     if !(f.kind is .User) { return if f.kind is .Medium | .Fuller { f.date.locale() } else { .None } }
-    let found = DateLocale.None
+    let found: DateLocale = .None
     for op in f.ops {
         if !(op.what is .Author | .Committer) { continue }
         if op.part == 'r' || op.part == 'h' { found = .Messages }
@@ -675,8 +674,7 @@ priv fn Format.decorate(mut f: Format, s: [u8]) -> PrettyOne {
     if pretty_at(s, i) == ':' {
         i += 1
         while true {
-            let taken = false
-            for k in 0..5u64 {
+            let taken = for k in 0..5u64 {
                 let name = ["prefix", "suffix", "separator", "pointer", "tag"][k]
                 if !s[i..].starts_with(name) { continue }
                 let p = i + name.len()
@@ -697,9 +695,8 @@ priv fn Format.decorate(mut f: Format, s: [u8]) -> PrettyOne {
                     _ => { texts.tag = span }
                 }
                 i = if s[p] == ',' { p + 1 } else { p }
-                taken = true
-                break
-            }
+                break true
+            } else { false }
             if !taken { break }
         }
     }
@@ -1499,7 +1496,7 @@ priv fn pretty_wrap(mut out: std.bytes.Bytes, s: [u8], wrap: PrettyWrap, utf8: b
     let space: Option<u64> = .None
     let indent = wrap.first
     let w = indent.to_i64()
-    while true {
+    loop {
         let skip = pretty_escape(s, i)
         while skip > 0 { i += skip; skip = pretty_escape(s, i) }
         let c = pretty_at(s, i)
@@ -1542,7 +1539,6 @@ priv fn pretty_wrap(mut out: std.bytes.Bytes, s: [u8], wrap: PrettyWrap, utf8: b
         indent = wrap.rest
         w = indent.to_i64()
     }
-    true
 }
 
 /// The length of a colour sequence at `i`, or 0.

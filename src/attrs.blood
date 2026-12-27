@@ -86,7 +86,7 @@ priv fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { 
             for c in name { if c == '/' { rule.base_only = false } }
             while rule.plain < name.len() && !is_glob_byte(name[rule.plain]) { rule.plain += 1 }
             rule.ending = rule.base_only && name[0] == '*'
-            for c in name[1..name.len()] { if is_glob_byte(c) { rule.ending = false } }
+            for c in name[1..] { if is_glob_byte(c) { rule.ending = false } }
         }
         i = e
         while true {
@@ -105,7 +105,7 @@ priv fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { 
                 if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { fail Handoff { why: bad } }
             }
             rule.names.push(lossy(word[from..eq]))
-            rule.values.push(if sign == '-' { UNSET.clone() } else if sign == '!' { UNSPECIFIED.clone() } else if eq == word.len() { SET.clone() } else { lossy(word[eq + 1..word.len()]) })
+            rule.values.push(if sign == '-' { UNSET.clone() } else if sign == '!' { UNSPECIFIED.clone() } else if eq == word.len() { SET.clone() } else { lossy(word[eq + 1..]) })
         }
         f.rules.push(move rule)
     }
@@ -118,19 +118,19 @@ priv fn AttrFile.applies(f: AttrFile, r: AttrRule, path: [u8], base: u64, fold: 
     // A pattern for directories only never fits a file.
     if p.len() > 0 && p[p.len() - 1] == '/' { return false }
     if r.base_only {
-        let name = path[base..path.len()]
+        let name = path[base..]
         if r.plain == p.len() { return same_text(p, name, fold) }
-        if r.ending { return name.len() + 1 >= p.len() && same_text(p[1..p.len()], name[name.len() + 1 - p.len()..name.len()], fold) }
+        if r.ending { return name.len() + 1 >= p.len() && same_text(p[1..], name[name.len() + 1 - p.len()..], fold) }
         return wild_match(p, name, false, fold)
     }
     if path.len() < f.dir.len() || !same_text(path[0..f.dir.len()], f.dir, fold) { return false }
     let from: u64 = if p[0] == '/' { 1 } else { 0 }
-    let name = path[f.dir.len()..path.len()]
-    let rest = p[from..p.len()]
+    let name = path[f.dir.len()..]
+    let rest = p[from..]
     if r.plain == p.len() { return same_text(rest, name, fold) }
-    let head = r.plain - std.num.min<u64>(r.plain, from)
+    let head = r.plain - std.num.min(r.plain, from)
     if name.len() < head || !same_text(rest[0..head], name[0..head], fold) { return false }
-    wild_match(rest[head..rest.len()], name[head..name.len()], true, fold)
+    wild_match(rest[head..], name[head..], true, fold)
 }
 
 pub fn Attributes.open(place_dir: str, repo: Repo, config: Config, textconv: bool) -> Attributes needs { std.sys.Fs, std.sys.Process } fails { Handoff } {
@@ -154,7 +154,7 @@ pub fn Attributes.open(place_dir: str, repo: Repo, config: Config, textconv: boo
     if config.attributes is .Some(known) { files = known.clone() }
     else {
         for line in lossy(ask_git(place_dir, ["var", "-l"])?).lines() {
-            if line.starts_with("GIT_ATTR_SYSTEM=") || line.starts_with("GIT_ATTR_GLOBAL=") { files.push(line[16..line.len()].clone()) }
+            if line.starts_with("GIT_ATTR_SYSTEM=") || line.starts_with("GIT_ATTR_GLOBAL=") { files.push(line[16..].clone()) }
         }
     }
     for path in files {
@@ -212,7 +212,7 @@ pub fn Attributes.learn(mut a: Attributes, h: History, paths: [u32]) needs { std
 @inline
 pub fn Attributes.of(a: Attributes, path: u32) -> u8 {
     if path.to_u64() >= a.known.len() || a.known[path.to_u64()] == 0 { return AS_AUTO }
-    std.num.min<u8>(a.known[path.to_u64()] - 1, AS_CONVERTED)
+    std.num.min(a.known[path.to_u64()] - 1, AS_CONVERTED)
 }
 
 /// The driver that converts the files at a path.

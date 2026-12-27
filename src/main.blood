@@ -1,7 +1,7 @@
 /// `pickaxe`: when did this text appear or vanish? `git log -S` and `-G`, answered at once.
 namespace pickaxe
 
-priv fn word(w: str) -> std.bytes.Bytes { let b = std.bytes.Bytes.new(); b.push_str(w); b }
+priv fn word(w: str) -> std.bytes.Bytes { std.text.into_bytes(w.clone()) }
 
 /// The command as git wants it: `pickaxe -C dir -Stext` leaves out the word `log`.
 priv fn git_words(words: Vec<std.bytes.Bytes>) -> Vec<std.bytes.Bytes> {
@@ -16,10 +16,9 @@ priv fn git_words(words: Vec<std.bytes.Bytes>) -> Vec<std.bytes.Bytes> {
     while k < words.len() {
         let w: [u8] = words[k]
         if std.bytes.eq(w, b"-C") || std.bytes.eq(w, b"-c") || std.bytes.eq(w, b"--git-dir") || std.bytes.eq(w, b"--work-tree") || std.bytes.eq(w, b"--namespace") || std.bytes.eq(w, b"--config-env") { k += 2; continue }
-        let plain = false
-        for o in ["-p", "-P", "--paginate", "--no-pager", "--bare", "--no-replace-objects", "--no-lazy-fetch", "--no-optional-locks", "--no-advice",
-            "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs"] { if std.bytes.eq(w, o) { plain = true } }
-        for o in ["--git-dir=", "--work-tree=", "--namespace=", "--config-env=", "--exec-path=", "--attr-source="] { if starts_with_at(w, 0, o) { plain = true } }
+        let plain = ["-p", "-P", "--paginate", "--no-pager", "--bare", "--no-replace-objects", "--no-lazy-fetch", "--no-optional-locks", "--no-advice",
+            "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs"].any { o => std.bytes.eq(w, o) }
+            || ["--git-dir=", "--work-tree=", "--namespace=", "--config-env=", "--exec-path=", "--attr-source="].any { o => starts_with_at(w, 0, o) }
         if !plain { break }
         k += 1
     }
@@ -49,8 +48,7 @@ priv fn run_git(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Process, std.
 /// Some output is out already when git has to take over: git starts from the beginning, and what
 /// has been printed is left out of what it says.
 priv fn run_git_from(args: [str], sent: u64, sum: u64) -> u8 needs { std.sys.Process, std.sys.Stdio } {
-    let words: Vec<std.bytes.Bytes> = []
-    for a in args { words.push(word(a)) }
+    let words = [word(a) for a in args]
     let cmd = std.sys.command("git")
     let first = true
     for w in git_words(words) { if !first { std.sys.arg(mut cmd, lossy(w)) }; first = false }
@@ -62,13 +60,13 @@ priv fn run_git_from(args: [str], sent: u64, sum: u64) -> u8 needs { std.sys.Pro
         let out = std.bytes.Bytes.new()
         let same = true
         while (child.read_stdout_some(mut out) ?? 0) > 0 {
-            let skip = std.num.min<u64>(sent - seen, out.len())
+            let skip = std.num.min(sent - seen, out.len())
             its = add_to_sum(its, out.view_of()[0..skip])
             seen += skip
             if seen == sent {
                 if its != sum { same = false; break }
                 let rest = std.bytes.Bytes.new()
-                rest.push_bytes(out.view_of()[skip..out.len()])
+                rest.push_bytes(out.view_of()[skip..])
                 if (try std.sys.Stdio.write_out(rest)) is .Err(_) { break }
             }
             out.clear()
@@ -121,15 +119,14 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
     config.refuse_special()?
     config.refuse_homeless()?
     repo.check_place(config)?
-    let own = false
-    for k in config.keys { if k.starts_with("pretty.") { own = true } }
+    let own = config.keys.any { k => k.starts_with("pretty.") }
     let style = try {
         Style.new(PrettyConfig {
             pretty: config.text("format.pretty"), date: config.text("log.date"), decorate: config.text("log.decorate"),
             abbrev_commit: config.flag("log.abbrevcommit", false)?, mailmap: config.flag("log.mailmap", true)?, own_formats: own,
         })?
     } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" }, Handoff { why } => fail Handoff { why } }
-    let q = Query.parse(args[i..args.len()], mut style)?
+    let q = Query.parse(args[i..], mut style)?
     let place = Place { dir: full, repo: move repo, config: move config }
 
     let dirs = object_dirs(place.repo)?
@@ -151,8 +148,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
         let question = Question.read(mut q, place, st, mut r)?
         if run_direct(false, q, question, style, place, st, names, from, store, mut r, mut sink)? is .Some(code) { .Ok(code) } else {
             if !store.home.is_empty() && !fresh_index { store.names = map_index(store.dir, sizes, mut index_maps) }
-            let files: Vec<[u8]> = []
-            for k in 0..store.names.len() { files.push(index_maps[k].view_of()) }
+            let files = [index_maps[k].view_of() for k in 0..store.names.len()]
             .Ok(run_search(q, move question, style, place, st, names, from, store, files, mut r, mut sink)?)
         }
     } catch { e => .Err(e) }

@@ -76,10 +76,8 @@ priv fn read_trust(home: str) -> Vec<str> needs { std.sys.Fs } {
     let .Some(d) = read_file("$home/$TRUST_NOTE") else { return [] }
     let lines = lossy(d).split("\n")
     if lines[0] != TRUST_NOTE_HEAD { return [] }
-    let out: Vec<str> = []
     // The last line is whole only if a line break follows it.
-    for i in 1..lines.len() - 1 { out.push(lines[i].clone()) }
-    out
+    [lines[i].clone() for i in 1..lines.len() - 1]
 }
 
 /// Whether git has said yes to this repository, and nothing speaks for a new owner since.
@@ -98,8 +96,8 @@ pub fn Standing.is_known(s: Standing, home: str) -> bool needs { std.sys.Fs } {
     false
 }
 
-/// Git has said yes.
-pub fn Standing.remember(s: Standing, home: str) needs { std.sys.Fs, std.sys.Clock } {
+/// Git has said yes. This may fail: without the note it is asked again.
+pub fn Standing.remember(s: Standing, home: str) needs { std.sys.Fs } {
     if s.id.is_empty() || home.is_empty() { return }
     let text = std.bytes.Bytes.new()
     text.push_str("$TRUST_NOTE_HEAD\n${s.id}")
@@ -113,5 +111,6 @@ pub fn Standing.remember(s: Standing, home: str) needs { std.sys.Fs, std.sys.Clo
         text.push_byte('\n')
         left -= 1
     }
-    if (try std.sys.Fs.make_dir_all(home)) is .Ok(_) { let _ = try place_file(home, TRUST_NOTE, text) }
+    std.sys.Fs.make_dir_all(home) ?? ()
+    place_file(home, TRUST_NOTE, text) ?? ()
 }

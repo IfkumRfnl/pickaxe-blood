@@ -24,7 +24,7 @@ pub fn run_and_read(dir: str, args: [str], input: [u8]) -> GitSaid needs { std.s
         child.close_stdin()
         while (child.read_stdout_some(mut out) ?? 0) > 0 {}
         let end = std.sys.IoChild.close(move child)?
-        GitSaid { ok: end.status == std.sys.Exit.Code { code: 0 }, out: move out, quiet: end.stderr.is_empty(), err: lossy(end.stderr) }
+        GitSaid { ok: end.status == .Code { code: 0 }, out: move out, quiet: end.stderr.is_empty(), err: lossy(end.stderr) }
     } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
 }
 
@@ -99,19 +99,24 @@ pub fn add_to_sum(sum: u64, d: [u8]) -> u64 {
 }
 
 pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio } {
-    let skip = std.num.min<u64>(s.known, s.out.len())
+    let skip = std.num.min(s.known, s.out.len())
     s.known -= skip
     if s.out.len() == skip || s.closed { s.out.clear(); return }
     s.started = true
     s.sent += s.out.len() - skip
-    s.sum = add_to_sum(s.sum, s.out.view_of()[skip..s.out.len()])
-    try { std.sys.Stdio.write_out(s.out.view_of()[skip..s.out.len()])? } catch {
+    s.sum = add_to_sum(s.sum, s.out.view_of()[skip..])
+    try { std.sys.Stdio.write_out(s.out.view_of()[skip..])? } catch {
         std.sys.IoError { kind, .. } => {
             s.closed = true
             // Git puts /dev/null in the place of a stdout that is closed.
-            if !(kind is .BrokenPipe) && !(kind is .Other { code: 9 }) {
+            if !(kind is .BrokenPipe | .Other { code: 9 }) {
                 s.failed = 128
-                let why = if kind is .Other { code } { if code == 28 { "No space left on device" } else { "error $code" } } else { "$kind" }
+                let why = match kind {
+                    .Other { code: 28 } => "No space left on device",
+                    .Other { code } => "error $code",
+                    .NotPermitted => "error 1",
+                    _ => "$kind",
+                }
                 std.sys.Stdio.eprintln("fatal: write failure on 'stdout': $why")
             }
         },
@@ -162,15 +167,13 @@ pub fn Question.read(mut q: Query, place: Place, st: Store, mut r: Reader) -> Qu
     let bases_of: Vec<(u64, u64)> = []
     let passed: Vec<u8> = []
     let every: Vec<Ref> = []
-    let want_all = false
-    for a in q.revs { if a.kind != .Name { want_all = true } }
-    if want_all { every = refs.all()? }
+    if q.revs.any({ a => a.kind != .Name }) { every = refs.all()? }
     for n in 0..q.revs.len() {
         let a = q.revs[n]
         let flags: u8 = if a.negated { UNINTERESTING | BOTTOM } else { 0 }
         if a.kind == .Name {
             let text = a.text.clone()
-            let word: str = if text.starts_with("^") { text[1..text.len()].clone() } else { text.clone() }
+            let word: str = if text.starts_with("^") { text[1..].clone() } else { text.clone() }
             let word_is_path = !q.dashdash && path_exists(join(place.dir, word))
             let as_rev = try { r.name_tips(st, refs, text, flags, mut tip_ids, mut tip_flags, mut bases_of, mut passed)?; "" } catch { Handoff { why } => why.clone() }
             if as_rev.is_empty() {
@@ -226,13 +229,13 @@ pub fn Question.read(mut q: Query, place: Place, st: Store, mut r: Reader) -> Qu
     }
     limits.finish()
     if limits.is_empty() && !repo.prefix.is_empty() { limits = PathSpec.none() }
-    let walk = WalkOptions { ..q.walk }
+    let walk = q.walk
     if q.ages.len() > 0 {
         let args: Vec<str> = ["rev-parse"]
         for a in q.ages { args.push(a.clone()) }
         for line in lossy(ask_git(place.dir, args)?).lines() {
             let eq = line.find("=") ?? line.len()
-            let v = if eq < line.len() { std.num.parse_i64(line[eq + 1..line.len()]) ?? -1 } else { -1 }
+            let v = if eq < line.len() { std.num.parse_i64(line[eq + 1..]) ?? -1 } else { -1 }
             if v < 0 { fail Handoff { why: "a date limit is unusual" } }
             if line.starts_with("--max-age=") { walk.max_age = v } else if line.starts_with("--min-age=") { walk.min_age = v }
         }
@@ -293,7 +296,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         index.rest(mut h, mut records, workers)?
         while true {
             h.need_pairs(st, passes, near, workers)?
-            let known: Vec<bool> = Vec.filled<bool>(h.len(), false)
+            let known: Vec<bool> = Vec.filled(h.len(), false)
             for c in passes { known[c.to_u64()] = true }
             let edge: Vec<u32> = []
             for c in passes {
@@ -305,7 +308,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
             let sums = path_sums(h, passes, edges, covered(h, limits)?)
             let (list, w) = walk_commits(h, tips, read, walk, sums)
             let more = false
-            let within: Vec<bool> = Vec.filled<bool>(h.len(), false)
+            let within: Vec<bool> = Vec.filled(h.len(), false)
             for c in passes { within[c.to_u64()] = true }
             for c in w.asked { if !within[c.to_u64()] { passes.push(c); more = true } }
             if more { passes.sort(); continue }
@@ -361,8 +364,7 @@ pub fn finish(q: Query, place: Place, st: Store, h: History, any: u32, move hits
         nothing.closed = true
         return git_shows(q, place, h, hits, mut nothing)?
     }
-    let raw_body = false
-    for a in q.show_args { if a.contains("B") && a.contains("%") { raw_body = true } }
+    let raw_body = q.show_args.any { a => a.contains("B") && a.contains("%") }
     if sink.failed != 0 { return sink.failed }
     if !all_have_messages(h, st, hits, raw_body)? { fail Handoff { why: "a commit without a proper message" } }
     if hits.len() > 0 { return git_shows(q, place, h, hits, mut sink)? }
@@ -371,10 +373,9 @@ pub fn finish(q: Query, place: Place, st: Store, h: History, any: u32, move hits
 
 /// Which paths the limits cover, by number.
 priv fn covered(h: History, limits: PathSpec) -> Vec<u8> fails { Handoff } {
-    if limits.is_empty() { return Vec.filled<u8>(h.paths.len(), 1) }
-    let link: Vec<bool> = Vec.filled<bool>(h.paths.len(), false)
-    let some = false
-    for b in 0..h.links.size() { if h.links.byte(b) != 0 { some = true; break } }
+    if limits.is_empty() { return Vec.filled(h.paths.len(), 1) }
+    let link: Vec<bool> = Vec.filled(h.paths.len(), false)
+    let some = for b in 0..h.links.size() { if h.links.byte(b) != 0 { break true } } else { false }
     if some {
         for c in 0..h.len() {
             if !h.has_pairs(c) { continue }
@@ -384,7 +385,7 @@ priv fn covered(h: History, limits: PathSpec) -> Vec<u8> fails { Handoff } {
             }
         }
     }
-    let inside: Vec<u8> = Vec.with_capacity<u8>(h.paths.len())
+    let inside: Vec<u8> = Vec.with_capacity(h.paths.len())
     for p in 0..h.paths.len() {
         let yes = limits.matches(h.paths.at(p), false)
         if link[p] && limits.matches(h.paths.at(p), true) != yes { fail Handoff { why: SLASH_AFTER_LINK } }
@@ -415,16 +416,16 @@ struct Finder {
 }
 
 /// `dir` is where the index is, or empty. `keeps`: write down what is found out, for the index.
-pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, sizes: Sizes, dir: str, keeps: bool) -> Finder needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Handoff } {
+pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, sizes: Sizes, dir: str, keeps: bool) -> Finder needs { std.sys.Env, std.sys.Clock } fails { Handoff } {
     // Options that make git pair or diff files differently: then it gets every commit that could count.
-    let loose = place.config.get("diff.context") is .Some(_) && (q.look is .Lines) && !q.git_does.is_empty()
-    for a in q.show_args { if (a.starts_with("-M") && a.len() > 2) || a.starts_with("-U") || a.starts_with("--unified") || a.starts_with("--find-renames=") { loose = true } }
+    let loose = place.config.get("diff.context") is .Some(_) && q.look == .Lines && !q.git_does.is_empty()
+        || q.show_args.any { a => (a.starts_with("-M") && a.len() > 2) || a.starts_with("-U") || a.starts_with("--unified") || a.starts_with("--find-renames=") }
     let by_default = place.config.renames()?
     Finder {
         case: Case {
             counts: Counts.new(), records, probe: make_probe(q, sizes)?,
             options: JudgeOptions {
-                lines: q.look is .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), git_renames: loose || (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, crowd: sizes.crowd, inside: [], attrs: .None, loose,
+                lines: q.look == .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), git_renames: loose || (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, crowd: sizes.crowd, inside: [], attrs: .None, loose,
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
@@ -433,7 +434,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
     }
 }
 
-priv fn Finder.whole(f: Finder) -> bool { (f.case.probe is .WholeText { .. }) || (f.case.probe is .WholeMatches { .. }) }
+priv fn Finder.whole(f: Finder) -> bool { f.case.probe is .WholeText | .WholeMatches }
 
 /// Searches the commits in batches and shows the hits, or collects them in `hits` when git is to show them.
 priv fn Finder.go(
@@ -459,9 +460,9 @@ priv fn Finder.go(
     let at: u64 = 0
     let size = if index.have.blobs > 0 { st.sizes.first_later } else { st.sizes.first }
     // Of a few hits that are wanted, the first is rarely far away, and judging takes longer than looking.
-    if q.max_count >= 0 && !q.reverse { size = std.num.min<u64>(size, std.num.clamp(q.max_count.to_u64(), 4, 1_000_000) * 4) }
+    if q.max_count >= 0 && !q.reverse { size = std.num.min(size, std.num.clamp(q.max_count.to_u64(), 4, 1_000_000) * 4) }
     while at < commits.len() {
-        let batch = commits[at..std.num.min<u64>(at + size, commits.len())]
+        let batch = commits[at..std.num.min(at + size, commits.len())]
         at += batch.len()
         size *= 4
         if f.show_some(mut h, mut index, st, q, place, limits, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)? { break }
@@ -477,7 +478,7 @@ priv fn Finder.passes_over_binaries(f: Finder) -> bool { f.case.options.lines &&
 /// Leaves out the big records of versions that have no say in this search: those that no commit has
 /// under the path limits, and those that -G passes over. A version that another one is described
 /// against is needed for that one's count.
-priv fn Finder.leave_out(f: Finder, h: History, place: Place, q: Query, limits: PathSpec, commits: [u32], mut todo: Vec<(u32, BlockRef)>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Handoff } {
+priv fn Finder.leave_out(f: Finder, h: History, place: Place, q: Query, limits: PathSpec, commits: [u32], mut todo: Vec<(u32, BlockRef)>) needs { std.sys.Fs, std.sys.Process } fails { Handoff } {
     // Of a commit that the index does not know nobody can say yet which files it has.
     for c in commits { if h.done.byte(c.to_u64()) == 0 { return } }
     let inside = covered(h, limits)?
@@ -487,7 +488,7 @@ priv fn Finder.leave_out(f: Finder, h: History, place: Place, q: Query, limits: 
     let kinds: Option<Attributes> = .None
     if f.passes_over_binaries() {
         let paths: Vec<u32> = []
-        let seen: Vec<bool> = Vec.filled<bool>(h.paths.len(), false)
+        let seen: Vec<bool> = Vec.filled(h.paths.len(), false)
         for c in these {
             let list = h.list_of(c.to_u64())
             for i in 0..list.len() / 12 {
@@ -500,7 +501,7 @@ priv fn Finder.leave_out(f: Finder, h: History, place: Place, q: Query, limits: 
         // Where git may have something to say about the attributes, everything is read.
         kinds = try { let a = Attributes.open(place.dir, place.repo, place.config, q.textconv)?; a.learn(h, paths)?; .Some(move a) } catch { Handoff { .. } => .None }
     }
-    let wanted: Vec<bool> = Vec.filled<bool>(h.blobs.len(), false)
+    let wanted: Vec<bool> = Vec.filled(h.blobs.len(), false)
     for c in these {
         let list = h.list_of(c.to_u64())
         for i in 0..list.len() / 12 {
@@ -524,7 +525,7 @@ pub fn Finder.show_some(
     mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut hits: Vec<u32>, mut watch: Stopwatch,
 ) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let found = f.batch(mut h, mut index, st, q, place, limits, batch, workers, mut watch)?
-    for m in f.crowded { f.needed = std.num.max<u64>(f.needed, m.1) }
+    for m in f.crowded { f.needed = std.num.max(f.needed, m.1) }
     if f.crowded.len() > 0 && (!q.git_does.is_empty() || (q.max_count >= 0 && !q.reverse)) { fail Handoff { why: "there are too many files to look for renames" } }
     f.crowded.clear()
     let trouble = ""
@@ -559,15 +560,12 @@ priv fn Probe.texts(p: Probe) -> Vec<Vec<u8>> {
     }
 }
 
-priv fn has_converters(c: Config) -> bool {
-    for k in c.keys { if k.starts_with("diff.") && k.ends_with(".textconv") { return true } }
-    false
-}
+priv fn has_converters(c: Config) -> bool { c.keys.any { k => k.starts_with("diff.") && k.ends_with(".textconv") } }
 
 /// The files of these commits whose attributes could change the answer.
 priv fn Finder.telling_paths(f: Finder, h: History, commits: [u32]) -> Vec<u32> {
     let paths: Vec<u32> = []
-    let seen: Vec<bool> = Vec.filled<bool>(h.paths.len(), false)
+    let seen: Vec<bool> = Vec.filled(h.paths.len(), false)
     let counts = f.case.counts
     let options = f.case.options
     if f.converts {
@@ -605,10 +603,10 @@ priv fn Finder.telling_paths(f: Finder, h: History, commits: [u32]) -> Vec<u32> 
 }
 
 /// Looks them up.
-priv fn Finder.learn_attributes(mut f: Finder, h: History, st: Store, q: Query, place: Place, commits: [u32], workers: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
+priv fn Finder.learn_attributes(mut f: Finder, h: History, st: Store, q: Query, place: Place, commits: [u32], workers: u64) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
     if !f.converts && !f.case.counts.any { return }
     let stretches = if commits.len() < st.sizes.many { 1 } else { workers }
-    let parts: Vec<Vec<u32>> = std.tasks.run_workers(stretches, |w: u64| -> Vec<u32> { f.telling_paths(h, commits[commits.len() * w / stretches..commits.len() * (w + 1) / stretches]) })
+    let parts: Vec<Vec<u32>> = std.tasks.run_workers(stretches) { w => f.telling_paths(h, commits[commits.len() * w / stretches..commits.len() * (w + 1) / stretches]) }
     let paths: Vec<u32> = []
     for p in parts { for x in p { paths.push(x) } }
     if paths.len() == 0 { return }
@@ -640,7 +638,7 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
     let these = h.with_bases(batch)
     if f.whole() {
         let first = f.whole_records.need(h, these, f.case.options.inside, false)
-        let plan = Plan.new(h.paths.len(), f.whole_records.fresh.view_of()[first..f.whole_records.fresh.len()], f.whole_records.homes.view_of()[first..f.whole_records.homes.len()], st.sizes.group)
+        let plan = Plan.new(h.paths.len(), f.whole_records.fresh[first..], f.whole_records.homes[first..], st.sizes.group)
         let done = count_whole(h, st, plan, f.case.probe, workers)?
         for b in plan.order { f.whole_records.base.set(b.to_u64(), NONE) }
         f.case.counts.add(f.whole_records.base, done)
@@ -648,7 +646,7 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
     } else {
         let first = f.case.records.need(h, these, f.case.options.inside, true)
         if first < f.case.records.fresh.len() {
-            let plan = Plan.new(h.paths.len(), f.case.records.fresh.view_of()[first..f.case.records.fresh.len()], f.case.records.homes.view_of()[first..f.case.records.homes.len()], st.sizes.group)
+            let plan = Plan.new(h.paths.len(), f.case.records.fresh[first..], f.case.records.homes[first..], st.sizes.group)
             let done = build_records(h, st, plan, f.case.records.base, workers, f.case.probe, mut f.writer)?
             f.case.records.note(done)
             f.case.counts.add(f.case.records.base, done)
@@ -694,7 +692,7 @@ priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, text: str, flags:
         if text == ".." { fail Handoff { why: ".. is no revision" } }
         let both = dots + 2 < text.len() && text.byte(dots + 2) == '.'
         let a: str = text[0..dots].clone()
-        let b: str = text[(if both { dots + 3 } else { dots + 2 })..text.len()].clone()
+        let b: str = text[(if both { dots + 3 } else { dots + 2 })..].clone()
         let x = resolve_commit(mut r, st, refs, if a.is_empty() { "HEAD" } else { a }, mut passed)?
         let y = resolve_commit(mut r, st, refs, if b.is_empty() { "HEAD" } else { b }, mut passed)?
         if both && flags != 0 { fail Handoff { why: "a symmetric range is excluded" } }
@@ -706,13 +704,14 @@ priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, text: str, flags:
         return
     }
     let not = text.starts_with("^")
-    let name: str = if not { text[1..text.len()].clone() } else { text.clone() }
+    let name: str = if not { text[1..].clone() } else { text.clone() }
     let x = resolve_commit(mut r, st, refs, name, mut passed)?
     ids.push_bytes(x)
     out.push(if not { against } else { flags })
 }
 
 /// How git's regular expressions see characters here.
+@derive(Copy, Eq)
 enum Locale { Bytes, Utf8, Unknown }
 
 /// Only names that mean the same on every Linux are trusted: another may not be installed, and
@@ -802,29 +801,26 @@ pub fn repeats_bytes(p: [u8]) -> bool {
 
 /// Whether git looks for this text with a regular expression of the locale when the case does not
 /// matter. The escape character is not ASCII to git (`has_non_ascii`).
-pub fn follows_locale(text: [u8]) -> bool {
-    for c in text { if c >= 128 || c == 0x1b { return true } }
-    false
-}
+pub fn follows_locale(text: [u8]) -> bool { text.any { c => c >= 128 || c == 0x1b } }
 
 priv fn make_probe(q: Query, sizes: Sizes) -> Probe needs { std.sys.Env } fails { Handoff } {
     let text: [u8] = q.text
-    if (q.look is .Text) && !q.pickaxe_regex {
+    if q.look == .Text && !q.pickaxe_regex {
         if q.fold && follows_locale(text) { fail Handoff { why: "-i with a text that is not ASCII" } }
         let needle = Needle.new(text, q.fold)
         return if std.bytes.find_byte(text, 0, text.len(), '\n') < text.len() { .WholeText { needle: move needle } } else { .Text { needle: move needle } }
     }
     let mac = std.os.target() is .MacOs
     // From the first byte on that is no character macOS finds nothing more in a whole file.
-    if mac && !(q.look is .Lines) { fail Handoff { why: "--pickaxe-regex on macOS" } }
+    if mac && q.look != .Lines { fail Handoff { why: "--pickaxe-regex on macOS" } }
     if mac && !plain_operators(text) { fail Handoff { why: "a regular expression that macOS reads in its own way" } }
     let characters = locale()
-    let re = try { Regex.compile(text, q.fold, !(characters is .Bytes))? } catch { _ => fail Handoff { why: "the regular expression is not done here" } }
+    let re = try { Regex.compile(text, q.fold, characters != .Bytes)? } catch { _ => fail Handoff { why: "the regular expression is not done here" } }
     re.most_cells = sizes.cells
     // A repeat after a character of several bytes is about all of them, or about the last alone.
-    if characters is .Unknown && repeats_bytes(text) { fail Handoff { why: "a repeated character that depends on the locale" } }
-    if characters is .Unknown { re.distrust(mac) }
-    if q.look is .Lines { return .Lines { re: move re } }
+    if characters == .Unknown && repeats_bytes(text) { fail Handoff { why: "a repeated character that depends on the locale" } }
+    if characters == .Unknown { re.distrust(mac) }
+    if q.look == .Lines { return .Lines { re: move re } }
     if re.facts.line_local { .Matches { re: move re } } else { .WholeMatches { re: move re } }
 }
 
@@ -1117,9 +1113,8 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         }
         let here: Vec<RefLabel> = []
         if want.refs {
-            let has_head = false
             let me = s.named.find(oid, 0)
-            for l in s.labels { if l.commit == me && l.kind == .Head { has_head = true } }
+            let has_head = s.labels.any { l => l.commit == me && l.kind == .Head }
             // Git keeps adding to the front of its list.
             let i: u64 = if me == NONE { 0 } else { s.labels.len() }
             while i > 0 {

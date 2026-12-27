@@ -26,7 +26,7 @@ priv struct RxNfa {
     work: u64
 }
 
-priv fn RxNfa.add(mut n: RxNfa, kind: RxKind, arg: u32, constraint: u32) -> u32 fails { pickaxe.RegexError } {
+priv fn RxNfa.add(mut n: RxNfa, kind: RxKind, arg: u32, constraint: u32) -> u32 fails { RegexError } {
     if n.kinds.len() >= RX_MAX_NODES { rx_refuse("a pattern that expands too much")? }
     n.kinds.push(kind)
     n.args.push(arg)
@@ -40,7 +40,7 @@ priv fn RxNfa.add(mut n: RxNfa, kind: RxKind, arg: u32, constraint: u32) -> u32 
     (n.kinds.len() - 1).to_u32()
 }
 
-priv fn rx_build(mut p: RxParser, root: u32) -> RxNfa fails { pickaxe.RegexError } {
+priv fn rx_build(mut p: RxParser, root: u32) -> RxNfa fails { RegexError } {
     rx_merge_groups(mut p.tree, root)
     rx_lower_groups(mut p, root)?
 
@@ -119,7 +119,7 @@ priv fn rx_merge_groups(mut tree: Vec<RxTree>, root: u32) {
 }
 
 /// Turns each group into its opening mark, body and closing mark.
-priv fn rx_lower_groups(mut p: RxParser, root: u32) fails { pickaxe.RegexError } {
+priv fn rx_lower_groups(mut p: RxParser, root: u32) fails { RegexError } {
     for id in rx_postorder(p.tree, root) {
         let t = p.tree[id.to_u64()]
         if t.left != RX_NONE && p.tree[t.left.to_u64()].kind == .Group {
@@ -133,7 +133,7 @@ priv fn rx_lower_groups(mut p: RxParser, root: u32) fails { pickaxe.RegexError }
     }
 }
 
-priv fn rx_lower_group(mut p: RxParser, id: u32) -> u32 fails { pickaxe.RegexError } {
+priv fn rx_lower_group(mut p: RxParser, id: u32) -> u32 fails { RegexError } {
     let t = p.tree[id.to_u64()]
     let open = rx_node(mut p, .Open, RX_NONE, RX_NONE, t.arg)?
     let close = rx_node(mut p, .Close, RX_NONE, RX_NONE, t.arg)?
@@ -159,7 +159,7 @@ priv fn rx_insert(mut set: Vec<u32>, x: u32) {
 
 /// The union of two sorted lists.
 priv fn rx_union(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
-    let out = Vec.with_capacity<u32>(a.len() + b.len())
+    let out = Vec.with_capacity(a.len() + b.len())
     let i: u64 = 0
     let j: u64 = 0
     while i < a.len() || j < b.len() {
@@ -176,7 +176,7 @@ priv fn rx_union(a: Vec<u32>, b: Vec<u32>) -> Vec<u32> {
 }
 
 /// A copy of a node that also carries `constraint`.
-priv fn RxNfa.duplicate(mut n: RxNfa, origin: u32, constraint: u32) -> u32 fails { pickaxe.RegexError } {
+priv fn RxNfa.duplicate(mut n: RxNfa, origin: u32, constraint: u32) -> u32 fails { RegexError } {
     let o = origin.to_u64()
     let id = n.add(n.kinds[o], n.args[o], constraint | n.constraints[o])?
     n.duplicated[id.to_u64()] = true
@@ -194,7 +194,7 @@ priv fn RxNfa.find_duplicate(n: RxNfa, origin: u32, constraint: u32) -> u32 {
 }
 
 /// glibc's duplicate_node_closure.
-priv fn RxNfa.duplicate_closure(mut n: RxNfa, top: u32, top_clone: u32, root: u32, initial: u32, depth: u64) fails { pickaxe.RegexError } {
+priv fn RxNfa.duplicate_closure(mut n: RxNfa, top: u32, top_clone: u32, root: u32, initial: u32, depth: u64) fails { RegexError } {
     if depth > 200 { rx_refuse("a pattern that expands too much")? }
     let origin = top
     let clone_id = top_clone
@@ -238,7 +238,7 @@ priv fn RxNfa.duplicate_closure(mut n: RxNfa, top: u32, top_clone: u32, root: u3
 }
 
 /// The nodes reachable from each node without consuming text.
-priv fn RxNfa.all_closures(mut n: RxNfa) fails { pickaxe.RegexError } {
+priv fn RxNfa.all_closures(mut n: RxNfa) fails { RegexError } {
     let incomplete = false
     let id: u64 = 0
     while true {
@@ -256,7 +256,7 @@ priv fn RxNfa.all_closures(mut n: RxNfa) fails { pickaxe.RegexError } {
 }
 
 /// glibc's calc_eclosure_iter: the closure as far as it is known, stored once complete.
-priv fn RxNfa.closure(mut n: RxNfa, id: u32, root: bool, depth: u64) -> Vec<u32> fails { pickaxe.RegexError } {
+priv fn RxNfa.closure(mut n: RxNfa, id: u32, root: bool, depth: u64) -> Vec<u32> fails { RegexError } {
     if depth > RX_MAX_NODES { rx_refuse("a pattern that expands too much")? }
     let at = id.to_u64()
     let set: Vec<u32> = [id]

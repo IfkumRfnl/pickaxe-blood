@@ -43,7 +43,7 @@ priv fn midx_count(d: [u8], mut packs: Vec<str>) -> u64 fails { Handoff } {
 /// object directory each came from.
 pub fn Abbrev.new(st: Store, names: [str], dirs_of: [u64], use_midx: bool) -> Abbrev needs { std.sys.Fs } fails { Handoff } {
     let count: u64 = 0
-    let covered: Vec<bool> = Vec.filled<bool>(names.len(), false)
+    let covered: Vec<bool> = Vec.filled(names.len(), false)
     for k in 0..st.dirs.len() {
         let dir = st.dirs[k]
         if !use_midx { continue }
@@ -63,9 +63,7 @@ pub fn Abbrev.new(st: Store, names: [str], dirs_of: [u64], use_midx: bool) -> Ab
     for i in 0..names.len() { if !covered[i] { count += st.packs[i].count } }
     let bits: u64 = 1
     while count > 1 { count /= 2; bits += 1 }
-    let loose: Vec<Vec<u8>> = []
-    for _ in 0u64..256 { loose.push([]) }
-    Abbrev { usual: std.num.max<u64>((bits + 1) / 2, 7), seen: Vec.filled<bool>(256, false), loose }
+    Abbrev { usual: std.num.max((bits + 1) / 2, 7), seen: Vec.filled(256, false), loose: Vec.filled(256, []) }
 }
 
 priv fn shared_digits(a: [u8], b: [u8]) -> u64 {
@@ -83,7 +81,7 @@ pub fn Abbrev.length(mut a: Abbrev, st: Store, oid: [u8], at_least: Option<u64>)
         let i = p.lower_bound(oid)
         // The neighbours in the sorted index are the closest there are.
         let from: u64 = if i == 0 { 0 } else { i - 1 }
-        for k in from..std.num.min<u64>(i + 2, p.count) {
+        for k in from..std.num.min(i + 2, p.count) {
             let same = shared_digits(oid, p.idx[1032 + k * 20..1052 + k * 20])
             if same < 40 && same >= len { len = same + 1 }
         }
@@ -98,10 +96,7 @@ pub fn Abbrev.length(mut a: Abbrev, st: Store, oid: [u8], at_least: Option<u64>)
             let entries = try { std.sys.Fs.list("$dir/$folder")? } catch { std.sys.IoError { .. } => continue }
             for e in entries {
                 if e.name.len() != 38 { continue }
-                let full = "$folder${e.name}"
-                let raw = std.mem.take(mut a.loose[first])
-                let _ = push_unhex_oid(full, 0, mut raw)
-                a.loose[first] = move raw
+                let _ = push_unhex_oid("$folder${e.name}", 0, mut a.loose[first])
             }
         }
     }

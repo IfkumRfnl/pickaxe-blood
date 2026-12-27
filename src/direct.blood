@@ -30,7 +30,7 @@ priv fn few_files(mut r: Reader, st: Store, tree: [u8], limits: PathSpec, few: u
     while at < names.len() {
         if at >= few * 4 { return .None }
         r.tidy()
-        let slot = r.load_oid(st, trees.view_of()[at * 20..at * 20 + 20])?
+        let slot = r.load_oid(st, trees[at * 20..at * 20 + 20])?
         if r.kinds[slot] != KIND_TREE { fail Handoff { why: "a tree is not a tree" } }
         let d: [u8] = r.data[slot]
         let i: u64 = 0
@@ -76,8 +76,7 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
                 maps.push_linear(move m)
             }
         }
-        let files: Vec<[u8]> = []
-        for k in 0..maps.len() { files.push(maps[k].view_of()) }
+        let files = [maps[k].view_of() for k in 0..maps.len()]
         // Whichever way it is, git looks into the graph and may have something to say about it.
         let graph = open_graph(files)?
         if !question.limits.is_empty() { for g in graph { if !g.filters_are_sound() { fail Handoff { why: "the filters of the commit-graph are damaged" } } } }
@@ -125,12 +124,12 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             let .Some(files) = few_files(mut r, st, commits.tree(t.commit.to_u64()), question.limits, b.files)? else { return .None }
             let sum: u64 = 0
             // A few of them give an idea.
-            let few = std.num.min<u64>(files.len() / 20, 8)
+            let few = std.num.min(files.len() / 20, 8)
             for k in 0..few {
                 r.tidy()
-                sum += r.size_of(st, files.view_of()[k * 20..k * 20 + 20])?
+                sum += r.size_of(st, files[k * 20..k * 20 + 20])?
             }
-            if few > 0 { bytes = std.num.max<u64>(bytes, sum / few) }
+            if few > 0 { bytes = std.num.max(bytes, sum / few) }
         }
         watch.lap("size of the limits")
     }
@@ -144,7 +143,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     commits.begin(walk, o)
     // The newest hits first, as soon as they are known, unless the end of the list has to be known too.
     let at_once = q.git_does.is_empty() && !q.reverse
-    let size: u64 = if !at_once { std.u64.MAX } else if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64(), 1, st.sizes.first) } else if budget is .Some(b) { std.num.min<u64>(st.sizes.first, b.commits / 2) } else { st.sizes.first }
+    let size: u64 = if !at_once { std.u64.MAX } else if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64(), 1, st.sizes.first) } else if budget is .Some(b) { std.num.min(st.sizes.first, b.commits / 2) } else { st.sizes.first }
     let used: u64 = 0
     let more = true
     let any = false
@@ -177,8 +176,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         commits.show_only(list)?
         if budget is .Some(b) { if bytes > 0 && commits.files.blobs.len() > b.bytes / bytes { return .None } }
         watch.lap("walk")
-        let batch: Vec<u32> = []
-        for i in 0..list.len() { batch.push(i.to_u32()) }
+        let batch = [i.to_u32() for i in 0..list.len()]
         if finder.show_some(mut commits.files, mut index, st, q, place, question.limits, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)? { break }
     }
     watch.lap("done")

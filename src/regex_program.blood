@@ -75,7 +75,7 @@ pub struct RegexFacts {
 
 /// A compiled pattern. Never changes, so threads can share it; each brings a `RegexScratch`.
 pub struct Regex {
-    pub facts: pickaxe.RegexFacts
+    pub facts: RegexFacts
     priv nodes: Vec<RxNode>
     priv closure: Vec<u32>
     priv start_from: u64
@@ -110,27 +110,21 @@ pub struct Regex {
     priv plain: bool
 }
 
-pub fn Regex.compile(pattern: [u8], icase: bool, utf8: bool) -> pickaxe.Regex fails { pickaxe.RegexError } {
+pub fn Regex.compile(pattern: [u8], icase: bool, utf8: bool) -> Regex fails { RegexError } {
     let p = rx_parser(pattern, icase, utf8)?
     let root = rx_parse(mut p)?
 
     // Everything about literals comes from the tree as parsed.
     let text = rx_text_of(p, root, 0)
-    let anchored = false
-    for t in p.tree { if t.kind == .Anchor { anchored = true } }
+    let anchored = p.tree.any { t => t.kind == .Anchor }
     let literals = rx_best(text)
     let scanned = literals.clone()
     let scan_is_match = text.known && !anchored && !scanned.is_empty()
     if rx_score(scanned) < 9 && !scan_is_match { scanned = [] }
 
     // Does UTF-8 need characters, or will bytes do?
-    let wide = p.uses != 0
-    for s in p.sets {
-        if s.wide { wide = true }
-    }
-    let by_char = utf8 && wide
-    let buffer_anchors = false
-    for t in p.tree { if t.kind == .Anchor && t.arg & (RX_PREV_BEGBUF | RX_NEXT_ENDBUF) != 0 { buffer_anchors = true } }
+    let by_char = utf8 && (p.uses != 0 || p.sets.any { s => s.wide })
+    let buffer_anchors = p.tree.any { t => t.kind == .Anchor && t.arg & (RX_PREV_BEGBUF | RX_NEXT_ENDBUF) != 0 }
 
     let chars: Vec<u32> = []
     for s in p.sets {
@@ -176,7 +170,7 @@ pub fn Regex.compile(pattern: [u8], icase: bool, utf8: bool) -> pickaxe.Regex fa
 }
 
 /// A set as a set of symbols.
-priv fn rx_accepts(s: RxSet, chars: Vec<u32>, by_char: bool, uses: u32) -> [u64; 4] fails { pickaxe.RegexError } {
+priv fn rx_accepts(s: RxSet, chars: Vec<u32>, by_char: bool, uses: u32) -> [u64; 4] fails { RegexError } {
     let out = s.bits
     if !by_char { return out }
     out[2] = 0
@@ -228,7 +222,7 @@ priv fn rx_symbol_kind(category: u8) -> u64 {
 }
 
 /// Keeps the nodes that consume text or end it, with their closures flattened.
-priv fn rx_nodes(mut re: pickaxe.Regex, n: RxNfa, sets: Vec<RxSet>, accepts: Vec<[u64; 4]>) {
+priv fn rx_nodes(mut re: Regex, n: RxNfa, sets: Vec<RxSet>, accepts: Vec<[u64; 4]>) {
     let ids: Vec<u32> = []
     let kept: u32 = 0
     for kind in n.kinds {
@@ -270,7 +264,7 @@ priv fn rx_nodes(mut re: pickaxe.Regex, n: RxNfa, sets: Vec<RxSet>, accepts: Vec
 }
 
 /// What a symbol means to the anchors next to it.
-priv fn rx_context(re: pickaxe.Regex, symbol: u64) -> u32 {
+priv fn rx_context(re: Regex, symbol: u64) -> u32 {
     if symbol == '\n' { return RX_AT_NEWLINE }
     if !re.ctype { return 0 }
     let word = if symbol < 128 {
@@ -285,17 +279,17 @@ priv fn rx_context(re: pickaxe.Regex, symbol: u64) -> u32 {
 
 /// Are bytes from 0x80 on decoded to characters?
 @inline
-priv fn Regex.by_char(re: pickaxe.Regex) -> bool { re.byte_columns[255] == 0 }
+priv fn Regex.by_char(re: Regex) -> bool { re.byte_columns[255] == 0 }
 
 /// Groups the symbols that no node and no anchor can tell apart.
-priv fn rx_columns(mut re: pickaxe.Regex, uses: u32, icase: bool, by_char: bool, accepts: Vec<[u64; 4]>) {
+priv fn rx_columns(mut re: Regex, uses: u32, icase: bool, by_char: bool, accepts: Vec<[u64; 4]>) {
     let symbols = if by_char { RX_FIRST_CHAR + re.chars.len() } else { 256 }
     // `rx_context` asks `by_char`, which goes by this table.
     for b in 128..256 { re.byte_columns[b] = if by_char { 0 } else { 1 } }
-    let groups: Vec<u32> = Vec.filled<u32>(symbols, 0)
+    let groups: Vec<u32> = Vec.filled(symbols, 0)
     let count: u32 = 1
     for pass in 0..accepts.len() + 2 {
-        let renamed: Vec<u32> = Vec.filled<u32>(count.to_u64() * 2, RX_NONE)
+        let renamed: Vec<u32> = Vec.filled(count.to_u64() * 2, RX_NONE)
         count = 0
         for s in 0..symbols {
             let bit = if pass < accepts.len() {
@@ -314,8 +308,8 @@ priv fn rx_columns(mut re: pickaxe.Regex, uses: u32, icase: bool, by_char: bool,
         }
     }
     // Column 0 is never used, so a byte that needs decoding runs into an empty cell.
-    re.column_a = Vec.filled<u16>(count.to_u64() + 1, 0)
-    re.column_b = Vec.filled<u16>(count.to_u64() + 1, 0)
+    re.column_a = Vec.filled(count.to_u64() + 1, 0)
+    re.column_b = Vec.filled(count.to_u64() + 1, 0)
     for s in 0..symbols {
         let column = groups[s].to_u64() + 1
         re.symbol_columns[s] = column.to_u16()
@@ -340,7 +334,7 @@ priv fn rx_columns(mut re: pickaxe.Regex, uses: u32, icase: bool, by_char: bool,
     }
 }
 
-priv fn rx_odd_column(mut re: pickaxe.Regex, symbol: u64, a: u16, b: u16) {
+priv fn rx_odd_column(mut re: Regex, symbol: u64, a: u16, b: u16) {
     re.symbol_columns[symbol] = re.column_a.len().to_u16()
     re.column_a.push(a)
     re.column_b.push(b)
@@ -348,7 +342,7 @@ priv fn rx_odd_column(mut re: pickaxe.Regex, symbol: u64, a: u16, b: u16) {
 
 /// The column of the non-ASCII character at `at`, and its length.
 @overflow(wrap)
-priv fn rx_wide_column(re: pickaxe.Regex, d: [u8], at: u64) -> (u64, u64) {
+priv fn rx_wide_column(re: Regex, d: [u8], at: u64) -> (u64, u64) {
     let (cp, len) = rx_decode(d, at, re.lax)
     let symbol = if len == 1 {
         rx_stray_byte(re, d, at)
@@ -370,7 +364,7 @@ priv fn rx_wide_column(re: pickaxe.Regex, d: [u8], at: u64) -> (u64, u64) {
 
 /// The symbol of a byte that is no character.
 @overflow(wrap)
-priv fn rx_stray_byte(re: pickaxe.Regex, d: [u8], at: u64) -> u64 {
+priv fn rx_stray_byte(re: Regex, d: [u8], at: u64) -> u64 {
     if !re.ctype { return RX_BAD_PLAIN }
     match rx_cp_category(d[at].to_u32(), false) {
         RX_CP_LETTER => RX_BAD_WORD,
@@ -384,7 +378,7 @@ priv fn rx_stray_byte(re: pickaxe.Regex, d: [u8], at: u64) -> u64 {
 @overflow(wrap)
 priv fn rx_odd_case(d: [u8], from: u64, to: u64) -> u64 {
     let at = from
-    while true {
+    loop {
         at = std.bytes.find_non_ascii(d, at, to)
         if at >= to { return to }
         let (cp, len) = rx_decode(d, at, false)
@@ -397,5 +391,4 @@ priv fn rx_odd_case(d: [u8], from: u64, to: u64) -> u64 {
         }
         at += len
     }
-    to
 }

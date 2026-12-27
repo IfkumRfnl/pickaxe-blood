@@ -20,7 +20,7 @@ pub struct Block {
     entries: Vec<u32>
 }
 
-pub fn Block.new() -> Block { Block { text: Vec.with_capacity<u8>(163_840), entries: [] } }
+pub fn Block.new() -> Block { Block { text: Vec.with_capacity(163_840), entries: [] } }
 
 /// Which blobs to work through, grouped so that versions of one file stay together.
 pub struct Plan {
@@ -53,7 +53,7 @@ pub fn Records.has(r: Records, file: u32, flag: u32) -> bool { (r.flags.byte((fi
 
 priv fn Records.find_last(mut r: Records, h: History) {
     if r.last.len() == 0 {
-        r.last = Vec.filled<u32>(h.paths.len(), NONE)
+        r.last = Vec.filled(h.paths.len(), NONE)
         for c in 0..h.len() {
             if !h.has_pairs(c) { continue }
             let list = h.list_of(c)
@@ -114,10 +114,10 @@ pub fn Records.note(mut r: Records, done: [BlockDone]) {
 
 /// Groups blobs by the file they first appeared as, given in `homes`, newest first as they come, at most `most` together.
 pub fn Plan.new(paths: u64, blobs: [u32], homes: [u32], most: u64) -> Plan {
-    let starts: Vec<u32> = Vec.filled<u32>(paths + 1, 0)
+    let starts: Vec<u32> = Vec.filled(paths + 1, 0)
     for p in homes { starts[p.to_u64() + 1] += 1 }
     for p in 1..starts.len() { starts[p] += starts[p - 1] }
-    let order: Vec<u32> = Vec.filled<u32>(blobs.len(), 0)
+    let order: Vec<u32> = Vec.filled(blobs.len(), 0)
     let fill: Vec<u32> = starts.clone()
     for i in 0..blobs.len() {
         let p = homes[i].to_u64()
@@ -129,7 +129,7 @@ pub fn Plan.new(paths: u64, blobs: [u32], homes: [u32], most: u64) -> Plan {
         let at = starts[p].to_u64()
         let to = starts[p + 1].to_u64()
         while at < to {
-            at = std.num.min<u64>(at + most, to)
+            at = std.num.min(at + most, to)
             ends.push(at.to_u32())
         }
     }
@@ -141,7 +141,7 @@ pub const BIG_FILE: u64 = 536_870_912
 
 pub fn is_binary(d: [u8]) -> bool {
     if d.len() > BIG_FILE { return true }
-    let n = std.num.min<u64>(d.len(), 8000)
+    let n = std.num.min(d.len(), 8000)
     std.bytes.find_byte(d, 0, n, 0) < n
 }
 
@@ -215,10 +215,7 @@ pub struct BlockDone { hits: Vec<Hit>, flags: Vec<(u32, u8)>, doubt: Vec<u32> }
 
 pub fn BlockDone.new() -> BlockDone { BlockDone { hits: [], flags: [], doubt: [] } }
 
-pub fn any_hits(done: [BlockDone]) -> bool {
-    for d in done { if d.hits.len() > 0 { return true } }
-    false
-}
+pub fn any_hits(done: [BlockDone]) -> bool { done.any { d => d.hits.len() > 0 } }
 
 /// Searches a block.
 pub fn BlockDone.take(mut d: BlockDone, k: Block, probe: Probe) {
@@ -226,8 +223,7 @@ pub fn BlockDone.take(mut d: BlockDone, k: Block, probe: Probe) {
         .Text { needle } => k.count_text(needle, mut d.hits),
         .Lines { re } => k.match_lines(re, true, mut d.hits),
         .Matches { re } => k.match_lines(re, false, mut d.hits),
-        .WholeText { .. } => {},
-        .WholeMatches { .. } => {},
+        .WholeText | .WholeMatches => {},
     }
 }
 
@@ -257,7 +253,7 @@ priv fn Block.sort_out(mut k: Block, mut other: Block) {
     let from = k.entries[e + 1].to_u64()
     if std.bytes.find_byte(k.text, from, k.text.len(), 0) == k.text.len() { return }
     let to = other.text.len().to_u32()
-    other.text.push_bytes(k.text.view_of()[from..k.text.len()])
+    other.text.push_bytes(k.text[from..])
     other.entries.push(k.entries[e])
     other.entries.push(to)
     other.entries.push(to + (k.entries[e + 2] - k.entries[e + 1]))
@@ -271,7 +267,7 @@ priv fn Block.split(mut k: Block, big: u64, spare: u64) -> Option<Block> {
     let e = k.entries.len() - 4
     let from = k.entries[e + 1].to_u64()
     if k.text.len() - from < big { return .None }
-    let own = Block { text: std.slice.to_vec(k.text.view_of()[from..k.text.len()]), entries: [k.entries[e], 0, k.entries[e + 2] - k.entries[e + 1], k.entries[e + 3]] }
+    let own = Block { text: std.slice.to_vec(k.text[from..]), entries: [k.entries[e], 0, k.entries[e + 2] - k.entries[e + 1], k.entries[e + 3]] }
     k.text.truncate(from)
     k.entries.truncate(e)
     // One huge file should not cost its size for the rest of the search.
@@ -291,13 +287,13 @@ priv fn Block.hand_over(mut k: Block, probe: Probe, mut done: BlockDone, desk: D
 /// writer if there is to be an index.
 pub fn build_records(
     h: History, st: Store, plan: Plan, bases: Table, workers: u64, probe: Probe, mut writer: Writer,
-) -> Vec<BlockDone> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+) -> Vec<BlockDone> needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     let next = std.sync.Atomic.new(0u64)
     let groups = plan.ends.len()
     let budget = st.sizes.share(workers)
     let z = st.sizes
     writer.during() { desk => {
-        let parts: Vec<Result<BlockDone, Handoff>> = std.tasks.run_workers(std.num.min<u64>(workers, groups), |_w: u64| -> Result<BlockDone, Handoff> {
+        let parts: Vec<Result<BlockDone, Handoff>> = std.tasks.run_workers(std.num.min(workers, groups)) { _ =>
             let done = BlockDone.new()
             let r = Reader.new(budget)
             let s = LineDiff.new(z.window)
@@ -306,7 +302,7 @@ pub fn build_records(
             let pen = Pen.new()
             try {
                 while true {
-                    let g = next.fetch_add(1, std.sync.Ordering.Relaxed)
+                    let g = next.fetch_add(1, .Relaxed)
                     if g >= groups { break }
                     let from: u64 = if g == 0 { 0 } else { plan.ends[g - 1].to_u64() }
                     for i in from..plan.ends[g].to_u64() {
@@ -329,7 +325,7 @@ pub fn build_records(
                 if odd.entries.len() > 0 { odd.hand_over(probe, mut done, desk, mut pen) }
                 .Ok(move done)
             } catch { e => .Err(e) }
-        })
+        }
         let all: Vec<BlockDone> = []
         for part in move parts {
             match move part {
@@ -418,15 +414,15 @@ pub fn Counts.new() -> Counts { Counts { any: false, count: [], sum: [], unsure:
 /// differences up along the bases.
 @overflow(wrap)
 pub fn Counts.add(mut c: Counts, bases: Table, done: [BlockDone]) {
-    for d in done { if d.hits.len() > 0 { c.any = true } }
+    if any_hits(done) { c.any = true }
     if !c.any { return }
     let n = bases.size() / 4
     if c.count.len() == 0 {
-        c.count = Vec.filled<i64>(n, 0)
-        c.sum = Vec.filled<u64>(n, 0)
-        c.unsure = Vec.filled<bool>(n, false)
-        c.touched = Vec.filled<bool>(n, false)
-        c.summed = Vec.filled<bool>(n, false)
+        c.count = Vec.filled(n, 0)
+        c.sum = Vec.filled(n, 0)
+        c.unsure = Vec.filled(n, false)
+        c.touched = Vec.filled(n, false)
+        c.summed = Vec.filled(n, false)
     }
     while c.count.len() < n {
         c.count.push(0)
@@ -457,9 +453,8 @@ pub fn Counts.add(mut c: Counts, bases: Table, done: [BlockDone]) {
             chain.push(b.to_u32())
             b = base.to_u64()
         }
-        while chain.len() > 0 {
-            let x = chain[chain.len() - 1].to_u64()
-            chain.truncate(chain.len() - 1)
+        while chain.try_pop() is .Some(last) {
+            let x = last.to_u64()
             let o = bases.at(x).to_u64()
             c.count[x] += c.count[o]
             c.sum[x] += c.sum[o]
@@ -486,7 +481,7 @@ pub fn Counts.is_touched(c: Counts, file: u32) -> bool { c.any && c.touched[(fil
 pub fn count_whole(h: History, st: Store, plan: Plan, probe: Probe, workers: u64) -> Vec<BlockDone> needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     let next = std.sync.Atomic.new(0u64)
     let groups = plan.ends.len()
-    let parts: Vec<Result<Vec<Hit>, Handoff>> = std.tasks.run_workers(workers, |_w: u64| -> Result<Vec<Hit>, Handoff> {
+    let parts: Vec<Result<Vec<Hit>, Handoff>> = std.tasks.run_workers(workers) { _ =>
         let hits: Vec<Hit> = []
         let r = Reader.new(st.sizes.share(workers))
         let scratch: Vec<RegexScratch> = []
@@ -494,7 +489,7 @@ pub fn count_whole(h: History, st: Store, plan: Plan, probe: Probe, workers: u64
         let link = std.bytes.Bytes.new()
         try {
             while true {
-                let g = next.fetch_add(1, std.sync.Ordering.Relaxed)
+                let g = next.fetch_add(1, .Relaxed)
                 if g >= groups { break }
                 let from: u64 = if g == 0 { 0 } else { plan.ends[g - 1].to_u64() }
                 for i in from..plan.ends[g].to_u64() {
@@ -522,7 +517,7 @@ pub fn count_whole(h: History, st: Store, plan: Plan, probe: Probe, workers: u64
             }
             .Ok(move hits)
         } catch { e => .Err(e) }
-    })
+    }
     let done: Vec<BlockDone> = []
     for part in move parts {
         match move part {

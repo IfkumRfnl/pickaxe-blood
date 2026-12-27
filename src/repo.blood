@@ -13,8 +13,7 @@ pub struct Repo {
 
 pub fn read_file(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
     let b = std.bytes.Bytes.new()
-    let ok = try { std.sys.Fs.read_into(path, mut b)?; true } catch { std.sys.IoError { .. } => false }
-    if ok { .Some(b.into_vec()) } else { .None }
+    try { std.sys.Fs.read_into(path, mut b)?; .Some(b.into_vec()) } catch { std.sys.IoError { .. } => .None }
 }
 
 pub fn path_exists(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
@@ -28,7 +27,7 @@ priv fn read_word(path: str) -> Option<str> needs { std.sys.Fs } {
     let .Some(d) = read_file(path) else { return .None }
     let n = d.len()
     while n > 0 && (d[n - 1] == '\n' || d[n - 1] == '\r') { n -= 1 }
-    match try std.text.from_utf8_slice(d.view_of()[0..n]) { .Ok(text) => .Some(text), .Err(_) => .None }
+    (try std.text.from_utf8_slice(d[0..n])).ok()
 }
 
 pub fn is_absolute(p: str) -> bool {
@@ -64,9 +63,8 @@ pub fn stored_as_written(top: str, below: str) -> bool needs { std.sys.Fs } {
     let dir: str = top.clone()
     for name in below.split("/") {
         if name.is_empty() { continue }
-        let found = false
-        for e in std.sys.Fs.list(dir) ?? [] { if e.name == name { found = true; break } }
-        if !found { return false }
+        let entries = std.sys.Fs.list(dir) ?? []
+        if !entries.any({ e => e.name == name }) { return false }
         dir = if dir.ends_with("/") { "$dir$name" } else { "$dir/$name" }
     }
     true
@@ -79,13 +77,13 @@ pub fn Repo.find(start: str) -> Repo needs { std.sys.Fs, std.sys.Env } fails { H
     let dir = start.clone()
     while dir.len() > 1 && dir.ends_with("/") { dir = dir[0..dir.len() - 1].clone() }
     let prefix = ""
-    while true {
+    loop {
         let dot = if dir == "/" { "/.git" } else { "$dir/.git" }
         let git_dir = ""
         if is_dir(dot) { if looks_like_git_dir(dot)? { git_dir = dot.clone() } }
         else if read_word(dot) is .Some(word) {
             if !word.starts_with("gitdir: ") { fail Handoff { why: "a .git file is not understood" } }
-            let to: str = word[8..word.len()].clone()
+            let to: str = word[8..].clone()
             git_dir = join(dir, to)
             if !looks_like_git_dir(git_dir)? { fail Handoff { why: "a .git file points nowhere" } }
         }
@@ -104,10 +102,9 @@ pub fn Repo.find(start: str) -> Repo needs { std.sys.Fs, std.sys.Env } fails { H
         let cut = dir.len()
         while cut > 0 && dir.byte(cut - 1) != '/' { cut -= 1 }
         if cut == 0 || dir == "/" { fail Handoff { why: "this is not a git repository" } }
-        prefix = "${dir[cut..dir.len()]}/$prefix"
+        prefix = "${dir[cut..]}/$prefix"
         dir = if cut == 1 { "/" } else { dir[0..cut - 1].clone() }
     }
-    fail Handoff { why: "this is not a git repository" }
 }
 
 /// Leaves it to git when the settings put the working tree elsewhere than where we found it. Git
@@ -183,8 +180,7 @@ priv fn parse_ref(name: str, d: [u8]) -> Ref fails { Handoff } {
     }
     let raw: Vec<u8> = []
     if !push_unhex_oid(d, 0, mut raw) || (d.len() > 40 && !is_space(d[40])) { fail Handoff { why: "a ref is damaged" } }
-    let oid: [u8; 20] = [0u8; 20]
-    let _ = std.slice.copy_bytes(mut oid, raw)
+    let oid = own_oid(raw)
     Ref { name: name.clone(), oid, target: "" }
 }
 
@@ -196,7 +192,7 @@ pub struct Refs {
 }
 
 pub fn Refs.open(r: Repo) -> Refs needs { std.sys.Fs } fails { Handoff } {
-    let packed: Vec<u8> = match read_file("${r.common_dir}/packed-refs") { .Some(d) => d, .None => [] }
+    let packed = read_file("${r.common_dir}/packed-refs") ?? []
     if std.bytes.find(packed, 0, packed.len(), b" refs/replace/") < packed.len() { fail Handoff { why: "the repository has replacement refs" } }
     Refs { git_dir: r.git_dir.clone(), common_dir: r.common_dir.clone(), packed }
 }
@@ -253,12 +249,11 @@ pub fn Refs.all(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
         at = e + 1
     }
     // A loose ref hides the packed one of the same name; the sort keeps it in front.
-    let order: Vec<u64> = []
-    for i in 0..loose.len() { order.push(i) }
-    order.sort_by(|x: u64, y: u64| -> std.Ordering {
+    let order = [i for i in 0..loose.len()]
+    order.sort_by { x, y =>
         let c = std.bytes.cmp(loose[x].name, loose[y].name)
         if c is .Equal { x.cmp(y) } else { c }
-    })
+    }
     let out: Vec<Ref> = []
     for i in order {
         let r = loose[i]
@@ -279,8 +274,7 @@ pub fn Refs.other_heads(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Hando
     let entries = try { std.sys.Fs.list("${rs.common_dir}/worktrees")? } catch { std.sys.IoError { .. } => return out }
     if entries.len() == 0 { return out }
     let dirs: Vec<str> = [rs.common_dir.clone()]
-    let names: Vec<str> = []
-    for e in entries { names.push(e.name.clone()) }
+    let names = [e.name.clone() for e in entries]
     names.sort()
     for n in names { dirs.push("${rs.common_dir}/worktrees/$n") }
     // Linked worktrees name their git directory in full, so the last parts are enough to tell.

@@ -37,7 +37,7 @@ priv fn run_row(a: u8, b: u8, c: u8) -> u64 {
 
 /// The bits of one text, 8 KB.
 pub fn block_bits(text: [u8]) -> Vec<u8> {
-    let words: Vec<u64> = Vec.filled<u64>(ROWS / 64, 0)
+    let words: Vec<u64> = Vec.filled(ROWS / 64, 0)
     if text.len() >= 3 {
         let a = lower_byte(text[0])
         let b = lower_byte(text[1])
@@ -49,7 +49,7 @@ pub fn block_bits(text: [u8]) -> Vec<u8> {
             b = c
         }
     }
-    let out: Vec<u8> = Vec.with_capacity<u8>(ROWS / 8)
+    let out: Vec<u8> = Vec.with_capacity(ROWS / 8)
     for w in words { out.push_u64_le(w) }
     out
 }
@@ -67,7 +67,7 @@ priv fn is_readable(c: u8) -> bool { c >= ' ' && c <= '~' }
 
 /// The bits of the runs within printable stretches.
 pub fn readable_bits(text: [u8]) -> Vec<u8> {
-    let words: Vec<u64> = Vec.filled<u64>(ROWS / 64, 0)
+    let words: Vec<u64> = Vec.filled(ROWS / 64, 0)
     let at: u64 = 0
     while at + READABLE <= text.len() {
         let hits: u32 = 0
@@ -86,7 +86,7 @@ pub fn readable_bits(text: [u8]) -> Vec<u8> {
         }
         at += step
     }
-    let out: Vec<u8> = Vec.with_capacity<u8>(ROWS / 8)
+    let out: Vec<u8> = Vec.with_capacity(ROWS / 8)
     for w in words { out.push_u64_le(w) }
     out
 }
@@ -97,7 +97,7 @@ pub fn row_bytes(blocks: u64) -> u64 { (blocks + 7) / 8 }
 /// Lays the bits of all blocks out by row.
 pub fn rows_of(blocks: [Column]) -> Vec<u8> {
     let width = row_bytes(blocks.len())
-    let out: Vec<u8> = Vec.filled<u8>(ROWS * width, 0)
+    let out: Vec<u8> = Vec.filled(ROWS * width, 0)
     for g in 0..width {
         for at in 0..ROWS / 8 {
             // Eight blocks, one byte of each: turn the square of bits over.
@@ -119,7 +119,7 @@ pub fn rows_of(blocks: [Column]) -> Vec<u8> {
 /// One block's bits out of rows, to put them together anew.
 pub fn bits_from_rows(rows: [u8], blocks: u64, block: u64) -> Vec<u8> {
     let width = row_bytes(blocks)
-    let out: Vec<u8> = Vec.filled<u8>(ROWS / 8, 0)
+    let out: Vec<u8> = Vec.filled(ROWS / 8, 0)
     for r in 0..ROWS {
         let bit = (rows[r * width + block / 8] >> (block % 8).to_u8()) & 1
         out[r / 8] |= bit << (r % 8).to_u8()
@@ -131,13 +131,13 @@ pub fn bits_from_rows(rows: [u8], blocks: u64, block: u64) -> Vec<u8> {
 /// about a text goes that begins before it. So for every place where the text may be there is one
 /// column that has all the runs that are asked for: a column is asked for all of them or none.
 pub fn slices_of(text: [u8], z: Sizes) -> Vec<Column> {
-    let step = std.num.max<u64>(z.slice, text.len() / (z.columns / 2) + 1)
+    let step = std.num.max(z.slice, text.len() / (z.columns / 2) + 1)
     let out: Vec<Column> = []
     let at: u64 = 0
     while at == 0 || at < text.len() {
         // A last piece much shorter than the others does not get a column of its own.
         let to = if text.len() - at < step + step / 4 { text.len() } else { at + step }
-        let slice = text[at..std.num.min<u64>(to + z.enough + 1, text.len())]
+        let slice = text[at..std.num.min(to + z.enough + 1, text.len())]
         let readable = std.bytes.find_byte(slice, 0, slice.len(), 0) < slice.len()
         out.push(Column { bits: if readable { readable_bits(slice) } else { block_bits(slice) }, readable, reach: z.enough.to_u32() })
         at = to
@@ -168,14 +168,14 @@ pub fn make_chunk(columns: [Column], size: u64, mut scratch: std.compress.zstd.C
         let from = packed.len()
         pack(rows[g * group * width..(g + 1) * group * width], mut scratch, mut packed)
         out.push_u32_le(packed.len().to_u32())
-        sums.push_u32_le(std.hash.wyhash(packed[from..packed.len()], g).to_u32())
+        sums.push_u32_le(std.hash.wyhash(packed[from..], g).to_u32())
     }
     out.push_bytes(sums)
-    let kinds: Vec<u8> = Vec.filled<u8>(width, 0)
+    let kinds: Vec<u8> = Vec.filled(width, 0)
     let reach = std.u32.MAX
     for k in 0..columns.len() {
         if columns[k].readable { kinds[k / 8] |= 1u8 << (k % 8).to_u8() }
-        reach = std.num.min<u32>(reach, columns[k].reach)
+        reach = std.num.min(reach, columns[k].reach)
     }
     out.push_bytes(kinds)
     out.push_u32_le(reach)
@@ -191,7 +191,7 @@ pub fn ChunkReader.new() -> ChunkReader { ChunkReader { scratch: std.compress.zs
 
 /// Whether the head of a chunk is as it was written.
 pub fn ChunkRef.is_sound(c: ChunkRef, d: [u8]) -> bool {
-    let head = head_size(ROWS / std.num.max<u64>(c.rows.to_u64(), 1), c.columns.to_u64())
+    let head = head_size(ROWS / std.num.max(c.rows.to_u64(), 1), c.columns.to_u64())
     c.rows > 0 && c.columns > 0 && c.columns.to_u64() <= COLUMNS && d.len() == c.len.to_u64() && d.len() >= head && std.hash.wyhash(d[0..head], 9) == c.sum
 }
 
@@ -217,7 +217,7 @@ priv fn ChunkReader.open(mut r: ChunkReader, c: ChunkRef, d: [u8], g: u64) -> bo
     let size = c.rows.to_u64() * row_bytes(c.columns.to_u64())
     r.group = NONE.to_u64()
     r.rows.clear()
-    let n = match try std.compress.zstd.decompress_with_scratch_into(packed, size, mut r.scratch, mut r.rows) { .Ok(n) => n, .Err(_) => std.u64.MAX }
+    let n = std.compress.zstd.decompress_with_scratch_into(packed, size, mut r.scratch, mut r.rows) ?? std.u64.MAX
     if n != size { return false }
     r.group = g
     true
@@ -240,7 +240,7 @@ pub fn unpack_chunk(c: ChunkRef, d: [u8]) -> Vec<Column> {
 
 /// Which runs of a text, by the place of their first byte, lie within its printable stretches.
 priv fn readable_runs(t: [u8]) -> Vec<bool> {
-    let out: Vec<bool> = Vec.filled<bool>(t.len(), false)
+    let out: Vec<bool> = Vec.filled(t.len(), false)
     let from: u64 = 0
     for i in 0..t.len() + 1 {
         if i < t.len() && is_readable(t[i]) { continue }
@@ -256,22 +256,21 @@ priv fn readable_runs(t: [u8]) -> Vec<bool> {
 pub fn columns_with(c: ChunkRef, d: [u8], texts: [Vec<u8>], enough: u64, mut out: Vec<bool>) -> bool {
     let first = out.len()
     let count = c.columns.to_u64()
-    let blind = texts.len() == 0
-    for t in texts { if t.len() < 3 { blind = true } }
+    let blind = texts.len() == 0 || texts.any { t => t.len() < 3 }
     for _ in 0..count { out.push(blind) }
     if blind { return true }
     if !c.is_sound(d) { return false }
     let width = row_bytes(count)
     let kinds = c.kinds(d)
-    let most = std.num.min<u64>(enough, c.reach(d).to_u64())
+    let most = std.num.min(enough, c.reach(d).to_u64())
     let r = ChunkReader.new()
     for t in texts {
         // The rest of the text is not looked at, so it cannot make a stretch longer either: in the
         // column it may be cut off.
-        let head = t.view_of()[0..std.num.min<u64>(t.len(), most + 2)]
+        let head = t[0..std.num.min(t.len(), most + 2)]
         let shown = readable_runs(head)
         // The columns that have not lost a run yet.
-        let left: Vec<u8> = Vec.filled<u8>(width, 255)
+        let left: Vec<u8> = Vec.filled(width, 255)
         for i in 2..head.len() {
             let row = run_row(lower_byte(head[i - 2]), lower_byte(head[i - 1]), lower_byte(head[i]))
             if !r.open(c, d, row / c.rows.to_u64()) { return false }

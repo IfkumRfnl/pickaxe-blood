@@ -8,13 +8,18 @@ pub struct Handoff { why: str }
 pub const NONE: u32 = 0xFFFF_FFFF
 
 /// Object ids are kept as raw 20-byte strings inside larger buffers.
-pub const OID: u64 = 20
-
 @inline
 pub fn same_oid(a: [u8], i: u64, b: [u8], j: u64) -> bool {
     std.bytes.load_u64_le(a, i) == std.bytes.load_u64_le(b, j)
         && std.bytes.load_u64_le(a, i + 8) == std.bytes.load_u64_le(b, j + 8)
         && std.bytes.load_u32_le(a, i + 16) == std.bytes.load_u32_le(b, j + 16)
+}
+
+/// A copy of an id, for when the buffer it lies in is about to change.
+pub fn own_oid(d: [u8]) -> [u8; 20] {
+    let oid: [u8; 20] = [0; 20]
+    let _ = std.slice.copy_bytes(mut oid, d)
+    oid
 }
 
 /// The value of a hex digit, or 255.

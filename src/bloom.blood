@@ -64,7 +64,7 @@ pub fn PathFilter.new(limits: PathSpec, kind: FilterKind) -> Option<PathFilter> 
         if n < item.text.len() { while n > 0 && item.text[n - 1] != '/' { n -= 1 } }
         if n > 0 && item.text[n - 1] == '/' { n -= 1 }
         if n == 0 { return .None }
-        let path = item.text.view_of()[0..n]
+        let path = item.text[0..n]
         // Version 1 took such bytes for negative numbers on some machines and not on others.
         for c in path { if c >= 128 { return .None } }
         f.add(path)

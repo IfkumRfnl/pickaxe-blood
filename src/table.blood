@@ -20,11 +20,11 @@ pub fn Table.byte(t: Table, i: u64) -> u8 { t.d[i] }
 pub fn Table.time(t: Table, i: u64) -> i64 { std.bytes.load_i64_le(t.d, i * 8) }
 
 @inline
-pub fn Table.run(t: Table, from: u64, to: u64) -> [u8] { t.d.view_of()[from..to] }
+pub fn Table.run(t: Table, from: u64, to: u64) -> [u8] { t.d[from..to] }
 
 /// The 20 bytes of entry `i` in a table of object ids.
 @inline
-pub fn Table.oid(t: Table, i: u64) -> [u8] { t.d.view_of()[i * 20..i * 20 + 20] }
+pub fn Table.oid(t: Table, i: u64) -> [u8] { t.d[i * 20..i * 20 + 20] }
 
 @inline
 pub fn Table.push(mut t: Table, x: u32) { t.d.push_u32_le(x) }
@@ -33,13 +33,13 @@ pub fn Table.push(mut t: Table, x: u32) { t.d.push_u32_le(x) }
 pub fn Table.pad(mut t: Table, count: u64, x: u32) { while t.d.len() < count * 4 { t.d.push_u32_le(x) } }
 
 /// Fills up to `count` bytes with zeros.
-pub fn Table.pad_bytes(mut t: Table, count: u64) { while t.d.len() < count { t.d.push(0) } }
+pub fn Table.pad_bytes(mut t: Table, count: u64) { if count > t.d.len() { t.d.resize_u8(count, 0) } }
 
 @inline
-pub fn Table.set(mut t: Table, i: u64, x: u32) { std.bytes.store_u32_le_slice(mut t.d[0..t.d.len()], i * 4, x) }
+pub fn Table.set(mut t: Table, i: u64, x: u32) { std.bytes.store_u32_le_slice(mut t.d[0..], i * 4, x) }
 
 /// Everything from byte `from` on.
-pub fn Table.from(t: Table, from: u64) -> [u8] { t.d.view_of()[from..t.d.len()] }
+pub fn Table.from(t: Table, from: u64) -> [u8] { t.d[from..] }
 
 /// The number at place `i` of a run of numbers.
 @inline

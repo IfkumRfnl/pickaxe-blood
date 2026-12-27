@@ -17,6 +17,7 @@ const SLOP: u64 = 5
 @derive(Copy)
 pub struct Tip { commit: u32, flags: u8 }
 
+@derive(Copy)
 pub struct WalkOptions {
     /// `--since` and `--until`, or -1.
     max_age: i64 = -1
@@ -164,8 +165,8 @@ priv fn Walk.spread<S: Commits>(mut w: Walk, s: S, c: u64) {
         let p = w.parent(s, c, n)
         if !w.has(p, UNINTERESTING) { pending.push(p.to_u32()) }
     }
-    while pending.len() > 0 {
-        let p = (pending.pop() ?? 0).to_u64()
+    while pending.try_pop() is .Some(next) {
+        let p = next.to_u64()
         if w.has(p, UNINTERESTING) { continue }
         w.set(p, UNINTERESTING)
         if !w.has(p, PARSED) { continue }
@@ -273,7 +274,7 @@ priv fn Walk.wanted<S: Commits>(w: Walk, s: S, o: WalkOptions, c: u64) -> bool {
 pub fn Walk.start<S: Commits>(s: S, tips: [Tip], read: [u32], o: WalkOptions) -> Walk {
     let n = s.size()
     let w = Walk {
-        flags: Vec.filled<u8>(n, 0), only: Vec.filled<u32>(n, NONE), first_parent: o.first_parent, limited: false, bottoms: [], asked: [], heap: [], counter: 0,
+        flags: Vec.filled(n, 0), only: Vec.filled(n, NONE), first_parent: o.first_parent, limited: false, bottoms: [], asked: [], heap: [], counter: 0,
         out: [], list: [], slop: SLOP, date: std.i64.MAX, cached: NONE,
     }
     for c in read { w.set(c.to_u64(), PARSED) }
@@ -342,12 +343,10 @@ priv fn pair_sum(h: History, commit: u64, inside: [u8], mut known: Map<u32, u64>
         sum = list_sum(h.list_of(c), inside)
         if chain.len() > 0 { known.insert(c.to_u32(), sum) }
     }
-    while chain.len() > 0 {
-        let x = chain[chain.len() - 1]
-        chain.truncate(chain.len() - 1)
+    while chain.try_pop() is .Some(x) {
         let list = h.list_of(x.to_u64())
         let gone = h.gone_of(x.to_u64()) * 12
-        sum = sum - list_sum(list[0..gone], inside) + list_sum(list[gone..list.len()], inside)
+        sum = sum - list_sum(list[0..gone], inside) + list_sum(list[gone..], inside)
         known.insert(x, sum)
     }
     sum
@@ -367,7 +366,7 @@ priv fn list_sum(list: [u8], inside: [u8]) -> u64 {
 /// commits just outside.
 @overflow(wrap)
 pub fn path_sums(h: History, visited: [u32], edge: [(u32, u64)], inside: [u8]) -> Vec<u64> {
-    let sums: Vec<u64> = Vec.filled<u64>(h.len(), 0)
+    let sums: Vec<u64> = Vec.filled(h.len(), 0)
     let known: Map<u32, u64> = Map.new()
     for e in edge { sums[e.0.to_u64()] = e.1 }
     for v in visited {
@@ -380,11 +379,11 @@ pub fn path_sums(h: History, visited: [u32], edge: [(u32, u64)], inside: [u8]) -
 
 /// The merge bases of two commits: common ancestors that no other common ancestor descends from.
 pub fn merge_bases(h: History, a: u32, b: u32) -> Vec<u32> {
-    let mark: Vec<u8> = Vec.filled<u8>(h.len(), 0)
+    let mark: Vec<u8> = Vec.filled(h.len(), 0)
     mark[a.to_u64()] |= 1
     mark[b.to_u64()] |= 2
     let out: Vec<u32> = []
-    let c = std.num.max<u64>(a.to_u64(), b.to_u64()) + 1
+    let c = std.num.max(a.to_u64(), b.to_u64()) + 1
     while c > 0 {
         c -= 1
         if mark[c] == 0 { continue }

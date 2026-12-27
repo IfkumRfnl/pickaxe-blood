@@ -2,7 +2,6 @@
 namespace pickaxe
 
 /// File modes, as git canonicalises them.
-pub const MODE_NONE: u32 = 0
 pub const MODE_FILE: u32 = 1
 pub const MODE_EXEC: u32 = 2
 pub const MODE_LINK: u32 = 3
@@ -83,7 +82,7 @@ priv fn whole_entries(d: [u8]) -> u64 {
 
 /// Git's order of names in a tree: a directory sorts as if its name ended in a slash.
 priv fn tree_name_cmp(a: [u8], adir: bool, b: [u8], bdir: bool) -> std.Ordering {
-    let n = std.num.min<u64>(a.len(), b.len())
+    let n = std.num.min(a.len(), b.len())
     let same = std.bytes.common_prefix_len(a, b)
     if same < n { return a[same].cmp(b[same]) }
     let x: u8 = if a.len() > n { a[n] } else if adir { '/' } else { 0 }
@@ -146,7 +145,7 @@ pub fn diff_trees_within(
                 if !more_a && !more_b { break }
                 // Most entries are the same on both sides.
                 if more_a && more_b {
-                    let same = std.bytes.common_prefix_len(x[i..x.len()], y[j..y.len()])
+                    let same = std.bytes.common_prefix_len(x[i..], y[j..])
                     let skip = whole_entries(x[i..i + same])
                     if skip > 0 {
                         i += skip
@@ -174,10 +173,8 @@ pub fn diff_trees_within(
                         if !limits.may_hold(w.path) { continue }
                         w.path.truncate(w.path.len() - 1)
                     }
-                    let ida: [u8; 20] = [0u8; 20]
-                    let idb: [u8; 20] = [0u8; 20]
-                    if dir_a { let _ = std.slice.copy_bytes(mut ida, x[ea.id..ea.id + 20]) }
-                    if dir_b { let _ = std.slice.copy_bytes(mut idb, y[eb.id..eb.id + 20]) }
+                    let ida: [u8; 20] = if dir_a { own_oid(x[ea.id..ea.id + 20]) } else { [0; 20] }
+                    let idb: [u8; 20] = if dir_b { own_oid(y[eb.id..eb.id + 20]) } else { [0; 20] }
                     down = .Some((ida, idb, dir_a, dir_b))
                     break
                 }
@@ -199,7 +196,7 @@ pub fn diff_trees_within(
             w.frames[top].j = j
         }
         match down {
-            .None => { let _ = w.frames.pop() ?? f },
+            .None => { w.frames.truncate(top) },
             .Some((ida, idb, dir_a, dir_b)) => {
                 if w.frames.len() > 2000 { fail Handoff { why: "trees are nested too deep" } }
                 let sa = if dir_a { r.load_oid(st, ida)? } else { NO_TREE }

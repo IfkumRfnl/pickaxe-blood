@@ -25,11 +25,11 @@ pub struct LineDiff {
 }
 
 pub fn LineDiff.new(most: u64) -> LineDiff {
-    LineDiff { most, gone: [], come: [], whole: true, table: Vec.filled<u32>(256, 0), last: Vec.filled<u32>(256, 0), next: [], size: 64, ha: [], hb: [], ea: [], eb: [] }
+    LineDiff { most, gone: [], come: [], whole: true, table: Vec.filled(256, 0), last: Vec.filled(256, 0), next: [], size: 64, ha: [], hb: [], ea: [], eb: [] }
 }
 
 @inline
-priv fn line_end(d: [u8], at: u64, to: u64) -> u64 { std.num.min<u64>(std.bytes.find_byte(d, at, to, '\n') + 1, to) }
+priv fn line_end(d: [u8], at: u64, to: u64) -> u64 { std.num.min(std.bytes.find_byte(d, at, to, '\n') + 1, to) }
 
 @inline
 priv fn add_range(mut v: Vec<u64>, from: u64, to: u64) {
@@ -103,7 +103,7 @@ priv fn LineDiff.enter_all(mut s: LineDiff) {
     while s.next.len() < s.ha.len() { s.next.push(NONE) }
     if s.ha.len() * 2 > s.size {
         while s.ha.len() * 2 > s.size { s.size *= 4 }
-        if s.table.len() < s.size { s.table = Vec.filled<u32>(s.size, 0); s.last = Vec.filled<u32>(s.size, 0) }
+        if s.table.len() < s.size { s.table = Vec.filled(s.size, 0); s.last = Vec.filled(s.size, 0) }
         else { for i in 0..s.size { s.table[i] = 0 } }
         for i in 0..s.next.len() { s.next[i] = NONE }
         k = 0
@@ -144,7 +144,7 @@ pub fn LineDiff.run(mut s: LineDiff, a: [u8], b: [u8]) {
     let ta = a.len()
     let tb = b.len()
     // The common end, cut back to where a line starts on both sides.
-    let room = std.num.min<u64>(ta, tb) - i
+    let room = std.num.min(ta, tb) - i
     let back: u64 = 0
     while back + 32 <= room {
         let m = (std.simd.u8x32.load(a, ta - back - 32) == std.simd.u8x32.load(b, tb - back - 32)).bitmask()
@@ -174,8 +174,8 @@ pub fn LineDiff.run(mut s: LineDiff, a: [u8], b: [u8]) {
         // Here the lines at i and j differ. Find the nearest pair of lines that agree.
         mark_lines(a, i, ta, qa, window + 1, mut s.ha, mut s.ea)
         mark_lines(b, j, tb, qb, window + 1, mut s.hb, mut s.eb)
-        let na = std.num.min<u64>(s.ha.len() - qa, window)
-        let nb = std.num.min<u64>(s.hb.len() - qb, window)
+        let na = std.num.min(s.ha.len() - qa, window)
+        let nb = std.num.min(s.hb.len() - qb, window)
         s.enter_all()
         let best = std.u64.MAX
         let ma: u64 = 0
@@ -193,7 +193,7 @@ pub fn LineDiff.run(mut s: LineDiff, a: [u8], b: [u8]) {
             if cost < best { best = cost; ma = x; mb = y }
         }
         let found = false
-        if best < 64 || (best != std.u64.MAX && window >= std.num.min<u64>(s.most, 64)) {
+        if best < 64 || (best != std.u64.MAX && window >= std.num.min(s.most, 64)) {
             let xa: u64 = if ma == 0 { i } else { s.ea[qa + ma - 1] }
             let xb: u64 = if mb == 0 { j } else { s.eb[qb + mb - 1] }
             let same = std.bytes.common_prefix_len(a[xa..ta], b[xb..tb])
