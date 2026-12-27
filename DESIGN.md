@@ -155,10 +155,10 @@ The times are medians over the rounds, and a workload of several searches is the
 
 | Repository | git | First search | Later | Index | Packs | Memory, first search | git |
 |---|---|---|---|---|---|---|---|
-| express, 6,200 commits | 277 ms | 93 ms, 3.0x | 7.8 ms, 36x | 6.0 MB | 11 MB | 107 MB, 94 MB without mapped files | 84 MB |
-| git, 83,000 commits | 11.0 s | 2.1 s, 5.3x | 68 ms, 162x | 131 MB | 337 MB | 750 MB, 351 MB without mapped files | 2378 MB |
-| rust, 353,000 commits | 56.7 s | 10.6 s, 5.3x | 273 ms, 208x | 442 MB | 1228 MB | 1939 MB, 610 MB without mapped files | 3482 MB |
-| git and 3,000 snapshots, `--all` | 2 min 5 s | 3.5 s, 35x | 107 ms, 1,161x | 155 MB | 439 MB | 836 MB, 532 MB without mapped files | not measured |
+| express, 6,200 commits | 284 ms | 87 ms, 3.3x | 7.7 ms, 37x | 6.0 MB | 11 MB | 115 MB, 102 MB without mapped files | 84 MB |
+| git, 83,000 commits | 11.4 s | 2.1 s, 5.5x | 78 ms, 146x | 131 MB | 337 MB | 767 MB, 377 MB without mapped files | 2378 MB |
+| rust, 353,000 commits | 1 min 8 s | 13.2 s, 5.1x | 336 ms, 203x | 442 MB | 1228 MB | 1935 MB, 607 MB without mapped files | 3483 MB |
+| git and 3,000 snapshots, `--all` | 2 min 5 s | 3.7 s, 34x | 110 ms, 1,137x | 155 MB | 439 MB | 752 MB, 510 MB without mapped files | not measured |
 
 Memory is the largest resident size of the search for the absent word. A mapped pack counts in it as far as it has been read, though the system can take that back at any time.
 
@@ -166,37 +166,37 @@ One file or one small folder, without any index and with a large one beside it. 
 
 | Repository | Path | git | No index | With one |
 |---|---|---|---|---|
-| express | `lib/response.js` | 24 ms | 11 ms, 2.3x | 10 ms, 2.4x |
-| express | `examples` | 38 ms | 15 ms, 2.5x | 11 ms, 3.4x |
-| git | `odb/source-files.c` | 42 ms | 19 ms, 2.2x | 19 ms, 2.3x |
-| git | `odb` | 197 ms | 44 ms, 4.5x | 43 ms, 4.5x |
-| rust | `compiler/rustc_span/src/symbol.rs` | 362 ms | 121 ms, 3.0x | 119 ms, 3.0x |
-| rust | `compiler/rustc_trait_selection` | 1.6 s | 308 ms, 5.2x | 475 ms, 3.4x |
-| snapshots, `--all` | `odb/source-files.c` | 167 ms | 59 ms, 2.8x | 57 ms, 2.9x |
-| snapshots, `--all` | `odb` | 363 ms | 81 ms, 4.5x | 80 ms, 4.5x |
-| snapshots, main line | `odb/source-files.c` | 46 ms | 25 ms, 1.9x | 23 ms, 2.0x |
-| snapshots, main line | `odb` | 202 ms | 50 ms, 4.1x | 50 ms, 4.0x |
+| express | `lib/response.js` | 26 ms | 11 ms, 2.4x | 10 ms, 2.5x |
+| express | `examples` | 40 ms | 16 ms, 2.4x | 12 ms, 3.4x |
+| git | `odb/source-files.c` | 53 ms | 25 ms, 2.1x | 24 ms, 2.2x |
+| git | `odb` | 214 ms | 56 ms, 3.8x | 57 ms, 3.8x |
+| rust | `compiler/rustc_span/src/symbol.rs` | 375 ms | 120 ms, 3.1x | 118 ms, 3.2x |
+| rust | `compiler/rustc_trait_selection` | 1.6 s | 309 ms, 5.3x | 492 ms, 3.3x |
+| snapshots, `--all` | `odb/source-files.c` | 172 ms | 60 ms, 2.9x | 59 ms, 2.9x |
+| snapshots, `--all` | `odb` | 368 ms | 83 ms, 4.4x | 86 ms, 4.3x |
+| snapshots, main line | `odb/source-files.c` | 53 ms | 27 ms, 1.9x | 27 ms, 2.0x |
+| snapshots, main line | `odb` | 214 ms | 61 ms, 3.5x | 61 ms, 3.5x |
 
 Each search of the whole history on its own:
 
 | Repository | Contender | common | rare | absent | recent | `-G` | one large folder |
 |---|---|---|---|---|---|---|---|
-| express | git | 398 ms | 297 ms | 282 ms | 237 ms | 671 ms | 82 ms |
-|  | first | 116 ms | 119 ms | 115 ms | 113 ms | 113 ms | 26 ms |
-|  | later | 17 ms | 5.3 ms | 3.5 ms | 5.1 ms | 6.8 ms | 17 ms |
-|  | no index at all | 63 ms | 59 ms | 52 ms | 53 ms | 62 ms | 26 ms |
-| git | git | 11.8 s | 11.2 s | 10.6 s | 11.9 s | 22.7 s | 4.2 s |
-|  | first | 2.6 s | 2.5 s | 2.5 s | 2.4 s | 2.5 s | 787 ms |
-|  | later | 237 ms | 26 ms | 16 ms | 170 ms | 27 ms | 230 ms |
-|  | no index at all | 1.5 s | 1.5 s | 1.5 s | 1.5 s | 1.4 s | 648 ms |
-| rust | git | 1 min 23 s | 1 min 13 s | 1 min 19 s | 1 min 10 s | 2 min 43 s | 6.1 s |
-|  | first | 10.7 s | 11.3 s | 11.4 s | 11.8 s | 11.5 s | 7.1 s |
-|  | later | 646 ms | 192 ms | 123 ms | 221 ms | 219 ms | 543 ms |
-|  | no index at all | 8.8 s | 8.1 s | 8.7 s | 8.5 s | 8.1 s | 6.6 s |
+| express | git | 398 ms | 306 ms | 293 ms | 247 ms | 686 ms | 82 ms |
+|  | first | 119 ms | 102 ms | 102 ms | 102 ms | 103 ms | 26 ms |
+|  | later | 16 ms | 5.4 ms | 4.0 ms | 4.8 ms | 7.0 ms | 18 ms |
+|  | no index at all | 60 ms | 54 ms | 51 ms | 54 ms | 56 ms | 26 ms |
+| git | git | 12.5 s | 11.7 s | 11.1 s | 12.5 s | 23.8 s | 4.5 s |
+|  | first | 2.4 s | 2.4 s | 2.5 s | 3.0 s | 2.4 s | 772 ms |
+|  | later | 276 ms | 28 ms | 17 ms | 215 ms | 30 ms | 248 ms |
+|  | no index at all | 1.7 s | 1.6 s | 1.5 s | 1.6 s | 1.6 s | 751 ms |
+| rust | git | 1 min 35 s | 1 min 18 s | 1 min 21 s | 1 min 24 s | 3 min 20 s | 9.8 s |
+|  | first | 14.7 s | 15.0 s | 13.7 s | 14.4 s | 14.5 s | 8.1 s |
+|  | later | 793 ms | 234 ms | 158 ms | 271 ms | 255 ms | 656 ms |
+|  | no index at all | 10.7 s | 9.7 s | 9.9 s | 9.9 s | 9.9 s | 7.5 s |
 | snapshots | git | 3 min 20 s | 3 min 16 s | 3 min 19 s | 3 min 40 s | 6 min 4 s | 6.0 s |
-|  | first | 4.0 s | 4.2 s | 4.1 s | 4.3 s | 4.2 s | 1.4 s |
-|  | later | 399 ms | 37 ms | 24 ms | 315 ms | 39 ms | 347 ms |
-|  | no index at all | 2.8 s | 2.6 s | 2.8 s | 2.7 s | 2.6 s | 1.4 s |
+|  | first | 4.7 s | 4.4 s | 4.5 s | 4.3 s | 4.0 s | 1.3 s |
+|  | later | 401 ms | 37 ms | 23 ms | 344 ms | 40 ms | 393 ms |
+|  | no index at all | 2.9 s | 2.6 s | 2.7 s | 2.8 s | 2.8 s | 1.3 s |
 
 
 Five rounds each for pickaxe, 15 for the single files and folders. git had five on express, three on git, one on rust and one with the snapshots, where a round takes it 20 minutes; that one was timed once for all three runs of the benchmark, of which the middle one is kept.
@@ -228,16 +228,16 @@ Where it was a trade, this is how it was decided:
 
 ## How it was compared with git
 
-Everything below ran on the finished design, 1,776,475 comparisons in all, on three builds in a row that differ in one more case for git and one limit. "Answered here" leaves out what was handed to git, where the only question is whether the hand-over is clean.
+Everything below ran on the finished design, 2,346,181 comparisons in all, on three builds in a row that differ in one more case for git and one limit. "Answered here" leaves out what was handed to git, where the only question is whether the hand-over is clean.
 
 | What | Comparisons | Answered here | Wrong answers |
 |---|---|---|---|
-| Generated repositories, git 2.98.0, most questions with and without an index | 698,265 | 335,907 | 0 |
-| Generated repositories, git 2.56.1 | 276,947 | 135,615 | 0 |
-| Attacks on the index: every table damaged, files cut, swapped, removed, from another version, not writable, eight processes at once, killed while saving, refs and objects changing underneath | 528,360 | 347,917 | 0 |
-| The walk alone, both ways to search: tangled histories with odd dates, ranges, path limits and commit-graphs | 235,680 | 218,103 | 0 |
+| Generated repositories, git 2.98.0, most questions with and without an index | 903,083 | 436,576 | 0 |
+| Generated repositories, git 2.56.1 | 341,185 | 166,574 | 0 |
+| Attacks on the index: every table damaged, files cut, swapped, removed, from another version, not writable, eight processes at once, killed while saving, refs and objects changing underneath | 697,202 | 459,652 | 0 |
+| The walk alone, both ways to search: tangled histories with odd dates, ranges, path limits and commit-graphs | 364,080 | 336,909 | 0 |
 | Real repositories (express, git, rust, 3,000 snapshots), random texts, options and ranges | 12,499 | 8,167 | 0 |
-| Real repositories, one file, folder or pattern, both ways to search | 6,141 | most | 0 |
+| Real repositories, one file, folder or pattern, both ways to search | 9,549 | most | 0 |
 | Repositories where a program converts most files | 18,583 | about half | 0 |
 | Setups that no generator reaches: `core.worktree`, submodules, odd refs, full disks, ... | 252 | 198 | 0 |
 

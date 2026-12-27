@@ -7,10 +7,10 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/bench-dark.svg">
-  <img src="assets/bench-light.svg" alt="Benchmark: the first search is 3.2x as fast as git log on express, 5.5x on git, 7.5x on rust and 123x on git with 3,000 snapshot refs; every later one 37x, 138x, 222x and 2,955x" width="100%">
+  <img src="assets/bench-light.svg" alt="Benchmark: the first search is 3.3x as fast as git log on express, 5.5x on git, 5.1x on rust and 34x on git with 3,000 snapshot refs; every later one 37x, 146x, 203x and 1,137x. Searches of one file or a small folder are 1.9x to 5.3x as fast, with an index or without" width="100%">
 </picture>
 
-Six searches per repository, for texts picked by a rule before anything was timed. git ran in its best shape: one pack, a commit-graph, a warm cache, a larger delta cache. Both may use every core; git's search uses one. The index takes 6.5 MB for express, 135 MB for git and 572 MB for rust.
+Six searches of the whole history per repository, then one of a single file and one of a small folder, all picked by a rule before anything was timed. git ran in its best shape: one pack, a commit-graph, a warm cache, a larger delta cache. Both may use every core; git's search uses one. The index takes 6 MB for express, 131 MB for git and 442 MB for rust, whose packs have 11 MB, 337 MB and 1228 MB.
 
 Every output was compared with git's, and had one differed, nothing would have been recorded. [Method](DESIGN.md#the-benchmark) and [raw numbers](bench/results.json), or run it yourself: `node bench/run.mjs`.
 
@@ -48,6 +48,8 @@ Revisions, ranges, `--all`, paths, dates, formats and the rest of `git log` work
 - **It searches what changed, not what is there.** Each version of a file is kept as the lines that differ from the version before it. The number of times a text occurs follows by addition.
 - **One pass answers for every commit.** git counts each version again for each commit that touches it. Here every line that ever changed is read once, on all cores.
 - **An index rules out the rest.** For every three bytes in a row it knows which blocks of history have them, so a later search unpacks only a handful. It holds nothing that can go out of date, and a damaged one is ignored.
+- **One file costs one file.** A search limited to a file or a small folder follows only the commits that matter to it and compares nothing but the way to that path. It never opens the index.
+- **Snapshots cost what they change.** Thousands of saved working trees that all add the same folder are each kept as the difference to the most similar one.
 - **The costly work comes last.** Rename detection and real diffs run only for commits that could still be hits, and then exactly as git does them.
 
 [DESIGN.md](DESIGN.md) has the details, how it was compared with git, and the few differences.
