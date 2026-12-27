@@ -107,7 +107,12 @@ class Attack:
             self.asker.before = None
             if index and not cache and not kw:
                 self.asker.remember()
-            good = self.judge(step, q, self.asker.program(q, index, cache=cache, **kw), index, other) and good
+            got = self.asker.program(q, index, cache=cache, **kw)
+            if other and other.code == got.code == 128 and stopped_halfway(got) and self.answers[id(q)].out.startswith(got.out):
+                self.tally["compared"] += 1   # git cannot convert a file here either; the hits before that one were out already
+                self.tally["native"] += 1
+                continue
+            good = self.judge(step, q, got, index, other) and good
         self.done.append(step)
         if not good:   # start clean, so that one bug is not reported at every later step
             shutil.rmtree(self.cache, ignore_errors=True)
