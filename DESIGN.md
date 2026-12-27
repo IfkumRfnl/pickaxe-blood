@@ -360,7 +360,9 @@ And on Windows as well as on macOS:
 
 Apple's git reads settings from its own places, and is then asked for them every time.
 
-On the same private repository with 1,300 commits, an M2 with git 2.56.0 and a Core i5-8279U with git 2.53.0. "First" builds the index in the first row and has one in the others:
+The final program gave the same answers as git in 47,854 comparisons on an M2 with git 2.56.0 and in 17,512 on a Core i5-8279U with git 2.53.0: generated repositories, the setups above, a real repository, and every difference that earlier versions had there.
+
+Times of both on the same private repository with 1,300 commits. "First" builds the index in the first row and has one in the others:
 
 | Search | M2: git | First | Later | Core i5: git | First | Later |
 |---|---|---|---|---|---|---|
