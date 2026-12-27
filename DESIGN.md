@@ -45,6 +45,8 @@ A search of the whole history and a search of one file have nothing in common bu
 
 **With the index**, for everything else. A search decides by counting work, not time, so the same one always goes the same way: at most 64 files under the paths and 4,000 commits that change them when there is an index, 512 and 16,000 when it would have to be made first, 512 and 24,000 when there may be none. Past that it gives up and takes the other way; the worst case is a few tenths of a second of lost work.
 
+A folder with hundreds of files that hardly ever changes is in between. The index answers a rare word there in no time, but has to read half of itself for a common one. So the filter is asked first, and when more than 8 MB are left to read, the direct way gets another try, for up to 512 files and 32 commits.
+
 ### The records
 
 `src/lines.blood` finds the lines that differ. It does not have to find what git would: *any* set of lines taken away and added that turns one version into the other gives the right count, because the lines left over are the same on both sides. So it may be greedy, and it is about as fast as comparing the bytes. A text with a line break in it is the exception. It can span a kept and a changed line, so such a search counts whole files, once per distinct version.
@@ -70,6 +72,7 @@ One folder per repository in the user's cache folder, never inside the repositor
 - **It is opened in steps.** The files are mapped. Every search takes the small tables about commits into memory, a few megabytes. A question to the filter reads some rows of it. The lists of files, names and versions are only taken in when something was found or a commit is new. Each table, group of rows and block has a checksum, looked at before what it covers is used. If one is wrong, the search starts again as if there were no index.
 - **It is written while searching.** Every worker puts its finished blocks into the new file at once, at a place of its own. So the packed text never lies in memory.
 - **Big records can do without their text.** A record of 1 MB or more has a block to itself. From 8 MB on its text is never kept, and the others lose theirs, largest first, when the index would exceed 40% of the packs. The filter stays, in slices of 256 KB, and when it lets a search through, the two versions are read from the repository again. What comes out is the same record.
+- **And not every one that the filter lets through has to be read.** With path limits it may be a file somewhere else, and `-G` does not look into a file that git takes for binary. When 4 MB or more of big records are left, the lists of files say which versions the search is about, and the others are left out. A version that another one is described against stays in, because the other's count builds on it. Attributes can make any file a text, so they are looked up first.
 - Two processes that save at the same time both write good segments, and the last `head` wins. The other's segment is deleted by a later run.
 - All indexes together stay below 4 GB (`PICKAXE_CACHE_MB`). The ones used least recently go first.
 - `PICKAXE_NO_INDEX=1` neither reads nor writes one.
@@ -78,6 +81,17 @@ One folder per repository in the user's cache folder, never inside the repositor
 ### The filter
 
 Each block of records (about 128 KB of text) sets one of 65,536 bits for every run of three bytes in it, in lower case, so that `-i` can use it as well. The bits are stored by run and not by block: a search reads one short row for each run in its text and combines them. For most texts that leaves a handful of blocks to unpack.
+
+**Big records are cut into slices of 256 KB**, each with a column of its own. A question asks one column for all runs of a text, up to 32 of them, so for every place where the text can be there must be one column that has them all. Therefore a slice goes on behind its cut for 33 bytes, the length that a question looks at less one. The chunk remembers for how many runs its columns were made, and is never asked for more.
+
+**Pictures, models and other binary files** would make this useless: in 256 KB of nearly random bytes almost every run occurs. So a slice with a NUL in it only gets the runs that lie within four or more printable ASCII characters in a row, as `strings` would show them. That is one bit in nine instead of nearly all. Wherever a text occurs, its own printable stretches of four or more lie within such stretches of the file, so the question may ask for the runs in those, and only those. Of a text without any, such a column says nothing. A bit per column says which kind it is. What this has to get right:
+
+- Tabs, line breaks and letters beyond ASCII end a stretch, in the file and in the question alike. A text that contains them is asked for by its other parts.
+- Upper and lower case are both printable, so `-i` changes nothing.
+- A stretch that is cut by the end of a slice is no loss, because the whole of what the question looks at lies within one slice. For the same reason the question only counts a stretch as long as it is within its first 34 bytes.
+- Records with a NUL are collected in blocks of their own. Else one small picture would take the full filter from the sources around it.
+
+A text with exactly four printable characters is asked for with two runs, and in a model of 100 MB those come together by chance. Such a search still reads some of them again.
 
 It comes in chunks of 512 columns. Their rows are packed in groups of 4 KB, which takes a third of the space, and a search stops in a chunk as soon as no column is left.
 
@@ -88,7 +102,7 @@ Starting a process takes a millisecond on Linux and tens of them on Windows, so 
 - **Settings** are read from git's files (`src/configfile.blood`): all scopes, `include`, and `includeIf` with `gitdir:`, `gitdir/i:` and `onbranch:`. Anything unusual is asked from git, and so is a file with a mistake in it.
 - **What only git knows about itself**, its version and where it was built to look for the system's settings, is asked once and kept with the path, size and time of the git that was asked. The small `git.exe` in the `cmd` folder of Git for Windows is kept together with the real one behind it. A script is asked every time.
 - **Whether git trusts the repository** (`safe.directory`) is asked once per repository and remembered, see the differences below. At the same time git's list of settings is compared with ours. If they ever differ, that git is asked every time from then on.
-- **Files that a program converts** (`diff.*.textconv`) used to cost a run of git per search. Git for Windows has such a program for PDF and Word files, so this was the ordinary case there: 0.4 seconds each time. Now git is asked for the text of each version once, in one go, and it is kept beside the index (`src/converted.blood`).
+- **Files that a program converts** (`diff.*.textconv`) used to cost a run of git per search. Git for Windows has such a program for PDF and Word files, so this was the ordinary case there: 0.4 seconds each time. Now git is asked for the text of each version once, in one go, and it is kept beside the index (`src/converted.blood`). Whether a file is converted is asked once per path, each kept text is searched once, and only the commits that have such a file are looked at again.
 
 A date limit such as `--since` still asks git, and so does printing with options that are git's (see below).
 
@@ -96,7 +110,7 @@ A date limit such as `--since` still asks git, and so does printing with options
 
 - **The count of a version is exact.** Kept lines are byte for byte the same on both sides, and a text without a line break lies within one line. The end of a file without a final line break is marked in the record and searched on its own.
 - **A patch is a list.** It is made from four trees, by path, and refused when a tree is not in order. A commit only counts as fully known when the list it builds on is, too.
-- **The filter only rules out.** Any run of three bytes in a block has its bit set. Two runs may share a bit, which costs time and not correctness.
+- **The filter only rules out.** For every place where a text can be there is one column with all the runs that are asked for. Two runs may share a bit, which costs time and not correctness.
 - **Renames are git's.** `src/rename.blood` follows `diffcore-rename.c`: exact matches, the same basename guesses, the same similarity estimate, the same limits, and the same warning when there are too many files.
 - **The diff behind `-G` is git's.** `src/xdiff.blood` follows `xdiff/` line by line, heuristics included, because which lines count as changed depends on them.
 - **Regular expressions are glibc's,** including where glibc departs from POSIX. Where the answer depends on something that cannot be known, such as the character table of a locale, the text counts as *unsure*, and git is asked about that commit.
