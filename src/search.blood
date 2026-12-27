@@ -418,7 +418,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             options: JudgeOptions {
                 lines: q.look is .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), git_renames: loose || (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, crowd: sizes.crowd, inside: [], attrs: .None, loose,
             },
-            converted: Converted.new(), has_texts: false, config: place.config.clone(),
+            converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
         whole_records: Records.new(), keep: 0, near, crowded: [], needed: 0, converts: q.textconv && has_converters(place.config),
         writer: Writer.new(dir, if keeps { part_file(dir) } else { "" }, sizes),
@@ -639,6 +639,7 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
     watch.lap("versions")
     f.learn_attributes(h, st, q, place, these, workers)?
     f.case.has_texts = false
+    f.case.silent = Set.new()
     if f.converts {
         let touched = f.case.with_converted(h, these, st.sizes.many, workers)
         // Without a single hit only these commits can be one, and those that git may say something about.
@@ -648,6 +649,7 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
         }
         let wanted = f.case.wanted_texts(h, batch, touched)
         if f.case.options.attrs is .Some(a) { f.case.has_texts = f.case.converted.fetch(h, a, place, wanted, f.writer.dir, st.sizes.texts) }
+        f.case.find_silent(h, wanted)
         watch.lap("converted files")
     }
     let verdicts = judge_all(h, st, f.case, batch, workers, mut f.crowded)?

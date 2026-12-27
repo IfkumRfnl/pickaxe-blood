@@ -20,6 +20,8 @@ struct AttrRule {
     plain: u64
     /// No slash in the pattern: it is matched against the last part of the path.
     base_only: bool
+    /// A star and then plain text, as most are: the end of the name decides.
+    ending: bool
     names: Vec<str>
     values: Vec<str>
 }
@@ -34,6 +36,8 @@ pub struct Attributes {
     info: AttrFile
     /// The .gitattributes of the working tree that exist, by directory.
     dirs: Names
+    /// Per directory whether it is there: 0 as long as nobody had to know.
+    there: Vec<u8>
     files: Vec<AttrFile>
     /// Drivers with a textconv, and with a setting for `binary`.
     converts: Vec<str>
@@ -43,6 +47,9 @@ pub struct Attributes {
     /// Per path number: one more than the answer, 0 while it is not worked out.
     known: Vec<u8>
 }
+
+const THERE: u8 = 1
+const GONE: u8 = 2
 
 priv fn attr_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
 
@@ -59,7 +66,7 @@ priv fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { 
         at = end + 1
         while i < end && attr_blank(text[i]) { i += 1 }
         if i == end || text[i] == '#' { continue }
-        let rule = AttrRule { macro: false, text: [], plain: 0, base_only: true, names: [], values: [] }
+        let rule = AttrRule { macro: false, text: [], plain: 0, base_only: true, ending: false, names: [], values: [] }
         if text[i] == '"' { fail Handoff { why: "a .gitattributes pattern is quoted" } }
         let e = i
         while e < end && !attr_blank(text[e]) { e += 1 }
@@ -78,6 +85,8 @@ priv fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { 
             rule.text.push_bytes(name)
             for c in name { if c == '/' { rule.base_only = false } }
             while rule.plain < name.len() && !is_glob_byte(name[rule.plain]) { rule.plain += 1 }
+            rule.ending = rule.base_only && name[0] == '*'
+            for c in name[1..name.len()] { if is_glob_byte(c) { rule.ending = false } }
         }
         i = e
         while true {
@@ -111,6 +120,7 @@ priv fn AttrFile.applies(f: AttrFile, r: AttrRule, path: [u8], base: u64, fold: 
     if r.base_only {
         let name = path[base..path.len()]
         if r.plain == p.len() { return same_text(p, name, fold) }
+        if r.ending { return name.len() + 1 >= p.len() && same_text(p[1..p.len()], name[name.len() + 1 - p.len()..name.len()], fold) }
         return wild_match(p, name, false, fold)
     }
     if path.len() < f.dir.len() || !same_text(path[0..f.dir.len()], f.dir, fold) { return false }
@@ -126,7 +136,7 @@ priv fn AttrFile.applies(f: AttrFile, r: AttrRule, path: [u8], base: u64, fold: 
 pub fn Attributes.open(place_dir: str, repo: Repo, config: Config, textconv: bool) -> Attributes needs { std.sys.Fs, std.sys.Process } fails { Handoff } {
     if config.get("attr.tree") is .Some(_) { fail Handoff { why: "attr.tree is set" } }
     let a = Attributes {
-        top: repo.work_tree.clone(), below: [], info: AttrFile { dir: [], rules: [] }, dirs: Names.new(), files: [], converts: [], binary: [],
+        top: repo.work_tree.clone(), below: [], info: AttrFile { dir: [], rules: [] }, dirs: Names.new(), there: [], files: [], converts: [], binary: [],
         fold: config.flag("core.ignorecase", false)?, textconv, known: [],
     }
     a.below.push(AttrFile.parse(b"", b"[attr]binary -diff -merge -text", true)?)
@@ -158,12 +168,23 @@ pub fn Attributes.open(place_dir: str, repo: Repo, config: Config, textconv: boo
 /// Reads the .gitattributes of a directory and those above it, once.
 priv fn Attributes.enter(mut a: Attributes, dir: [u8]) needs { std.sys.Fs } fails { Handoff } {
     if a.top.is_empty() { return }
-    let (_, fresh) = a.dirs.add(dir)
+    let (me, fresh) = a.dirs.add(dir)
     if !fresh { return }
+    a.there.push(0)
     if dir.len() > 0 {
         let up = dir.len() - 1
         while up > 0 && dir[up - 1] != '/' { up -= 1 }
         a.enter(dir[0..up])?
+        // A history has many directories that are gone, and nothing is in those.
+        if up > 0 {
+            let over = a.dirs.add(dir[0..up]).0.to_u64()
+            if a.there[over] == 0 {
+                let folder = lossy(dir[0..up - 1])
+                let found = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("${a.top}/$folder"))?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+                a.there[over] = if found { THERE } else { GONE }
+            }
+            if a.there[over] == GONE { a.there[me.to_u64()] = GONE; return }
+        }
     }
     let folder = lossy(dir)
     if folder.contains("\u{FFFD}") { fail Handoff { why: "a folder's name is not UTF-8" } }

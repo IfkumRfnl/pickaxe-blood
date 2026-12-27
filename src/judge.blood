@@ -82,8 +82,13 @@ pub struct Case {
     /// Texts of converted files, and whether all that are needed are there. If not, git judges them.
     converted: Converted
     has_texts: bool
+    /// Those of them, as `text_key`, that nothing is found in. They change no count, wherever they are.
+    silent: Set<u64>
     config: Config
 }
+
+@inline
+priv fn text_key(path: u32, file: u32) -> u64 { (path.to_u64() << 32) | file.to_u64() }
 
 /// Adds the pairs of a list under the path limits.
 @overflow(wrap)
@@ -98,13 +103,17 @@ priv fn Case.count(k: Case, list: [u8], add: u32, mut t: Tally) {
             if old == 0 { t.came += add } else { t.went += add }
             let f = old | new
             let kind = o.kind(path)
-            if kind_for(f, kind) == AS_CONVERTED { t.may_hold += add; continue }
+            if kind_for(f, kind) == AS_CONVERTED { if !k.silent.contains(text_key(path, f)) { t.may_hold += add }; continue }
             if !k.counts.any || o.skips(k.records, f, kind) { continue }
             if k.counts.is_unsure(f) { t.may_hold += add } else if k.counts.value(f) != 0 { t.holds += add }
             continue
         }
         let kind = o.kind(path)
-        if kind_for(old, kind) == AS_CONVERTED || kind_for(new, kind) == AS_CONVERTED { if k.has_texts { t.close += add } else { t.ask += add }; continue }
+        if kind_for(old, kind) == AS_CONVERTED || kind_for(new, kind) == AS_CONVERTED {
+            if k.silent.contains(text_key(path, old)) && k.silent.contains(text_key(path, new)) { continue }
+            if k.has_texts { t.close += add } else { t.ask += add }
+            continue
+        }
         // Same content: git does not even look.
         if !k.counts.any || (old & BLOB_MASK) == (new & BLOB_MASK) || o.skips(k.records, old, kind) || o.skips(k.records, new, kind) { continue }
         if k.counts.is_unsure(old) || k.counts.is_unsure(new) { t.ask += add; continue }
@@ -320,13 +329,35 @@ pub fn Case.wanted_texts(k: Case, h: History, commits: [u32], touched: [bool]) -
                 if k.options.inside[path.to_u64()] == 0 || k.options.kind(path) != AS_CONVERTED { continue }
                 for side in 1u64..3 {
                     let file = nth(list, i * 3 + side)
-                    if file != 0 && kind_for(file, AS_CONVERTED) == AS_CONVERTED && seen.insert((path.to_u64() << 32) | file.to_u64()) { out.push(FileAt { file, path }) }
+                    if file != 0 && kind_for(file, AS_CONVERTED) == AS_CONVERTED && seen.insert(text_key(path, file)) { out.push(FileAt { file, path }) }
                 }
             }
             at = h.base_of(at.to_u64())
         }
     }
     out
+}
+
+/// Looks through the texts of these files once, so that not every commit that has one must be unfolded
+/// for it.
+pub fn Case.find_silent(mut k: Case, h: History, wanted: [FileAt]) {
+    k.silent = Set.new()
+    let .Some(attrs) = k.options.attrs else { return }
+    if !k.has_texts || k.options.loose { return }
+    let scratch: Vec<RegexScratch> = []
+    match k.probe { .Lines { re } | .Matches { re } | .WholeMatches { re } => scratch.push(re.scratch()), _ => {} }
+    for w in wanted {
+        let .Some(text) = k.converted.text(h, attrs, k.config, w.file, w.path) else { continue }
+        let nothing = match k.probe {
+            .Text { needle } | .WholeText { needle } => needle.find(text, 0) == text.len(),
+            .Matches { re } | .WholeMatches { re } => { let c = re.count(mut scratch[0], text, 0); c.sure && c.count == 0 },
+            .Lines { re } => {
+                if text.len() > 0 && text[text.len() - 1] != '\n' { text.push('\n') }
+                text.len() == 0 || re.next_line(mut scratch[0], text, 0).verdict == .No
+            },
+        }
+        if nothing { let _ = k.silent.insert(text_key(w.path, w.file)) }
+    }
 }
 
 /// Both versions have the same matching lines. One that moved still counts.
