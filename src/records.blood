@@ -208,9 +208,12 @@ pub struct Hit {
 }
 
 /// What became of the blocks of one worker: the hits, and the blobs that are `BINARY` or `WHOLE`.
-pub struct BlockDone { hits: Vec<Hit>, flags: Vec<(u32, u8)> }
+///
+/// `doubt` has blobs that are `WHOLE` in the index, but whose record, made again with another
+/// `Sizes.window`, is not: it may lack a line that the first one had.
+pub struct BlockDone { hits: Vec<Hit>, flags: Vec<(u32, u8)>, doubt: Vec<u32> }
 
-pub fn BlockDone.new() -> BlockDone { BlockDone { hits: [], flags: [] } }
+pub fn BlockDone.new() -> BlockDone { BlockDone { hits: [], flags: [], doubt: [] } }
 
 pub fn any_hits(done: [BlockDone]) -> bool {
     for d in done { if d.hits.len() > 0 { return true } }
@@ -441,6 +444,7 @@ pub fn Counts.add(mut c: Counts, bases: Table, done: [BlockDone]) {
             if h.unsure { c.unsure[b] = true }
         }
     }
+    for d in done { for b in d.doubt { c.touched[b.to_u64()] = true } }
     let chain: Vec<u32> = []
     for first in 0..n {
         let b = first
@@ -522,7 +526,7 @@ pub fn count_whole(h: History, st: Store, plan: Plan, probe: Probe, workers: u64
     let done: Vec<BlockDone> = []
     for part in move parts {
         match move part {
-            .Ok(hits) => done.push(BlockDone { hits, flags: [] }),
+            .Ok(hits) => done.push(BlockDone { hits, flags: [], doubt: [] }),
             .Err(e) => fail e,
         }
     }

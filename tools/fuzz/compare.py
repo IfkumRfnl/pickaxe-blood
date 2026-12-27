@@ -187,7 +187,27 @@ def check(asker, query, index, no_git=True, want=None):
             got = asker.program(query, index, no_git)
             want = asker.git(query, fresh=True)
             kind = difference(want, got, o.stderr)
+        if kind == "stdout" and disagrees_with_itself(asker, query, want):
+            check.undecided += 1
+            kind = None
     return kind, want, got
+
+
+check.undecided = 0
+
+
+def disagrees_with_itself(asker, query, want):
+    """Of a message in UTF-16 git prints memory that it never set. What is there depends on how large the environment is, on
+    which no answer may depend."""
+    env = asker.env
+    try:
+        for n in range(1, 13):
+            asker.env = {**env, "FUZZ_PADDING": "x" * (n * 137)}
+            if not asker.git(query, fresh=True).same(want):
+                return True
+    finally:
+        asker.env = env
+    return False
 
 
 def same_family(a, b):
@@ -339,7 +359,8 @@ def ask_all(o, asker, rng, tally, reports, label, deadline):
                 break
             tally["compared"] += 1
             tally["lacking"] += difference.lacking
-            difference.lacking = 0
+            tally["undecided"] += check.undecided
+            difference.lacking = check.undecided = 0
             if want.code:
                 tally["git failed"] += 1
             elif want.out:
@@ -522,6 +543,8 @@ def summary(o, t):
     print("  git printed something in %d, failed in %d, was too slow in %d" % (t["with output"], t["git failed"], t["git too slow"]))
     if t["lacking"]:
         print("  known differences, see DESIGN.md (objects or attributes that git reads and the answer does not need): %d" % t["lacking"])
+    if t["undecided"]:
+        print("  git gave another answer in another environment: %d" % t["undecided"])
     reasons = sorted(((c, k[1]) for k, c in t.items() if isinstance(k, tuple) and k[0] == "handed"), reverse=True)
     for c, why in reasons[:o.reasons]:
         print("    %6d  %s" % (c, why))

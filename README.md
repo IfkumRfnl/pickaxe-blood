@@ -47,7 +47,7 @@ Revisions, ranges, `--all`, paths, dates, formats and the rest of `git log` work
 
 - **It searches what changed, not what is there.** Each version of a file is kept as the lines that differ from the version before it. The number of times a text occurs follows by addition.
 - **One pass answers for every commit.** git counts each version again for each commit that touches it. Here every line that ever changed is read once, on all cores.
-- **An index rules out the rest.** For every three bytes in a row it knows which blocks of history have them, so a later search unpacks only a handful. It holds nothing that can go out of date, and a damaged one is ignored.
+- **An index rules out the rest.** For every three bytes in a row it knows which blocks of history have them, so a later search unpacks only a handful. Of pictures, models and other binary files it knows what is readable in them, and leaves the rest alone. It holds nothing that can go out of date, and a damaged one is ignored.
 - **One file costs one file.** A search limited to a file or a small folder follows only the commits that matter to it and compares nothing but the way to that path. It never opens the index.
 - **Snapshots cost what they change.** Thousands of saved working trees that all add the same folder are each kept as the difference to the most similar one.
 - **The costly work comes last.** Rename detection and real diffs run only for commits that could still be hits, and then exactly as git does them.

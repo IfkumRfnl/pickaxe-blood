@@ -163,7 +163,7 @@ What lost:
 
 git gets one pack, a commit-graph with changed-path filters, a warm cache and `core.deltaBaseCacheLimit=2g`.
 
-The fourth repository is git's with what tools that save the working tree leave behind: 3,000 refs, each a commit on one of the newest 1,500 of the main line. Of 60, 14 change nothing, 14 one or two files, 10 have another commit's files (39 to 450 differ), and 22 add a folder of 25,493 files that is nearly the same each time. Three large files come on top, about 200 MB in all their versions. These proportions were counted in a real repository.
+The fourth repository is git's with what tools that save the working tree leave behind: 3,000 refs, each a commit on one of the newest 1,500 of the main line. Of 60, 14 change nothing, 14 one or two files, 10 have another commit's files (39 to 450 differ), and 22 add a folder of 25,493 files that is nearly the same each time. Below them the main line gets what a project with machine learning in it has: 10 models of 1 to 100 MB in 53 versions, 496 MB together, and 300 pictures of 2 to 60 KB. A model is a short list of names followed by its numbers, nearly random bytes with zeros among them, and the next version has other numbers. These proportions were counted in a real repository. (Until the second version the large files were 200 MB of JSON, which hid what the filter did with binary files.)
 
 The times are medians over the rounds, and a workload of several searches is their **geometric mean**. A plain mean of searches that take 80 seconds and 0.1 hides the second kind. First: with no index, building and saving one included. Later: with it.
 
@@ -255,7 +255,7 @@ Everything below ran on the finished design, 2,346,181 comparisons in all, on th
 | Repositories where a program converts most files | 18,583 | about half | 0 |
 | Setups that no generator reaches: `core.worktree`, submodules, odd refs, full disks, ... | 252 | 198 | 0 |
 
-The generated repositories have merges, octopuses, renames, copies, mode changes, binary and empty files, odd names and encodings, submodules, symbolic links, equal and backwards dates, loose and packed objects, every kind of commit-graph with and without changed-path filters, saved working trees with every trap for a patch that we could think of, files large enough to be cut, and attributes, mailmaps and settings at random. Switches for tests make patches, big records and both ways to search happen in small repositories.
+The generated repositories have merges, octopuses, renames, copies, mode changes, binary and empty files, odd names and encodings, submodules, symbolic links, equal and backwards dates, loose and packed objects, every kind of commit-graph with and without changed-path filters, saved working trees with every trap for a patch that we could think of, files large enough to be cut, and attributes, mailmaps and settings at random. Every size that decides which way the program takes has a switch, see below.
 
 Three comparisons did differ and were not wrong answers: a warning on stderr that is listed below, one where git printed memory it never set, after a commit message in UTF-16, in a search that had been handed to git whole, and one that ran into its time limit because a switch asked for a block of its own for every record of rust.
 
@@ -265,25 +265,38 @@ git's own test scripts pass with `git log` replaced by this program, 28 of them,
 
 What the comparisons found is worth more than their number. The order in which a tag's commits were read changes the answer in a history with odd dates. git can walk *further* with a path limit than without one. For `A...B` git reads commits ahead to find where the sides part, and that decides which side of a merge it follows under a path limit. `é?` makes a whole character optional in one locale and its last byte in another. A name whose commit is gone is not a file name, even if there is such a file. None of these would have shown on a well-kept repository, and the last three were in the first version, whose 890,000 comparisons had not met them.
 
-To run it again: `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `config_fuzz.py`, `setups.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
+To run it again: `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `cuts.py`, `config_fuzz.py`, `setups.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
+
+### Why 2.3 million comparisons did not see a wrong answer
+
+The second version could miss a text that lies across the cut between two slices of a big record. The slices overlapped by two bytes, enough for a run of three, but a question asks *one* column for *all* runs of a text. 2,346,181 comparisons had passed. Three things hid it, and each had to go:
+
+- **No generated file was ever cut.** Tests could make a record count as big from 50 bytes on, but the slices stayed at 256 KB. Now all such numbers are in one place, `src/sizes.blood`, and each can be set from outside. The fuzzers draw them anew for half of the repositories with every question, so that an index is also read with other sizes than it was written with. Only numbers that are git's own, such as its limits for renames and diffs, have no switch, and neither do those that only say how much work a core takes at a time.
+- **The filler had every run.** The unit test used random letters. A slice of them has nearly all runs of three letters by chance, so a column that lacks some is not noticed. Files of one repeated letter, and files like models, are generated now.
+- **Nobody asked at the cuts.** With small sizes and the right files, the old mistake still survived 3,000 comparisons. Now a part of the questions takes its text from around the places where something may be cut.
+
+With all three, the old mistake put back into the program shows about once in 3,000 comparisons, and in `cuts.py`, which does the same at the usual sizes in large files, with one text in four. Five other mistakes were planted in the new parts, one at a time, and the questions were extended until each was found.
+
+The switches found another fault at once, older than all of this: when the direct way gave up while it compared everything ahead, because too many commits change the folder, the search could end in a crash instead of taking the way with the index. At the usual sizes we did not get it to happen.
 
 ## Differences from the original
 
 - **No pager and no colours of its own.** On a terminal the output is plain, as it is through a pipe.
-- **A repository that lacks objects.** git stops with an error as soon as it wants a missing one. Here the search goes on if nothing needs it, or if the index has seen it before.
+- **A repository that lacks objects.** git stops with an error as soon as it wants a missing one. Here the search goes on if nothing needs it, or if the index has seen it before, and may have printed more than git when it stops.
 - **Complaints about `.gitattributes`.** git warns on stderr about a line it does not like in any such file next to a changed file. Here only the files that could change the answer are read, and if one of those has such a line, git takes over.
 - **A git that crashes** while it runs in place of pickaxe is reported as exit code 128 plus the signal, as in a shell.
 
 - **Who owns a repository** cannot be seen from safe Blood code. Git decides once whether it trusts a repository, and its yes is remembered together with the user, `safe.directory`, the folders and the `config` file. If its folders are given to someone else later, but not that file, and nothing else about it changes, that is not noticed. Nothing from the repository is run by this program.
 - **A converter** (`diff.*.textconv`) that starts to give another text for the same file, while its command and git stay the same, is not noticed until its text is forgotten. Git's own `cachetextconv` works the same way. Deleting `converted` in the index folder forgets them.
+- **A converter that fails** on a file ends git's search with an error. Here a commit that is a hit through another file is shown without converting anything, so such a failure may stay unseen.
 - **An index file that someone else cuts short during a search** ends that search with a crash, because it is mapped into memory. git has the same weakness with its packs. Pickaxe itself never changes a file in place, and a file that is damaged before the search is noticed.
 
 Kept on purpose: git's `%h` lengthens with the number of objects, unreachable ones included. A rename is no hit for `-S` although the file is new at its path. Merges are skipped unless asked for. `-S` with an empty text is an error.
 
 ## Not tested
 
-Only Linux on x86-64 could be run here. The first version was correct on one Windows laptop; this one has not been there yet. The compiler accepts the program for Windows (x86-64) and macOS, and no more than that is known. To look at first:
+Only Linux on x86-64 could be run here. The second version gave the right answers on one Windows laptop, and an ordinary search started no process there. This one goes there next. The compiler accepts the program for Windows (x86-64) and macOS, and no more than that is known. To look at first:
 
-- Windows: the form of resolved paths, whether a folder's change time equals its content time after a file is added (if not, git is asked once more), replacing `head` while another pickaxe has it open, the removal of old segments that are still mapped (they go with a later run), and that an ordinary search starts no process. If `%APPDATA%\Git` exists, git is asked for its settings every time.
+- Windows: how long it takes to look up the attributes of all files where a program converts some, which opens a file per folder. If `%APPDATA%\Git` exists, git is asked for its settings every time.
 - macOS: its regular expressions differ from glibc's, so patterns with operators such as `\b` or `a+?` go to git. Apple's git reads settings from its own places, and is then asked every time.
 - Both: lines with characters beyond ASCII are *unsure* wherever the locale could matter, which is safe and slower.

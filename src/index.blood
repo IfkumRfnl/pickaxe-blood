@@ -394,6 +394,7 @@ pub fn Index.search(x: Index, h: History, r: Records, st: Store, probe: Probe, m
                     k.text.clear()
                     k.entries.clear()
                     k.read(h, st, mut reader, mut s, b.blob, r.base.at(b.blob.to_u64()))?
+                    if r.has(b.blob, WHOLE) && (k.entries[3] & WHOLE) == 0 { done.doubt.push(b.blob) }
                 } else if !b.load(x.segments[todo[i].0.to_u64()].section(S_DATA), blobs, mut scratch, mut k) { fail Handoff { why: INDEX_DAMAGED } }
                 done.take(k, probe)
                 if k.text.cap() > st.sizes.spare { k = Block.new() }

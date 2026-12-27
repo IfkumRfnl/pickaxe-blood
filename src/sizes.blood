@@ -79,7 +79,8 @@ pub fn Sizes.usual() -> Sizes {
 priv fn setting(name: str, usual: u64) -> u64 needs { std.sys.Env } {
     let .Some(v) = std.sys.Env.var(name) else { return usual }
     let n = std.num.parse_u64(v) ?? 0
-    if n == 0 { usual } else { n }
+    // Small enough to be multiplied and added up.
+    if n == 0 { usual } else { std.num.min<u64>(n, 1 << 40) }
 }
 
 pub fn Sizes.read() -> Sizes needs { std.sys.Env } {
@@ -99,6 +100,8 @@ pub fn Sizes.read() -> Sizes needs { std.sys.Env } {
     if mb > 0 && mb < 100_000_000 { s.limit = mb * 1_000_000 }
     // A chunk counts its columns in 16 bits and its rows in groups of 64 and more.
     s.columns = std.num.clamp(s.columns, 2, u.columns)
+    s.crowd = std.num.min<u64>(s.crowd, 1 << 31)
+    s.room = std.num.min<u64>(s.room, 1_000_000)
     s.enough = std.num.min<u64>(s.enough, 1000)
     s
 }

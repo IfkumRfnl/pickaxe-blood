@@ -981,6 +981,16 @@ priv fn show_batch(mut shower: Option<Shower>, q: Query, place: Place, st: Store
     done
 }
 
+/// Whether the header of a commit names an encoding with units of more than a byte.
+priv fn is_in_wide_units(d: [u8]) -> bool {
+    let head = std.bytes.find(d, 0, d.len(), b"\n\n")
+    let at = std.bytes.find(d, 0, head, b"\nencoding ")
+    if at >= head { return false }
+    let end = std.bytes.find_byte(d, at + 1, d.len(), '\n')
+    let name = d[at + 10..end]
+    std.bytes.find(name, 0, name.len(), b"16") < name.len() || std.bytes.find(name, 0, name.len(), b"32") < name.len() || std.bytes.find(name, 0, name.len(), b"UCS") < name.len()
+}
+
 priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History, hits: [u32], mut r: Reader, mut sink: Sink) -> bool
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Handoff } {
     let want = s.format.wants()
@@ -1028,7 +1038,8 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             ""
         } catch { NeedsGit { why } => why.clone() }
         // What git shows of a message with a NUL can be left over from the commit before.
-        let whole = std.bytes.find_byte(r.data[slot], 0, r.data[slot].len(), 0) < r.data[slot].len()
+        // So can what it makes of one in UTF-16 or UTF-32.
+        let whole = std.bytes.find_byte(r.data[slot], 0, r.data[slot].len(), 0) < r.data[slot].len() || is_in_wide_units(r.data[slot])
         if !why.is_empty() {
             // Before anything is printed git may as well do it all.
             if !sink.started || whole { fail Handoff { why } }

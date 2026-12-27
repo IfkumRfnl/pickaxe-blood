@@ -496,7 +496,7 @@ class Builder:
             lines = data.split(b"\n")
             i = rng.randrange(len(lines))
             kind = pick(rng, [(4, "insert"), (3, "delete"), (3, "word"), (3, "swap"), (2, "replace"), (1, "dup"), (1, "eof"),
-                              (0.5, "crlf"), (1.5 if self.long else 0.4, "binary"), (1, "move"), (0.3, "reverse"), (0.2, "empty")])
+                              (0.5, "crlf"), (1.5 if self.long else 0.4, "binary"), (1, "move"), (0.3, "reverse"), (0.2, "empty"), (3 if self.long else 0.3, "turn")])
             if kind == "insert":
                 lines.insert(i, self.line())
             elif kind == "delete":
@@ -514,6 +514,8 @@ class Builder:
                 lines.insert(i, lines[i])
             elif kind == "move":
                 lines.insert(rng.randrange(len(lines)), lines.pop(i))
+            elif kind == "turn":   # the end comes first, with new lines behind it: which lines moved depends on how far a diff looks
+                lines = [self.line() for _ in range(rng.randint(0, 2))] + lines[i:] + [b"%s %x" % (self.line(), rng.getrandbits(40)) for _ in range(rng.randint(0, 30))] + lines[:i]
             elif kind == "reverse":
                 lines.reverse()
             data = b"\n".join(lines)
