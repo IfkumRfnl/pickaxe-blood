@@ -319,6 +319,11 @@ test "regex: a repeat behind a character beyond ASCII depends on the locale" {
     for p in ["a?\u{e9}", "a+b*", "\u{e9}", ""] { assert !repeats_bytes(p) }
 }
 
+test "-S -i: git goes by the locale for some texts" {
+    for t in ["\u{e9}", "a\u{1b}[31m", "\u{1b}"] { assert follows_locale(t) }
+    for t in ["foo", "\u{1}", "\u{7f}", "\t\n", ""] { assert !follows_locale(t) }
+}
+
 /// Whether a search with these options may stop at its first certain hit.
 priv fn stops_at_one(more: Vec<str>) -> bool fails { Handoff, Unsupported } {
     let args: Vec<str> = ["-Sfoo", "-n1"]

@@ -800,12 +800,17 @@ pub fn repeats_bytes(p: [u8]) -> bool {
     false
 }
 
+/// Whether git looks for this text with a regular expression of the locale when the case does not
+/// matter. The escape character is not ASCII to git (`has_non_ascii`).
+pub fn follows_locale(text: [u8]) -> bool {
+    for c in text { if c >= 128 || c == 0x1b { return true } }
+    false
+}
+
 priv fn make_probe(q: Query, sizes: Sizes) -> Probe needs { std.sys.Env } fails { Handoff } {
     let text: [u8] = q.text
     if (q.look is .Text) && !q.pickaxe_regex {
-        let ascii = true
-        for c in text { if c >= 128 { ascii = false } }
-        if q.fold && !ascii { fail Handoff { why: "-i with a text that is not ASCII" } }
+        if q.fold && follows_locale(text) { fail Handoff { why: "-i with a text that is not ASCII" } }
         let needle = Needle.new(text, q.fold)
         return if std.bytes.find_byte(text, 0, text.len(), '\n') < text.len() { .WholeText { needle: move needle } } else { .Text { needle: move needle } }
     }
