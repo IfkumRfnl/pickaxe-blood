@@ -23,6 +23,8 @@ CASES = [
         "x=$(echo gone | git commit-tree HEAD^{tree} -p HEAD); mkdir -p refs/heads; echo $x > refs/heads/gone; rm -f objects/$(echo $x | cut -c1-2)/$(echo $x | cut -c3-)", "b.git", ["-Sfoo refs/heads/gone", "-Gfoo refs/heads/gone --oneline", "-Sfoo refs/heads/main"]),
     ("too many files, another likeness", BASE + "git config diff.renameLimit 2; for i in 1 2 3 4 5; do echo foo$i > m$i; done; git add .; c add; for i in 1 2 3 4 5; do echo foo $i x > n$i; rm m$i; done; git add -A; c move", "r",
         ["-Gfoo --oneline", "-Gfoo --find-renames=30 --oneline", "-Sfoo --find-renames=90"]),
+    ("few hits, and git leaves some out", BASE + "for i in $(seq 40); do echo foo >> b; git add .; GIT_AUTHOR_NAME=Bob c more$i; done", "r",
+        ["-Sfoo -n1 --author=A", "-Sfoo -n2 --grep=2$ --stat", "-Sfoo -n1 --diff-filter=A --oneline", "-Gfoo -n3 --diff-filter=A -p", "-Sfoo -n2 --author=A -- a d", "-Sfoo -n1 -p"]),
     ("core.bare", BASE + "echo '* -diff' > .gitattributes; git config core.bare true", "r/d", ["-Sfoo -- b", "-Sfoo -- d/b", "-Gfoo"]),
     ("core.worktree", BASE + MAILMAP + "mkdir ../else; git config core.worktree \"$PWD/../else\"", "r/d", ["-Sfoo -- b", "-Sfoo --format=%aN"]),
     ("core.worktree here", BASE + "git config core.worktree ..", "r/d", ["-Sfoo -- b"]),

@@ -10,6 +10,7 @@
 --handover N              one question in N also runs with the program allowed to start git (default 25, 0 for never)
 --variant V, --commits N  force one kind of repository (saves, long, commit-graph-bloom, ... see gen_repo.py) or size of history (fuzz)
 --set NAME=VALUE          pin one of the switches for tests that are drawn at random (common.py, SETTINGS); NAME= leaves it unset
+--few-hits                nearly every question has -n with 1 to 60, many with -G, -p, --stat, --skip, --reverse or -i
 --save DIR                where differences go (default ./fuzz-failures)
 --keep-going N            stop after N differences (default 20)
 --no-shrink, --no-stderr  leave a difference as found; do not compare stderr of commands that succeed
@@ -328,7 +329,7 @@ class Tally(collections.Counter):
 
 
 def ask_all(o, asker, rng, tally, reports, label, deadline):
-    maker = gen_query.Maker(rng, asker.repo)
+    maker = gen_query.Maker(rng, asker.repo, o.few_hits)
     dice = random.Random("settings " + label)
     settings = Settings(dice, o.set, large=not asker.repo.root)
     answered = 0
@@ -608,6 +609,7 @@ def options(doc=__doc__, modes=("fuzz", "real", "replay")):
     p.add_argument("--variant")
     p.add_argument("--commits", type=int)
     p.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
+    p.add_argument("--few-hits", action="store_true")
     p.add_argument("--other", help="index_attack: another build of the program, whose index takes the place of this one's and the other way round")
     p.add_argument("--repo")
     p.add_argument("--window", type=int, default=20)

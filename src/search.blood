@@ -531,7 +531,7 @@ pub fn Finder.show_some(
     if f.doubtful.len() > 0 && q.git_does.is_empty() { found = git_filters(q, place, h, found, f.doubtful, mut trouble)?; watch.lap("asking git") }
     if shower is .None {
         for c in found { hits.push(c) }
-        return q.max_count >= 0 && !q.reverse && f.sure >= q.max_count.to_u64()
+        return q.has_enough(f.sure)
     }
     let done = show_batch(mut shower, q, place, st, h, found, mut r, mut sink)?
     sink.flush()

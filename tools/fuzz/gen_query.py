@@ -46,8 +46,9 @@ SPECIAL = re.compile(rb"([*?\[\]\\])")
 
 
 class Maker:
-    def __init__(self, rng, repo):
+    def __init__(self, rng, repo, few_hits=False):
         self.rng, self.repo = rng, repo
+        self.few_hits = few_hits    # nearly every question wants only so many hits
         self.saves = "saves" in repo.features
         self.limited = False
 
@@ -113,7 +114,7 @@ class Maker:
 
     def needle(self):
         rng = self.rng
-        kind = pick(rng, [(60, "S"), (28, "G"), (9, "regex"), (1.2, "none"), (0.6, "both"), (0.6, "twice"), (0.3, "empty"), (0.3, "object")])
+        kind = pick(rng, [(60, "S"), (75 if self.few_hits else 28, "G"), (9, "regex"), (1.2, "none"), (0.6, "both"), (0.6, "twice"), (0.3, "empty"), (0.3, "object")])
 
         def opt(letter, value):
             return [b"-" + letter, value] if rng.random() < 0.15 else [b"-" + letter + value]
@@ -344,6 +345,23 @@ class Maker:
               [b"--name-only", b"--name-status"], [b"-p", b"-s"], [b"--reverse", b"-g"], [b"--graph", b"--reverse"], b"--unpacked", b"--name-only=x", b"--pickaxe-regex")
         return out
 
+    def few_options(self):
+        """-n with a number up to 60, and often what has to do with ending early."""
+        rng, repo = self.rng, self.repo
+        out = []
+        if rng.random() < 0.95:
+            n = b"%d" % (rng.randint(1, 5) if rng.random() < 0.5 else rng.randint(1, 60))
+            out.append(rng.choice([[b"-n", n], [b"-n" + n], [b"-" + n], [b"--max-count=" + n]]))
+        person = rng.choice(repo.people or [b"A <a@b>"]).split(b" <")[0] or b"x"
+        word = rng.choice(repo.words or [b"foo"])
+        for chance, choices in ((0.2, [b"-p"]), (0.15, [b"--stat", b"--name-only", b"--name-status", b"--numstat"]), (0.15, [b"--skip=%d" % rng.randint(1, 12)]),
+                                (0.15, [b"--reverse"]), (0.15, [b"-i"]), (0.06, [b"--diff-filter=" + rng.choice([b"A", b"M", b"D", b"AM", b"R", b"d"])]),
+                                (0.06, [b"--author=" + person, b"--grep=" + word, b"--grep=Fix", b"--invert-grep"]), (0.06, [b"--find-renames=30", b"-M90%", b"-U0", b"-U5"]),
+                                (0.05, [b"--no-merges", b"--first-parent", b"--pickaxe-all"]), (0.05, [b"--no-renames", b"--no-textconv", b"--text", b"-z"])):
+            if rng.random() < chance:
+                out.append([rng.choice(choices)])
+        return out
+
     def few(self):
         return pick(self.rng, [(8, 1), (3, 2), (3, 3), (3, 5), (2, 10), (1, 0), (1, 20), (0.1, -1), (0.1, 99999999999999999999)])
 
@@ -353,7 +371,7 @@ class Maker:
         cwd = rng.choice(repo.subdirs) if repo.subdirs and rng.random() < 0.06 else b""
         count = pick(rng, [(30, 0), (52, 1), (14, 2), (4, 4)])   # seven of ten real searches name a path
         self.limited = count > 0
-        groups = [self.needle(), self.format()] + self.options()
+        groups = [self.needle(), self.format()] + (self.few_options() if self.few_hits and rng.random() < 0.9 else self.options())
         paths = [self.path(cwd) for _ in range(count)]
         if rng.random() < 0.025:
             groups.append([b"--follow"])

@@ -1,5 +1,6 @@
-"""converters.py PICKAXE COUNT : a repository with files that a program converts for git's diff, and that program fails
-on some of them. git stops there with an error, and so must pickaxe: the same hits before, the same words, the same code."""
+"""converters.py PICKAXE COUNT [SEED [WAY]] : a repository with files that a program converts for git's diff, and that program fails
+on some of them. git stops there with an error, and so must pickaxe: the same hits before, the same words, the same code.
+WAY is direct or index: every question goes that way."""
 import os, random, re, shutil, subprocess, sys, tempfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -41,7 +42,8 @@ repos=[build(n,l) for n,l in enumerate([.05,.15,.5,0])]; C=Counter(); todo=[]
 for k in range(int(sys.argv[2])):
     e={"PICKAXE_CACHE_DIR":os.path.join(T,"cache%d"%rng.randrange(6))}
     if rng.random()<.6: e["PICKAXE_BATCH"]=rng.choice(["1","3","10","100"])
-    if rng.random()<.2: e["PICKAXE_WAY"]=rng.choice(["index","direct"])
+    if len(sys.argv)>4: e["PICKAXE_WAY"]=sys.argv[4]
+    elif rng.random()<.2: e["PICKAXE_WAY"]=rng.choice(["index","direct"])
     todo.append((rng.choice(repos),query(),e))
 with ThreadPoolExecutor(4) as ex:
     for r in ex.map(one,todo): C.update(r)
