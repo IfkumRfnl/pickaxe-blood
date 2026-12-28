@@ -7,6 +7,8 @@ pub struct Place {
     dir: str
     repo: Repo
     config: Config
+    /// The time in seconds, read once: what is printed again must come out the same.
+    now: i64
 }
 
 /// What git printed, byte for byte.
@@ -346,30 +348,28 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     if searched is .Err(e) { finder.writer.drop_file(); fail e }
     let news = h.len() > index.have.commits || h.fresh.len() > 0 || finder.case.records.fresh.len() > 0
     if news && !store.home.is_empty() {
-        let packs: u64 = 0
-        for p in st.packs { packs += p.data.len() }
         let limit = st.sizes.limit
-        let room = Room { limit, wanted: packs / 100 * st.sizes.room }
+        let room = Room { limit, wanted: st.packed() / 100 * st.sizes.room }
         index.save(mut h, mut finder.case.records, mut finder.writer, finder.keep, room, workers)
         trim_home(store.home, store.dir, limit)
         watch.lap("saving")
     }
-    finish(q, place, st, h, commits[0], move hits, mut sink)?
+    finish(q, style, place, st, h, commits[0], move hits, mut sink)?
 }
 
 /// The end of a search: whatever git is to print. `any` is one of the commits that were looked at.
-pub fn finish(q: Query, place: Place, st: Store, h: History, any: u32, move hits: Vec<u32>, mut sink: Sink) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Handoff } {
+pub fn finish(q: Query, style: Style, place: Place, st: Store, h: History, any: u32, move hits: Vec<u32>, mut sink: Sink) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Handoff } {
     if hits.len() == 0 && !q.git_does.is_empty() {
         // Nothing to show, but git should still get to complain about its options.
         hits.push(any)
         let nothing = Sink.new()
         nothing.closed = true
-        return git_shows(q, place, h, hits, mut nothing)?
+        return git_shows(q, style, place, h, hits, mut nothing)?
     }
     let raw_body = q.show_args.any { a => a.contains("B") && a.contains("%") }
     if sink.failed != 0 { return sink.failed }
     if !all_have_messages(h, st, hits, raw_body)? { fail Handoff { why: "a commit without a proper message" } }
-    if hits.len() > 0 { return git_shows(q, place, h, hits, mut sink)? }
+    if hits.len() > 0 { return git_shows(q, style, place, h, hits, mut sink)? }
     0
 }
 
@@ -976,8 +976,10 @@ pub fn plain_modules(text: [u8]) -> bool {
     true
 }
 
-/// Lets git print the commits we found, with the options we do not have.
-priv fn git_shows(q: Query, place: Place, h: History, hits: [u32], mut sink: Sink) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { Handoff } {
+/// Lets git print the commits we found, with the options we do not have. To show a patch takes git longer
+/// than all that was done to find it, so several of them share the hits, if it is known what git puts between
+/// two commits.
+priv fn git_shows(q: Query, style: Style, place: Place, h: History, hits: [u32], mut sink: Sink) -> u8 needs { std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Handoff } {
     let args: Vec<str> = ["log"]
     for a in q.show_args { args.push(a.clone()) }
     if !q.reverse && q.max_count >= 0 { args.push("--max-count=${q.max_count}") }
@@ -985,9 +987,18 @@ priv fn git_shows(q: Query, place: Place, h: History, hits: [u32], mut sink: Sin
     args.push("--no-walk=unsorted")
     args.push("--stdin")
     with_paths(q, mut args)
-    let out = run_and_read(place.dir, args, hex_lines(h, hits))?
-    if !out.ok || !out.quiet { fail Handoff { why: "git log did not take the commits" } }
-    sink.out.push_bytes(out.out)
+    // Where git picks some of the hits only one can count them.
+    let all = q.max_count < 0 || q.reverse || hits.len().to_i64() <= q.max_count
+    let format: Option<Format> = if all && hits.len() > 1 { (try Format.compile(style)).ok() } else { .None }
+    let few = if format is .None { 1 } else { std.num.min(std.tasks.Tasks.width(), hits.len()) }
+    let parts: Vec<Result<GitSaid, Handoff>> = std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, hits[hits.len() * w / few..hits.len() * (w + 1) / few])) }
+    let said: Vec<GitSaid> = []
+    for part in move parts { said.push((move part)?) }
+    // One that shows nothing may have left out all of its commits, or shown them with an empty format.
+    if few > 1 && said.any({ s => s.out.is_empty() }) { said = [run_and_read(place.dir, args, hex_lines(h, hits))?] }
+    if said.any({ s => !s.ok || !s.quiet }) { fail Handoff { why: "git log did not take the commits" } }
+    let printer = Printer.new(0)
+    for s in said { if format is .Some(f) { printer.add_foreign(f, s.out, mut sink.out) } else { sink.out.push_bytes(s.out) } }
     sink.flush()
     sink.failed
 }
@@ -1114,7 +1125,7 @@ struct Shower {
 
 pub fn Shower.new(
     q: Query, style: Style, place: Place, st: Store, names: [str], from: [u64], refs: Refs, move flags: Vec<u8>, mut r: Reader,
-) -> Shower needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Handoff } {
+) -> Shower needs { std.sys.Fs, std.sys.Env } fails { Handoff } {
     let f = try { Format.compile(style)? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }
     if f.shows_notes() && refs.lookup("refs/notes/commits")? is .Some(_) { fail Handoff { why: "there are notes to show" } }
     if !f.locale().is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), env_or_empty("LC_TIME"), env_or_empty("LANG"), env_or_empty("LANGUAGE")) {
@@ -1129,7 +1140,7 @@ pub fn Shower.new(
     if want.refs { if refs.lookup("HEAD")? is .Some(x) { head_target = x.target.clone() } }
     let abbrev = Abbrev.new(st, names, from, place.config.flag("core.multipackindex", true)?)?
     let least: Option<u64> = if q.abbrev is .Some(n) { .Some(n) } else { place.config.abbrev()? }
-    let printer = Printer.new(std.sys.Clock.wall().ns / 1_000_000_000)
+    let printer = Printer.new(place.now)
     Shower { format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, shown: 0 }
 }
 

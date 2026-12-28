@@ -130,6 +130,9 @@ pub fn Store.locate(st: Store, oid: [u8]) -> u64 {
     0
 }
 
+/// Bytes in all packs.
+pub fn Store.packed(st: Store) -> u64 { let sum: u64 = 0; for p in st.packs { sum += p.data.len() }; sum }
+
 /// The header of a pack entry. For a delta, `base` is where its base is, or 0 when it is in no pack.
 @derive(Copy)
 pub struct Entry { kind: u8, size: u64, body: u64, base: u64 }

@@ -1,0 +1,58 @@
+/// How far a first look may go. Nobody knows how far away the hits are, but the filter of the index knows
+/// whether a text is a common one, and the hits found so far say how close they are to each other.
+namespace pickaxe
+
+/// So many hits are looked for when all are wanted.
+pub const ENDLESS: u64 = 10
+
+/// How much a first look may unpack, in bytes. The search that takes over when it fails costs some amount
+/// `all`, and as long as nothing is found, `base` of that may be spent in vain.
+///
+/// More than that is a bet on the last hit being near. Before the first is found, one is taken to come
+/// every `gap` bytes, and with each hit the real distance counts for more. The bet is on while the last
+/// one is expected before `most` bytes, a part of what the other way costs.
+@derive(Copy)
+pub struct Stake { base: u64, most: u64, gap: u64 }
+
+/// How much may be spent when this many hits have been met and so many are wanted.
+pub fn Stake.now(b: Stake, found: u64, wanted: u64) -> u64 {
+    let far = b.most / std.num.max(wanted, 1) * (found + 1)
+    std.num.max(b.base, if far > b.gap { far - b.gap } else { 0 })
+}
+
+/// A stake for a text of this weight. One that is in nearly every block is in every hundred kilobytes of
+/// changes, and so the next hit is near. And to unpack twice the size of the tables takes about as long as to
+/// take them in, which is where the other way begins.
+pub fn Stake.of(w: Weight, bet: u64) -> Stake {
+    let part = std.num.clamp(w.some * 100 / std.num.max(w.total, 1), 1, 100)
+    let all = w.some / 5 * 2 + w.total / 40
+    Stake {
+        base: std.num.min(w.some / 40 / 100 * part, w.tables) + w.total / 2000,
+        most: std.num.min(all / 3 / 100 * part, w.tables * 6) + bet,
+        gap: std.num.min(w.total / 300, bet) * 100 / part * 100 / part * 100 / part * 100 / part,
+    }
+}
+
+/// For a search that wants all hits: hardly anything of what is to come.
+pub fn Stake.small(st: Store) -> Stake {
+    let packs = st.packed()
+    Stake { base: packs / 40, most: packs / 8, gap: packs / 200 }
+}
+
+/// What it may cost to look at the newest commits first: that depends on how much the index would have to
+/// read for this text, or, without one, on what is in the packs.
+pub fn Stake.ask(st: Store, store: IndexFiles, probe: Probe) -> Stake needs { std.sys.Fs } {
+    let packs = st.packed()
+    let maps = Vec.new_linear<std.ReadMap>()
+    let names: Vec<str> = if store.home.is_empty() { [] } else { map_index(store.dir, st.sizes, mut maps) }
+    let much: Option<Weight> = .None
+    if names.len() > 0 {
+        let files = [maps[k].view_of() for k in 0..names.len()]
+        much = Index.weigh(store.dir, st.sizes, names, files, probe.texts(), 16_000_000)
+    }
+    Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
+    match much {
+        .Some(w) => Stake.of(w, st.sizes.bet),
+        .None => Stake { base: packs / 4, most: packs * 2 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) },
+    }
+}

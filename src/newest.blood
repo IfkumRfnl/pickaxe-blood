@@ -11,484 +11,6 @@
 /// how much may be spent, and the hits found so far say whether it is worth going on.
 namespace pickaxe
 
-/// What is known about a commit.
-const OPEN: u8 = 0
-const MISS: u8 = 1
-const HIT: u8 = 2
-/// Only `Finder` can say, and perhaps only git.
-const HARD: u8 = 3
-/// There is too much in it for one core, or for the budget.
-const HEAVY: u8 = 4
-
-/// A file on one side is a sure hit if nothing on the other side could make up for it. With more files
-/// than this there it is not worth finding out early.
-const FEW: u64 = 64
-
-/// So many hits are looked for when all are wanted, and so many bytes in the packs allow for one that is unpacked.
-const ENDLESS: u64 = 10
-const ENDLESS_PART: u64 = 40
-
-/// What one core needs to settle commits. Paths and files have numbers of its own.
-pub struct Looker {
-    h: History
-    case: Case
-    judge: Judge
-    walker: TreeWalker
-    diffs: TreeDiffs
-    lines: LineDiff
-    block: Block
-    scratch: Vec<RegexScratch>
-    /// Per file: its count is in `case.counts`.
-    counted: Vec<bool>
-    converts: bool
-    /// The commit at hand, whose pairs are in `judge.pairs`: which of them changed, came and went.
-    changed: Vec<u32>
-    came: Vec<u32>
-    went: Vec<u32>
-    /// Folders that came or went as a whole and have not been opened, and those, by their tree, that hold nothing.
-    folders: Vec<Folder>
-    empty: Oids
-    /// How many files -G has passed over.
-    passed: u64
-    /// Those put off because they are large, and those done here.
-    late: Vec<u32>
-    done: Vec<u32>
-    answer: u8
-}
-
-/// `case` has the options and what is looked for.
-pub fn Looker.new(case: Case, converts: bool, sizes: Sizes) -> Looker {
-    let own = case.clone()
-    own.counts.any = true
-    let scratch: Vec<RegexScratch> = []
-    match own.probe { .Lines { re } | .Matches { re } | .WholeMatches { re } => scratch.push(re.scratch()), _ => {} }
-    let judge = Judge.new(own.probe, sizes)
-    judge.reader.budget = sizes.reader(24_000_000)
-    Looker {
-        h: History.new(), case: move own, judge: move judge, walker: TreeWalker.new(), diffs: TreeDiffs.new(), lines: LineDiff.new(sizes.window), block: Block { text: [], entries: [] }, scratch,
-        counted: [], converts, changed: [], came: [], went: [], folders: [], empty: Oids.new(), passed: 0, late: [], done: [], answer: OPEN,
-    }
-}
-
-/// Lists what a commit changes. Answers `HARD` if that is enough to know that it is none for us, and
-/// `MISS` if it changes nothing. `all`: folders that are new or gone are opened as well.
-///
-/// A saved working tree can add a folder with thousands of files. If nothing went there are no renames,
-/// and the first file in it that holds the text settles it, so such folders are only opened one by one.
-priv fn Looker.open(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], all: bool) -> u8 needs { std.sys.Fs } fails { Handoff } {
-    // The numbers that the comparison gives are the ones used from here on.
-    std.mem.swap(mut w.diffs.paths, mut w.h.paths)
-    std.mem.swap(mut w.diffs.blobs, mut w.h.blobs)
-    std.mem.swap(mut w.diffs.links, mut w.h.links.d)
-    w.diffs.pairs.clear()
-    w.diffs.ends.clear()
-    w.diffs.folders.clear()
-    w.diffs.lazy = !all && !w.converts
-    let compared = try diff_trees(mut w.judge.reader, st, mut w.walker, if trees.len() > 20 { .Some(trees[20..40]) } else { .None }, trees[0..20], limits, mut w.diffs)
-    std.mem.swap(mut w.diffs.paths, mut w.h.paths)
-    std.mem.swap(mut w.diffs.blobs, mut w.h.blobs)
-    std.mem.swap(mut w.diffs.links, mut w.h.links.d)
-    if compared is .Err(e) { fail e }
-    w.judge.reader.tidy()
-    w.folders = std.mem.take(mut w.diffs.folders)
-    if w.folders.len() > 0 && w.case.options.git_renames {
-        let came = w.folders.any { f => f.came } || for i in 0..w.diffs.pairs.len() / 3 { if w.diffs.pairs[i * 3 + 1] == 0 { break true } } else { false }
-        let went = w.folders.any { f => !f.came } || for i in 0..w.diffs.pairs.len() / 3 { if w.diffs.pairs[i * 3 + 2] == 0 { break true } } else { false }
-        if came && went { return w.open(st, limits, trees, true)? }
-    }
-    w.take_list()?
-    if w.changed.len() + w.came.len() + w.went.len() + w.folders.len() == 0 { return MISS }
-    let o = w.case.options
-    if o.git_renames && o.rename_limit > 0 && w.came.len() * w.went.len() > (o.rename_limit * o.rename_limit).to_u64() { return HARD }
-    if w.converts {
-        // git converts every such file before it looks at any, and stops if that fails.
-        for i in 0..w.diffs.pairs.len() / 3 { w.learn(w.diffs.pairs[i * 3])? }
-        for i in 0..w.diffs.pairs.len() / 3 { if w.case.options.kind(w.diffs.pairs[i * 3]) == AS_CONVERTED { return HARD } }
-    }
-    OPEN
-}
-
-/// Takes over what was compared: the pairs, and room for all files that have a number by now.
-priv fn Looker.take_list(mut w: Looker) fails { Handoff } {
-    // A list of thousands of files takes its time as well.
-    w.judge.reader.work += w.diffs.pairs.len() * 32
-    let n = w.h.blobs.len()
-    if n >= BLOB_MASK.to_u64() { fail Handoff { why: "there are too many files to number" } }
-    while w.case.options.inside.len() < w.h.paths.len() { w.case.options.inside.push(1) }
-    w.case.records.cover(n)
-    w.case.counts.cover(n)
-    while w.counted.len() < n { w.counted.push(false) }
-    w.judge.pairs.clear()
-    w.changed.clear()
-    w.came.clear()
-    w.went.clear()
-    w.done.clear()
-    for i in 0..w.diffs.pairs.len() / 3 {
-        let (old, new) = (w.diffs.pairs[i * 3 + 1], w.diffs.pairs[i * 3 + 2])
-        for k in 0u64..3 { w.judge.pairs.push_u32_le(w.diffs.pairs[i * 3 + k]) }
-        if old == 0 { w.came.push(i.to_u32()) } else if new == 0 { w.went.push(i.to_u32()) }
-        // Where the content is the same git does not even look.
-        else if (old & BLOB_MASK) != (new & BLOB_MASK) || w.converts { w.changed.push(i.to_u32()) }
-    }
-}
-
-/// Makes the attributes of a path known.
-priv fn Looker.learn(mut w: Looker, path: u32) needs { std.sys.Fs } fails { Handoff } {
-    let .Some(a) = std.mem.replace(mut w.case.options.attrs, .None) else { fail Handoff { why: "the attributes are not known" } }
-    let learned = try a.learn(w.h, [path])
-    w.case.options.attrs = .Some(move a)
-    learned?
-}
-
-/// Path, old and new version of a pair.
-@inline
-priv fn Looker.triple(w: Looker, i: u32) -> (u32, u32, u32) {
-    let at = i.to_u64() * 3
-    (nth(w.judge.pairs, at), nth(w.judge.pairs, at + 1), nth(w.judge.pairs, at + 2))
-}
-
-priv fn Looker.is_link(w: Looker, file: u32) -> bool { w.h.links.byte((file & BLOB_MASK).to_u64()) != 0 }
-
-/// Finds out whether git takes a version for binary.
-priv fn Looker.note_kind(mut w: Looker, st: Store, file: u32) needs { std.sys.Fs } fails { Handoff } {
-    let b = (file & BLOB_MASK).to_u64()
-    if w.counted[b] || w.is_link(file) { return }
-    let slot = w.judge.reader.load_oid(st, w.h.blobs.id(b))?
-    if is_binary(w.judge.reader.data[slot]) { w.case.records.flags.d[b] = BINARY.to_u8() }
-}
-
-/// -G passes over a version: git takes it for binary, and no attribute says otherwise.
-priv fn Looker.skips(mut w: Looker, file: u32, path: u32) -> bool needs { std.sys.Fs } fails { Handoff } {
-    if !w.case.options.skips(w.case.records, file, AS_AUTO) { return false }
-    w.passed += 1
-    w.learn(path)?
-    w.case.options.skips(w.case.records, file, w.case.options.kind(path))
-}
-
-/// Counts in a whole version.
-priv fn Looker.count(mut w: Looker, st: Store, file: u32, path: u32) needs { std.sys.Fs } fails { Handoff } {
-    let b = (file & BLOB_MASK).to_u64()
-    if w.counted[b] { return }
-    if w.case.options.lines {
-        w.note_kind(st, file)?
-        // What it holds does not matter here. It may at another path.
-        if w.skips(file, path)? { return }
-    }
-    let link: Vec<u8> = []
-    let slot: u64 = 0
-    let is_link = w.is_link(file)
-    if is_link { load_file(mut w.judge.reader, w.h, st, file, mut link)? } else { slot = w.judge.reader.load_oid(st, w.h.blobs.id(b))? }
-    let text: [u8] = if is_link { link.view_of() } else { w.judge.reader.data[slot].view_of() }
-    if is_binary(text) { w.case.records.flags.d[b] = BINARY.to_u8() }
-    let count: i64 = 0
-    let sum: u64 = 0
-    let unsure = false
-    match w.case.probe {
-        .Text { needle } | .WholeText { needle } => count = needle.count(text).to_i64(),
-        .Matches { re } | .WholeMatches { re } => { let c = re.count(mut w.scratch[0], text, 0); count = c.count.to_i64(); unsure = !c.sure },
-        .Lines => {
-            w.block.text.clear()
-            w.block.entries.clear()
-            w.block.add(mut w.lines, 0, .None, text)
-            let found = total(w.block, w.case.probe)
-            count = found.count
-            sum = found.sum
-            unsure = found.unsure
-        },
-    }
-    w.case.counts.count[b] = count
-    w.case.counts.sum[b] = sum
-    w.case.counts.unsure[b] = unsure
-    w.counted[b] = true
-    w.judge.reader.tidy()
-}
-
-/// What the matching lines of a block with one record come to.
-@derive(Copy)
-struct Total { count: i64, sum: u64, unsure: bool, any: bool }
-
-@overflow(wrap)
-priv fn total(k: Block, probe: Probe) -> Total {
-    let d = BlockDone.new()
-    d.take(k, probe)
-    let t = Total { count: 0, sum: 0, unsure: false, any: d.hits.len() > 0 }
-    for x in d.hits {
-        t.count += x.count.to_i64()
-        t.sum += x.sum
-        if x.unsure { t.unsure = true }
-    }
-    t
-}
-
-/// Settles a file that both sides have.
-priv fn Looker.pair(mut w: Looker, st: Store, path: u32, old: u32, new: u32) -> u8 needs { std.sys.Fs } fails { Handoff } {
-    if (old & BLOB_MASK) == (new & BLOB_MASK) { return MISS }
-    if w.case.options.lines { return w.pair_of_lines(st, path, old, new)? }
-    w.count(st, old, path)?
-    w.count(st, new, path)?
-    let c = w.case.counts
-    if c.is_unsure(old) || c.is_unsure(new) { HARD } else if c.value(old) != c.value(new) { HIT } else { MISS }
-}
-
-/// The same for -G, where the lines that differ decide.
-priv fn Looker.pair_of_lines(mut w: Looker, st: Store, path: u32, old: u32, new: u32) -> u8 needs { std.sys.Fs } fails { Handoff } {
-    w.note_kind(st, old)?
-    w.note_kind(st, new)?
-    if w.skips(old, path)? || w.skips(new, path)? { return MISS }
-    let a: Vec<u8> = []
-    let b: Vec<u8> = []
-    load_file(mut w.judge.reader, w.h, st, old, mut a)?
-    load_file(mut w.judge.reader, w.h, st, new, mut b)?
-    w.judge.reader.tidy()
-    w.block.text.clear()
-    w.block.entries.clear()
-    w.block.add(mut w.lines, 0, .Some(a.view_of()), b)
-    let t = total(w.block, w.case.probe)
-    let whole = (w.block.entries[3] & WHOLE) != 0
-    if !t.any && whole { return MISS }
-    if t.unsure { return HARD }
-    let hit = t.count != 0 || t.sum != 0
-    if !hit {
-        // The same lines on both sides. One that moved still counts.
-        let .Lines { re } = w.case.probe else { return HARD }
-        let v = w.judge.compare_lines(re, mut a, mut b)
-        if v == .AskGit { return HARD }
-        hit = v == .Yes
-    }
-    if !hit { return MISS }
-    // An attribute may call it binary.
-    w.learn(path)?
-    let o = w.case.options
-    let kind = o.kind(path)
-    if o.skips(w.case.records, old, kind) || o.skips(w.case.records, new, kind) { MISS } else { HIT }
-}
-
-/// Whether files that came may be paired with some that went.
-@inline
-priv fn Looker.pairs_up(w: Looker) -> bool { w.case.options.renames && w.came.len() > 0 && w.went.len() > 0 }
-
-/// Goes through the files of a commit, those that both sides have first and large ones last, and stops at
-/// the first that makes it a hit. Others may be doing the same: `next` says which file is to be taken.
-/// `HARD` when git has to be asked about one of them, and `MISS` when none has settled it.
-priv fn Looker.go_through(mut w: Looker, st: Store, next: std.sync.Atomic<u64>, limit: u64) -> u8 needs { std.sys.Fs } fails { Handoff } {
-    let pairing = w.pairs_up()
-    // Of files that came and went, one whose count nothing on the other side has is a hit whatever git
-    // pairs it with.
-    let few_came = w.came.len() < w.went.len()
-    let few = if few_came { w.came.clone() } else { w.went.clone() }
-    let early = pairing && few.len() <= FEW
-    let order: Vec<u32> = w.changed.clone()
-    for i in (if few_came { w.went } else { w.came }) { order.push(i) }
-    if !early { for i in few { order.push(i) } }
-    let values: Vec<u64> = []
-    let ready = false
-    let plain = true
-    let answer = MISS
-    w.late.clear()
-    let level: u64 = 65_536
-    let again: Vec<u32> = []
-    let at: u64 = 0
-    while true {
-        let n: u64 = 0
-        if again.len() == 0 {
-            n = next.fetch_add(1, .Relaxed)
-            if n >= order.len() {
-                if w.late.len() == 0 { return answer }
-                level *= 16
-                std.mem.swap(mut again, mut w.late)
-                at = 0
-                continue
-            }
-        } else {
-            if at == again.len() { again.clear(); continue }
-            n = again[at].to_u64()
-            at += 1
-        }
-        if st.halt.load(.Relaxed) { return OPEN }
-        let (path, old, new) = w.triple(order[n])
-        let weight = w.weight(st, old, new)
-        if w.judge.reader.work + weight > limit { return HEAVY }
-        if weight > level && order.len() > 1 { w.late.push(n.to_u32()); continue }
-        w.done.push(order[n])
-        if n < w.changed.len() {
-            let v = w.pair(st, path, old, new)?
-            if v == HIT { return HIT }
-            if v == HARD { answer = HARD }
-            continue
-        }
-        let file = old | new
-        w.count(st, file, path)?
-        let value = w.case.counts.value(file)
-        if value == 0 || w.case.counts.is_unsure(file) || (pairing && !early) { continue }
-        if pairing {
-            if !ready {
-                ready = true
-                for i in few {
-                    let (p, x, y) = w.triple(i)
-                    w.count(st, x | y, p)?
-                    values.push(w.case.counts.value(x | y))
-                    if !w.is_plain(x | y, p)? { plain = false }
-                }
-            }
-            if !plain || values.contains(value) || !w.is_plain(file, path)? { continue }
-            return HIT
-        }
-        if w.case.options.lines {
-            w.learn(path)?
-            if w.case.options.skips(w.case.records, file, w.case.options.kind(path)) { w.passed += 1; continue }
-        }
-        return HIT
-    }
-    answer
-}
-
-/// Opens a folder that came or went, level by level, until a file in it settles the commit. There is nothing
-/// on the other side.
-priv fn Looker.look_inside(mut w: Looker, st: Store, limits: PathSpec, f: Folder, limit: u64) -> u8 needs { std.sys.Fs } fails { Handoff } {
-    if w.empty.find(f.id, 0) != NONE { return MISS }
-    if st.halt.load(.Relaxed) { return OPEN }
-    if w.judge.reader.work > limit { return HEAVY }
-    let passed = w.passed
-    std.mem.swap(mut w.diffs.paths, mut w.h.paths)
-    std.mem.swap(mut w.diffs.blobs, mut w.h.blobs)
-    std.mem.swap(mut w.diffs.links, mut w.h.links.d)
-    w.diffs.pairs.clear()
-    w.diffs.folders.clear()
-    let opened = try open_folder(mut w.judge.reader, st, mut w.walker, f, limits, mut w.diffs)
-    std.mem.swap(mut w.diffs.paths, mut w.h.paths)
-    std.mem.swap(mut w.diffs.blobs, mut w.h.blobs)
-    std.mem.swap(mut w.diffs.links, mut w.h.links.d)
-    if opened is .Err(e) { fail e }
-    w.judge.reader.tidy()
-    let folders = std.mem.take(mut w.diffs.folders)
-    w.take_list()?
-    let next = std.sync.Atomic.new(0u64)
-    let answer = w.go_through(st, next, limit)?
-    if answer != MISS && answer != HARD { return answer }
-    let more = w.moves(st)?
-    if more == HIT { return HIT }
-    if more == HARD { answer = HARD }
-    for x in folders {
-        let a = w.look_inside(st, limits, x, limit)?
-        if a == HARD { answer = HARD } else if a != MISS { return a }
-    }
-    // What was passed over because of its path may count elsewhere.
-    if answer == MISS && passed == w.passed && limits.is_empty() { let _ = w.empty.add(f.id, 0) }
-    answer
-}
-
-/// Whether a version counts for what was found in it, whatever it is paired with.
-priv fn Looker.is_plain(mut w: Looker, file: u32, path: u32) -> bool needs { std.sys.Fs } fails { Handoff } {
-    if w.case.counts.is_unsure(file) { return false }
-    if !w.case.options.lines { return true }
-    if w.case.records.has(file, BINARY) { return false }
-    w.learn(path)?
-    w.case.options.kind(path) == AS_AUTO
-}
-
-/// Roughly how much has to be unpacked for a pair.
-priv fn Looker.weight(mut w: Looker, st: Store, old: u32, new: u32) -> u64 needs { std.sys.Fs } {
-    let sum: u64 = 0
-    for file in [old, new] {
-        if file == 0 || w.is_link(file) || w.counted[(file & BLOB_MASK).to_u64()] { continue }
-        sum += w.judge.reader.weigh(st, w.h.blobs.id((file & BLOB_MASK).to_u64()))
-    }
-    sum
-}
-
-/// The answer about files that came and went, once nothing else has settled the commit.
-priv fn Looker.moves(mut w: Looker, st: Store) -> u8 needs { std.sys.Fs } fails { Handoff } {
-    let list: Vec<u8> = []
-    let held = false
-    for i in 0..w.came.len() + w.went.len() {
-        let (path, old, new) = w.triple(if i < w.came.len() { w.came[i] } else { w.went[i - w.came.len()] })
-        w.count(st, old | new, path)?
-        if w.case.counts.value(old | new) != 0 || w.case.counts.is_unsure(old | new) { held = true }
-    }
-    if !held { return MISS }
-    // In git's order, which decides between files that are equally alike.
-    for i in 0..w.judge.pairs.len() / 12 {
-        let (path, old, new) = w.triple(i.to_u32())
-        if old != 0 && new != 0 { continue }
-        w.learn(path)?
-        list.push_u32_le(path)
-        list.push_u32_le(old)
-        list.push_u32_le(new)
-    }
-    let t = Tally.new()
-    w.case.count(list, 1, mut t)
-    w.judge.pairs = move list
-    let v: Verdict = match t.verdict(w.case) { .Some(x) => x, .None => w.judge.commit(w.h, st, w.case, Map.new(), t)? }
-    if v == .Yes { HIT } else if v == .AskGit { HARD } else { MISS }
-}
-
-/// Settles one commit, with at most `most` bytes to unpack. `OPEN` when it was stopped before the end.
-pub fn Looker.settle(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], most: u64) -> u8 needs { std.sys.Fs } {
-    try {
-        let first = w.open(st, limits, trees, false)?
-        if first != OPEN { first } else {
-            let next = std.sync.Atomic.new(0u64)
-            let a = w.go_through(st, next, w.judge.reader.work + most)?
-            if a != MISS && a != HARD { a } else {
-                let b = w.moves(st)?
-                let c = if b == HIT { b } else if b == MISS { a } else { b }
-                if c == HIT || w.folders.len() == 0 { c } else {
-                    let limit = w.judge.reader.work + most
-                    for f in std.mem.take(mut w.folders) {
-                        let d = w.look_inside(st, limits, f, limit)?
-                        if d == HARD { c = HARD } else if d != MISS { return d }
-                    }
-                    c
-                }
-            }
-        }
-    } catch {
-        // Whatever is wrong with it, it is up to others to say so, and only if git gets there.
-        Handoff { .. } => if st.halt.load(.Relaxed) { OPEN } else { HARD },
-    }
-}
-
-/// The same for a commit with a lot in it, on all cores. How much that is comes out only in the end, so each of
-/// them may unpack `most` bytes.
-priv fn settle_together(mut lookers: Vec<Looker>, st: Store, limits: PathSpec, trees: [u8], most: u64) -> u8 needs { std.sys.Fs, std.tasks.Tasks } {
-    let next = std.sync.Atomic.new(0u64)
-    std.tasks.par_for_chunks_mut(mut lookers[0..], 1) { _, mut one =>
-        one[0].answer = try {
-            let first = one[0].open(st, limits, trees, true)?
-            if first != OPEN { first } else { one[0].go_through(st, next, one[0].judge.reader.work + most)? }
-        } catch { Handoff { .. } => if st.halt.load(.Relaxed) { OPEN } else { HARD } }
-        if one[0].answer == HIT { st.halt.store(true, .Relaxed) }
-    }
-    st.halt.store(false, .Relaxed)
-    let answer = MISS
-    for w in lookers {
-        if w.answer == HIT { return HIT }
-        if w.answer == HEAVY || w.answer == OPEN { answer = HEAVY } else if w.answer == HARD && answer == MISS { answer = HARD }
-    }
-    if answer == HEAVY { return HEAVY }
-    // The first one learns what the others have counted.
-    for k in 1..lookers.len() {
-        for i in std.mem.take(mut lookers[k].done) {
-            let (_, old, new) = lookers[k].triple(i)
-            if old != 0 && new != 0 { continue }
-            let from = ((old | new) & BLOB_MASK).to_u64()
-            if !lookers[k].counted[from] { continue }
-            let (_, x, y) = lookers[0].triple(i)
-            let to = ((x | y) & BLOB_MASK).to_u64()
-            let c = lookers[k].case.counts
-            let (count, sum, unsure) = (c.count[from], c.sum[from], c.unsure[from])
-            let flags = lookers[k].case.records.flags.byte(from)
-            lookers[0].case.counts.count[to] = count
-            lookers[0].case.counts.sum[to] = sum
-            lookers[0].case.counts.unsure[to] = unsure
-            lookers[0].case.records.flags.d[to] = flags
-            lookers[0].counted[to] = true
-        }
-    }
-    let moved = try { lookers[0].moves(st)? } catch { Handoff { .. } => HARD }
-    if moved == MISS { answer } else { moved }
-}
-
 /// How far a round has come: what is known about each commit, up to where all are settled, and how many
 /// of those may be hits.
 struct Front { state: Vec<u8>, at: u64, hits: u64 }
@@ -582,9 +104,10 @@ priv fn Newest.round(mut l: Newest, st: Store, limits: PathSpec, r: Round) needs
 /// A commit on its way to a core: its place in the queue and its trees.
 struct Waiting { at: u64, trees: Vec<u8> }
 
-/// What the cores share while they settle commits.
+/// What the cores have to know while they settle commits: how many hits are wanted, after how many bytes to
+/// stop and see, and how many there are for one commit.
 @derive(Copy)
-struct Round { wanted: u64, most: u64 }
+struct Round { wanted: u64, most: u64, room: u64 }
 
 /// Takes commits as they come and settles them, until nobody wants any more.
 priv fn Looker.work_off(mut w: Looker, st: Store, limits: PathSpec, line: std.sync.Channel<Waiting>, front: std.sync.Mutex<Front>, spent: std.sync.Atomic<u64>, r: Round) needs { std.sys.Fs } {
@@ -597,8 +120,8 @@ priv fn Looker.work_off(mut w: Looker, st: Store, limits: PathSpec, line: std.sy
 /// Settles one of many. True when that was the last one to be settled for now.
 priv fn Looker.settle_next(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], at: u64, front: std.sync.Mutex<Front>, spent: std.sync.Atomic<u64>, r: Round) -> bool needs { std.sys.Fs } {
     let before = w.judge.reader.work
-    // Only what one core should not do alone is heavy, not what this round has no room for.
-    let room = r.most - std.num.min(spent.load(.Relaxed), r.most)
+    // Only what one core should not do alone is heavy, not what there is no room for.
+    let room = r.room - std.num.min(spent.load(.Relaxed), r.room)
     let got = w.settle(st, limits, trees, std.num.min(room, st.sizes.heavy))
     if got == HEAVY && room < st.sizes.heavy { got = OPEN }
     // A commit costs something even if it is small.
@@ -662,60 +185,6 @@ priv fn Newest.round_on_the_way(mut l: Newest, st: Store, limits: PathSpec, r: R
 /// How much has been unpacked.
 priv fn Newest.work(l: Newest) -> u64 { let sum = l.commits.work() + l.steps * 256; for w in l.lookers { sum += w.judge.reader.work }; sum }
 
-/// How much a first look may unpack, in bytes. The search that takes over when it fails costs some amount
-/// `all`, and as long as nothing is found, `base` of that may be spent in vain.
-///
-/// More than that is a bet on the last hit being near. Before the first is found, one is taken to come
-/// every `gap` bytes, and with each hit the real distance counts for more. The bet is on while the last
-/// one is expected before `most` bytes, a part of what the other way costs.
-@derive(Copy)
-pub struct Stake { base: u64, most: u64, gap: u64 }
-
-/// How much may be spent when this many hits have been met and so many are wanted.
-pub fn Stake.now(b: Stake, found: u64, wanted: u64) -> u64 {
-    let far = b.most / std.num.max(wanted, 1) * (found + 1)
-    std.num.max(b.base, if far > b.gap { far - b.gap } else { 0 })
-}
-
-/// A stake for a text of this weight. One that is in nearly every block is in every hundred kilobytes of
-/// changes, and so the next hit is near. And to unpack twice the size of the tables takes about as long as to
-/// take them in, which is where the other way begins.
-pub fn Stake.of(w: Weight, bet: u64) -> Stake {
-    let part = std.num.clamp(w.some * 100 / std.num.max(w.total, 1), 1, 100)
-    let all = w.some / 5 * 2 + w.total / 40
-    Stake {
-        base: std.num.min(w.some / 40 / 100 * part, w.tables) + w.total / 2000,
-        most: std.num.min(all / 3 / 100 * part, w.tables * 6) + bet,
-        gap: std.num.min(w.total / 300, bet) * 100 / part * 100 / part * 100 / part * 100 / part,
-    }
-}
-
-/// For a search that wants all hits: hardly anything of what is to come.
-priv fn Stake.small(st: Store) -> Stake {
-    let packs: u64 = 0
-    for p in st.packs { packs += p.data.len() }
-    Stake { base: packs / ENDLESS_PART, most: packs / ENDLESS_PART * 5, gap: packs / 200 }
-}
-
-/// What it may cost to look at the newest commits first: that depends on how much the index would have to
-/// read for this text, or, without one, on what is in the packs.
-priv fn Stake.ask(st: Store, store: IndexFiles, probe: Probe) -> Stake needs { std.sys.Fs } {
-    let packs: u64 = 0
-    for p in st.packs { packs += p.data.len() }
-    let maps = Vec.new_linear<std.ReadMap>()
-    let names: Vec<str> = if store.home.is_empty() { [] } else { map_index(store.dir, st.sizes, mut maps) }
-    let much: Option<Weight> = .None
-    if names.len() > 0 {
-        let files = [maps[k].view_of() for k in 0..names.len()]
-        much = Index.weigh(store.dir, st.sizes, names, files, probe.texts(), 16_000_000)
-    }
-    Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
-    match much {
-        .Some(w) => Stake.of(w, st.sizes.bet),
-        .None => Stake { base: packs / 4, most: packs * 2 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) },
-    }
-}
-
 /// Whether a search is one that a first look can answer.
 priv fn may_look(q: Query, question: Question, way: str) -> bool {
     // git makes a list of all commits first when it goes backwards, and options that drop hits need git to
@@ -730,7 +199,7 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
     if !may_look(q, question, way) { return .None }
     // With an index the other way begins with the newest commits as well, and is quick to get there.
-    if q.max_count < 0 && (way != "" || !q.git_does.is_empty() || !question.limits.is_empty() || path_exists("${store.dir}/head")) { return .None }
+    if q.max_count < 0 && (way != "" || !q.git_does.is_empty() || !question.limits.is_empty() || !store.home.is_empty() && path_exists("${store.dir}/head")) { return .None }
     let watch = Stopwatch.start()
     let o = question.walk
     let commits = LazyCommits.new(st, question.limits, o.first_parent, move graph, std.u64.MAX, 1)
@@ -778,42 +247,13 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     }
     watch.lap("first commits")
     let over = l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut r, mut sink, mut watch)?
-    if !over && !l.ended_early() {
-        let window: u64 = 16
-        let workers = std.tasks.Tasks.width()
-        while !over && !(l.front.at == l.queue.len() && (l.ended || l.broken)) {
-            let spent = l.work()
-            let found = l.found(finder, shower)
-            // Those behind a gap count as well: they say how many there are.
-            let met: u64 = 0
-            for x in l.front.state { if x == HIT || x == HARD { met += 1 } }
-            let most = stake.now(met, wanted)
-            if spent >= most || l.stuck || endless && found >= wanted { return .None }
-            st.is_heard()?
-            if l.lookers.len() < workers {
-                if !question.limits.is_empty() { l.commits.hire(workers) }
-                while l.lookers.len() < workers { l.lookers.push(l.lookers[0].like(st.sizes)) }
-            }
-            // Without path limits the walk costs nothing.
-            let limited = !question.limits.is_empty()
-            l.fill(l.front.at + (if limited { 1 } else { window }), most, q.skip)
-            // The last round may have settled more than was wanted then.
-            l.front.move_on(wanted - found)
-            if l.front.at > l.told {} else if l.front.at < l.queue.len() && l.front.state[l.front.at] == HEAVY {
-                let trees = trees_of(l.commits, l.queue[l.front.at])
-                let got = settle_together(mut l.lookers, st, question.limits, trees, most - spent)
-                if got == HEAVY || got == OPEN { return .None }
-                l.front.state[l.front.at] = got
-                l.front.move_on(wanted - found)
-            } else if l.front.at < l.queue.len() {
-                let r = Round { wanted: wanted - found, most: std.num.min(most - spent, spent * 2 + 4_000_000) }
-                if limited { l.round_on_the_way(st, question.limits, r, q.skip) } else { l.round(st, question.limits, r) }
-                window = std.num.min(window * 2, 1024)
-            } else if !l.ended && !l.broken { return .None }
-            watch.lap("next commits")
-            over = l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut r, mut sink, mut watch)?
-            if endless && l.found(finder, shower) >= wanted { return .None }
-        }
+    let window: u64 = 16
+    while !over && !l.is_through() {
+        if l.stuck || !l.go_on(st, question.limits, stake, wanted, l.found(finder, shower), q.skip, window)? { return .None }
+        window = std.num.min(window * 2, 1024)
+        watch.lap("next commits")
+        over = l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut r, mut sink, mut watch)?
+        if endless && l.found(finder, shower) >= wanted { return .None }
     }
     if !over && (l.broken || l.stuck) { return .None }
     // Nothing to show, but git should still get to complain about its options.
@@ -822,11 +262,52 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     finder.warn(sink)
     if q.git_does.is_empty() { return .Some(sink.failed) }
     l.commits.show_only(l.hits, false)?
-    .Some(finish(q, place, st, l.commits.files, 0, [i.to_u32() for i in 0..l.hits.len()], mut sink)?)
+    .Some(finish(q, style, place, st, l.commits.files, 0, [i.to_u32() for i in 0..l.hits.len()], mut sink)?)
 }
 
 /// Whether there is nothing more to look at, or something that only the other way can deal with.
-priv fn Newest.ended_early(l: Newest) -> bool { l.front.at == l.queue.len() && (l.ended || l.broken) }
+priv fn Newest.is_through(l: Newest) -> bool { l.front.at == l.queue.len() && (l.ended || l.broken) }
+
+/// Settles some more commits on all cores. False when it is not worth it any longer.
+priv fn Newest.go_on(mut l: Newest, st: Store, limits: PathSpec, stake: Stake, wanted: u64, found: u64, skip: i64, window: u64) -> bool needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    let spent = l.work()
+    // Those behind a gap count as well: they say how many there are.
+    let met: u64 = 0
+    let open: u64 = 0
+    for x in l.front.state { if x == HIT || x == HARD { met += 1 }; if x == OPEN { open += 1 } }
+    let most = stake.now(met, wanted)
+    if spent >= most || found >= wanted { return false }
+    st.is_heard()?
+    let workers = std.tasks.Tasks.width()
+    let limited = !limits.is_empty()
+    if l.lookers.len() < workers {
+        if limited { l.commits.hire(workers) }
+        while l.lookers.len() < workers { l.lookers.push(l.lookers[0].like(st.sizes)) }
+    }
+    // Without path limits the walk costs nothing.
+    let known = l.queue.len()
+    l.fill(l.front.at + (if limited { 1 } else { window }), most, skip)
+    open += l.queue.len() - known
+    // The last round may have settled more than was wanted then.
+    let from = l.front.at
+    l.front.move_on(wanted - found)
+    if l.front.at > from { return true }
+    if l.front.at == l.queue.len() { return l.ended || l.broken }
+    if l.front.state[l.front.at] == HEAVY {
+        let got = settle_together(mut l.lookers, st, limits, trees_of(l.commits, l.queue[l.front.at]), most - spent)
+        if got == HEAVY || got == OPEN { return false }
+        l.front.state[l.front.at] = got
+        l.front.move_on(wanted - found)
+        return true
+    }
+    let now = Round { wanted: wanted - found, most: std.num.min(most - spent, spent * 2 + 4_000_000), room: most - spent }
+    known = l.queue.len()
+    if limited { l.round_on_the_way(st, limits, now, skip) } else { l.round(st, limits, now) }
+    // When nothing was settled, nothing will be: there is no room for what is left.
+    let left: u64 = 0
+    for x in l.front.state { if x == OPEN { left += 1 } }
+    left < open + (l.queue.len() - known)
+}
 
 /// How many hits there are for certain.
 priv fn Newest.found(_l: Newest, f: Finder, shower: Option<Shower>) -> u64 { if shower is .Some(s) { s.shown.to_u64() } else { f.sure } }
@@ -872,20 +353,4 @@ priv fn Newest.deliver(
     }
     watch.lap("showing")
     over
-}
-
-/// Another one for another core.
-priv fn Looker.like(w: Looker, sizes: Sizes) -> Looker {
-    let case = Case {
-        counts: Counts.new(), records: Records.new(), probe: w.case.probe.clone(), options: w.case.options.clone(), converted: Converted.new(), has_texts: false, silent: Set.new(), config: w.case.config.clone(),
-    }
-    // Its paths have other numbers.
-    case.options.inside = []
-    let attrs = std.mem.replace(mut case.options.attrs, .None)
-    if attrs is .Some(a) {
-        let own = a.clone()
-        own.known = []
-        case.options.attrs = .Some(move own)
-    }
-    Looker.new(case, w.converts, sizes)
 }
