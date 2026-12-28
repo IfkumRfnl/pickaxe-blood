@@ -54,17 +54,19 @@ pub linear struct Shows {
     weight: u64
 }
 
-pub fn Shows.new(q: Query, style: Style, place: Place, most: u64) -> Shows {
-    let on = !q.git_does.is_empty()
-    Shows {
-        gits: Vec.new_linear<EarlyGit>(), dir: place.dir.clone(), args: if on { show_args(q) } else { [] }, format: if on { (try Format.compile(style)).ok() } else { .None }, idle: 0, on, most,
-        lines: std.bytes.Bytes.new(), hefts: [], given: 0, weight: 0,
-    }
+pub fn Shows.new(most: u64) -> Shows {
+    Shows { gits: Vec.new_linear<EarlyGit>(), dir: "", args: [], format: .None, idle: 0, on: false, most, lines: std.bytes.Bytes.new(), hefts: [], given: 0, weight: 0 }
 }
 
-/// Starts as many gits as will be wanted for so many hits: two show a few small commits in half the time.
-pub fn Shows.get_ready(mut s: Shows, hits: u64) needs { std.sys.Process, std.sys.Clock, std.sys.Threads } {
-    let few = if s.format is .Some(_) && hits > 2 { std.num.min(s.most, 2) } else { 1 }
+/// Starts as many gits as will be wanted: two show a few small commits in half the time.
+pub fn Shows.get_ready(mut s: Shows, q: Query, style: Style, place: Place) needs { std.sys.Process, std.sys.Clock, std.sys.Threads } {
+    s.on = !q.git_does.is_empty()
+    if !s.on { return }
+    // Not before the question was read: which arguments are paths is only known then.
+    s.dir = place.dir.clone()
+    s.args = show_args(q)
+    s.format = (try Format.compile(style)).ok()
+    let few = if s.format is .Some(_) && q.max_count > 2 { std.num.min(s.most, 2) } else { 1 }
     while s.on && s.idle < few { s.start_one() }
 }
 

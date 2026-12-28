@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 
 HANDED = b"pickaxe: handed to git: "
 HANDED_CODE = 125

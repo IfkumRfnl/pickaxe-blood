@@ -333,7 +333,7 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     if q.max_count < 0 && !store.home.is_empty() && st.packed() < st.sizes.vast && path_exists("${store.dir}/head") { return .None }
     let crew = Crew.new(["${st.dirs[from[k]]}/pack/${names[k]}" for k in 0..names.len()])
     // It takes about as long to start git as to find the first hits, so it starts now.
-    shows.get_ready(std.num.max(q.max_count, 0).to_u64())
+    shows.get_ready(q, style, place)
     let answer = try look_with(crew, way, q, question, style, place, st, names, from, store, move graph, mut r, mut sink, mut known, mut shows)
     // The answer is out. Helpers that are still busy, or waiting for a turn, hold nobody up any more.
     crew.dismiss(st)
