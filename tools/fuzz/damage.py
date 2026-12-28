@@ -4,7 +4,8 @@
     damage.py --program P [--git G] [--seed N] [--time SECONDS] [--save DIR]
 
 Where git ends well, the answer has to be git's, stderr included. Where git stops at an object, what it has printed until then has to be the
-beginning of ours, which may go on (DESIGN.md, "Differences").
+beginning of ours, which may go on (DESIGN.md, "Differences"). But never with a commit that is no hit: all of it has to be the beginning of
+what git says about the same repository before anything was damaged.
 """
 import argparse
 import collections
@@ -18,10 +19,26 @@ import settling
 from common import Settings, base_env, find_git, new_scratch, quote_all, run
 
 
-def spoil(rng, objects):
-    """Takes some objects away, cuts them short or changes a byte."""
+def went(git, env, work):
+    """[(commit, version)] of files that a commit takes away: others of the same commit are compared with them."""
+    out, found, commit = run([git, "log", "--all", "--no-renames", "--diff-filter=D", "--raw", "--no-abbrev", "--format=%H"], env, work).out, [], b""
+    for x in out.splitlines():
+        if x.startswith(b":"):
+            found.append((commit, x.split()[2].decode()))
+        elif x:
+            commit = x
+    return found
+
+
+def spoil(rng, objects, some=()):
+    """Takes some objects away, cuts them short or changes a byte. `some`: one of these is gone, and nothing else is wrong.
+    Then the commit that this is about is answered."""
+    if some and rng.random() < 0.6:
+        commit, x = rng.choice(some)
+        os.remove(os.path.join(objects, x[:2], x[2:]))
+        return commit
     files = sorted(os.path.join(objects, d, f) for d in os.listdir(objects) if len(d) == 2 for f in os.listdir(os.path.join(objects, d)))
-    for path in rng.sample(files, min(len(files), rng.choice([1, 1, 2, 4]))):
+    for path in rng.sample(files, min(len(files), rng.choice([1, 1, 2, 4, 12]))):
         if rng.random() < 0.6:
             os.remove(path)
             continue
@@ -32,8 +49,10 @@ def spoil(rng, objects):
             f.write(d[:k] if rng.random() < 0.4 else d[:k] + bytes([d[k] ^ rng.randrange(1, 256)]) + d[k + 1:])
 
 
-def is_right(want, got):
+def is_right(want, got, before):
     if got.code is None or got.code < 0:
+        return False
+    if want.code != 0 and before.code == 0 and not before.out.startswith(got.out):
         return False
     if got.handed is not None:
         return not got.out
@@ -55,24 +74,33 @@ def main():
     while time.time() < end:
         rng, root = random.Random("damage%d" % seed), os.path.join(top, "s%d" % seed)
         repo = settling.build(rng, root, git, loose=True)
-        work = os.path.join(root, "r")
-        spoil(rng, os.path.join(work, ".git", "objects"))
+        work, whole = os.path.join(root, "r"), os.path.join(root, "whole")
+        shutil.copytree(work, whole, symlinks=True)
         env, settings = base_env(git, repo.env), Settings(rng)
+        about = spoil(rng, os.path.join(work, ".git", "objects"), went(git, env, work))
         count["repositories"] += 1
         for i in range(30):
             args = [b"log"] + settling.question(rng, len(repo.commits)).args
+            if about and rng.random() < 0.7:
+                args = args[:3] + [b"-n1", about]
             want = run([git] + args, env, work)
             if want.code is None:
+                continue
+            before = run([git] + args, env, whole) if want.code else want
+            if before.code is None:
                 continue
             for alone in (True, False):
                 more = {**settings.next(), "PICKAXE_CACHE_DIR": os.path.join(root, "cache")}
                 more.update({name: value for name, value in (("PICKAXE_WAY", "newest"), ("PICKAXE_NO_INDEX", "1")) if rng.random() < 0.5})
+                if rng.random() < 0.4:   # commits that several share, from their first files on
+                    more.update(PICKAXE_WAY="newest", PICKAXE_NO_INDEX="1", PICKAXE_LOOK="1", PICKAXE_HEAVY=rng.choice(["1", "300", "3000", "30000"]), PICKAXE_PATIENCE="1", BLOOD_THREADS=rng.choice(["2", "3", "9"]))
+                    more.pop("PICKAXE_BET", None)
                 if alone:
                     more["PICKAXE_NO_GIT"] = "1"
                 got = run([program] + args, {**env, **more}, work, 60)
                 count["comparisons"] += 1
                 count["handed to git" if got.handed is not None else "git ends well" if want.code == 0 else "git stops"] += 1
-                if not is_right(want, got):
+                if not is_right(want, got, before):
                     count["DIFFERENT"] += 1
                     keep = os.path.join(os.path.abspath(o.save), "damage%d-%d" % (seed, i))
                     shutil.copytree(root, keep, symlinks=True, dirs_exist_ok=True)
