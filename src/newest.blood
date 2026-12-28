@@ -264,18 +264,19 @@ priv fn Newest.take_job(mut l: Newest, crew: Crew) -> Option<Job> {
 }
 
 /// One step of the search: hands out work, takes in results, and does what nobody has done yet. It never waits.
-/// So many hits are still needed.
-priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stake: Stake, need: u64, wanted: u64, skip: i64) -> Step needs { std.sys.Fs, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+/// `limit`: how many hits are asked for, and `wanted`: how many the stake is about, which may be fewer.
+priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stake: Stake, limit: u64, found: u64, wanted: u64, skip: i64) -> Step needs { std.sys.Fs, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let now = std.sys.Clock.now()
     if now - l.asked_at > 1_000_000 { l.asked_at = now; st.is_heard()? }
     l.take_notes(crew, st.sizes)
+    let need = limit - found
     let from = l.front.at
     l.front.move_on(need)
     if l.front.at > from { l.waits_since = 0; return .Settled }
     if l.is_through() { return .Settled }
     // Once all that are wanted have been met, only the gaps before the last of them are left.
     let enough = l.waiting >= need
-    let most = stake.now(wanted - need + l.waiting, wanted) + (if enough { st.sizes.heavy * 2 } else { 0 })
+    let most = stake.now(std.num.min(found + l.waiting, wanted), wanted) + (if enough { st.sizes.heavy * 2 } else { 0 })
     let spent = l.work()
     if spent >= most { return .GivesUp }
     if l.apart is .None {
@@ -327,8 +328,9 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
     if !may_look(q, question, way) { return .None }
-    // With an index the other way begins with the newest commits as well, and is quick to get there.
-    if q.max_count < 0 && (way != "" || !q.git_does.is_empty() || !question.limits.is_empty() || !store.home.is_empty() && path_exists("${store.dir}/head")) { return .None }
+    if q.max_count < 0 && (way != "" || !q.git_does.is_empty() || !question.limits.is_empty()) { return .None }
+    // With an index the other way begins with the newest commits as well, and in most repositories it gets there at once.
+    if q.max_count < 0 && !store.home.is_empty() && st.packed() < st.sizes.vast && path_exists("${store.dir}/head") { return .None }
     let crew = Crew.new(["${st.dirs[from[k]]}/pack/${names[k]}" for k in 0..names.len()])
     let shows = Shows.new(q, style, place, std.tasks.Tasks.width())
     // It takes about as long to start git as to find the first hits, so it starts now.
@@ -368,16 +370,18 @@ priv fn look_with(crew: Crew, mut shows: Shows, way: str, q: Query, question: Qu
     // Without a limit the reader may still want no more than a few: `| head`.
     let endless = q.max_count < 0
     let wanted: u64 = if endless { ENDLESS } else { q.max_count.to_u64() }
+    let limit: u64 = if endless { std.u64.MAX / 4 } else { wanted }
     watch.lap("start")
 
     // Is it worth a look? The filter of the index knows whether the text is a common one.
-    let stake = if way == "newest" { Stake { base: std.u64.MAX / 4, most: 0, gap: 0 } } else if endless { Stake.small(st) } else { Stake.ask(st, store, finder.case.probe) }
+    let stake = if way == "newest" { Stake { base: std.u64.MAX / 4, most: 0, gap: 0 } } else { Stake.ask(st, store, finder.case.probe, endless) }
     watch.lap("asking the filter")
+    if endless && stake.now(0, wanted) == 0 { return .None }
     // Where even the first commits take long to list, a rare text is better left to the index.
     if question.tip_flags.len() > 100 && stake.now(0, wanted) < st.sizes.look { return .None }
     // The first few on this core alone: to wake the others would take longer.
     let alone = std.num.min(st.sizes.look, stake.now(0, wanted))
-    while l.front.hits < wanted {
+    while l.front.hits < limit {
         let spent = l.work()
         if spent >= alone { break }
         l.fill(l.front.at + 1, alone, q.skip, .None)
@@ -390,7 +394,7 @@ priv fn look_with(crew: Crew, mut shows: Shows, way: str, q: Query, question: Qu
         l.settled(l.front.at, got)
         if got == HIT && l.looker.weighs { l.weigh(l.front.at, l.looker.heft(st)) }
         if got == HEAVY { break }
-        l.front.move_on(wanted)
+        l.front.move_on(limit)
     }
     l.sent = l.front.at
     watch.lap("first commits")
@@ -408,7 +412,7 @@ priv fn look_with(crew: Crew, mut shows: Shows, way: str, q: Query, question: Qu
             helpers += 1
         }
         l.commits.helpers = helpers
-        match l.go_on(crew, stake, wanted, endless, if helpers < most_helpers { helpers } else { std.u64.MAX }, q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? {
+        match l.go_on(crew, stake, wanted, limit, if helpers < most_helpers { helpers } else { std.u64.MAX }, q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? {
             .Wants => {},
             .Over => { break },
             .Complete => { crew.send_home(st); return l.end(true, q, question, style, place, st, names, from, finder, shower, mut shows, mut r, mut sink, mut watch)? },
@@ -423,15 +427,15 @@ priv fn look_with(crew: Crew, mut shows: Shows, way: str, q: Query, question: Qu
 
 /// Takes steps until there is an answer, or more helpers than these would be of use.
 priv fn Newest.go_on(
-    mut l: Newest, crew: Crew, stake: Stake, wanted: u64, endless: bool, helpers: u64, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut finder: Finder,
+    mut l: Newest, crew: Crew, stake: Stake, wanted: u64, limit: u64, helpers: u64, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut finder: Finder,
     mut shower: Option<Shower>, mut shows: Shows, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
 ) -> Stage needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     while true {
-        match l.step(crew, st, question.limits, stake, wanted - l.found(finder, shower), wanted, q.skip)? {
+        match l.step(crew, st, question.limits, stake, limit, l.found(finder, shower), wanted, q.skip)? {
             .GivesUp => { return .Over },
             .Settled => {
                 if l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? { return .Complete }
-                if l.stuck || (endless && l.found(finder, shower) >= wanted) { return .Over }
+                if l.stuck { return .Over }
                 if l.is_through() { return .Through }
             },
             .More => {},

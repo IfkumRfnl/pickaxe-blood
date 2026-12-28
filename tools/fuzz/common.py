@@ -82,6 +82,9 @@ SETTINGS = {
     # How long the commit in front may be with a helper before it is settled twice, and how many helpers there are.
     "PICKAXE_PATIENCE": _some("1", "50000"),
     "BLOOD_THREADS": [(6, None), (1, "2"), (1, "9")],
+    # From which size of the packs on a search for all hits looks at the newest first, and what is worth a git of its own.
+    "PICKAXE_VAST": _some("1", usual=1),
+    "PICKAXE_SHOWN": _some("1", "700000"),
     # What a reader keeps, buffers that are given back, cells for a regular expression, bytes printed at once.
     "PICKAXE_MEMORY": _some("1", "3000"),
     "PICKAXE_SPARE": _some("1", "500"),

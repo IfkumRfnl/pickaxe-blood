@@ -2,8 +2,8 @@
 /// whether a text is a common one, and the hits found so far say how close they are to each other.
 namespace pickaxe
 
-/// So many hits are looked for when all are wanted.
-pub const ENDLESS: u64 = 10
+/// When all hits are wanted, a reader who goes away early is taken to want so many.
+pub const ENDLESS: u64 = 20
 
 /// How much a first look may unpack, in bytes. The search that takes over when it fails costs some amount
 /// `all`, and as long as nothing is found, `base` of that may be spent in vain.
@@ -35,15 +35,23 @@ pub fn Stake.of(w: Weight, bet: u64) -> Stake {
     }
 }
 
-/// For a search that wants all hits: hardly anything of what is to come.
-pub fn Stake.small(st: Store) -> Stake {
+/// For a search that wants all hits: hardly anything of what is to come. What is found out counts for the rest of
+/// it as well, unless that writes an index, which is why there may be more without one.
+pub fn Stake.small(st: Store, writes: bool) -> Stake {
     let packs = st.packed()
-    Stake { base: packs / 40, most: packs / 8, gap: packs / 200 }
+    Stake { base: packs / 40, most: if writes { packs / 8 } else { packs / 2 }, gap: packs / 200 }
+}
+
+/// The same with an index, for a common text: a part of what it takes to load the tables, which is what the first hit
+/// has to wait for. If that is not enough for some commits, nothing.
+pub fn Stake.of_all(w: Weight, look: u64) -> Stake {
+    let base = std.num.min(w.some / 40, w.tables / 7 * 2)
+    Stake { base: if w.some < w.total / 2 || base < look * 13 { 0 } else { base }, most: 0, gap: 0 }
 }
 
 /// What it may cost to look at the newest commits first: that depends on how much the index would have to
 /// read for this text, or, without one, on what is in the packs.
-pub fn Stake.ask(st: Store, store: IndexFiles, probe: Probe) -> Stake needs { std.sys.Fs } {
+pub fn Stake.ask(st: Store, store: IndexFiles, probe: Probe, all: bool) -> Stake needs { std.sys.Fs } {
     let packs = st.packed()
     let maps = Vec.new_linear<std.ReadMap>()
     let names: Vec<str> = if store.home.is_empty() { [] } else { map_index(store.dir, st.sizes, mut maps) }
@@ -54,7 +62,7 @@ pub fn Stake.ask(st: Store, store: IndexFiles, probe: Probe) -> Stake needs { st
     }
     Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
     match much {
-        .Some(w) => Stake.of(w, st.sizes.bet),
-        .None => Stake { base: packs / 8, most: packs / 4 * 3 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) },
+        .Some(w) => if all { Stake.of_all(w, st.sizes.look) } else { Stake.of(w, st.sizes.bet) },
+        .None => if all { Stake.small(st, !store.home.is_empty()) } else { Stake { base: packs / 8, most: packs / 4 * 3 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) } },
     }
 }

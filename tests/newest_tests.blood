@@ -55,6 +55,15 @@ test "stake: where every commit changes a lot the index is not that much cheaper
     assert few.now(3, 5) > many.now(3, 5) + 10_000_000
 }
 
+test "stake: a search for all hits looks at the newest first only where the tables are large" {
+    let rust = Weight { some: 2_300_000_000, total: 2_350_000_000, tables: 140_000_000, commits: 350_000 }
+    let small = Weight { some: 640_000_000, total: 640_000_000, tables: 15_000_000, commits: 80_000 }
+    let rare = Weight { some: 1_000_000, total: 2_350_000_000, tables: 140_000_000, commits: 350_000 }
+    assert Stake.of_all(rust, 1_500_000).now(0, ENDLESS) > 20_000_000
+    assert Stake.of_all(small, 1_500_000).now(ENDLESS, ENDLESS) == 0
+    assert Stake.of_all(rare, 1_500_000).now(ENDLESS, ENDLESS) == 0
+}
+
 test "known: what the first look has settled" {
     let k = Known.new()
     let id: [u8; 20] = [7u8; 20]

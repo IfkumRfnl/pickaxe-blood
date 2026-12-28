@@ -467,6 +467,8 @@ priv fn Finder.go(
     mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut hits: Vec<u32>, mut watch: Stopwatch,
 ) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let limit = st.sizes.limit
+    // How much of the index there is to read for each commit, when that is done batch by batch.
+    let each: u64 = 0
     if index.have.blobs > 0 && !f.whole() {
         let todo = index.ask(f.case.probe.texts())?
         let large: u64 = 0
@@ -478,10 +480,13 @@ priv fn Finder.go(
         if less { f.leave_out(h, place, q, limits, commits, mut todo)? }
         let much: u64 = 0
         for b in todo { much += b.1.text.to_u64() }
-        if much >= st.sizes.part {
+        // When all hits are wanted, somebody may read them as they come and go away.
+        let least = if q.max_count < 0 && !q.reverse { std.num.max(st.sizes.part / 6, 1) } else { st.sizes.part }
+        if much >= least {
             // A common text: its newest hits are found long before all of that is read, so each batch reads what it needs.
             index.rest(mut h, mut f.case.records, workers)?
             f.pending = move todo
+            each = much / std.num.max(commits.len(), 1)
             watch.lap("asking the index")
         } else {
             let found = index.search(h, f.case.records, st, f.case.probe, move todo, workers)?
@@ -496,12 +501,14 @@ priv fn Finder.go(
     // Of a few hits that are wanted, the first is rarely far away, and judging takes longer than looking. Those of a
     // common text are not among the first commits, or the first look would have ended it.
     if q.max_count >= 0 && !q.reverse && f.pending.len() == 0 { size = std.num.min(size, std.num.clamp(q.max_count.to_u64(), 4, 1_000_000) * 4) }
+    if each > 0 { size = std.num.clamp(st.sizes.part / 3 / each, std.num.min(size, 16), size) }
+    let first = size
     while at < commits.len() {
         let batch = commits[at..std.num.min(at + size, commits.len())]
         at += batch.len()
         size *= 4
         // When the last hit that is wanted seems far away, or all are wanted, the rest of the index is read in one go.
-        if f.pending.len() > 0 && at > st.sizes.first * 4 && !(q.max_count >= 0 && at / (f.sure + 1) < commits.len() / 2 / std.num.max(q.max_count.to_u64(), 1)) { size = commits.len() }
+        if f.pending.len() > 0 && at > first * 4 && !(q.max_count >= 0 && at / (f.sure + 1) < commits.len() / 2 / std.num.max(q.max_count.to_u64(), 1)) { size = commits.len() }
         st.is_heard()?
         if f.show_some(mut h, mut index, st, q, place, limits, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)? { break }
         if f.writer.at > limit { f.writer.drop_file() }
@@ -1264,7 +1271,8 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             if !out.ok || !out.quiet { fail Handoff { why } }
             s.printer.add_foreign(s.format, out.out, mut sink.out)
         }
-        if sink.out.len() > st.sizes.print { sink.flush(); if sink.closed { return true } }
+        // The first lines one by one: whoever reads them may want no more, and only the next write can tell.
+        if sink.out.len() > std.num.min(sink.sent, st.sizes.print) { sink.flush(); if sink.closed { return true } }
     }
     q.max_count >= 0 && !q.reverse && s.shown >= q.max_count
 }

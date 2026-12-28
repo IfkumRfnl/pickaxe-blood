@@ -30,18 +30,19 @@ pub fn Store.new(move packs: Vec<PackView>, dirs: [str], sizes: Sizes, signals: 
 pub const HALTED: str = "nobody wants to know"
 
 /// `| head -5` ends when it has its five lines, and git notices when it prints the next one, which may be a
-/// long time later. The pipe can tell at once. Other systems than Linux have ways of their own to say so;
-/// there the next line finds out.
+/// long time later. On Linux and macOS the pipe can tell at once. On Windows the next line finds out.
 priv fn reader_is_gone() -> bool needs { std.sys.Poll } {
-    if !std.os.linux() { return false }
+    let mac = std.os.target() is .MacOs
+    if !std.os.linux() && !mac { return false }
     let p = try { std.sys.Poll.open()? } catch { std.sys.IoError { .. } => return false }
     let events: Vec<std.sys.PollEvent> = []
-    // This end is never readable. That its other end is closed is reported whatever is asked for. A file or a
-    // terminal is not taken, or says nothing.
+    // This end is never readable. That its other end is closed is reported whatever is asked for, on macOS if one
+    // asks whether it can be written to. A file or a terminal is not taken, or says nothing.
     let gone = try {
-        std.sys.Poll.register(mut p, 1, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+        std.sys.Poll.register(mut p, 1, std.sys.Token { raw: 1 }, std.sys.Interest.of(if mac { .Writable } else { .Readable }))?
         let _ = std.sys.Poll.wait(mut p, mut events, .Some(0))?
-        events.any { e => e.error }
+        // An error on macOS may only say that the descriptor is of the wrong kind.
+        events.any { e => if mac { e.hangup } else { e.error } }
     } catch { std.sys.IoError { .. } => false }
     std.sys.Poll.close(mut p) ?? ()
     gone
