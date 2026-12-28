@@ -7,7 +7,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/bench-dark.svg">
-  <img src="assets/bench-light.svg" alt="Benchmark: the first search is 3.4x as fast as git log on express, 6.2x on git, 5.7x on rust and 41x on git with 3,000 snapshot refs; every later one 40x, 179x, 207x and 1,506x. Searches of one file or a small folder are 2.1x to 5.7x as fast, with an index or without" width="100%">
+  <img src="assets/bench-light.svg" alt="Benchmark: the first search is 3.4x as fast as git log on express, 6.1x on git, 6.1x on rust and 44x on git with 3,000 snapshot refs; every later one 40x, 179x, 202x and 1,622x. Searches of one file or a small folder are 2.0x to 5.9x as fast, with an index or without" width="100%">
 </picture>
 
 Six searches of the whole history per repository, then one of a single file and one of a small folder, all picked by a rule before anything was timed. git ran in its best shape: one pack, a commit-graph, a warm cache, a larger delta cache. Both may use every core; git's search uses one. The index takes 6 MB for express, 131 MB for git and 439 MB for rust, whose packs have 11 MB, 337 MB and 1226 MB.
