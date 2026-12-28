@@ -1,7 +1,7 @@
 // Draws assets/bench-{dark,light}.svg from results.json, in the way of bloodbath's tools/art/chart.mjs.
-// That one says "one thread" and has room for one kind of search; this one has three groups: the first
-// search, the later ones, and those of one file or folder. In the first two the speedups lie between 3x and
-// thousands, so their bars are logarithmic, and say so. The third is linear.
+// That one says "one thread" and has room for one kind of search; this one has four groups: the first
+// search, the later ones, those that end after the newest five hits, and those of one file or folder. In the
+// first three the speedups are far apart, so their bars are logarithmic, and say so. The last is linear.
 //
 //   node bench/chart.mjs PATH_TO_BLOODBATH
 import { readFileSync, writeFileSync } from "node:fs";
@@ -20,17 +20,19 @@ const panels = [
   ["later", "Every search after that", "the same searches with the index in place"],
 ].map(([mode, name, detail]) => ({ name, detail, rows: report.workloads.filter((w) => w.name.endsWith(`, ${mode}`) && w.name.split(", ").length === 2) }));
 const longest = Math.max(...panels.flatMap((panel) => panel.rows).map((w) => w.speedup));
-// One file and one small folder: a bar without an index and one with it.
-const scopes = [...new Set(report.workloads.filter((w) => /, (no|with) index$/.test(w.name)).map((w) => w.name.replace(/, (no|with) index$/, "")))].map((name) => {
+// The newest hits, and one file and one small folder: a bar without an index and one with it.
+const pairs = [...new Set(report.workloads.filter((w) => /, (no|with) index$/.test(w.name)).map((w) => w.name.replace(/, (no|with) index$/, "")))].map((name) => {
   const [without, given] = ["no index", "with index"].map((mode) => report.workloads.find((w) => w.name === `${name}, ${mode}`));
   const search = Object.values(given.searches)[0];
   return { name, without, given, path: search.split(" -- ")[1], all: search.includes("--all"), repo: name.split(",")[0] };
 });
-const widest = Math.max(...scopes.flatMap((s) => [s.without.speedup, s.given.speedup]));
+const [newest, scopes] = [pairs.filter((s) => / newest five$/.test(s.name)), pairs.filter((s) => !/ newest five$/.test(s.name))];
+const [nearest, widest] = [newest, scopes].map((group) => Math.max(...group.flatMap((s) => [s.without.speedup, s.given.speedup])));
 const scopeHeight = 76;
 const length = (x) => (Math.log(x) / Math.log(longest)) * (barEnd - barX);
 const panelHeight = headHeight + panels[0].rows.length * rowHeight + 26;
-const scopesTop = 16 + panels.length * panelHeight;
+const newestTop = 16 + panels.length * panelHeight;
+const scopesTop = newestTop + headHeight + newest.length * scopeHeight + 26;
 const H = scopesTop + headHeight + scopes.length * scopeHeight + 26 + 48;
 const time = (ns) => {
   const s = ns / 1e9;
@@ -65,26 +67,32 @@ for (const theme of ["dark", "light"]) {
       body += text(right, ry + 5, time(w.results[1].ns), { size: 14, fill: c.muted, anchor: "end" });
     });
   });
-  body += text(left, scopesTop + 26, "One file, one small folder", { size: 24, fill: c.text, weight: 700 });
-  body += text(barX + 150, scopesTop + 26, "without any index, and with a large one beside it", { size: 15, fill: c.muted });
-  scopes.forEach((s, i) => {
-    const y = scopesTop + headHeight + i * scopeHeight;
-    const names = { express: "express", git: "git", rust: "rust", snapshots: s.all ? "git, snapshots, --all" : "git, snapshots" };
-    body += text(left, y + 18, names[s.repo], { size: 19, fill: c.text }) + text(left, y + 40, s.path.replace("compiler/", ""), { size: 14, fill: c.muted });
-    [[s.without, "no index"], [s.given, "with index"]].forEach(([w, mode], k) => {
-      const cy = y + 10 + k * 22;
-      const width = Math.max(22, (w.speedup / widest) * (barEnd - barX - 60));
-      body += print(melt([stroke(barX + 8, cy, barX + width - 8, cy, 8)], 6), { x0: barX - 2, y0: cy - 11, x1: barX + width + 4, y1: cy + 11, theme, pitch: 3.4, round: 9 });
-      body += text(barX + width + 12, cy + 6, factor(w.speedup), { size: 18, fill: c.ink[3], weight: 700 });
-      body += text(barX + width + 70, cy + 5, mode, { size: 13, fill: c.muted });
-      body += text(right, cy + 5, time(w.results[0].ns), { size: 15, fill: c.text, anchor: "end" });
+  const group = (top, name, detail, list, size) => {
+    body += text(left, top + 26, name, { size: 24, fill: c.text, weight: 700 });
+    body += text(barX + 150, top + 26, detail, { size: 15, fill: c.muted });
+    list.forEach((s, i) => {
+      const y = top + headHeight + i * scopeHeight;
+      const names = { express: "express", git: "git", rust: "rust", snapshots: s.all ? "git, snapshots, --all" : "git, snapshots" };
+      const what = s.path ? s.path.replace("compiler/", "") : "a word in most files";
+      body += text(left, y + 18, names[s.repo], { size: 19, fill: c.text }) + text(left, y + 40, what, { size: 14, fill: c.muted });
+      [[s.without, "no index"], [s.given, "with index"]].forEach(([w, mode], k) => {
+        const cy = y + 10 + k * 22;
+        const width = Math.max(22, size(w.speedup) * (barEnd - barX - 60));
+        body += print(melt([stroke(barX + 8, cy, barX + width - 8, cy, 8)], 6), { x0: barX - 2, y0: cy - 11, x1: barX + width + 4, y1: cy + 11, theme, pitch: 3.4, round: 9 });
+        body += text(barX + width + 12, cy + 6, factor(w.speedup), { size: 18, fill: c.ink[3], weight: 700 });
+        body += text(barX + width + 70, cy + 5, mode, { size: 13, fill: c.muted });
+        body += text(right, cy + 5, time(w.results[0].ns), { size: 15, fill: c.text, anchor: "end" });
+      });
+      const one = Math.max(thin, size(1) * (barEnd - barX - 60));
+      body += `<path stroke="${c.rival}" stroke-width="6" stroke-linecap="butt" d="M${barX} ${y + 51}h${one.toFixed(1)}"/>`;
+      body += text(barX + one + 12, y + 55, "git log", { size: 13, fill: c.muted }) + text(right, y + 55, time(s.given.results[1].ns), { size: 13, fill: c.muted, anchor: "end" });
     });
-    const one = (1 / widest) * (barEnd - barX - 60);
-    body += `<path stroke="${c.rival}" stroke-width="6" stroke-linecap="butt" d="M${barX} ${y + 51}h${one.toFixed(1)}"/>`;
-    body += text(barX + one + 12, y + 55, "git log", { size: 13, fill: c.muted }) + text(right, y + 55, time(s.given.results[1].ns), { size: 13, fill: c.muted, anchor: "end" });
-  });
+  };
+  group(newestTop, "The newest five hits", "-n5, which stops as soon as it has them", newest, (x) => Math.log(x) / Math.log(nearest));
+  group(scopesTop, "One file, one small folder", "without any index, and with a large one beside it", scopes, (x) => x / widest);
   body += text(left, H - 36, `Whole programs, all ${report.machine.cores} cores of an ${report.machine.cpu.replace(/\(R\)|\(TM\)/g, "")}. 1x is ${report.contenders[1].version.replace("version ", "")}.`, { size: 14, fill: c.muted });
-  body += text(left, H - 16, "The first two groups are geometric means over six searches, on a logarithmic scale; the third is one search each, on a linear one.", { size: 14, fill: c.muted });
-  const words = panels.map((panel) => `${panel.name.toLowerCase()} ${panel.rows.map((w) => `${labels[w.name.replace(", later", ", first")].name} ${factor(w.speedup)}`).join(", ")}`).join("; ") + `; one file or small folder ${factor(Math.min(...scopes.flatMap((s) => [s.without.speedup, s.given.speedup])))} to ${factor(widest)}`;
+  body += text(left, H - 16, "The first two groups are geometric means over six searches and the third over two, on logarithmic scales; the last is one search each, on a linear one.", { size: 14, fill: c.muted });
+  const span = (list) => `${factor(Math.min(...list.flatMap((s) => [s.without.speedup, s.given.speedup])))} to ${factor(Math.max(...list.flatMap((s) => [s.without.speedup, s.given.speedup])))}`;
+  const words = panels.map((panel) => `${panel.name.toLowerCase()} ${panel.rows.map((w) => `${labels[w.name.replace(", later", ", first")].name} ${factor(w.speedup)}`).join(", ")}`).join("; ") + `; the newest five hits ${span(newest)}; one file or small folder ${span(scopes)}`;
   writeFileSync(path.join(here, "../assets", `bench-${theme}.svg`), svg(W, H, `pickaxe benchmark: ${words}`, body));
 }

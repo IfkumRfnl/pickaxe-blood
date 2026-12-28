@@ -36,6 +36,9 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
   rmSync(cache, { recursive: true, force: true });
   const all = searches(repo, cwd, data);
   time(exe, all.absent, cwd, { PICKAXE_CACHE_DIR: cache });
+  // What is noted about git is there after the first search, whether or not there may be an index.
+  const bare = path.join(data, "cache", "bare");
+  time(exe, all.file, cwd, { PICKAXE_CACHE_DIR: bare, PICKAXE_NO_INDEX: "1" });
   const word = all.common.find((a) => a.startsWith("-S")).slice(2);
   const kinds = {
     "common, `-S`": all.common,
@@ -50,7 +53,7 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
       // With fewer hits than were wanted before, every larger limit is the same search.
       if (hits < [0, 1, 5][i]) continue;
       const wanted = [args[0], `-n${n}`, ...args.slice(1)];
-      const modes = { git: [git, ["-c", "core.deltaBaseCacheLimit=2g", ...wanted], {}], none: [exe, wanted, { PICKAXE_NO_INDEX: "1" }], index: [exe, wanted, { PICKAXE_CACHE_DIR: cache }] };
+      const modes = { git: [git, ["-c", "core.deltaBaseCacheLimit=2g", ...wanted], {}], none: [exe, wanted, { PICKAXE_NO_INDEX: "1", PICKAXE_CACHE_DIR: bare }], index: [exe, wanted, { PICKAXE_CACHE_DIR: cache }] };
       const times = { git: [], none: [], index: [] };
       let answer;
       for (let round = 0; round < 7; round++) {

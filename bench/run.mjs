@@ -55,6 +55,7 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
         { workload: "no index", env: alone, aside: true },
         // git takes minutes per search with all the snapshots. One round of it, in the first of several runs, is enough.
       ], rounds: [5, repo.name === "express" ? 5 : repo.name === "git" ? 3 : 1], keep: repo.snapshots && path.join(data, `git-${repo.name}.json`) },
+      { name: "newest five, ", searches: pick(["newest", "newest, -G"]), rounds: [15, repo.snapshots ? 5 : 15], modes: [{ workload: "no index", env: { ...bare, PICKAXE_NO_INDEX: "1" } }, { workload: "with index", env: withIndex }] },
       paths("one file", pick(["file"])),
       paths("small folder", pick(["small"])),
       ...(repo.snapshots ? [paths("one file, main line", pick(["file, main line"])), paths("small folder, main line", pick(["small, main line"]))] : []),
@@ -81,6 +82,7 @@ benchPrograms({
     "packed into one pack, with a commit-graph that has changed-path filters, everything in the page cache",
     "first: the index does not exist, and building and saving it counts. later: it does",
     "one file, small folder: without any index, and with the one that a search of the whole history has left",
+    "newest five: the common word with -n5, once with -S and once with -G",
     "a workload of several searches is their geometric mean",
     "with all 3,000 snapshots git ran each search of the whole history once, in the first of three runs",
   ],

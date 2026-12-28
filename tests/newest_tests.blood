@@ -1,0 +1,78 @@
+/// The parts of the first look that can be looked at on their own. `tools/fuzz/compare.py --few-hits` compares whole
+/// searches.
+namespace pickaxe
+
+priv fn front_of(move state: Vec<u8>) -> Front { Front { state: move state, at: 0, hits: 0 } }
+
+test "front: nothing behind a commit that is not settled counts" {
+    let f = front_of([MISS, HIT, OPEN, HIT, HIT])
+    f.move_on(5)
+    assert f.at == 2 && f.hits == 1
+    f.state[2] = MISS
+    f.move_on(5)
+    assert f.at == 5 && f.hits == 3
+}
+
+test "front: it stops right behind the last hit that is wanted" {
+    let f = front_of([HIT, MISS, HARD, MISS, HIT])
+    f.move_on(2)
+    assert f.at == 3 && f.hits == 2
+    f.move_on(2)
+    assert f.at == 3
+}
+
+test "front: a heavy commit holds everything up" {
+    let f = front_of([MISS, HEAVY, HIT])
+    f.move_on(1)
+    assert f.at == 1 && f.hits == 0
+}
+
+test "stake: a rare text is worth next to nothing, a common one a part of what the index would cost" {
+    let rare = Stake.of(Weight { some: 300_000, total: 640_000_000, tables: 15_000_000 }, 4_000_000)
+    let common = Stake.of(Weight { some: 600_000_000, total: 640_000_000, tables: 15_000_000 }, 4_000_000)
+    assert rare.now(0, 5) < 1_000_000
+    assert rare.now(1, 5) < 1_000_000
+    assert common.now(0, 5) > 10_000_000
+    assert common.now(0, 5) < 640_000_000 / 10
+}
+
+test "stake: every hit is a reason to go on, and every one that is wanted one to stop" {
+    let s = Stake.of(Weight { some: 2_000_000_000, total: 2_400_000_000, tables: 90_000_000 }, 4_000_000)
+    for n in 1u64..40 {
+        assert s.now(n, 20) >= s.now(n - 1, 20)
+        assert s.now(3, n) >= s.now(3, n + 1)
+    }
+    // No limit is too large, and no repository too small.
+    let _ = s.now(0, std.u64.MAX / 2)
+    let none = Stake.of(Weight { some: 0, total: 0, tables: 0 }, 1)
+    assert none.now(0, 1) <= 1
+}
+
+/// Ten versions of a file, each described against the one before it, and two of another.
+priv fn chain() -> Table {
+    let t = Table.new()
+    for i in 0u32..10 { t.push(if i == 0 { NONE } else { i - 1 }) }
+    t.push(NONE)
+    t.push(10)
+    t
+}
+
+priv fn found_in(hits: [(u32, i32)]) -> Vec<BlockDone> {
+    let d = BlockDone.new()
+    for h in hits { d.hits.push(Hit { blob: h.0, count: h.1, sum: 0, unsure: false }) }
+    [move d]
+}
+
+test "counts: what is read bit by bit adds up to the same" {
+    let bases = chain()
+    let whole = Counts.new()
+    whole.add(bases, found_in([(0, 2), (3, 1), (7, -2), (10, 5), (11, 1)]))
+    // First the newest versions and all they build on, then the older ones, for which a block brings more.
+    let parts = Counts.new()
+    parts.add_some(bases, found_in([(0, 2), (3, 1)]), [0, 1, 2, 3, 4])
+    assert parts.value(4) == 3 && parts.value(1) == 2
+    parts.add_some(bases, found_in([(7, -2), (11, 1)]), [5, 6, 7, 8, 9])
+    parts.add_some(bases, found_in([(10, 5)]), [10, 11])
+    for b in 0u32..12 { assert parts.value(b) == whole.value(b) }
+    assert whole.value(9) == 1 && whole.value(11) == 6
+}

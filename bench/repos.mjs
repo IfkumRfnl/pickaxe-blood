@@ -166,6 +166,7 @@ const WORD = "[A-Za-z_][A-Za-z0-9_]{7,39}";
  * folder    the common word again, within the top folder with the most files
  * file      and within the source file that the newest 1,000 commits changed most often, of those that hold it
  * small     and within the folder of 10 to 100 files whose source files they changed most often
+ * newest    the newest five hits of the common word, with -S and with -G
  *
  * The repository with snapshots has the texts and paths of the one it is made from. There, all searches
  * are over all refs, and the last two also over the main line alone.
@@ -226,6 +227,8 @@ export function searches(repo, dir, data) {
     folder: ["log", `-S${t.common}`, ...show, "--", t.folder],
     file: ["log", `-S${t.common}`, ...show, "--", t.file],
     small: ["log", `-S${t.common}`, ...show, "--", t.small],
+    newest: ["log", `-S${t.common}`, "-n5", ...show],
+    "newest, -G": ["log", `-G${t.common}`, "-n5", ...show],
   };
 }
 
