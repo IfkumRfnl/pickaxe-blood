@@ -18,7 +18,7 @@ from compare import options, run_seeds, summary
 from gen_query import Query
 from graphs import write_graph
 
-LINES = [b"foo", b"foo", b"foo x", b"bar foo foo", b"}", b"", b"bar", b"  return", b"x", b"FOO", b"f\xc3\xb6o", b"foo\r", b"\xff foo", b"baz"]
+LINES = [b"foo", b"foo", b"foo x", b"bar foo foo", b"}", b"", b"bar", b"  return", b"x", b"FOO", b"f\xc3\xb6o", b"foo\r", b"\xff foo", b"baz", b"foo f\xc3\xb6 foo"]
 FOLDERS = [b"", b"a/", b"a/b/", b"a/b/c/", b"d/", b"d/e/", b"g/h/i/j/", b"a b/"]
 ENDS = [b".c", b".x", b".t", b".n", b""]
 RULES = [b"n[0-2]/** -diff", b"n[13-5]/** -diff\nn3/** diff", b"*.x -diff", b"*.t diff", b"*.n binary", b"a/** -diff", b"d/* diff", b"*.c !diff", b"/a/b/c/* diff", b"* -diff", b"[attr]own -diff\n*.c own", b"*.t diff=up", b"d/** diff=up", b"*.x diff=bin"]
@@ -28,6 +28,7 @@ START = 1700000000
 class Maker:
     def __init__(self, rng, store):
         self.rng, self.s, self.serial = rng, store, 0
+        self.folders = rng.choice([1, 1, 5])    # how often whole folders move, so that the same one is at several paths
 
     def text(self):
         rng = self.rng
@@ -66,7 +67,7 @@ class Maker:
         """One commit: {path: (mode, lines)}."""
         rng, files = self.rng, dict(files)
         for _ in range(rng.choice([1, 1, 2, 3])):
-            what, names = pick(rng, [(6, "change"), (3, "add"), (2, "go"), (4, "move"), (2, "copy"), (2, "swap"), (2, "folder moves"), (1.5, "folder goes"), (2, "folder copies"), (1.2, "large"), (1.5, "many"), (1, "type"), (1, "mode")]), sorted(files)
+            what, names = pick(rng, [(6, "change"), (3, "add"), (2, "go"), (4, "move"), (2, "copy"), (2, "swap"), (2 * self.folders, "folder moves"), (1.5 * self.folders, "folder goes"), (2 * self.folders, "folder copies"), (1.2, "large"), (1.5, "many"), (1, "type"), (1, "mode")]), sorted(files)
             if what == "add" or not names:
                 files[self.name()] = (gen_repo.FILE, self.text())
             elif what == "large":   # several that are put off, of which one or none counts
@@ -168,7 +169,7 @@ def build(rng, root, git, loose=False):
 
 
 def question(rng, n):
-    look = rng.choice(["-Sfoo", "-Sfoo", "-Gfoo", "-Gfoo", "-Gfoo$", "-Sfoo x", "-Sbar", "-G^x", "-G}", "-Gfoo.*foo", "-SFOO", "-GFOO", "-G^$", "-G.", "-Sfoo\nfoo"])
+    look = rng.choice(["-Sfoo", "-Sfoo", "-Gfoo", "-Gfoo", "-Gfoo$", "-Sfoo x", "-Sbar", "-G^x", "-G}", "-Gfoo.*foo", "-Gfoo.", "-Gf[^x]*foo", "-SFOO", "-GFOO", "-G^$", "-G.", "-Sfoo\nfoo"])
     more = ["-n%d" % rng.choice([1, 1, 2, 3, 5, 9, 60])] if rng.random() < 0.9 else []
     for _ in range(rng.choice([0, 0, 0, 1, 2])):
         more += rng.choice([["-i"], ["--no-renames"], ["-a"], ["--first-parent"], ["--skip=%d" % rng.randrange(4)], ["--name-status"], ["-p"], ["--no-textconv"], ["--pickaxe-regex"] if look[1] == "S" else ["-i"], ["--diff-filter=" + rng.choice("AMDR")]])

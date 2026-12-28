@@ -137,7 +137,7 @@ def main():
     sys.argv.insert(1, "walks")
     if "--seed" in sys.argv:   # the first of the seeds
         at = sys.argv.index("--seed")
-        sys.argv[at:at + 2] = ["--seeds", "%s:1000000000" % sys.argv[at + 1]]
+        sys.argv[at:at + 2] = ["--seeds", "%s:1000000000000" % sys.argv[at + 1]]
     o = options(__doc__, ("walks",))
     if "--queries" not in sys.argv:
         o.queries = 60
