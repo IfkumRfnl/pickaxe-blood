@@ -349,7 +349,7 @@ git's own test scripts pass with `git log` replaced by this program, 28 of them,
 
 What the comparisons found is worth more than their number. The order in which a tag's commits were read changes the answer in a history with odd dates. git can walk *further* with a path limit than without one. For `A...B` git reads commits ahead to find where the sides part, and that decides which side of a merge it follows under a path limit. `é?` makes a whole character optional in one locale and its last byte in another. A name whose commit is gone is not a file name, even if there is such a file. None of these would have shown on a well-kept repository, and the last three were in the first version, whose 890,000 comparisons had not met them.
 
-To run it again: `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `cuts.py`, `config_fuzz.py`, `setups.py`, `folders.py`, `converters.py`, `few.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
+To run it again: `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `cuts.py`, `config_fuzz.py`, `setups.py`, `folders.py`, `converters.py`, `few.py`, `settling.py`, `damage.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
 
 ### Why 2.3 million comparisons did not see a wrong answer
 
@@ -366,9 +366,10 @@ The switches found another fault at once, older than all of this: when the direc
 ## Differences from the original
 
 - **No pager and no colours of its own.** On a terminal the output is plain, as it is through a pipe.
-- **A repository that lacks objects.** git stops with an error as soon as it wants a missing one. Here the search goes on if nothing needs it, or if the index has seen it before, and may have printed more than git when it stops.
+- **A repository that lacks objects.** git stops with an error as soon as it wants a missing one. The same goes for one that is damaged. Here the search goes on if nothing needs it, or if the index has seen it before, and may have printed more than git when it stops.
 - **Complaints about `.gitattributes`.** git warns on stderr about a line it does not like in any such file next to a changed file. Here only the files that could change the answer are read, and if one of those has such a line, git takes over.
 - **A hand-over after some hits are printed** passes on what git says on stderr as text, so a byte there that is not UTF-8 is replaced.
+- **A reader that goes away before the search ends** (`| head -1`, on Linux). git finds out when it prints the next hit, and ends with a SIGPIPE, which a shell shows as 141, or with 0 when there is no other hit. Here the search stops as soon as it sees that nobody reads, so it does not know which of the two it would have been, and ends with 0. That shows in a script with `pipefail`. What was printed is the same.
 - **A git that crashes** while it runs in place of pickaxe is reported as exit code 128 plus the signal, as in a shell.
 
 - **Who owns a repository** cannot be seen from safe Blood code. Git decides once whether it trusts a repository, and its yes is remembered together with the user, `safe.directory`, the folders and the `config` file. If its folders are given to someone else later, but not that file, and nothing else about it changes, that is not noticed. Nothing from the repository is run by this program.

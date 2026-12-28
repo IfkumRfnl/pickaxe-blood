@@ -1,0 +1,89 @@
+#!/usr/bin/env python3
+"""Repositories with objects that are gone or damaged, most of which a search with a limit never gets to.
+
+    damage.py --program P [--git G] [--seed N] [--time SECONDS] [--save DIR]
+
+Where git ends well, the answer has to be git's, stderr included. Where git stops at an object, what it has printed until then has to be the
+beginning of ours, which may go on (DESIGN.md, "Differences").
+"""
+import argparse
+import collections
+import os
+import random
+import shutil
+import sys
+import time
+
+import settling
+from common import Settings, base_env, find_git, new_scratch, quote_all, run
+
+
+def spoil(rng, objects):
+    """Takes some objects away, cuts them short or changes a byte."""
+    files = sorted(os.path.join(objects, d, f) for d in os.listdir(objects) if len(d) == 2 for f in os.listdir(os.path.join(objects, d)))
+    for path in rng.sample(files, min(len(files), rng.choice([1, 1, 2, 4]))):
+        if rng.random() < 0.6:
+            os.remove(path)
+            continue
+        with open(path, "rb") as f:
+            d = f.read()
+        k = rng.randrange(len(d))
+        with open(path, "wb") as f:
+            f.write(d[:k] if rng.random() < 0.4 else d[:k] + bytes([d[k] ^ rng.randrange(1, 256)]) + d[k + 1:])
+
+
+def is_right(want, got):
+    if got.code is None or got.code < 0:
+        return False
+    if got.handed is not None:
+        return not got.out
+    if want.code == 0:
+        return got.same(want)
+    return got.out.startswith(want.out) and got.code in (0, want.code)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--program", required=True)
+    p.add_argument("--git", default="git")
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--time", type=float, default=60)
+    p.add_argument("--save", default="fuzz-failures")
+    o = p.parse_args()
+    git, program, top, count = find_git(o.git), os.path.abspath(o.program), new_scratch("damage-"), collections.Counter()
+    seed, end = o.seed, time.time() + o.time
+    while time.time() < end:
+        rng, root = random.Random("damage%d" % seed), os.path.join(top, "s%d" % seed)
+        repo = settling.build(rng, root, git, loose=True)
+        work = os.path.join(root, "r")
+        spoil(rng, os.path.join(work, ".git", "objects"))
+        env, settings = base_env(git, repo.env), Settings(rng)
+        count["repositories"] += 1
+        for i in range(30):
+            args = [b"log"] + settling.question(rng, len(repo.commits)).args
+            want = run([git] + args, env, work)
+            if want.code is None:
+                continue
+            for alone in (True, False):
+                more = {**settings.next(), "PICKAXE_CACHE_DIR": os.path.join(root, "cache")}
+                more.update({name: value for name, value in (("PICKAXE_WAY", "newest"), ("PICKAXE_NO_INDEX", "1")) if rng.random() < 0.5})
+                if alone:
+                    more["PICKAXE_NO_GIT"] = "1"
+                got = run([program] + args, {**env, **more}, work, 60)
+                count["comparisons"] += 1
+                count["handed to git" if got.handed is not None else "git ends well" if want.code == 0 else "git stops"] += 1
+                if not is_right(want, got):
+                    count["DIFFERENT"] += 1
+                    keep = os.path.join(os.path.abspath(o.save), "damage%d-%d" % (seed, i))
+                    shutil.copytree(root, keep, symlinks=True, dirs_exist_ok=True)
+                    print("DIFFERENT %s %s %s\n  git     %r\n  program %r" % (keep, quote_all(args), {k: v for k, v in more.items() if k != "PICKAXE_CACHE_DIR"},
+                          (want.code, want.out[-150:], want.err[-200:]), (got.code, got.out[-150:], got.err[-200:])), flush=True)
+        shutil.rmtree(root, ignore_errors=True)
+        seed += 1
+    shutil.rmtree(top, ignore_errors=True)
+    print("damage: " + ", ".join("%s %d" % x for x in count.items()))
+    sys.exit(1 if count["DIFFERENT"] else 0)
+
+
+if __name__ == "__main__":
+    main()
