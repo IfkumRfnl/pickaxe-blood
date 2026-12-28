@@ -122,6 +122,11 @@ mk A 1700000500; mk B 1700000100 A; mk C 1700000900 B; mk D 1700000050 B; mk E 1
     ("a folder is gone in a commit that all cores share", BASE + "mkdir n; echo foo > n/f; for i in 1 2 3 4 5 6; do echo big$i > b$i; done; git add .; c gone; t=$(git rev-parse HEAD:n); "
         "for i in $(seq 12); do echo q$i > c$i; done; echo only here > c5; git add .; c came; rm -f .git/objects/$(echo $t | cut -c1-2)/$(echo $t | cut -c3-)", "r",
         ["PICKAXE_WAY=newest PICKAXE_LOOK=1 PICKAXE_HEAVY=1 PICKAXE_NO_INDEX=1 ! -%shere -n9 --oneline" % look for look in "SG"] * 30),
+    # What the files that went hold is listed once for all parts of a commit. A core that is stopped on the way must not go on with half of the list.
+    ("a file is gone that others are compared with, in a commit that all cores share", BASE + "mkdir old new; for i in $(seq 12); do seq $((i*100)) $((i*100+20)) > old/f$i; for k in $(seq $i); do echo foo >> old/f$i; done; done; "
+        "for i in $(seq 6); do echo big$i > b$i; done; git add .; c before; t=$(git rev-parse HEAD:old/f10); for i in $(seq 12); do git mv old/f$i new/g$i; echo end >> new/g$i; done; for i in $(seq 6); do echo more >> b$i; done; "
+        "git add .; c moved; rm -f .git/objects/$(echo $t | cut -c1-2)/$(echo $t | cut -c3-)", "r",
+        ["PICKAXE_WAY=newest PICKAXE_LOOK=1 PICKAXE_HEAVY=1 PICKAXE_NO_INDEX=1 ! -%sfoo -n1 --oneline" % look for look in "SG"] * 10),
     ("a commit that does not fit into what may be spent, with the text in its largest file", BASE + "for i in $(seq 9); do seq $((i*200)) > s$i; done; seq 40000 > big; git add .; c came; for i in $(seq 9); do echo x >> s$i; done; "
         "echo only here >> big; git add .; c grew; seq 7 > other; git add .; c after", "r",
         ["PICKAXE_LOOK=1 PICKAXE_HEAVY=1 PICKAXE_BET=%d PICKAXE_NO_INDEX=1 ! -%shere -n%d --oneline" % (bet, look, n) for bet in (1, 20000, 60000, 100000, 200000, 400000) for look in "SG" for n in (1, 2)]),

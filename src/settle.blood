@@ -306,13 +306,16 @@ priv fn Looker.one_file(mut w: Looker, st: Store, n: u64) -> u8 needs { std.sys.
     if value == 0 || w.case.counts.is_unsure(file) || (w.pairing && !w.early) { return MISS }
     if w.pairing {
         if !w.ready {
-            w.ready = true
+            // Whoever is called off in here, or cannot read one of them, begins again with the next part.
+            w.values.clear()
+            w.plain = true
             for k in 0..w.few.len() {
                 let (p, x, y) = w.triple(w.few[k])
                 w.count(st, x | y, p)?
                 w.values.push(w.case.counts.value(x | y))
                 if !w.is_plain(x | y, p)? { w.plain = false }
             }
+            w.ready = true
         }
         return if !w.plain || w.values.contains(value) || !w.is_plain(file, path)? { MISS } else { HIT }
     }
