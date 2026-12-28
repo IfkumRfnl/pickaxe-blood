@@ -343,9 +343,6 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let shower: Option<Shower> = if q.git_does.is_empty() { .Some(Shower.new(q, style, place, st, names, from, refs, move flags, mut r)?) } else { .None }
     let finder = Finder.new(q, place, move records, near, st.sizes, if store.home.is_empty() { "" } else { store.dir }, !store.home.is_empty())?
     finder.known = move known
-    // What is known to be none would only make the batches look larger than they are.
-    let any = commits[0]
-    commits.retain { c => finder.known.of(h.commits.id(c.to_u64())) != MISS }
     if q.full_diff { limits = PathSpec.none() }
     let hits: Vec<u32> = []
     let searched = try finder.go(mut h, mut index, st, q, place, limits, commits, workers, mut shower, mut r, mut sink, mut hits, mut watch)
@@ -358,7 +355,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         trim_home(store.home, store.dir, limit)
         watch.lap("saving")
     }
-    finish(q, style, place, st, h, any, move hits, mut sink)?
+    finish(q, style, place, st, h, commits[0], move hits, mut sink)?
 }
 
 /// The end of a search: whatever git is to print. `any` is one of the commits that were looked at.
@@ -481,7 +478,7 @@ priv fn Finder.go(
     }
     // Small batches first, so that the newest hits are there at once, then larger and larger ones.
     let at: u64 = 0
-    let size = if index.have.blobs > 0 && f.pending.len() == 0 { st.sizes.first_later } else if f.pending.len() > 0 { st.sizes.first } else { std.num.max(st.sizes.first / 4, 1) }
+    let size = if index.have.blobs > 0 && f.pending.len() == 0 { st.sizes.first_later } else if f.pending.len() > 0 || q.max_count >= 0 { st.sizes.first } else { std.num.max(st.sizes.first / 4, 1) }
     // Of a few hits that are wanted, the first is rarely far away, and judging takes longer than looking. Those of a
     // common text are not among the first commits, or the first look would have ended it.
     if q.max_count >= 0 && !q.reverse && f.pending.len() == 0 { size = std.num.min(size, std.num.clamp(q.max_count.to_u64(), 4, 1_000_000) * 4) }

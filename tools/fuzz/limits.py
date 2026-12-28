@@ -27,9 +27,11 @@ ways = {"direct": {"PICKAXE_WAY": "direct", "PICKAXE_NO_INDEX": "1"}, "far": {"P
         "small": {"PICKAXE_WAY": "direct", "PICKAXE_NO_INDEX": "1", "PICKAXE_ROUNDS": "2", "PICKAXE_AHEAD": "8", "PICKAXE_SAMPLES": "7", "PICKAXE_BATCH": "3", "PICKAXE_MANY": "5", "PICKAXE_PRINT": "100"}, "default": {}, "index": {"PICKAXE_WAY": "index"}, "noindex": {"PICKAXE_NO_INDEX": "1"},
         # The first look to the end, and one that gives up early, before and after the index is asked.
         "newest": {"PICKAXE_WAY": "newest"}, "heavy": {"PICKAXE_WAY": "newest", "PICKAXE_LOOK": "1", "PICKAXE_HEAVY": "3000"},
+        # A thread that never waits for its helpers, and more of them than there are cores.
+        "impatient": {"PICKAXE_WAY": "newest", "PICKAXE_LOOK": "1", "PICKAXE_HEAVY": "3000", "PICKAXE_PATIENCE": "1", "BLOOD_THREADS": "9"},
         "brief": {"PICKAXE_LOOK": "20000", "PICKAXE_BET": "1"}, "tiny": {"PICKAXE_NO_INDEX": "1", "PICKAXE_LOOK": "1", "PICKAXE_BET": "50000"}}
 if o.few_hits and o.ways == p.get_default("ways"):
-    o.ways = "default,newest,heavy,brief,tiny"
+    o.ways = "default,newest,heavy,impatient,brief,tiny"
 
 
 def ask(*args):

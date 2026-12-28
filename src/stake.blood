@@ -26,9 +26,11 @@ pub fn Stake.now(b: Stake, found: u64, wanted: u64) -> u64 {
 pub fn Stake.of(w: Weight, bet: u64) -> Stake {
     let part = std.num.clamp(w.some * 100 / std.num.max(w.total, 1), 1, 100)
     let all = w.some / 5 * 2 + w.total / 40
+    // The blocks for its first batch of commits have to be read as well, which is a lot when those change much.
+    let blocks = std.num.min(w.some / std.num.max(w.commits, 1) * 256, 30_000_000) / 100 * part
     Stake {
-        base: std.num.min(w.some / 40 / 100 * part, w.tables) + w.total / 2000,
-        most: std.num.min(all / 3 / 100 * part, w.tables * 6) + bet,
+        base: std.num.min(w.some / 40 / 100 * part, w.tables) + w.total / 2000 + blocks / 3 / 100 * part,
+        most: std.num.min(all / 3 / 100 * part, w.tables * 6) + blocks + bet,
         gap: std.num.min(w.total / 300, bet) * 100 / part * 100 / part * 100 / part * 100 / part,
     }
 }
@@ -53,6 +55,6 @@ pub fn Stake.ask(st: Store, store: IndexFiles, probe: Probe) -> Stake needs { st
     Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
     match much {
         .Some(w) => Stake.of(w, st.sizes.bet),
-        .None => Stake { base: packs / 4, most: packs * 2 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) },
+        .None => Stake { base: packs / 8, most: packs / 4 * 3 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) },
     }
 }

@@ -381,6 +381,8 @@ pub struct Weight {
     total: u64
     /// How large the tables are that have to be taken in before the first of them is read.
     tables: u64
+    /// How many commits all of that is about.
+    commits: u64
 }
 
 /// Finds out how common a text is. `.None` when the index is damaged. Takes nothing else into memory, and stops once `plenty` have
@@ -415,7 +417,7 @@ pub fn Index.weigh(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [
             for c in b.column.to_u64()..b.column.to_u64() + b.columns.to_u64() { if c < may.len() && may[c] { left += b.text.to_u64(); break } }
         }
     }
-    .Some(Weight { some: if left >= plenty && seen > 0 { left * (all / 1024 + 1) / (seen / 1024 + 1) } else { left }, total: all, tables })
+    .Some(Weight { some: if left >= plenty && seen > 0 { left * (all / 1024 + 1) / (seen / 1024 + 1) } else { left }, total: all, tables, commits: x.have.commits })
 }
 
 /// Runs a probe over some blocks. Big ones without a text are made again from the repository, which

@@ -133,7 +133,8 @@ priv fn trees_of(s: LazyCommits, c: u32) -> Vec<u8> {
 /// Hands out the next commits, so many that no helper has to wait for more.
 priv fn Newest.hand_out(mut l: Newest, crew: Crew, most: u64, sizes: Sizes) {
     let spent = l.work()
-    while l.sent < l.queue.len() && l.out < l.window && spent < most {
+    // Many may be with helpers that do not get on. What comes next has to be there for this thread at least.
+    while l.sent < l.queue.len() && (l.out < l.window || l.sent <= l.front.at) && spent < most {
         let i = l.sent
         l.sent += 1
         if l.front.state[i] == OPEN && i >= l.front.at { l.offer(crew, i, std.num.min(most - spent, sizes.heavy)) }
@@ -274,7 +275,7 @@ priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stak
         if l.front.at < l.queue.len() && l.front.state[l.front.at] == HEAVY { l.take_apart(crew, st, limits, most - spent); return .More }
     }
     // Under path limits the walk is work, too.
-    let walks = !limits.is_empty() && !l.ended && !l.broken && l.queue.len() < l.sent + l.window && l.out < l.window && !enough
+    let walks = !limits.is_empty() && !l.ended && !l.broken && l.queue.len() < l.sent + l.window && (l.out < l.window || l.front.at >= l.queue.len()) && !enough
     if l.apart is .None && (!enough || l.sent <= l.front.at) {
         if walks { l.walk_on(skip, .Some(crew)); l.fill(0, 0, skip, .None) } else if limits.is_empty() || l.sent >= l.queue.len() { l.fill(l.sent + (if limits.is_empty() { l.window } else { 1 }), most, skip, .Some(crew)) }
         l.hand_out(crew, most, st.sizes)

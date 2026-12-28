@@ -79,6 +79,9 @@ SETTINGS = {
     "PICKAXE_HEAVY": _some("1", "1500", "10000"),
     # What it may always try. With little it gives up in the middle, and the other ways have to go on from there.
     "PICKAXE_BET": _some("1", "3000", "20000", "100000"),
+    # How long the commit in front may be with a helper before it is settled twice, and how many helpers there are.
+    "PICKAXE_PATIENCE": _some("1", "50000"),
+    "BLOOD_THREADS": [(6, None), (1, "2"), (1, "9")],
     # What a reader keeps, buffers that are given back, cells for a regular expression, bytes printed at once.
     "PICKAXE_MEMORY": _some("1", "3000"),
     "PICKAXE_SPARE": _some("1", "500"),

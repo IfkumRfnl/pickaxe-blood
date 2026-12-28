@@ -36,7 +36,8 @@ def one(k):
     if not ok: print("DIFFERENT",a,{k:v for k,v in e.items() if k.startswith("PICKAXE_") and k!="PICKAXE_CACHE_DIR"},x.returncode,y.returncode,len(x.stdout),len(y.stdout),y.stderr[-200:],flush=True)
 end=time.time()+limit; # The first look to its end, given up early, and the index read bit by bit.
 WAYS=[{},{},{},{"PICKAXE_BATCH":"1"},{"PICKAXE_BATCH":"5","PICKAXE_LOOK":"1","PICKAXE_BET":"1"},{"PICKAXE_BATCH":"40","PICKAXE_PART":"1","PICKAXE_LOOK":"1","PICKAXE_BET":"1"},{"PICKAXE_LOOK":"1","PICKAXE_BET":"200000"},
-      {"PICKAXE_WAY":"newest"},{"PICKAXE_WAY":"newest","PICKAXE_LOOK":"1","PICKAXE_HEAVY":"20000"}]
+      {"PICKAXE_WAY":"newest"},{"PICKAXE_WAY":"newest","PICKAXE_LOOK":"1","PICKAXE_HEAVY":"20000"},
+      {"PICKAXE_WAY":"newest","PICKAXE_LOOK":"1","PICKAXE_HEAVY":"20000","PICKAXE_PATIENCE":"1","BLOOD_THREADS":"9"}]
 todo=[(q(),rng.choice(WAYS)) for _ in range(6000)]
 with ThreadPoolExecutor(3) as ex: list(ex.map(one,todo))
 print(dict(C)); shutil.rmtree(T,ignore_errors=True); sys.exit(1 if C["DIFFERENT"] else 0)

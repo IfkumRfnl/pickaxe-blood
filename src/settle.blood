@@ -63,8 +63,8 @@ pub struct Counted { pair: u32, flags: u8, unsure: bool, count: i64, sum: u64 }
 /// is all of them, and not only what there is room for.
 pub struct Parts { answer: u8, list: Vec<Vec<u32>>, weight: u64, whole: bool }
 
-/// So much makes a part, in bytes to unpack and in files.
-const PART: u64 = 500_000
+/// So many parts are made of what is too much for one core at least, and so many files are in one at most.
+const PARTS: u64 = 16
 const PART_FILES: u64 = 64
 
 /// `case` has the options and what is looked for.
@@ -464,7 +464,7 @@ pub fn Looker.take_apart(mut w: Looker, st: Store, limits: PathSpec, trees: [u8]
             let held: u64 = 0
             for x in all {
                 if p.weight + x.0 > room { p.whole = false; break }
-                if p.list.len() == 0 || held + x.0 > PART || p.list[p.list.len() - 1].len() >= PART_FILES { p.list.push([]); held = 0 }
+                if p.list.len() == 0 || held + x.0 > st.sizes.heavy / PARTS || p.list[p.list.len() - 1].len() >= PART_FILES { p.list.push([]); held = 0 }
                 p.list[p.list.len() - 1].push(x.1)
                 held += x.0
                 p.weight += x.0

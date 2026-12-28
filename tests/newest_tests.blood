@@ -28,8 +28,8 @@ test "front: a heavy commit holds everything up" {
 }
 
 test "stake: a rare text is worth next to nothing, a common one a part of what the index would cost" {
-    let rare = Stake.of(Weight { some: 300_000, total: 640_000_000, tables: 15_000_000 }, 4_000_000)
-    let common = Stake.of(Weight { some: 600_000_000, total: 640_000_000, tables: 15_000_000 }, 4_000_000)
+    let rare = Stake.of(Weight { some: 300_000, total: 640_000_000, tables: 15_000_000, commits: 80_000 }, 4_000_000)
+    let common = Stake.of(Weight { some: 600_000_000, total: 640_000_000, tables: 15_000_000, commits: 80_000 }, 4_000_000)
     assert rare.now(0, 5) < 1_000_000
     assert rare.now(1, 5) < 1_000_000
     assert common.now(0, 5) > 10_000_000
@@ -37,15 +37,32 @@ test "stake: a rare text is worth next to nothing, a common one a part of what t
 }
 
 test "stake: every hit is a reason to go on, and every one that is wanted one to stop" {
-    let s = Stake.of(Weight { some: 2_000_000_000, total: 2_400_000_000, tables: 90_000_000 }, 4_000_000)
+    let s = Stake.of(Weight { some: 2_000_000_000, total: 2_400_000_000, tables: 90_000_000, commits: 300_000 }, 4_000_000)
     for n in 1u64..40 {
         assert s.now(n, 20) >= s.now(n - 1, 20)
         assert s.now(3, n) >= s.now(3, n + 1)
     }
     // No limit is too large, and no repository too small.
     let _ = s.now(0, std.u64.MAX / 2)
-    let none = Stake.of(Weight { some: 0, total: 0, tables: 0 }, 1)
+    let none = Stake.of(Weight { some: 0, total: 0, tables: 0, commits: 0 }, 1)
     assert none.now(0, 1) <= 1
+}
+
+test "stake: where every commit changes a lot the index is not that much cheaper" {
+    let few = Stake.of(Weight { some: 430_000_000, total: 432_000_000, tables: 10_000_000, commits: 1_300 }, 4_000_000)
+    let many = Stake.of(Weight { some: 430_000_000, total: 432_000_000, tables: 10_000_000, commits: 130_000 }, 4_000_000)
+    assert few.now(0, 5) > many.now(0, 5)
+    assert few.now(3, 5) > many.now(3, 5) + 10_000_000
+}
+
+test "known: what the first look has settled" {
+    let k = Known.new()
+    let id: [u8; 20] = [7u8; 20]
+    assert k.of(id) == OPEN
+    for i in 0u8..200 { id[3] = i; k.note(id, if i % 3 == 0 { HIT } else { MISS }) }
+    for i in 0u8..200 { id[3] = i; assert k.of(id) == (if i % 3 == 0 { HIT } else { MISS }) }
+    id[0] = 8
+    assert k.of(id) == OPEN
 }
 
 /// Ten versions of a file, each described against the one before it, and two of another.
