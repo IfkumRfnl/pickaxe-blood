@@ -341,6 +341,8 @@ The generated repositories have merges, octopuses, renames, copies, mode changes
 
 Two wrong answers were found on the way and put right, both with a test. With `-n` the search ended at enough hits, though `--author`, `--grep` or `--diff-filter` made git leave some of them out: `-n1 --author=...` could print nothing. The usual questions show that mistake about once in 4,700 comparisons, and those of `compare.py --few-hits`, where nearly every one has a limit, once in 3,400. And git's `%B` prints what is left over from earlier commits when one has no message at all. Once something was printed, git was asked about that commit alone, without the ones before it.
 
+The first look at the newest commits had one more, before it was published. When all cores shared a commit and one of its folders could not be read, they went on with the files of the commit before it: now and then that was a hit which is none, or a crash. It takes a damaged repository and a commit with a lot in it. `damage.py` found it, and `setups.py` asks for it now.
+
 On a disk that is full, git cannot convert a file and ends with an error before it prints anything. This program does too, but may have printed correct hits before.
 
 The parts were compared on their own as well: 13,446 random configurations with what `git config --list` says, and in the first version 6.8 million rendered commits, 1.9 million pairs of pattern and text, 387,000 line diffs and 150,000 sets of renames, each with git's code or with glibc. Zero differences.
