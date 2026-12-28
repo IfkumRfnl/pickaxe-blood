@@ -157,7 +157,7 @@ def stopped_halfway(got):
 
 
 difference.lacking = 0
-GIT_LACKS = (b"unable to read tree", b"unable to read ", b"Could not read ", b"Failed to traverse parents")
+GIT_LACKS = (b"unable to read tree", b"unable to read ", b"Could not read ", b"Failed to traverse parents", b"Failed to read notes tree")
 
 
 def first_difference(a, b):
