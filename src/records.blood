@@ -287,7 +287,7 @@ priv fn Block.hand_over(mut k: Block, probe: Probe, mut done: BlockDone, desk: D
 /// writer if there is to be an index.
 pub fn build_records(
     h: History, st: Store, plan: Plan, bases: Table, workers: u64, probe: Probe, mut writer: Writer,
-) -> Vec<BlockDone> needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+) -> Vec<BlockDone> needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let next = std.sync.Atomic.new(0u64)
     let groups = plan.ends.len()
     let budget = st.sizes.share(workers)
@@ -304,6 +304,7 @@ pub fn build_records(
                 while true {
                     let g = next.fetch_add(1, .Relaxed)
                     if g >= groups { break }
+                    if g % 32 == 0 { st.is_heard()? }
                     let from: u64 = if g == 0 { 0 } else { plan.ends[g - 1].to_u64() }
                     for i in from..plan.ends[g].to_u64() {
                         let blob = plan.order[i]

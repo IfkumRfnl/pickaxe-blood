@@ -212,7 +212,7 @@ priv fn Found.read(mut f: Found, st: Store, mut r: Reader, id: u64) needs { std.
 
 /// Adds `tips` and everything they reach. A few new commits are read one by one; for many, git's
 /// commit-graph is asked, and then all the packs.
-pub fn History.extend(mut h: History, st: Store, tips: [u8], use_graph: bool, workers: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+pub fn History.extend(mut h: History, st: Store, tips: [u8], use_graph: bool, workers: u64) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     h.commits.ready()
     let found = Found.new()
     let r = Reader.new(st.sizes.reader(4_000_000))
@@ -237,6 +237,7 @@ pub fn History.extend(mut h: History, st: Store, tips: [u8], use_graph: bool, wo
             }
             if !found.known(c) {
                 read_one += 1
+                if read_one % 4096 == 1 { st.is_heard()? }
                 if use_graph && (read_one == st.sizes.single || (read_one == 1 && graph_is_small(st.dirs))) { let _ = found.take_graph(st.dirs)? }
                 if read_one == st.sizes.every { all_packed_commits(st, workers, mut found)? }
                 if !found.known(c) { found.read(st, mut r, c)? }

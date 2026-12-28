@@ -56,7 +56,7 @@ priv fn few_files(mut r: Reader, st: Store, tree: [u8], limits: PathSpec, few: u
 /// Answers the question, or `.None` when that is for the index to do. Then `sink` is ready to be
 /// told the whole answer from its beginning. `again`: the index has been asked, and has a lot to read.
 pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, mut r: Reader, mut sink: Sink) -> Option<u8>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     // For tests: `direct` forces this way, `index` forbids it. `far` compares everything ahead at once,
     // and `short` gives up early on.
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
@@ -117,7 +117,7 @@ pub fn LazyCommits.take_tips(mut commits: LazyCommits, question: Question) -> (V
 }
 
 priv fn search_directly(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, move graph: Vec<GraphLayer>, budget: Option<Budget>, mut r: Reader, mut sink: Sink) -> Option<u8>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let workers = std.tasks.Tasks.width()
     let watch = Stopwatch.start()
     let o = question.walk

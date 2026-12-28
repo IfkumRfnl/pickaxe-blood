@@ -95,7 +95,7 @@ pub fn stays_composed(text: str) -> bool {
 
 /// Everything up to the search itself.
 priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let watch = Stopwatch.start()
     let dir = "."
     let i: u64 = 0
@@ -167,6 +167,8 @@ pub fn main() -> u8 {
         let args = std.os.args()
         let first = try search(args, false, mut sink)
         if first is .Err(e) { if (e.why == INDEX_DAMAGED || e.why == OBJECT_MISSING) && !sink.started { first = try search(args, true, mut sink) } }
+        // Whoever was reading has had enough.
+        if first is .Err(e) { if e.why == HALTED { return sink.failed } }
         try { match first { .Ok(code) => code, .Err(e) => fail e } } catch {
             Handoff { why } => {
                 // Too late to start over, so not even PICKAXE_NO_GIT can keep git out.

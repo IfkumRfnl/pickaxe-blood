@@ -24,6 +24,10 @@ const HEAVY: u8 = 4
 /// than this there it is not worth finding out early.
 const FEW: u64 = 64
 
+/// So many hits are looked for when all are wanted, and so many bytes in the packs allow for one that is unpacked.
+const ENDLESS: u64 = 10
+const ENDLESS_PART: u64 = 40
+
 /// What one core needs to settle commits. Paths and files have numbers of its own.
 pub struct Looker {
     h: History
@@ -511,6 +515,8 @@ struct Newest {
     /// The walk is over; or it has met something that git may have to say something about.
     ended: bool
     broken: bool
+    /// Nothing more can be told here.
+    stuck: bool
     front: Front
     /// Up to where the hits have been delivered.
     told: u64
@@ -684,6 +690,13 @@ pub fn Stake.of(w: Weight, bet: u64) -> Stake {
     }
 }
 
+/// For a search that wants all hits: hardly anything of what is to come.
+priv fn Stake.small(st: Store) -> Stake {
+    let packs: u64 = 0
+    for p in st.packs { packs += p.data.len() }
+    Stake { base: packs / ENDLESS_PART, most: packs / ENDLESS_PART * 5, gap: packs / 200 }
+}
+
 /// What it may cost to look at the newest commits first: that depends on how much the index would have to
 /// read for this text, or, without one, on what is in the packs.
 priv fn Stake.ask(st: Store, store: IndexFiles, probe: Probe) -> Stake needs { std.sys.Fs } {
@@ -707,15 +720,17 @@ priv fn Stake.ask(st: Store, store: IndexFiles, probe: Probe) -> Stake needs { s
 priv fn may_look(q: Query, question: Question, way: str) -> bool {
     // git makes a list of all commits first when it goes backwards, and options that drop hits need git to
     // say when there are enough.
-    (way.is_empty() || way == "newest") && q.max_count >= 0 && !q.reverse && !q.git_drops && (q.max_count > 0 || q.git_does.is_empty()) && question.bases_of.len() == 0 && question.tip_flags.len() > 0
+    (way.is_empty() || way == "newest") && !q.reverse && !q.git_drops && (q.max_count > 0 || q.git_does.is_empty()) && question.bases_of.len() == 0 && question.tip_flags.len() > 0
 }
 
 /// Answers a question from the newest commits, or `.None` when there are not enough hits among them.
 /// Then `sink` may have the first ones already.
 pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, move graph: Vec<GraphLayer>, mut r: Reader, mut sink: Sink) -> Option<u8>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
     if !may_look(q, question, way) { return .None }
+    // With an index the other way begins with the newest commits as well, and is quick to get there.
+    if q.max_count < 0 && (way != "" || !q.git_does.is_empty() || !question.limits.is_empty() || path_exists("${store.dir}/head")) { return .None }
     let watch = Stopwatch.start()
     let o = question.walk
     let commits = LazyCommits.new(st, question.limits, o.first_parent, move graph, std.u64.MAX, 1)
@@ -733,15 +748,17 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     let looker = Looker.new(finder.case, finder.converts, st.sizes)
     finder.case.options.attrs = .None
     let l = Newest {
-        commits: move commits, walk: move walk, options: o, queue: [], passed: 0, used: 0, steps: 0, ended: false, broken: false,
+        commits: move commits, walk: move walk, options: o, queue: [], passed: 0, used: 0, steps: 0, ended: false, broken: false, stuck: false,
         front: Front { state: [], at: 0, hits: 0 }, told: 0, hits: [], lookers: [move looker],
     }
     let shower: Option<Shower> = .None
-    let wanted = q.max_count.to_u64()
+    // Without a limit the reader may still want no more than a few: `| head`.
+    let endless = q.max_count < 0
+    let wanted: u64 = if endless { ENDLESS } else { q.max_count.to_u64() }
     watch.lap("start")
 
     // Is it worth a look? The filter of the index knows whether the text is a common one.
-    let stake = if way == "newest" { Stake { base: std.u64.MAX / 4, most: 0, gap: 0 } } else { Stake.ask(st, store, finder.case.probe) }
+    let stake = if way == "newest" { Stake { base: std.u64.MAX / 4, most: 0, gap: 0 } } else if endless { Stake.small(st) } else { Stake.ask(st, store, finder.case.probe) }
     watch.lap("asking the filter")
     // Where even the first commits take long to list, a rare text is better left to the index.
     if question.tip_flags.len() > 100 && stake.now(0, wanted) < st.sizes.look { return .None }
@@ -771,7 +788,8 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
             let met: u64 = 0
             for x in l.front.state { if x == HIT || x == HARD { met += 1 } }
             let most = stake.now(met, wanted)
-            if spent >= most { return .None }
+            if spent >= most || l.stuck || endless && found >= wanted { return .None }
+            st.is_heard()?
             if l.lookers.len() < workers {
                 if !question.limits.is_empty() { l.commits.hire(workers) }
                 while l.lookers.len() < workers { l.lookers.push(l.lookers[0].like(st.sizes)) }
@@ -794,9 +812,10 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
             } else if !l.ended && !l.broken { return .None }
             watch.lap("next commits")
             over = l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut r, mut sink, mut watch)?
+            if endless && l.found(finder, shower) >= wanted { return .None }
         }
     }
-    if !over && l.broken { return .None }
+    if !over && (l.broken || l.stuck) { return .None }
     // Nothing to show, but git should still get to complain about its options.
     if !q.git_does.is_empty() && l.hits.len() == 0 { return .None }
     watch.lap("done")
@@ -816,11 +835,15 @@ priv fn Newest.found(_l: Newest, f: Finder, shower: Option<Shower>) -> u64 { if 
 /// certain to the finder. True once there are enough.
 priv fn Newest.deliver(
     mut l: Newest, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut finder: Finder, mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
-) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let list: Vec<u32> = []
     let hard = false
     for i in l.told..l.front.at {
-        if l.front.state[i] == HARD { hard = true }
+        if l.front.state[i] == HARD {
+            // To ask git takes longer than a small look may.
+            if q.max_count < 0 { l.stuck = true; break }
+            hard = true
+        }
         if l.front.state[i] != MISS { list.push(l.queue[i]) }
     }
     l.told = l.front.at
@@ -844,6 +867,7 @@ priv fn Newest.deliver(
         l.commits.show_only(list, false)?
         over = show_batch(mut shower, q, place, st, l.commits.files, batch, mut r, mut sink)?
         sink.flush()
+        st.talking.store(true, .Relaxed)
         if sink.closed { over = true }
     }
     watch.lap("showing")

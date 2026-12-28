@@ -247,7 +247,7 @@ pub fn Question.read(mut q: Query, place: Place, st: Store, mut r: Reader) -> Qu
 
 /// Answers a question with the index, and with the history of the whole repository.
 pub fn run_search(q: Query, move question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, files: [[u8]], mut r: Reader, mut sink: Sink) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let workers = std.tasks.Tasks.width()
     let near = st.sizes.near
     let watch = Stopwatch.start()
@@ -269,6 +269,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let Loaded { index, history: h, records } = move loaded
     h.extend(st, tip_ids, place.config.flag("core.commitgraph", true)?, workers)?
     watch.lap("commits")
+    st.is_heard()?
     let tips: Vec<Tip> = []
     for i in 0..tip_flags.len() {
         for m in bases_of { if m.0 == i {
@@ -318,6 +319,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         }
     }
     watch.lap("walk")
+    st.is_heard()?
 
     // Counting from the front, as git does: --skip first, then -n, which with --reverse counts
     // every commit looked at and otherwise only those shown.
@@ -446,7 +448,7 @@ priv fn Finder.whole(f: Finder) -> bool { f.case.probe is .WholeText | .WholeMat
 priv fn Finder.go(
     mut f: Finder, mut h: History, mut index: Index, st: Store, q: Query, place: Place, limits: PathSpec, commits: [u32], workers: u64,
     mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut hits: Vec<u32>, mut watch: Stopwatch,
-) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let limit = st.sizes.limit
     if index.have.blobs > 0 && !f.whole() {
         let todo = index.ask(f.case.probe.texts())?
@@ -473,7 +475,7 @@ priv fn Finder.go(
     }
     // Small batches first, so that the newest hits are there at once, then larger and larger ones.
     let at: u64 = 0
-    let size = if index.have.blobs > 0 && f.pending.len() == 0 { st.sizes.first_later } else { st.sizes.first }
+    let size = if index.have.blobs > 0 && f.pending.len() == 0 { st.sizes.first_later } else if f.pending.len() > 0 { st.sizes.first } else { std.num.max(st.sizes.first / 4, 1) }
     // Of a few hits that are wanted, the first is rarely far away, and judging takes longer than looking. Those of a
     // common text are not among the first commits, or the first look would have ended it.
     if q.max_count >= 0 && !q.reverse && f.pending.len() == 0 { size = std.num.min(size, std.num.clamp(q.max_count.to_u64(), 4, 1_000_000) * 4) }
@@ -483,6 +485,7 @@ priv fn Finder.go(
         size *= 4
         // When the last hit that is wanted seems far away, or all are wanted, the rest of the index is read in one go.
         if f.pending.len() > 0 && at > st.sizes.first * 4 && !(q.max_count >= 0 && at / (f.sure + 1) < commits.len() / 2 / std.num.max(q.max_count.to_u64(), 1)) { size = commits.len() }
+        st.is_heard()?
         if f.show_some(mut h, mut index, st, q, place, limits, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)? { break }
         if f.writer.at > limit { f.writer.drop_file() }
     }
@@ -541,7 +544,7 @@ priv fn Finder.leave_out(f: Finder, h: History, place: Place, q: Query, limits: 
 pub fn Finder.show_some(
     mut f: Finder, mut h: History, mut index: Index, st: Store, q: Query, place: Place, limits: PathSpec, batch: [u32], workers: u64,
     mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut hits: Vec<u32>, mut watch: Stopwatch,
-) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let found = f.batch(mut h, mut index, st, q, place, limits, batch, workers, mut watch)?
     for m in f.crowded { f.needed = std.num.max(f.needed, m.1) }
     if f.crowded.len() > 0 && (!q.git_does.is_empty() || (q.max_count >= 0 && !q.reverse && !f.exact)) { fail Handoff { why: "there are too many files to look for renames" } }
@@ -554,6 +557,7 @@ pub fn Finder.show_some(
     }
     let done = show_batch(mut shower, q, place, st, h, found, mut r, mut sink)?
     sink.flush()
+    if found.len() > 0 { st.talking.store(true, .Relaxed) }
     if !trouble.is_empty() && !done && !sink.closed {
         std.sys.Stdio.write_err_bytes(trouble) ?? ()
         sink.closed = true
@@ -638,7 +642,7 @@ priv fn Finder.learn_attributes(mut f: Finder, h: History, st: Store, q: Query, 
 
 /// The hits among these commits, in the same order.
 priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store, q: Query, place: Place, limits: PathSpec, all: [u32], workers: u64, mut watch: Stopwatch) -> Vec<u32>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let some: Vec<u32> = []
     let few: Vec<u32> = []
     f.doubtful.clear()
@@ -705,7 +709,7 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
 }
 
 /// Searches those of the pending blocks that these commits need, and makes the records that are new.
-priv fn Finder.read_on(mut f: Finder, mut h: History, index: Index, st: Store, commits: [u32], first: u64, workers: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+priv fn Finder.read_on(mut f: Finder, mut h: History, index: Index, st: Store, commits: [u32], first: u64, workers: u64) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     // The versions that these commits have under the limits, and all that those build on.
     let wanted: Vec<u32> = []
     while f.asked.len() < h.blobs.len() { f.asked.push(false) }

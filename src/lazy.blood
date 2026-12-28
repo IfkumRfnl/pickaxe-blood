@@ -107,8 +107,8 @@ pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool
 pub fn LazyCommits.hire(mut s: LazyCommits, workers: u64) {
     while s.scouts.len() < std.num.max(workers, 1) {
         s.scouts.push(Scout {
-            // Little, so that it stays in the cache.
-            reader: Reader.new(s.st.sizes.reader(24_000_000)), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(),
+            // Little, so that it stays in the cache. One alone needs room for all chains that it follows.
+            reader: Reader.new(s.st.sizes.reader(if workers <= 1 { 24_000_000 } else { 5_000_000 })), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(),
             commits: [], same: [], tasks: [], done: [], trouble: .None,
         })
     }

@@ -420,7 +420,7 @@ pub fn Index.weigh(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [
 
 /// Runs a probe over some blocks. Big ones without a text are made again from the repository, which
 /// takes `Index.rest` first.
-pub fn Index.search(x: Index, h: History, r: Records, st: Store, probe: Probe, move todo: Vec<(u32, BlockRef)>, workers: u64) -> Vec<BlockDone> needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+pub fn Index.search(x: Index, h: History, r: Records, st: Store, probe: Probe, move todo: Vec<(u32, BlockRef)>, workers: u64) -> Vec<BlockDone> needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     if todo.len() == 0 { return [] }
     let again = todo.any { b => b.1.len == 0 }
     // The largest first, and before them those that have to be read again: one of them at the end
@@ -440,6 +440,7 @@ pub fn Index.search(x: Index, h: History, r: Records, st: Store, probe: Probe, m
             while true {
                 let i = next.fetch_add(1, .Relaxed)
                 if i >= todo.len() { break }
+                if i % 32 == 0 { st.is_heard()? }
                 let b = todo[i].1
                 if b.len == 0 {
                     if b.blob.to_u64() >= blobs || r.base.at(b.blob.to_u64()) == NO_RECORD { fail Handoff { why: INDEX_DAMAGED } }
