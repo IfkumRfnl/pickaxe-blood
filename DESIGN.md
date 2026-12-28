@@ -343,6 +343,8 @@ Two wrong answers were found on the way and put right, both with a test. With `-
 
 The first look at the newest commits had one more, before it was published. When all cores shared a commit and one of its folders could not be read, they went on with the files of the commit before it: now and then that was a hit which is none, or a crash. It takes a damaged repository and a commit with a lot in it. `damage.py` found it, and `setups.py` asks for it now.
 
+And another one, also before it was published. A new folder in which nothing counts is remembered by its tree and not opened again at another path, unless a rule in `.gitattributes` had a say in that. This was forgotten for a file with a line that depends on the locale: where a rule said `-diff` it counted for nothing, and then the same folder at a path without such a rule was passed over, and with `-G` its commit was missing from the answer. It takes a locale that is not installed, a rule for one of the two paths and no pairing of files by git. `setups.py` asks for it, and in `settling.py` whole folders move more often now, with lines of that kind in them.
+
 On a disk that is full, git cannot convert a file and ends with an error before it prints anything. This program does too, but may have printed correct hits before.
 
 The parts were compared on their own as well: 13,446 random configurations with what `git config --list` says, and in the first version 6.8 million rendered commits, 1.9 million pairs of pattern and text, 387,000 line diffs and 150,000 sets of renames, each with git's code or with glibc. Zero differences.
