@@ -3,7 +3,10 @@
 // Outside of the chart. Run it after bench/run.mjs, which builds the program and makes the repositories, and with the same
 // GIT. The words are those of the benchmark. Prints the table for DESIGN.md. Nothing is printed for a repository where an
 // output differs from git's.
-import { spawnSync } from "node:child_process";
+//
+// With BUSY=4 that many programs keep a core busy all the while, as on a computer where others are at work. Then each search runs
+// eleven times, and the table shows the median and the ninth: a program that waits for a helper without a core has a long tail.
+import { spawn, spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +21,8 @@ const env = {
   PATH: path.dirname(git) + path.delimiter + process.env.PATH,
 };
 const only = process.env.ONLY?.split(",");
+const busy = Number(process.env.BUSY ?? 0);
+const rounds = busy ? 11 : 7;
 
 const time = (cmd, args, cwd, more) => {
   const start = process.hrtime.bigint();
@@ -27,8 +32,11 @@ const time = (cmd, args, cwd, more) => {
   return { ms, out: r.stdout };
 };
 const median = (list) => list.sort((a, b) => a - b)[list.length >> 1];
+const ninth = (list) => list.sort((a, b) => a - b)[Math.min(8, list.length - 1)];
 const show = (ms) => (ms < 9.95 ? `${ms.toFixed(1)} ms` : ms < 995 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(1)} s`);
 
+const others = Array.from({ length: busy }, () => spawn(process.execPath, ["-e", "for (;;);"], { stdio: "ignore" }));
+process.on("exit", () => others.forEach((p) => p.kill()));
 console.log("| Repository | Search | Hits | git | No index | With one |\n|---|---|---|---|---|---|");
 for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
   const cwd = await prepare(repo, data);
@@ -56,9 +64,9 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
       const modes = { git: [git, ["-c", "core.deltaBaseCacheLimit=2g", ...wanted], {}], none: [exe, wanted, { PICKAXE_NO_INDEX: "1", PICKAXE_CACHE_DIR: bare }], index: [exe, wanted, { PICKAXE_CACHE_DIR: cache }] };
       const times = { git: [], none: [], index: [] };
       let answer;
-      for (let round = 0; round < 7; round++) {
+      for (let round = 0; round < rounds; round++) {
         for (const [who, [cmd, a, more]] of Object.entries(modes)) {
-          if (times[who][0] > 10000 || (times[who][0] > 1000 && round > 2)) continue; // what takes git long needs no seven rounds
+          if (times[who][0] > 10000 || (times[who][0] > 1000 && round > 2)) continue; // what takes git long needs no more rounds
           const { ms, out } = time(cmd, a, cwd, more);
           answer ??= out;
           if (!out.equals(answer)) throw new Error(`parity failed: ${repo.name} ${wanted.join(" ")}`);
@@ -68,8 +76,10 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
       hits = answer.toString("latin1").split("\n").length - 1;
       const [g, a, b] = [median(times.git), median(times.none), median(times.index)];
       const mark = (x) => (x > g ? `${show(x)}, git is ${(x / g).toFixed(1)}x as fast` : show(x));
-      rows.push(`| ${repo.name} | ${name}, \`-n${n}\` | ${hits} | ${show(g)} | ${mark(a)} | ${mark(b)} |`);
+      const tail = (list) => (busy ? ` / ${show(ninth(list))}` : "");
+      rows.push(`| ${repo.name} | ${name}, \`-n${n}\` | ${hits} | ${show(g)}${tail(times.git)} | ${mark(a)}${tail(times.none)} | ${mark(b)}${tail(times.index)} |`);
     }
   }
   console.log(rows.join("\n"));
 }
+process.exit(0);

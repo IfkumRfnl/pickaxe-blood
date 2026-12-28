@@ -276,22 +276,41 @@ For the newest few hits of a common word git looks at the newest commit, then at
 
 **A first look at the newest commits** (`src/newest.blood`). The walk is the one for path limits, which reads commits from the commit-graph as it gets to them, and neither the history nor a table of the index is loaded.
 
-- **Commits stream.** Each core takes the next one, and results are taken in order. When enough hits stand in front without a gap, everything stops, even in the middle of a file. The first commits are settled on one core, because to wake the others takes 0.7 ms, longer than most of these searches need.
+- **Commits stream.** Whoever is free takes the next one, and results are taken in order. When enough hits stand in front without a gap, everything stops, even in the middle of a file. The first commits are settled on one core, because to wake the others takes 0.7 ms, longer than most of these searches need.
 - **A commit is settled as early as possible** (`src/settle.blood`). For `-S`, one changed file whose two counts differ makes it a hit whatever the other files say, so the small files come first, and a file of megabytes is not unpacked if it can be helped. For `-G` the same holds for one whose changed lines match. git looks at every file of every commit, which costs it 80 ms in one commit near the top of rust.
 - **When exactly is that certain?** Not before it is known that a commit has no more files that came and went than git's limit for renames, because git says something about that. Not when a program converts files, because git converts all of them first and stops if one fails. A file that came is only a hit by itself if none went, or if none of those that went has the same count, whatever git pairs it with. Attributes are asked before a match of `-G` counts, and a line that depends on the locale is never certain. All that is left goes to the code that judges every other commit, for this one commit, and to git if that says so.
+- **A commit with a lot in it is taken apart** into parts of some files each, the small ones first, and whoever is free takes the next part.
 - **Folders that are new are opened one at a time.** A saved working tree can add 25,000 files. If nothing went, the first of them that holds the text settles it. A folder in which nothing was found is remembered by its tree, and the next snapshot has the same ones.
-- **With path limits the walk itself is the work,** because it compares trees to find its way. It runs on a core of its own beside those that settle what it finds, and all stop together. Of a merge it only asks whether it differs from a parent, so the first difference ends the comparison, as in git.
+- **With path limits the walk itself is the work,** because it compares trees to find its way. It goes on between two commits that are settled, and the helpers compare trees ahead of it. Of a merge it only asks whether it differs from a parent, so the first difference ends the comparison, as in git.
 - **What is wrong with a commit counts only when git gets there.** A missing object or a damaged commit behind the last hit is no error, and too many files for renames are only mentioned if git would have met them.
 
-**The look has a stake** (`src/stake.blood`), counted in bytes to unpack. The filter is asked first how much of all records may hold the text; for a common one that is clear after a single piece of the filter, and a rare one drops out of each piece early. A rare text is left to the index after next to nothing. For a common one a fortieth of what the index would read may be spent in vain. Beyond that the look goes on as long as the last hit is expected before a third of what the other way costs, and with each hit the distance between them is known better. Without an index the packs take the place of the records.
+**The answer waits for nobody** (`src/crew.blood`). On a computer where other programs keep the cores busy, which is the normal state where people and their agents work side by side, a thread can lose its core for longer than such a search takes. A round of work that ends when all threads have ended lasts as long as the unluckiest of them needs to get its turn: 3 ms of work took up to half a second.
 
-**The other way goes on bit by bit.** It used to search all blocks that may hold the text before it judged one commit. Now, if that is more than 24 MB, each batch of commits searches the blocks with versions that it needs, together with those that these are described against. For the hits of a search without a limit that costs nothing, as all blocks have to be read anyway, and the newest are printed after a tenth of the time.
+- **The thread that answers takes work like the others,** has the whole state to itself, and never locks or joins. Jobs go out and notes come back through channels.
+- **What a helper does not finish is done twice.** When the commit in front has been with a helper for 2 ms, or there is nothing else to do, the first thread settles it as well. Whoever is ready first counts, and the other one stops at its next object. The same goes for the parts of a large commit and for trees that are compared ahead.
+- **Helpers are threads of their own and not tasks,** because a scope waits for all tasks before it ends. They own all they work with, down to their own mapping of the packs, so nobody has to outlive them. When the look is over they are told so, and lie still until the program ends.
+- **Only as many as there is work for.** Two at first, and one more for every 3 MB that have been unpacked.
 
-**`pickaxe -Sword | head -5`** is the same question, and the usual way to ask it for a coding agent. With an index the newest hits come first by themselves. Without one a search with no limit also takes a look, for at most ten hits and an eightieth of what it will cost. And it asks the pipe now and then whether anybody still reads. git notices that when it prints the next hit. (On Linux. Elsewhere the next line finds out.)
+A test build whose helpers take a job and never come back still gives every answer. DEADTABLE
+
+**The look has a stake** (`src/stake.blood`), counted in bytes to unpack. The filter is asked first how much of all records may hold the text; for a common one that is clear after a single piece of the filter, and a rare one drops out of each piece early. A rare text is left to the index after next to nothing. For a common one a fortieth of what the index would read may be spent in vain. Beyond that the look goes on as long as the last hit is expected before a third of what the other way costs, and with each hit the distance between them is known better. Where every commit changes a lot, the index has much to read for its first commits as well, so the look may take longer. Without an index the packs take the place of the records.
+
+**What it has found out is kept.** When the look gives up without an index, the search that goes on takes over which commits are hits and which are none, and looks at the others only. With an index it does not: that one writes down what it finds, and should not have holes.
+
+**The other way goes on bit by bit.** It used to search all blocks that may hold the text before it judged one commit. Now, if that is more than 24 MB, or 4 MB when all hits are wanted, each batch of commits searches the blocks with versions that it needs, together with those that these are described against. How many commits are in a batch depends on how much there is to read for each. For the hits of a search without a limit that costs next to nothing, as all blocks have to be read anyway, and the newest are printed after a tenth of the time.
+
+**`pickaxe -Sword | head -5`** is the same question, and the usual way to ask it for a coding agent. It has to end and not only to answer, because the shell waits for all programs of a pipeline.
+
+- **On Linux and macOS the pipe can tell** that nobody reads any more, and is asked now and then. git notices when it prints the next hit.
+- **On Windows only the next write can tell,** so there is one soon: the first lines are written one by one, and with an index the newest blocks come first.
+- **Without an index such a search takes a look, too,** and prints each hit as soon as it is certain, for an eightieth of what is to come if there are none, and up to a tenth if there are. What it finds out is not lost.
+- **With an index the first batch is there at once,** except where the tables take a tenth of a second to load, as in rust. There a common text gets a look for a part of that time.
+
+**What git prints** (`-p`, `--stat`) takes longer to print than to find, because git unpacks and searches all files of a commit again. So git is started together with the search (`src/show.blood`), and waits for the hits. How many share them depends on how much there is in these commits: five small ones are not worth four processes. For the newest hit alone git has to do all that it would have done by itself, so `-n1 -p` is no faster here, and about 3 ms slower where that commit is small.
 
 **What counts as enough:**
 
-- **When git prints the hits** (`-p`, `--stat`), the search ends at enough hits that need no confirmation. An option that can make git leave out a hit (`--author`, `--grep`, `--diff-filter`, and every one that is not on the short list in `only_shows`) takes that shortcut away: a hit is then only enough once git has printed it.
+- **When git prints the hits,** the search ends at enough hits that need no confirmation. An option that can make git leave out a hit (`--author`, `--grep`, `--diff-filter`, and every one that is not on the short list in `only_shows`) takes that shortcut away: a hit is then only enough once git has printed it.
 - **Only the doubtful commits go to git.** Doubtful is also a commit with a converted file that we have no text of, even when another file makes it a hit: git converts them all and stops if that fails.
 - **A converter that fails** does not end in a hand-over, which would do all the work twice and could keep nothing for the index. The commit that git stops at is found by halving. In a repository with 15,800 commits and one Word file with a password, a word that never occurs takes 0.7 s; git takes 3.6 s to get to that file.
 - **What is out stays out.** When the look gives up after some hits, the other way begins from the start and leaves out what has been printed. So both have to print the same, and the time that `%ar` counts from is read once per run.
@@ -307,15 +326,25 @@ The steps, `-S` with the common word and an index, milliseconds on one cloud mac
 | 3. The filter is asked before the look, not after it | 7.0 / 29 / 187 | 34 | 157 | 29 |
 | 4. The walk beside the other cores, merges only until they differ | 7 / 30 / | 34 | 20 | |
 | 5. The index block by block | 7 / 30 / 51 | 34 | 20 | 30 |
+| 6. No waiting for helpers | 7.5 / 31 / | 36 | | |
+
+The sixth step is for a busy computer. With 16 threads on these 4 cores and 8 other programs that keep them busy, `-n5` on git's repository took 95 ms before it and 57 ms after it, and git 113 ms.
 
 What lost:
 
+- **A thread for the whole search,** so that the first one could end the program while a scope still waits for its helpers. That works too, but another thread costs every search 0.7 to 1 ms, and git needs 4 ms in all on express.
+- **To give hits to git while the search goes on.** On 4 cores the two get in each other's way: `-n20 -p` in a history of 1,300 large commits took 192 ms instead of 155.
+- **To choose the next batch by how far apart the hits are,** when the look has given up. It was a gain on average and up to 1.7x as slow for single words. With the batches at the same places as before, a look in vain can only cost what it did in vain.
 - **Waking the other cores at once.** `-n1` took 11 ms on git's repository instead of 6.5: they begin with files that nobody needs in the end, and those must be finished. Now one that unpacks a chain of versions stops between two of them, and the first commits are looked at alone.
 - **Asking the filter while the first commits are looked at.** It costs 0.2 ms for a common text and up to 2 ms for a rare one, and not to know the answer cost rare texts 6 to 70 ms.
 - **Comparing far ahead of the walk.** For a search of all hits of a file that is worth it. Here it compared four times as many commits as the walk got to.
 - **Adding up hits only up to the first gap** when judging whether to go on. The hits behind it say as much about how frequent they are, and without them the look gave up one time in ten just before the end.
 
 TABLE
+
+BUSYTABLE
+
+HEADTABLE
 
 ## How it was compared with git
 
