@@ -169,10 +169,10 @@ The times are medians over the rounds, and a workload of several searches is the
 
 | Repository | git | First search | Later | Index | Packs | Memory, first search | git |
 |---|---|---|---|---|---|---|---|
-| express, 6,200 commits | 440 ms | 131 ms, 3.4x | 11 ms, 40x | 5.9 MB | 11 MB | 108 MB, 96 MB without mapped files | 84 MB |
-| git, 83,000 commits | 15.9 s | 2.4 s, 6.6x | 86 ms, 184x | 131 MB | 337 MB | 800 MB, 401 MB without mapped files | 2378 MB |
-| rust, 353,000 commits | 1 min 11 s | 13.4 s, 5.3x | 395 ms, 180x | 439 MB | 1228 MB | 1933 MB, 607 MB without mapped files | 3476 MB |
-| git and 3,000 snapshots, `--all` | 2 min 53 s | 4.9 s, 36x | 115 ms, 1,513x | 284 MB | 870 MB | 1274 MB, 855 MB without mapped files | not measured |
+| express, 6,200 commits | 368 ms | 108 ms, 3.4x | 9.3 ms, 40x | 5.9 MB | 11 MB | 115 MB, 102 MB without mapped files | 84 MB |
+| git, 83,000 commits | 13.3 s | 2.1 s, 6.2x | 74 ms, 179x | 131 MB | 337 MB | 801 MB, 402 MB without mapped files | 2378 MB |
+| rust, 353,000 commits | 1 min 9 s | 12.0 s, 5.7x | 332 ms, 207x | 439 MB | 1226 MB | 1921 MB, 597 MB without mapped files | 3479 MB |
+| git and 3,000 snapshots, `--all` | 2 min 25 s | 3.5 s, 41x | 97 ms, 1,506x | 284 MB | 869 MB | 1340 MB, 930 MB without mapped files | not measured |
 
 Memory is the largest resident size of the search for the absent word. A mapped pack counts in it as far as it has been read, though the system can take that back at any time.
 
@@ -180,42 +180,42 @@ One file or one small folder, without any index and with a large one beside it. 
 
 | Repository | Path | git | No index | With one |
 |---|---|---|---|---|
-| express | `lib/response.js` | 40 ms | 19 ms, 2.1x | 18 ms, 2.2x |
-| express | `examples` | 68 ms | 25 ms, 2.7x | 22 ms, 3.1x |
-| git | `odb/source-files.c` | 62 ms | 29 ms, 2.2x | 30 ms, 2.1x |
-| git | `odb` | 286 ms | 64 ms, 4.5x | 63 ms, 4.5x |
-| rust | `compiler/rustc_span/src/symbol.rs` | 455 ms | 131 ms, 3.5x | 130 ms, 3.5x |
-| rust | `compiler/rustc_trait_selection` | 2.1 s | 366 ms, 5.8x | 571 ms, 3.7x |
-| snapshots, `--all` | `odb/source-files.c` | 223 ms | 74 ms, 3.0x | 71 ms, 3.1x |
-| snapshots, `--all` | `odb` | 586 ms | 107 ms, 5.5x | 106 ms, 5.5x |
-| snapshots, main line | `odb/source-files.c` | 79 ms | 34 ms, 2.3x | 35 ms, 2.2x |
-| snapshots, main line | `odb` | 362 ms | 74 ms, 4.9x | 76 ms, 4.8x |
+| express | `lib/response.js` | 30 ms | 14 ms, 2.2x | 13 ms, 2.3x |
+| express | `examples` | 44 ms | 19 ms, 2.3x | 17 ms, 2.6x |
+| git | `odb/source-files.c` | 52 ms | 25 ms, 2.1x | 24 ms, 2.2x |
+| git | `odb` | 249 ms | 54 ms, 4.6x | 52 ms, 4.8x |
+| rust | `compiler/rustc_span/src/symbol.rs` | 424 ms | 128 ms, 3.3x | 126 ms, 3.4x |
+| rust | `compiler/rustc_trait_selection` | 1.9 s | 342 ms, 5.7x | 536 ms, 3.6x |
+| snapshots, `--all` | `odb/source-files.c` | 188 ms | 57 ms, 3.3x | 56 ms, 3.4x |
+| snapshots, `--all` | `odb` | 412 ms | 78 ms, 5.3x | 80 ms, 5.2x |
+| snapshots, main line | `odb/source-files.c` | 56 ms | 27 ms, 2.1x | 26 ms, 2.2x |
+| snapshots, main line | `odb` | 249 ms | 54 ms, 4.6x | 53 ms, 4.7x |
 
 Each search of the whole history on its own:
 
 | Repository | Contender | common | rare | absent | recent | `-G` | one large folder |
 |---|---|---|---|---|---|---|---|
-| express | git | 554 ms | 446 ms | 499 ms | 439 ms | 1.1 s | 137 ms |
-|  | first | 184 ms | 148 ms | 163 ms | 161 ms | 158 ms | 42 ms |
-|  | later | 23 ms | 8.0 ms | 4.5 ms | 6.6 ms | 9.6 ms | 27 ms |
-|  | no index at all | 102 ms | 83 ms | 84 ms | 84 ms | 85 ms | 38 ms |
-| git | git | 18.6 s | 16.2 s | 16.0 s | 17.6 s | 32.3 s | 6.1 s |
-|  | first | 3.1 s | 3.0 s | 2.9 s | 2.9 s | 2.9 s | 886 ms |
-|  | later | 313 ms | 38 ms | 22 ms | 240 ms | 38 ms | 165 ms |
-|  | no index at all | 1.8 s | 1.7 s | 1.7 s | 1.7 s | 1.7 s | 815 ms |
-| rust | git | 1 min 49 s | 1 min 26 s | 1 min 30 s | 1 min 27 s | 3 min 15 s | 8.9 s |
-|  | first | 16.0 s | 14.6 s | 15.5 s | 14.9 s | 14.2 s | 7.6 s |
-|  | later | 935 ms | 309 ms | 159 ms | 308 ms | 363 ms | 746 ms |
-|  | no index at all | 10.6 s | 9.5 s | 10.3 s | 10.6 s | 10.4 s | 7.5 s |
-| snapshots | git | 4 min 46 s | 4 min 44 s | 4 min 39 s | 4 min 41 s | 8 min 44 s | 8.1 s |
-|  | first | 6.2 s | 6.0 s | 6.0 s | 5.9 s | 5.7 s | 1.6 s |
-|  | later | 287 ms | 50 ms | 30 ms | 381 ms | 69 ms | 228 ms |
-|  | no index at all | 3.8 s | 3.6 s | 3.8 s | 3.7 s | 3.7 s | 1.4 s |
+| express | git | 472 ms | 374 ms | 362 ms | 304 ms | 845 ms | 119 ms |
+|  | first | 143 ms | 140 ms | 133 ms | 132 ms | 138 ms | 35 ms |
+|  | later | 23 ms | 7.4 ms | 4.0 ms | 6.6 ms | 8.7 ms | 23 ms |
+|  | no index at all | 85 ms | 73 ms | 69 ms | 73 ms | 73 ms | 36 ms |
+| git | git | 14.5 s | 13.8 s | 13.3 s | 15.3 s | 28.5 s | 5.4 s |
+|  | first | 2.7 s | 2.7 s | 2.7 s | 2.6 s | 2.7 s | 864 ms |
+|  | later | 281 ms | 33 ms | 20 ms | 219 ms | 35 ms | 148 ms |
+|  | no index at all | 1.7 s | 1.7 s | 1.6 s | 1.6 s | 1.6 s | 760 ms |
+| rust | git | 1 min 41 s | 1 min 24 s | 1 min 24 s | 1 min 26 s | 2 min 56 s | 7.5 s |
+|  | first | 12.1 s | 11.7 s | 11.7 s | 11.6 s | 11.7 s | 6.8 s |
+|  | later | 734 ms | 238 ms | 145 ms | 263 ms | 297 ms | 595 ms |
+|  | no index at all | 8.7 s | 8.3 s | 8.3 s | 8.3 s | 8.2 s | 6.4 s |
+| snapshots | git | 3 min 53 s | 4 min 6 s | 3 min 57 s | 3 min 52 s | 7 min 4 s | 7.1 s |
+|  | first | 4.5 s | 4.3 s | 4.2 s | 4.1 s | 4.2 s | 1.3 s |
+|  | later | 235 ms | 42 ms | 26 ms | 303 ms | 55 ms | 175 ms |
+|  | no index at all | 2.9 s | 2.9 s | 2.9 s | 2.8 s | 2.8 s | 1.3 s |
 
 
 Five rounds each for pickaxe, 15 for the single files and folders. git had five on express, three on git, one on rust and one with the snapshots, where a round takes it 20 minutes; that one was timed once for all three runs of the benchmark, of which the middle one is kept.
 
-These times come from another cloud machine than the ones in the sections below, a slower one for git as well. So the program was also compared with the third version on it, in turns: 58 searches, first, later and without an index, on all four repositories. The new times are 0.99 of the old ones (geometric mean), and none is more than 7% longer.
+These times come from another cloud machine than the ones in the sections below, a slower one for git as well. So the program was also compared with the third version on it, in turns: 58 searches, first, later and without an index, on all four repositories. The new times are 0.99 of the old ones (geometric mean), and none is more than 7% longer. The numbers above belong to the program as it is written for Blood 0.0.25. That one was compared with the version before it in the same way, both built with 0.0.25: later searches take 0.99 of the time on git and 1.00 on rust, those of one file or small folder 1.00.
 
 What the table shows as well: the first search of a very large folder in rust takes about as long as git, because it makes the index for all that follow. And there is a search where git is faster: a few hits of a very common text at the newest end of the history, see "Searches that end after a few hits".
 
@@ -288,7 +288,7 @@ On a Windows laptop, a private repository with 1,300 commits, medians of three:
 | `-S`, the same, `-n3 -p`: git shows the commits | 265 ms | 298 ms | 283 ms |
 | `-S`, the same, `-n3 --author=…`: git picks from the commits | 263 ms | 296 ms | 298 ms |
 
-Against git 2.98 on the four repositories of the benchmark, with its words, by `bench/few.mjs`: git / pickaxe without any index / with one. Medians of seven, of three where a search takes a second or more, and one run where it takes more than ten. Every output was compared. The rare words have one or two hits, so a larger limit than `-n5` changes nothing for them. Where git is the fastest of the three, its time is bold.
+Against git 2.98 on the four repositories of the benchmark, with its words, by `bench/few.mjs`, taken before the move to Blood 0.0.25 and on the slower machine of that time: git / pickaxe without any index / with one. Medians of seven, of three where a search takes a second or more, and one run where it takes more than ten. Every output was compared. The rare words have one or two hits, so a larger limit than `-n5` changes nothing for them. Where git is the fastest of the three, its time is bold.
 
 | Repository | Search | `-n1` | `-n5` | `-n20` |
 |---|---|---|---|---|
@@ -313,7 +313,7 @@ Against git 2.98 on the four repositories of the benchmark, with its words, by `
 
 ## How it was compared with git
 
-Everything below ran on the final program, 671,997 comparisons in all, nearly all of them with sizes drawn at random (see below). "Answered here" leaves out what was handed to git, where the only question is whether the hand-over is clean.
+Everything below ran on the program before its move to Blood 0.0.25, 671,997 comparisons in all, nearly all of them with sizes drawn at random (see below). "Answered here" leaves out what was handed to git, where the only question is whether the hand-over is clean.
 
 | What | Comparisons | Answered here | Wrong answers |
 |---|---|---|---|
@@ -329,7 +329,7 @@ Everything below ran on the final program, 671,997 comparisons in all, nearly al
 | Converters that fail on some files, half of them the direct way | 3,000 | about 85% | 0 |
 | Settings, owners of repositories, git's own cases for `-S` and `-G`, and setups that no generator reaches: `core.worktree`, submodules, odd refs, full disks, ... | 3,936 | most | 0 |
 
-Before that, the second and third version had 2.3 and 1.2 million comparisons of the same kinds.
+The program for Blood 0.0.25 had another 422,000 comparisons of the same kinds on Linux, in which every fuzzer that runs there took part, again without a wrong answer. Its parts were compared on their own once more: 42 million pairs of pattern and text, 42,000 line diffs and 8,900 sets of renames, with no difference either. Before all that, the second and third version had 2.3 and 1.2 million comparisons.
 
 The generated repositories have merges, octopuses, renames, copies, mode changes, binary and empty files, odd names and encodings, submodules, symbolic links, equal and backwards dates, loose and packed objects, every kind of commit-graph with and without changed-path filters, saved working trees with every trap for a patch that we could think of, files large enough to be cut, and attributes, mailmaps and settings at random. Every size that decides which way the program takes has a switch, see below.
 
