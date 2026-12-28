@@ -100,6 +100,9 @@ enum Stage { Wants, Complete, Through, Over }
 /// One more helper for so much to unpack, which is several milliseconds of work.
 const HELP: u64 = 3_000_000
 
+/// Whether somebody has begun with this commit, or is about to.
+priv fn Newest.is_in_work(l: Newest, i: u64) -> bool { i < l.sent && i < l.tried.len() && i < l.queue.len() && l.front.state[i] == OPEN && l.tried[i].ticket != 0 && !l.tried[i].back }
+
 /// Goes on with the walk until so many commits wait, or so much has been unpacked in all.
 priv fn Newest.fill(mut l: Newest, want: u64, most: u64, skip: i64, crew: Option<view Crew>) needs { std.sys.Fs, std.tasks.Tasks } {
     while l.queue.len() < want && !l.ended && !l.broken && l.work() <= most { l.walk_on(skip, crew) }
@@ -278,20 +281,24 @@ priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stak
     let enough = l.waiting >= need
     let most = stake.now(std.num.min(found + l.waiting, wanted), wanted) + (if enough { st.sizes.heavy * 2 } else { 0 })
     let spent = l.work()
-    if spent >= most { return .GivesUp }
+    // The others may have used it up further down while somebody still has the commit in front. That one is finished
+    // first, or all that was done for it is lost, but nothing new is begun.
+    let last = spent >= most
+    if last && !(spent < most + st.sizes.heavy && l.apart is .None && l.is_in_work(l.front.at)) { return .GivesUp }
     if l.apart is .None {
         if l.stale { l.call_back(crew) }
         if l.front.at < l.queue.len() && l.front.state[l.front.at] == HEAVY { l.take_apart(crew, st, limits, most - spent); return .More }
     }
     // Under path limits the walk is work, too.
-    let walks = !limits.is_empty() && !l.ended && !l.broken && l.queue.len() < l.sent + l.window && (l.out < l.window || l.front.at >= l.queue.len()) && !enough
-    if l.apart is .None && (!enough || l.sent <= l.front.at) {
+    let walks = !limits.is_empty() && !l.ended && !l.broken && l.queue.len() < l.sent + l.window && (l.out < l.window || l.front.at >= l.queue.len()) && !enough && !last
+    if l.apart is .None && !last && (!enough || l.sent <= l.front.at) {
         if walks { l.walk_on(skip, .Some(crew)); l.fill(0, 0, skip, .None) } else if limits.is_empty() || l.sent >= l.queue.len() { l.fill(l.sent + (if limits.is_empty() { l.window } else { 1 }), most, skip, .Some(crew)) }
         l.hand_out(crew, most, st.sizes)
         l.window = std.num.min(l.window + l.window / 8 + 1, 256)
     }
     if l.front.at >= l.queue.len() { return .More }
     let mine = l.take_job(crew)
+    if last { if mine is .Some(j) { if j.at != l.front.at { l.hand = move mine; mine = .None } } }
     if l.apart is .Some(_) { return l.go_on_with_parts(st, limits, mine) }
     let i = l.front.at
     let next = if mine is .Some(j) { j.at } else { NO_PART }
@@ -302,6 +309,7 @@ priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stak
         // The front is with a helper, or there was too little to spend for it.
         l.hand = move mine
         let t = l.tried[i]
+        if t.back && last { return .GivesUp }
         let room = if t.back { std.num.min(most - spent, st.sizes.heavy) } else { t.room }
         if t.back && room <= t.room { return .GivesUp }
         if t.back { l.tried[i] = Tried { ticket: t.ticket, room, back: false } }
@@ -369,6 +377,9 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let endless = q.max_count < 0
     let wanted: u64 = if endless { ENDLESS } else { q.max_count.to_u64() }
     let limit: u64 = if endless { std.u64.MAX / 4 } else { wanted }
+    // With an index the other way takes over soon. All hits of -G take it several times as long as those of -S, so there
+    // the look may go on for longer.
+    let most_hits: u64 = if !endless || store.home.is_empty() { std.u64.MAX } else if q.look == .Lines { ENDLESS + 10 } else { ENDLESS / 2 }
     watch.lap("start")
 
     // Is it worth a look? The filter of the index knows whether the text is a common one.
@@ -410,7 +421,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
             helpers += 1
         }
         l.commits.helpers = helpers
-        match l.go_on(crew, stake, wanted, limit, if helpers < most_helpers { helpers } else { std.u64.MAX }, q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? {
+        match l.go_on(crew, stake, wanted, limit, most_hits, if helpers < most_helpers { helpers } else { std.u64.MAX }, q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? {
             .Wants => {},
             .Over => { break },
             .Complete => { crew.send_home(st); return l.end(true, q, question, style, place, st, names, from, finder, shower, mut shows, mut r, mut sink, mut watch)? },
@@ -427,7 +438,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
 
 /// Takes steps until there is an answer, or more helpers than these would be of use.
 priv fn Newest.go_on(
-    mut l: Newest, crew: Crew, stake: Stake, wanted: u64, limit: u64, helpers: u64, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut finder: Finder,
+    mut l: Newest, crew: Crew, stake: Stake, wanted: u64, limit: u64, most_hits: u64, helpers: u64, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut finder: Finder,
     mut shower: Option<Shower>, mut shows: Shows, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
 ) -> Stage needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     while true {
@@ -435,7 +446,7 @@ priv fn Newest.go_on(
             .GivesUp => { return .Over },
             .Settled => {
                 if l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? { return .Complete }
-                if l.stuck { return .Over }
+                if l.stuck || l.found(finder, shower) >= most_hits { return .Over }
                 if l.is_through() { return .Through }
             },
             .More => {},

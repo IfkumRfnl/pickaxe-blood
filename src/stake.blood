@@ -41,14 +41,17 @@ pub fn Stake.of(w: Weight, bet: u64) -> Stake {
 /// it as well, unless that writes an index, which is why there may be more without one.
 pub fn Stake.small(st: Store, writes: bool) -> Stake {
     let packs = st.packed()
-    Stake { base: packs / 40, most: if writes { packs / 8 } else { packs / 2 }, gap: packs / 200 }
+    // A few milliseconds are always worth it.
+    Stake { base: packs / 40 + st.sizes.look / 2, most: if writes { packs / 8 } else { packs / 2 } + st.sizes.bet * 2, gap: packs / 200 }
 }
 
 /// The same with an index, for a common text: a part of what it takes to load the tables, which is what the first hit
 /// has to wait for. If that is not enough for some commits, nothing.
 pub fn Stake.of_all(w: Weight, look: u64) -> Stake {
     let base = std.num.min(w.some / 40, w.tables / 7 * 2)
-    Stake { base: if w.some < w.total / 2 || base < look * 13 { 0 } else { base }, most: 0, gap: 0 }
+    if w.some < w.total / 2 || base < look * 13 { return Stake { base: 0, most: 0, gap: 0 } }
+    // Each hit makes it likelier that the reader is content soon.
+    Stake { base, most: base * 7, gap: 0 }
 }
 
 /// What it may cost to look at the newest commits first: that depends on how much the index would have to

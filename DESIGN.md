@@ -295,18 +295,21 @@ A test build whose helpers take a job and never come back still gives every answ
 
 **The look has a stake** (`src/stake.blood`), counted in bytes to unpack. The filter is asked first how much of all records may hold the text; for a common one that is clear after a single piece of the filter, and a rare one drops out of each piece early. A rare text is left to the index after next to nothing. For a common one a fortieth of what the index would read may be spent in vain. Beyond that the look goes on as long as the last hit is expected before a third of what the other way costs, and with each hit the distance between them is known better. Where every commit changes a lot, the index has much to read for its first commits as well, so the look may take longer. Without an index the packs take the place of the records.
 
+A look in vain costs a few milliseconds with an index, and more only when it was close: with four of five hits near the top and the last one far away, 40 of 195 ms on git's repository. Without one it takes 1 to 5% of the search on average, and up to a quarter for single words, because the look unpacks versions one commit at a time that the other way needs once more to build on.
+
 **What it has found out is kept.** When the look gives up without an index, the search that goes on takes over which commits are hits and which are none, and looks at the others only. With an index it does not: that one writes down what it finds, and should not have holes.
 
-**The other way goes on bit by bit.** It used to search all blocks that may hold the text before it judged one commit. Now, if that is more than 24 MB, or 4 MB when all hits are wanted, each batch of commits searches the blocks with versions that it needs, together with those that these are described against. How many commits are in a batch depends on how much there is to read for each. For the hits of a search without a limit that costs next to nothing, as all blocks have to be read anyway, and the newest are printed after a tenth of the time.
+**The other way goes on bit by bit.** It used to search all blocks that may hold the text before it judged one commit. Now, if that is more than 24 MB, or 4 MB when all hits are wanted, and more than 1 KB for each commit, each batch of commits searches the blocks with versions that it needs, together with those that these are described against. How many commits are in a batch depends on how much there is to read for each. For the hits of a search without a limit that costs next to nothing, as all blocks have to be read anyway, and the newest are printed after a tenth of the time.
 
 **`pickaxe -Sword | head -5`** is the same question, and the usual way to ask it for a coding agent. It has to end and not only to answer, because the shell waits for all programs of a pipeline.
 
 - **On Linux and macOS the pipe can tell** that nobody reads any more, and is asked now and then. git notices when it prints the next hit.
+- **A socket cannot tell in time,** and programs that start others, Node among them, often give them one instead of a pipe. The next write finds out, and whatever the system calls it then (not connected, reset, aborted) is a reader that has gone and no error.
 - **On Windows only the next write can tell,** so there is one soon: the first lines are written one by one, and with an index the newest blocks come first.
 - **Without an index such a search takes a look, too,** and prints each hit as soon as it is certain, for an eightieth of what is to come if there are none, and up to a tenth if there are. What it finds out is not lost.
-- **With an index the first batch is there at once,** except where the tables take a tenth of a second to load, as in rust. There a common text gets a look for a part of that time.
+- **With an index the first batch is there at once,** except where the tables take a tenth of a second to load, as in rust. There a common text gets a look for a part of that time, which costs the full list about 6%.
 
-**What git prints** (`-p`, `--stat`) takes longer to print than to find, because git unpacks and searches all files of a commit again. So git is started together with the search (`src/show.blood`), and waits for the hits. How many share them depends on how much there is in these commits: five small ones are not worth four processes. For the newest hit alone git has to do all that it would have done by itself, so `-n1 -p` is no faster here, and about 3 ms slower where that commit is small.
+**What git prints** (`-p`, `--stat`) takes longer to print than to find, because git unpacks and searches all files of a commit again. So git is started together with the search (`src/show.blood`) and waits for the hits, two of them when more than two hits are wanted. How many share the hits in the end depends on how much there is in these commits: five small ones are not worth four processes. When the look gives up, the hits it has are certain, and are shown while the others are looked for. For the newest hit alone git has to do all that it would have done by itself, so `-n1 -p` is no faster here, and about 3 ms slower where that commit is small.
 
 **What counts as enough:**
 
@@ -382,7 +385,7 @@ git's own test scripts pass with `git log` replaced by this program, 28 of them,
 
 What the comparisons found is worth more than their number. The order in which a tag's commits were read changes the answer in a history with odd dates. git can walk *further* with a path limit than without one. For `A...B` git reads commits ahead to find where the sides part, and that decides which side of a merge it follows under a path limit. `é?` makes a whole character optional in one locale and its last byte in another. A name whose commit is gone is not a file name, even if there is such a file. None of these would have shown on a well-kept repository, and the last three were in the first version, whose 890,000 comparisons had not met them.
 
-To run it again: `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `cuts.py`, `config_fuzz.py`, `setups.py`, `folders.py`, `converters.py`, `few.py`, `settling.py`, `damage.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
+To run it again: `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `cuts.py`, `config_fuzz.py`, `setups.py`, `folders.py`, `converters.py`, `few.py`, `settling.py`, `damage.py`, `readers.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
 
 ### Why 2.3 million comparisons did not see a wrong answer
 
@@ -403,6 +406,7 @@ The switches found another fault at once, older than all of this: when the direc
 - **Complaints about `.gitattributes`.** git warns on stderr about a line it does not like in any such file next to a changed file. Here only the files that could change the answer are read, and if one of those has such a line, git takes over.
 - **A hand-over after some hits are printed** passes on what git says on stderr as text, so a byte there that is not UTF-8 is replaced.
 - **A reader that goes away before the search ends** (`| head -1`, on Linux). git finds out when it prints the next hit, and ends with a SIGPIPE, which a shell shows as 141, or with 0 when there is no other hit. Here the search stops as soon as it sees that nobody reads, so it does not know which of the two it would have been, and ends with 0. That shows in a script with `pipefail`. What was printed is the same.
+- **A commit in UTF-16 or UTF-32 with `%B`.** Its header has no end that git finds, so git prints memory that it never set. Such a commit is handed to git, but two runs of git need not agree about it either.
 - **A git that crashes** while it runs in place of pickaxe is reported as exit code 128 plus the signal, as in a shell.
 
 - **Who owns a repository** cannot be seen from safe Blood code. Git decides once whether it trusts a repository, and its yes is remembered together with the user, `safe.directory`, the folders and the `config` file. If its folders are given to someone else later, but not that file, and nothing else about it changes, that is not noticed. Nothing from the repository is run by this program.

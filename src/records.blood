@@ -427,14 +427,16 @@ pub fn Counts.cover(mut c: Counts, blobs: u64) {
 @overflow(wrap)
 pub fn Counts.add(mut c: Counts, bases: Table, done: [BlockDone]) {
     if !c.take(bases, done) { return }
-    for first in 0..bases.size() / 4 { c.sum_up(bases, first) }
+    let chain: Vec<u32> = []
+    for first in 0..bases.size() / 4 { if !c.summed[first] { c.sum_up(bases, first, mut chain) } }
 }
 
 /// The same when some blocks have not been searched yet: only these blobs are added up. The blocks of all
 /// that they build on have been searched.
 pub fn Counts.add_some(mut c: Counts, bases: Table, done: [BlockDone], blobs: [u32]) {
     if !c.take(bases, done) { return }
-    for b in blobs { c.sum_up(bases, b.to_u64()) }
+    let chain: Vec<u32> = []
+    for b in blobs { if !c.summed[b.to_u64()] { c.sum_up(bases, b.to_u64(), mut chain) } }
 }
 
 /// Takes in what was found. False as long as that is nothing.
@@ -464,12 +466,11 @@ priv fn Counts.take(mut c: Counts, bases: Table, done: [BlockDone]) -> bool {
     true
 }
 
-/// Adds the differences up along the bases of one blob.
+/// Adds the differences up along the bases of one blob. `chain` is empty before and after, and only kept because there are
+/// millions of blobs.
 @inline
 @overflow(wrap)
-priv fn Counts.sum_up(mut c: Counts, bases: Table, first: u64) {
-    if c.summed[first] { return }
-    let chain: Vec<u32> = []
+priv fn Counts.sum_up(mut c: Counts, bases: Table, first: u64, mut chain: Vec<u32>) {
     let b = first
     while !c.summed[b] {
         let base = bases.at(b)

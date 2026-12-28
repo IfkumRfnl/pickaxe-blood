@@ -440,6 +440,8 @@ struct Finder {
     /// so far have asked about, with all that these build on.
     pending: Vec<(u32, BlockRef)>
     asked: Vec<bool>
+    /// Everything that is left is in this batch, so there is nothing to pick.
+    last: bool
     /// How many changed files make a long list, see `History.need_pairs`.
     near: u64
     /// For the last batch: commits with too many files for renames, and the limit they needed.
@@ -471,7 +473,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
-        whole_records: Records.new(), keep: 0, pending: [], asked: [], near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(),
+        whole_records: Records.new(), keep: 0, pending: [], asked: [], last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(),
         writer: Writer.new(dir, if keeps { part_file(dir) } else { "" }, sizes),
     }
 }
@@ -497,9 +499,10 @@ priv fn Finder.go(
         if less { f.leave_out(h, place, q, limits, commits, mut todo)? }
         let much: u64 = 0
         for b in todo { much += b.1.text.to_u64() }
-        // When all hits are wanted, somebody may read them as they come and go away.
-        let least = if q.max_count < 0 && !q.reverse { std.num.max(st.sizes.part / 6, 1) } else { st.sizes.part }
-        if much >= least {
+        // Of a rare text there is little to read for each commit, and to pick its blocks for every batch takes longer than to
+        // read them all. When all hits of a common one are wanted, somebody may read them as they come, and go away.
+        let common = much / std.num.max(commits.len(), 1) >= 1024
+        if common && much >= (if q.max_count < 0 && !q.reverse { st.sizes.part / 6 } else { st.sizes.part }) {
             // A common text: its newest hits are found long before all of that is read, so each batch reads what it needs.
             index.rest(mut h, mut f.case.records, workers)?
             f.pending = move todo
@@ -523,6 +526,7 @@ priv fn Finder.go(
     while at < commits.len() {
         let batch = commits[at..std.num.min(at + size, commits.len())]
         at += batch.len()
+        f.last = at == commits.len() && limits.is_empty()
         size *= 4
         // When the last hit that is wanted seems far away, or all are wanted, the rest of the index is read in one go.
         if f.pending.len() > 0 && at > first * 4 && !(q.max_count >= 0 && at / (f.sure + 1) < commits.len() / 2 / std.num.max(q.max_count.to_u64(), 1)) { size = commits.len() }
@@ -770,34 +774,36 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
 priv fn Finder.read_on(mut f: Finder, mut h: History, index: Index, st: Store, commits: [u32], first: u64, workers: u64) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     // The versions that these commits have under the limits, and all that those build on.
     let wanted: Vec<u32> = []
-    while f.asked.len() < h.blobs.len() { f.asked.push(false) }
-    for c in commits {
-        let list = h.list_of(c.to_u64())
-        for i in 0..list.len() / 12 {
-            if f.case.options.inside[nth(list, i * 3).to_u64()] == 0 { continue }
-            for side in 1u64..3 {
-                let file = nth(list, i * 3 + side)
-                if file == 0 { continue }
-                let b = file & BLOB_MASK
-                while b < NO_RECORD && !f.asked[b.to_u64()] {
-                    f.asked[b.to_u64()] = true
-                    wanted.push(b)
-                    b = f.case.records.base.at(b.to_u64())
+    let now: Vec<(u32, BlockRef)> = []
+    if f.last { now = std.mem.take(mut f.pending) } else {
+        while f.asked.len() < h.blobs.len() { f.asked.push(false) }
+        for c in commits {
+            let list = h.list_of(c.to_u64())
+            for i in 0..list.len() / 12 {
+                if f.case.options.inside[nth(list, i * 3).to_u64()] == 0 { continue }
+                for side in 1u64..3 {
+                    let file = nth(list, i * 3 + side)
+                    if file == 0 { continue }
+                    let b = file & BLOB_MASK
+                    while b < NO_RECORD && !f.asked[b.to_u64()] {
+                        f.asked[b.to_u64()] = true
+                        wanted.push(b)
+                        b = f.case.records.base.at(b.to_u64())
+                    }
                 }
             }
         }
+        // How many of them have a lower number than this one.
+        let below: Vec<u32> = Vec.filled(h.blobs.len() + 1, 0)
+        for b in wanted { below[b.to_u64() + 1] = 1 }
+        for k in 1..below.len() { below[k] += below[k - 1] }
+        let later: Vec<(u32, BlockRef)> = []
+        for b in f.pending {
+            if b.1.last.to_u64() + 1 >= below.len() || b.1.first > b.1.last { fail Handoff { why: INDEX_DAMAGED } }
+            if below[b.1.last.to_u64() + 1] > below[b.1.first.to_u64()] { now.push(b) } else { later.push(b) }
+        }
+        f.pending = move later
     }
-    // How many of them have a lower number than this one.
-    let below: Vec<u32> = Vec.filled(h.blobs.len() + 1, 0)
-    for b in wanted { below[b.to_u64() + 1] = 1 }
-    for k in 1..below.len() { below[k] += below[k - 1] }
-    let now: Vec<(u32, BlockRef)> = []
-    let later: Vec<(u32, BlockRef)> = []
-    for b in f.pending {
-        if b.1.last.to_u64() + 1 >= below.len() || b.1.first > b.1.last { fail Handoff { why: INDEX_DAMAGED } }
-        if below[b.1.last.to_u64() + 1] > below[b.1.first.to_u64()] { now.push(b) } else { later.push(b) }
-    }
-    f.pending = move later
     let found = index.search(h, f.case.records, st, f.case.probe, move now, workers)?
     if first < f.case.records.fresh.len() {
         let plan = Plan.new(h.paths.len(), f.case.records.fresh[first..], f.case.records.homes[first..], st.sizes.group)
@@ -806,7 +812,7 @@ priv fn Finder.read_on(mut f: Finder, mut h: History, index: Index, st: Store, c
         for d in move done { found.push(move d) }
         if f.writer.is_on() { f.keep = f.case.records.fresh.len() }
     }
-    f.case.counts.add_some(f.case.records.base, found, wanted)
+    if f.last { f.case.counts.add(f.case.records.base, found) } else { f.case.counts.add_some(f.case.records.base, found, wanted) }
 }
 
 /// `A..B`, `A...B`, `^A` and plain names.
