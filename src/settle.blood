@@ -44,6 +44,8 @@ pub struct Looker {
     late: Vec<u32>
     done: Vec<u32>
     answer: u8
+    /// Its files were not looked at: the list was enough.
+    listed: bool
 }
 
 /// `case` has the options and what is looked for.
@@ -56,7 +58,7 @@ pub fn Looker.new(case: Case, converts: bool, sizes: Sizes) -> Looker {
     judge.reader.budget = sizes.reader(24_000_000)
     Looker {
         h: History.new(), case: move own, judge: move judge, walker: TreeWalker.new(), diffs: TreeDiffs.new(), lines: LineDiff.new(sizes.window), block: Block { text: [], entries: [] }, scratch,
-        counted: [], converts, changed: [], came: [], went: [], folders: [], empty: Oids.new(), passed: 0, late: [], done: [], answer: OPEN,
+        counted: [], converts, changed: [], came: [], went: [], folders: [], empty: Oids.new(), passed: 0, late: [], done: [], answer: OPEN, listed: false,
     }
 }
 
@@ -125,9 +127,9 @@ priv fn Looker.take_list(mut w: Looker) fails { Handoff } {
 /// Makes the attributes of a path known.
 priv fn Looker.learn(mut w: Looker, path: u32) needs { std.sys.Fs } fails { Handoff } {
     let .Some(a) = std.mem.replace(mut w.case.options.attrs, .None) else { fail Handoff { why: "the attributes are not known" } }
-    let learned = try a.learn(w.h, [path])
+    // After an error it would take the folder with the bad line for one without rules, so nothing more is asked.
+    a.learn(w.h, [path])?
     w.case.options.attrs = .Some(move a)
-    learned?
 }
 
 /// Path, old and new version of a pair.
@@ -445,6 +447,7 @@ pub fn settle_together(mut lookers: Vec<Looker>, st: Store, limits: PathSpec, tr
     std.tasks.par_for_chunks_mut(mut lookers[0..], 1) { _, mut one =>
         one[0].answer = try {
             let first = one[0].open(st, limits, trees, true)?
+            one[0].listed = first != OPEN
             if first != OPEN { first } else { one[0].go_through(st, next, one[0].judge.reader.work + most)? }
         } catch { Handoff { .. } => if st.halt.load(.Relaxed) { OPEN } else { HARD } }
         if one[0].answer == HIT { st.halt.store(true, .Relaxed) }
@@ -456,6 +459,7 @@ pub fn settle_together(mut lookers: Vec<Looker>, st: Store, limits: PathSpec, tr
         if w.answer == HEAVY || w.answer == OPEN { answer = HEAVY } else if w.answer == HARD && answer == MISS { answer = HARD }
     }
     if answer == HEAVY { return HEAVY }
+    if lookers.any({ w => w.listed }) { return answer }
     // The first one learns what the others have counted.
     for k in 1..lookers.len() {
         for i in std.mem.take(mut lookers[k].done) {

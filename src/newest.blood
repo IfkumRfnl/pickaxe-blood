@@ -258,6 +258,8 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     if !over && (l.broken || l.stuck) { return .None }
     // Nothing to show, but git should still get to complain about its options.
     if !q.git_does.is_empty() && l.hits.len() == 0 { return .None }
+    // Without a hit there may still be something to say about names and formats.
+    if q.git_does.is_empty() && shower is .None { let _ = Shower.new(q, style, place, st, names, from, question.refs, [], mut r)? }
     watch.lap("done")
     finder.warn(sink)
     if q.git_does.is_empty() { return .Some(sink.failed) }

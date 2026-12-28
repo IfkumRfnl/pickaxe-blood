@@ -4,7 +4,7 @@
     walks.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N]
 
 `-G.` finds every commit that changes a line, so nothing that the walk gets wrong stays hidden. Each question is asked
-twice, with PICKAXE_WAY=direct and =index (--set PICKAXE_WAY=... pins it). Saved differences: compare.py replay.
+three times, with PICKAXE_WAY=direct, =index and =newest (--set PICKAXE_WAY=... pins it). Saved differences: compare.py replay.
 """
 import os
 import random
@@ -76,10 +76,16 @@ def question(rng, n):
     revs = rng.choice([[ref()], [ref()], [ref(), "--not", ref()], [ref(), "^" + ref()], [ref() + ".." + ref()], [ref() + ".." + ref()], [ref(), ref(), "--not", ref(), ref()], ["--all"],
                        ["--all"], ["--all", "--not", ref()], [ref() + ("..." if rng.random() < 0.4 else "..") + ref()], [ref(), "--since=%d" % since()], [ref(), "--until=%d" % since()], ["--all", "--since=%d" % since()],
                        [ref() + ".." + ref(), "--since=%d" % since()], [ref(), ref(), ref()]])
+    if rng.random() < 0.2:
+        # Everything that ends a walk early, together: it decides which parents of an old merge are read at all.
+        revs = [ref() for _ in range(rng.randrange(1, 4))] + ["--not"] + [ref() for _ in range(rng.randrange(1, 3))] + ["--not", "--since=%d" % since()]
     more = []
     for _ in range(rng.choice([0, 0, 1, 1, 2])):
         more += rng.choice([["--reverse"], ["--first-parent"], ["--first-parent"], ["--no-merges"], ["-n%d" % rng.randrange(1, 9)], ["--skip=%d" % rng.randrange(9)]]) if rng.random() < 0.97 else ["-m"]
-    limit = ["--"] + rng.choice(LIMITS) if rng.random() < 0.75 else []
+    # Without a number of hits only a small part of the history is looked at newest first.
+    if "--reverse" not in more and rng.random() < 0.5:
+        more.append("-n%d" % rng.choice([1, 2, 3, 5, 9, 200]))
+    limit = ["--"] + rng.choice(LIMITS) if rng.random() < 0.6 else []
     return Query([a if isinstance(a, bytes) else a.encode() for a in ["-G.", "--format=%h %ct"] + more + revs + limit])
 
 
@@ -93,7 +99,7 @@ def walk_seed(o, seed, deadline):
         settings = Settings(random.Random("settings%d" % seed), o.set)
         for i in range(o.queries):
             query, want = question(rng, len(repo.commits)), None
-            for way in ([o.set["PICKAXE_WAY"]] if "PICKAXE_WAY" in o.set else ["direct", "index"]):
+            for way in ([o.set["PICKAXE_WAY"]] if "PICKAXE_WAY" in o.set else ["direct", "index", "newest"]):
                 index = rng.random() < 0.5
                 asker.settings = {**settings.next(), "PICKAXE_WAY": way}
                 if index:

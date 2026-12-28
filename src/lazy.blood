@@ -438,7 +438,8 @@ pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u
     let count = s.parent_count(c)
     if s.limits.is_empty() {
         // Every commit counts, whatever it changes.
-        for n in 0..(if s.first_parent && !w.has(c, UNINTERESTING) { std.num.min(count, 1) } else { count }) { s.read(s.parent(c, n).to_u64())? }
+        let old = w.has(c, UNINTERESTING) || (o.max_age != -1 && s.date(c) < o.max_age)
+        for n in 0..(if s.first_parent && !old { std.num.min(count, 1) } else { count }) { s.read(s.parent(c, n).to_u64())? }
     } else if w.has(c, UNINTERESTING) || (o.max_age != -1 && s.date(c) < o.max_age) {
         // These are not compared with anything.
         for n in 0..count { s.read(s.parent(c, n).to_u64())? }

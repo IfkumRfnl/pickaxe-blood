@@ -44,6 +44,15 @@ CASES = [
         ["-Gfoo -n%d --oneline" % n for n in (1, 2, 3)] + ["-Sfoo -n2 --oneline", "-Gbar -n1 --oneline"]),
     ("a rule for a file that changes", BASE + "echo 'b -diff' > .gitattributes; echo 'a diff' >> .gitattributes; git add .; c rules; for i in 1 2 3; do echo foo$i >> a; printf 'x\\0' >> a; git add .; c a$i; echo foo$i >> b; echo foo$i >> d/b; git add .; c both$i; git checkout -q HEAD~1 d; echo foo$i x >> b; git add .; c b$i; done", "r",
         [look + " -n%d --oneline" % n for look in ("-Gfoo", "-Gfoo -a", "-Sfoo") for n in (1, 2, 4, 9)] + ["-Gfoo -n2 --oneline -- b a", "-Gfoo -n2 -p"]),
+    ("rules that are not understood", BASE + "printf '\"some file\" text\\nt -diff\\nu diff\\n' > .gitattributes; echo one > t; printf 'a\\0b' > bin; printf 'a\\0b' > u; git add .; c base; echo foo >> t; git add .; c 'not a text'; printf 'a\\0c' > bin; git add .; c 'a binary'; "
+        "printf 'foo\\0' > u; git add .; c 'a text'; printf 'a\\0d' > bin; git add .; c 'a binary again'", "r", ["-Gfoo -n1 --oneline", "-Gfoo -n2 --oneline", "-Gfoo -n9 --oneline", "-Sfoo -n2 --oneline", "PICKAXE_HEAVY=1 PICKAXE_WAY=newest ! -Gfoo -n2 --oneline"]),
+    ("an old merge, a limit in time and first parents", """git init -q -b main r; cd r
+mk() { n=$1; d=$((1700000000+$2)); shift 2; b=$(echo "word $n" | git hash-object -w --stdin); t=$(printf "100644 blob $b\\tf\\n" | git mktree); p=; for q; do p="$p -p $q"; done
+    git tag $n $(echo $n | GIT_AUTHOR_DATE="@$d +0000" GIT_COMMITTER_DATE="@$d +0000" git commit-tree $t $p); }
+mk Z 1; mk X 5; mk R 60; mk Q 80 R; mk P2 90 Q; mk M 10 X P2; mk C 120 M; mk B 100 Q; git update-ref HEAD B""", "r",
+        ["--first-parent --since=@1700000050 -Sword -n5 --format=%s ^Z B C", "--first-parent --since=@1700000050 -Sword -n5 --format=%s ^Z B C -- f", "--since=@1700000050 -Sword -n5 --format=%s ^Z B C", "--first-parent --since=@1700000050 -Sword --format=%s ^Z B C"]),
+    ("a mailmap that is a link, and no hit", BASE + "ln -s b .mailmap", "r", ["-Snohit -n1", "-Snohit", "-Sfoo -n1", "-Gnohit -n3"]),
+    ("a mailmap that is a folder, and no hit", BASE + "git config mailmap.blob HEAD", "r", ["-Snohit -n1", "-Snohit"]),
     ("the reader goes early", BASE + "for i in $(seq 60); do echo foo >> b; git add .; c more$i; done", "r",
         ["-Sfoo --oneline | head -2", "-Sfoo -p | head -30", "-Gfoo --format=%s | head -1", "-Sfoo -n30 --oneline | head -3"]),
     ("git shows some hits each", BASE + "for i in $(seq 9); do echo foo >> b; git add .; c more$i; done", "r",
