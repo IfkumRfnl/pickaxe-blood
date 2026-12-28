@@ -26,12 +26,13 @@ from graphs import write_graph
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 POOL = [x for f in sorted(glob.glob(os.path.join(HERE, "../../src/*.blood")))[:20] for x in open(f, "rb").read().split(b"\n")]
-WAYS = ["newest", "newest", "direct", "index", "far", "short", None]
+WAYS = ["newest", "newest", "direct", "index", "index", "far", "short", None, None, None]
 SUBMODULE = 0o160000
 NAMES = [b"a", b"b.c", b"c.txt", b"d.bin", b"e\xc3\xa9.c", b"e\xcc\x81.c", b"\xe9\xff.c", b"sp ace", b"tab\t.c", b"q\"uote", b"back\\slash", b"nl\nx.c", b"UP.C", b"-dash", b"zz", b"a.c", b"a-b", b"a0"]
 FOLDERS = [b"", b"", b"src/", b"src/deep/er/", b"a.d/", b"lib/", b"lib/src/", b"\xc3\xbc/", b"x y/"]
 RULES = [b"*.c -diff", b"*.c diff", b"*.txt binary", b"*.bin diff", b"*.bin diff=up", b"src/** -diff", b"lib/** diff", b"lib/src/* !diff", b"/a -diff", b"copy[0-3]/** -diff", b"copy[24-9]/** diff",
          b"* -diff", b"* diff", b"[attr]mine diff=bin\n*.c mine", b"*.txt diff=up", b"huge/** -diff", b"x* diff=none", b"*.c -diff\nsrc/*.c diff", b"* text=auto"]
+ODD = [b"foo f\xc3\xb6 foo", b"\xff foo", b"f\xc3\xb6o", b"foo\0foo"]    # lines about which only git is certain in some locale
 START = 1700000000
 
 
@@ -44,6 +45,9 @@ class Maker:
         words = [w for x in self.pool for w in x.replace(b"(", b" ").replace(b".", b" ").split() if 3 <= len(w) <= 12 and w.isalnum()] or [b"word"]
         self.words = [rng.choice(words) for _ in range(5)] + [b"foo", b"F\xc3\x96O"]
         self.mood = {k: rng.choice([0, 0, 1, 1, 4]) for k in ("edit", "flip", "copy", "move", "drop", "kind", "sub", "ends", "nul", "rules", "back", "new", "many", "none", "rename")}
+        # Much that is new in each commit: from 1 KB on that a search has to read, the index is read as the commits need it.
+        self.mood["fat"] = 12 if rng.random() < 0.3 else 0
+        self.odd = rng.choice([0, 0, 0.03, 0.1])
         self.mood["edit"] += 1
         self.mood["new"] += 1
         self.pairs = [(self.text(), self.text()) for _ in range(3)]
@@ -52,7 +56,7 @@ class Maker:
 
     def text(self, size=None):
         rng = self.rng
-        lines = [rng.choice(self.pool) if rng.random() < 0.8 else b"%s %d" % (rng.choice(self.words), rng.randrange(3)) for _ in range(size or rng.choice([0, 1, 3, 10, 10, 40, 400 if rng.random() < 0.2 else 5]))]
+        lines = [rng.choice(ODD) if rng.random() < self.odd else rng.choice(self.pool) if rng.random() < 0.8 else b"%s %d" % (rng.choice(self.words), rng.randrange(3)) for _ in range(size or rng.choice([0, 1, 3, 10, 10, 40, 400 if rng.random() < 0.2 else 5]))]
         end = b"\r\n" if rng.random() < 0.15 else b"\n"
         return end.join(lines) + (end if lines and rng.random() < 0.8 else b"")
 
@@ -101,6 +105,9 @@ class Maker:
             mode, oid = files[p]
             if what == "edit":
                 files[p] = (mode, self.blob(self.edit(self.data(oid))))
+            elif what == "fat":
+                old = self.data(oid).split(b"\n")
+                files[p] = (mode, self.blob(b"\n".join(old[:rng.randrange(20)] + self.text(rng.choice([40, 80, 200])).split(b"\n") + old[-rng.randrange(1, 20):])))
             elif what == "flip":
                 a, b = rng.choice(self.pairs)
                 files[p] = (mode, self.blob(b if self.data(oid) == a else a))
@@ -108,7 +115,7 @@ class Maker:
                 folder = p.rpartition(b"/")[0]
                 if not folder:
                     continue
-                to = rng.choice([b"", b"copy%d/" % rng.randrange(10), b"src/", b"lib/copy%d/" % rng.randrange(4)]) + b"copy%d" % rng.randrange(10)
+                to = rng.choice([b"", b"", b"copy%d/" % rng.randrange(10), b"src/", b"lib/copy%d/" % rng.randrange(4)]) + b"copy%d" % rng.randrange(10)
                 for q in [q for q in files if q.startswith(folder + b"/")]:
                     x = files[q] if what == "copy" else files.pop(q)
                     if what != "drop":
@@ -209,7 +216,7 @@ def build(rng, root, git):
         if rng.random() < (0.5 if place == work else 0.15):
             os.makedirs(place, exist_ok=True)
             with open(os.path.join(place, "attributes" if place.endswith("info") else ".gitattributes"), "wb") as f:
-                f.write(b"\n".join(x for x in rng.sample(RULES, rng.choice([1, 2, 3])) if place == work or place.endswith("info") or not x.startswith(b"[attr]")) + b"\n")
+                f.write(b"\n".join(x for x in rng.sample(RULES, rng.choice([1, 2, 3])) + ([b"copy[0-4]/** -diff"] if place == work and rng.random() < 0.6 else []) if place == work or place.endswith("info") or not x.startswith(b"[attr]")) + b"\n")
     objects, all_ids = os.path.join(top, "objects"), list(s.objects)
     kind = rng.choice(["none", "ofs", "ref", "mix"])
     if rng.random() < 0.5:
@@ -242,6 +249,8 @@ FORMATS = [["--format=%h %s"], ["--oneline"], [], ["--format=%H%n%b"], ["--forma
 def question(rng, repo):
     w = rng.choice(repo.words) if rng.random() < 0.7 else rng.choice(repo.lines)
     e = escape(w)
+    if rng.random() < 0.15:
+        w, e = b"foo", rng.choice([b"foo", b"foo.*foo", b"foo.", b"f[^x]*foo"])
     look = rng.choice([[b"-S" + w], [b"-S" + w], [b"-S" + w], [b"-G" + e], [b"-G" + e], [b"-G^" + e], [b"-G" + e + b"$"], [b"-G" + e + b"."], [b"-S" + e, "--pickaxe-regex"], [b"-S" + e + b"[^a-z]", "--pickaxe-regex"], [b"-S" + w + b"\n"], ["-G."], ["-SSubproject"], ["-GSub.*[0-4]$"]])
     more = list(rng.choice(FORMATS))
     shows = rng.random() < 0.35
@@ -268,6 +277,7 @@ def shape_seed(o, seed, deadline):
         n = len(repo.commits)
         for kind, tip in (("full", "--all"), ("stale", "t%d" % rng.randrange(n))):   # two indexes, kept side by side
             asker.cache = caches[kind] = os.path.join(root, "cache-" + kind)
+            asker.settings = {k: v for k, v in settings.next().items() if k != "PICKAXE_WAY" and k != "PICKAXE_LIMIT"} if rng.random() < 0.8 else {}
             asker.program(Query([b"-Sno such text", tip.encode()]), True)
         for i in range(o.queries):
             (query, shows), want = question(rng, repo), None
