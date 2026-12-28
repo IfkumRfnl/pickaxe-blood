@@ -38,7 +38,7 @@ pub struct Looker {
     /// Folders that came or went as a whole and have not been opened, and those, by their tree, that hold nothing.
     folders: Vec<Folder>
     empty: Oids
-    /// How many files -G has passed over.
+    /// Grows whenever files count for nothing because of their paths.
     passed: u64
     /// The pairs in the order in which they are looked at, and those put off because they are large.
     order: Vec<u32>
@@ -437,7 +437,11 @@ priv fn Looker.moves(mut w: Looker, st: Store) -> u8 needs { std.sys.Fs } fails 
     w.case.count(list, 1, mut t)
     w.judge.pairs = move list
     let v: Verdict = match t.verdict(w.case) { .Some(x) => x, .None => w.judge.commit(w.h, st, w.case, Map.new(), t)? }
-    if v == .Yes { HIT } else if v == .AskGit { HARD } else { MISS }
+    if v == .Yes { return HIT }
+    if v == .AskGit { return HARD }
+    // Something is in them, and only what the attributes say about their paths made it count for nothing.
+    w.passed += 1
+    MISS
 }
 
 /// Settles one commit, with at most `most` bytes to unpack. `OPEN` when it was stopped before the end.
