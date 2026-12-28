@@ -45,8 +45,8 @@ pub struct Job {
 
 pub const NO_PART: u64 = 0xFFFF_FFFF_FFFF_FFFF
 
-/// What came of a job, and what it took.
-pub struct Note { at: u64, part: u64, got: u8, work: u64, counts: Vec<Counted> }
+/// What came of a job, and what it took. `heft`: how much git has to unpack to show it, if it is a hit.
+pub struct Note { at: u64, part: u64, got: u8, work: u64, heft: u64, counts: Vec<Counted> }
 
 /// Trees to compare ahead of a walk under path limits: which round and which piece of it.
 pub struct Errand { round: u64, piece: u64, tasks: Vec<Task>, first: u32, trees: Vec<u8> }
@@ -91,12 +91,16 @@ pub fn Crew.new(move packs: Vec<str>) -> Crew {
     Crew { jobs: std.sync.Shared.new(move jobs), job_door: move job_door, errands: std.sync.Shared.new(move errands), errand_door: move errand_door, notes: std.sync.Channel.new(0), reports: std.sync.Channel.new(0), packs: move packs }
 }
 
-/// Sends everybody home, without waiting for them.
-pub fn Crew.dismiss(move c: Crew, st: Store) {
+/// Enough is known. Whoever is at work stops, and those that wait for some are woken up to hear it.
+pub fn Crew.send_home(c: Crew, st: Store) {
     std.sync.Shared.with(st.signals) { s => s.dismissed.store(true, .SeqCst) }
+    std.sync.Shared.with(c.jobs) { x => x.close() }
+}
+
+/// Lets go of everybody, without waiting for them.
+pub fn Crew.dismiss(move c: Crew, st: Store) {
+    c.send_home(st)
     let Crew { jobs, job_door, errands, errand_door, notes, reports, .. } = move c
-    // This wakes those that have nothing to do.
-    std.sync.Shared.with(jobs) { x => x.close() }
     std.sync.Sink.release(move job_door)
     std.sync.Sink.release(move errand_door)
     std.sync.Shared.release_with(move jobs) { move x => std.sync.Channel.release(move x) }
@@ -127,11 +131,16 @@ pub fn Crew.hire(c: Crew, st: Store, limits: PathSpec, move looker: Looker) -> b
     let made = std.sys.Thread.spawn(move kit) { move k => k.help() }
     let there = true
     match move made {
-        .Ok(t) => { match hand.send(move t) { .Ok(_) => {}, .Err(.Closed { item }) => std.sys.Thread.join(move item), .Err(.Full { item }) => std.sys.Thread.join(move item) } },
+        .Ok(t) => leave_alone(move t, hand),
         .Err(e) => { let std.sys.Thread.SpawnError { arg, .. } = move e; arg.release(); there = false },
     }
     std.sync.Sink.release(move hand)
     there
+}
+
+/// Gives a thread its own handle, so that nobody has to join it.
+pub fn leave_alone(move t: std.sys.Thread<()>, hand: std.sync.Sink<std.sys.Thread<()>>) {
+    match hand.send(move t) { .Ok(_) => {}, .Err(.Closed { item }) => std.sys.Thread.join(move item), .Err(.Full { item }) => std.sys.Thread.join(move item) }
 }
 
 priv fn Kit.release(move k: Kit) {
@@ -191,5 +200,5 @@ pub fn Looker.do_job(mut w: Looker, st: Store, limits: PathSpec, j: Job) -> Note
     let counts: Vec<Counted> = []
     let got = if j.part == NO_PART { w.settle(st, limits, j.trees, j.room) } else { w.do_part(st, limits, j.trees, j.at, j.files, mut counts) }
     // A commit costs something even if it is small.
-    Note { at: j.at, part: j.part, got, work: w.judge.reader.work - before + 1024, counts: move counts }
+    Note { at: j.at, part: j.part, got, work: w.judge.reader.work - before + 1024, heft: if got == HIT && w.weighs { w.heft(st) } else { 0 }, counts: move counts }
 }

@@ -53,6 +53,8 @@ pub struct Looker {
     plain: bool
     /// The commit that is open to be done in parts, by its place in the queue plus one.
     parted: u64
+    /// Somebody wants to know how much there is in a hit.
+    weighs: bool
 }
 
 /// What was counted in a file that came or went, for whoever puts the parts together.
@@ -77,7 +79,7 @@ pub fn Looker.new(case: Case, converts: bool, sizes: Sizes) -> Looker {
     judge.reader.budget = sizes.reader(24_000_000)
     Looker {
         h: History.new(), case: move own, judge: move judge, walker: TreeWalker.new(), diffs: TreeDiffs.new(), lines: LineDiff.new(sizes.window), block: Block { text: [], entries: [] }, scratch,
-        counted: [], converts, changed: [], came: [], went: [], folders: [], empty: Oids.new(), passed: 0, order: [], late: [], pairing: false, early: false, few: [], values: [], ready: false, plain: true, parted: 0,
+        counted: [], converts, changed: [], came: [], went: [], folders: [], empty: Oids.new(), passed: 0, order: [], late: [], pairing: false, early: false, few: [], values: [], ready: false, plain: true, parted: 0, weighs: false,
     }
 }
 
@@ -399,6 +401,19 @@ priv fn Looker.weight(mut w: Looker, st: Store, old: u32, new: u32) -> u64 needs
     sum
 }
 
+/// Roughly how much there is in the commit that is open: all versions of its changed files.
+pub fn Looker.heft(mut w: Looker, st: Store) -> u64 needs { std.sys.Fs } {
+    // Folders that nobody has opened can hold anything.
+    let sum: u64 = if w.folders.len() > 0 { st.sizes.heavy } else { 0 }
+    let count = w.judge.pairs.len() / 12
+    let few = std.num.min(count, 100)
+    for i in 0..few {
+        let (_, old, new) = w.triple(i.to_u32())
+        for file in [old, new] { if file != 0 && !w.is_link(file) { sum += w.judge.reader.weigh(st, w.h.blobs.id((file & BLOB_MASK).to_u64())) } }
+    }
+    sum / std.num.max(few, 1) * count
+}
+
 /// The answer about files that came and went, once nothing else has settled the commit.
 priv fn Looker.moves(mut w: Looker, st: Store) -> u8 needs { std.sys.Fs } fails { Handoff } {
     let list: Vec<u8> = []
@@ -533,5 +548,7 @@ pub fn Looker.like(w: Looker, sizes: Sizes) -> Looker {
         own.known = []
         case.options.attrs = .Some(move own)
     }
-    Looker.new(case, w.converts, sizes)
+    let other = Looker.new(case, w.converts, sizes)
+    other.weighs = w.weighs
+    other
 }

@@ -14,17 +14,26 @@ pub struct Place {
 /// What git printed, byte for byte.
 pub struct GitSaid { ok: bool, out: std.bytes.Bytes, quiet: bool, err: str }
 
-/// Runs git with `input` on its stdin. Git reads all of that before it prints.
-pub fn run_and_read(dir: str, args: [str], input: [u8]) -> GitSaid needs { std.sys.Process } fails { Handoff } {
+pub fn git_command(dir: str, args: [str]) -> std.sys.Command {
     let cmd = std.sys.command("git")
     std.sys.in_dir(mut cmd, dir)
     for a in args { std.sys.arg(mut cmd, a) }
+    cmd
+}
+
+/// Runs git with `input` on its stdin. Git reads all of that before it prints.
+pub fn run_and_read(dir: str, args: [str], input: [u8]) -> GitSaid needs { std.sys.Process } fails { Handoff } {
+    let child = try { std.sys.spawn_io(git_command(dir, args), std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
+    read_all(move child, input)?
+}
+
+/// Gives a git that runs its input and reads all that it says.
+pub fn read_all(move child: std.sys.IoChild, input: [u8]) -> GitSaid needs { std.sys.Process } fails { Handoff } {
     let out = std.bytes.Bytes.new()
+    child.write_all(input) ?? ()
+    child.close_stdin()
+    while (child.read_stdout_some(mut out) ?? 0) > 0 {}
     try {
-        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
-        child.write_all(input) ?? ()
-        child.close_stdin()
-        while (child.read_stdout_some(mut out) ?? 0) > 0 {}
         let end = std.sys.IoChild.close(move child)?
         GitSaid { ok: end.status == .Code { code: 0 }, out: move out, quiet: end.stderr.is_empty(), err: lossy(end.stderr) }
     } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
@@ -367,11 +376,16 @@ pub fn finish(q: Query, style: Style, place: Place, st: Store, h: History, any: 
         nothing.closed = true
         return git_shows(q, style, place, h, hits, mut nothing)?
     }
-    let raw_body = q.show_args.any { a => a.contains("B") && a.contains("%") }
     if sink.failed != 0 { return sink.failed }
-    if !all_have_messages(h, st, hits, raw_body)? { fail Handoff { why: "a commit without a proper message" } }
+    need_messages(q, st, h, hits)?
     if hits.len() > 0 { return git_shows(q, style, place, h, hits, mut sink)? }
     0
+}
+
+/// git gets one commit at a time to show, and may print what is left over from the one before.
+pub fn need_messages(q: Query, st: Store, h: History, hits: [u32]) needs { std.sys.Fs } fails { Handoff } {
+    let raw_body = q.show_args.any { a => a.contains("B") && a.contains("%") }
+    if !all_have_messages(h, st, hits, raw_body)? { fail Handoff { why: "a commit without a proper message" } }
 }
 
 /// Which paths the limits cover, by number.
@@ -995,13 +1009,7 @@ pub fn plain_modules(text: [u8]) -> bool {
 /// than all that was done to find it, so several of them share the hits, if it is known what git puts between
 /// two commits.
 priv fn git_shows(q: Query, style: Style, place: Place, h: History, hits: [u32], mut sink: Sink) -> u8 needs { std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Handoff } {
-    let args: Vec<str> = ["log"]
-    for a in q.show_args { args.push(a.clone()) }
-    if !q.reverse && q.max_count >= 0 { args.push("--max-count=${q.max_count}") }
-    // Last, because --max-count turns walking on again.
-    args.push("--no-walk=unsorted")
-    args.push("--stdin")
-    with_paths(q, mut args)
+    let args = show_args(q)
     // Where git picks some of the hits only one can count them.
     let all = q.max_count < 0 || q.reverse || hits.len().to_i64() <= q.max_count
     let format: Option<Format> = if all && hits.len() > 1 { (try Format.compile(style)).ok() } else { .None }
@@ -1009,8 +1017,25 @@ priv fn git_shows(q: Query, style: Style, place: Place, h: History, hits: [u32],
     let parts: Vec<Result<GitSaid, Handoff>> = std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, hits[hits.len() * w / few..hits.len() * (w + 1) / few])) }
     let said: Vec<GitSaid> = []
     for part in move parts { said.push((move part)?) }
+    join_shown(place.dir, args, hex_lines(h, hits), format, move said, mut sink)?
+}
+
+/// The arguments for a git that shows the commits it reads.
+pub fn show_args(q: Query) -> Vec<str> {
+    let args: Vec<str> = ["log"]
+    for a in q.show_args { args.push(a.clone()) }
+    if !q.reverse && q.max_count >= 0 { args.push("--max-count=${q.max_count}") }
+    // Last, because --max-count turns walking on again.
+    args.push("--no-walk=unsorted")
+    args.push("--stdin")
+    with_paths(q, mut args)
+    args
+}
+
+/// Prints what several gits have said about the commits in `lines`.
+pub fn join_shown(dir: str, args: [str], lines: [u8], format: Option<Format>, move said: Vec<GitSaid>, mut sink: Sink) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { Handoff } {
     // One that shows nothing may have left out all of its commits, or shown them with an empty format.
-    if few > 1 && said.any({ s => s.out.is_empty() }) { said = [run_and_read(place.dir, args, hex_lines(h, hits))?] }
+    if said.len() > 1 && said.any({ s => s.out.is_empty() }) { said = [run_and_read(dir, args, lines)?] }
     if said.any({ s => !s.ok || !s.quiet }) { fail Handoff { why: "git log did not take the commits" } }
     let printer = Printer.new(0)
     for s in said { if format is .Some(f) { printer.add_foreign(f, s.out, mut sink.out) } else { sink.out.push_bytes(s.out) } }

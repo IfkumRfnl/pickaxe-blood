@@ -1,0 +1,148 @@
+/// Lets git print the hits of a first look, with the options that this program does not have. To show a patch git
+/// unpacks and searches all files of a commit again, which can take longer than finding it did, and to start it
+/// takes a while. So one is started together with the search, and when the hits are known they are shared among as
+/// many as there is work for. Git never searches the history here: it reads which commits to show.
+namespace pickaxe
+
+/// What a git that was started early is to show, or that it is not needed after all.
+enum Order { Show { input: std.bytes.Bytes }, Forget }
+
+/// A git, and the thread that talks to it.
+linear struct EarlyGit { orders: std.sync.Sink<Order>, said: std.sync.Channel<Result<GitSaid, Handoff>> }
+
+/// What that thread has.
+linear struct Talk { dir: str, args: Vec<str>, orders: std.sync.Channel<Order>, said: std.sync.Sink<Result<GitSaid, Handoff>>, own: std.sync.Channel<std.sys.Thread<()>> }
+
+priv fn Talk.release(move t: Talk) {
+    let Talk { orders, said, own, .. } = move t
+    std.sync.Channel.release(move orders)
+    std.sync.Sink.release(move said)
+    std.sync.Channel.close_drain(move own) { move x => std.sys.Thread.join(move x) }
+}
+
+/// Starts git, waits for the order, and tells what it said. Then it lies still, like the other helpers.
+priv fn Talk.run(move t: Talk) needs { std.sys.Process, std.sys.Clock } {
+    let answer: Result<GitSaid, Handoff> = try {
+        let child = try { std.sys.spawn_io(git_command(t.dir, t.args), std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
+        match (try t.orders.recv()) {
+            .Ok(.Show { input }) => .Ok(read_all(move child, input)?),
+            _ => { std.sys.IoChild.abort(move child); .Err(Handoff { why: "nothing to show" }) },
+        }
+    } catch { e => .Err(e) }
+    let _ = t.said.send(move answer)
+    while true { std.sys.Clock.sleep(std.time.seconds(3600)) }
+    t.release()
+}
+
+/// The groups of hits that git shows.
+pub linear struct Shows {
+    gits: Vec<EarlyGit>
+    dir: str
+    args: Vec<str>
+    /// What git puts between two commits; nothing when that is not known, and then one git shows all.
+    format: Option<Format>
+    /// The last of `gits` has no order yet. There are to be no more than `most`. `on` is false when there are to be none.
+    idle: bool
+    on: bool
+    most: u64
+    /// All hits, a line for each, and how much there is in each of them; how many are with a git, and how much is in
+    /// those that are not.
+    lines: std.bytes.Bytes
+    hefts: Vec<u64>
+    given: u64
+    weight: u64
+}
+
+pub fn Shows.new(q: Query, style: Style, place: Place, most: u64) -> Shows {
+    let on = !q.git_does.is_empty()
+    Shows {
+        gits: Vec.new_linear<EarlyGit>(), dir: place.dir.clone(), args: if on { show_args(q) } else { [] }, format: if on { (try Format.compile(style)).ok() } else { .None }, idle: false, on, most,
+        lines: std.bytes.Bytes.new(), hefts: [], given: 0, weight: 0,
+    }
+}
+
+/// Starts a git that will soon be wanted.
+pub fn Shows.get_ready(mut s: Shows) needs { std.sys.Process, std.sys.Clock, std.sys.Threads } {
+    if !s.on || s.idle { return }
+    let orders = std.sync.Channel.new<Order>(0)
+    let said = std.sync.Channel.new<Result<GitSaid, Handoff>>(0)
+    let own = std.sync.Channel.new<std.sys.Thread<()>>(0)
+    let hand = own.sink()
+    let order_door = orders.sink()
+    let made = std.sys.Thread.spawn(Talk { dir: s.dir.clone(), args: s.args.clone(), orders: move orders, said: said.sink(), own: move own }) { move t => t.run() }
+    match move made {
+        .Ok(t) => {
+            leave_alone(move t, hand)
+            s.gits.push_linear(EarlyGit { orders: move order_door, said: move said })
+            s.idle = true
+        },
+        .Err(e) => {
+            // There is no thread to be had. The hits are shown in the end.
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            arg.release()
+            std.sync.Sink.release(move order_door)
+            std.sync.Channel.release(move said)
+            s.on = false
+        },
+    }
+    std.sync.Sink.release(move hand)
+}
+
+/// One more hit, with so many bytes to unpack for it.
+pub fn Shows.add(mut s: Shows, id: [u8], weight: u64) {
+    if !s.on { return }
+    push_hex(mut s.lines, id, 40)
+    s.lines.push_byte('\n')
+    // Whatever is in it, git also has to read the commit and compare its trees.
+    let sum = weight + 300_000
+    s.hefts.push(sum)
+    s.weight += sum
+}
+
+/// Gives away the hits up to this one.
+priv fn Shows.order(mut s: Shows, until: u64) {
+    if !s.idle || until == s.given { return }
+    let input = std.bytes.Bytes.new()
+    input.push_bytes(s.lines.view_of()[s.given * 41..until * 41])
+    for i in s.given..until { s.weight -= s.hefts[i] }
+    s.given = until
+    s.idle = false
+    let _ = s.gits[s.gits.len() - 1].orders.send(Order.Show { input: move input })
+}
+
+/// Shares the hits among as many gits as they are worth. False when there can be none.
+pub fn Shows.share(mut s: Shows, group: u64) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Threads } {
+    let parts = if s.format is .None { 1 } else { std.num.clamp(s.weight / std.num.max(group, 1), 1, std.num.max(s.most, 1)) }
+    while s.given < s.hefts.len() && s.on {
+        let sum: u64 = 0
+        let until = s.given
+        while until < s.hefts.len() && (sum == 0 || parts == 1 || sum + s.hefts[until] / 2 < s.weight / parts) { sum += s.hefts[until]; until += 1 }
+        if parts > 1 { parts -= 1 }
+        s.get_ready()
+        s.order(until)
+    }
+    s.on
+}
+
+/// Prints what the gits have to say, and answers the exit code.
+pub fn Shows.finish(mut s: Shows, mut sink: Sink) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { Handoff } {
+    let said: Vec<GitSaid> = []
+    let count = s.gits.len() - (if s.idle { 1 } else { 0 })
+    for k in 0..count {
+        let got = s.gits[k].said.recv() ?? .Err(Handoff { why: "git does not run" })
+        said.push((move got)?)
+    }
+    join_shown(s.dir, s.args, s.lines, s.format, move said, mut sink)?
+}
+
+/// Lets go of all that is still running.
+pub fn Shows.release(move s: Shows) {
+    let Shows { gits, idle, .. } = move s
+    let _ = idle
+    Vec.drain_with(move gits) { move g => {
+        let EarlyGit { orders, said } = move g
+        let _ = orders.send(Order.Forget)
+        std.sync.Sink.release(move orders)
+        std.sync.Channel.release(move said)
+    } }
+}
