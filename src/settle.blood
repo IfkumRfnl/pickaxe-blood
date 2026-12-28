@@ -44,7 +44,7 @@ pub struct Looker {
     late: Vec<u32>
     done: Vec<u32>
     answer: u8
-    /// Its files were not looked at: the list was enough.
+    /// Its files were not looked at: the list was enough, or could not be made.
     listed: bool
 }
 
@@ -445,6 +445,8 @@ pub fn Looker.settle(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], mo
 pub fn settle_together(mut lookers: Vec<Looker>, st: Store, limits: PathSpec, trees: [u8], most: u64) -> u8 needs { std.sys.Fs, std.tasks.Tasks } {
     let next = std.sync.Atomic.new(0u64)
     std.tasks.par_for_chunks_mut(mut lookers[0..], 1) { _, mut one =>
+        // If its list cannot be made, it still has that of an earlier commit, which must not count.
+        one[0].listed = true
         one[0].answer = try {
             let first = one[0].open(st, limits, trees, true)?
             one[0].listed = first != OPEN
