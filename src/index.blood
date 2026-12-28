@@ -207,21 +207,26 @@ priv fn Index.fetch(x: Index, from: u64, to: u64, workers: u64) -> Option<Vec<Ve
 
 priv fn Index.total(x: Index, k: u64) -> u64 { let size: u64 = 0; for s in x.segments { size += s.section(k).len() }; size }
 
+/// Opens all segments; false when one is damaged or there is none.
+priv fn Index.open_all(mut x: Index, names: [str], files: [[u8]]) -> bool {
+    let parent: u64 = 0
+    for i in 0..files.len() {
+        let id = unhex64(names[i][0..16]) ?? 0
+        let .Some(s) = Segment.open(files[i], id, parent) else { return false }
+        parent = id
+        x.segments.push(s)
+        x.names.push(names[i].clone())
+    }
+    x.segments.len() > 0
+}
+
 pub struct Loaded { index: Index, history: History, records: Records }
 
 /// The commits as the index has them, or `.None` when that is damaged. `Index.rest` brings the rest.
 pub fn Index.load(dir: str, sizes: Sizes, names: [str], files: [[u8]], workers: u64) -> Option<Loaded> needs { std.tasks.Tasks } {
     let h = History.new()
     let x = Index.none(dir, sizes)
-    let parent: u64 = 0
-    for i in 0..files.len() {
-        let id = unhex64(names[i][0..16]) ?? 0
-        let .Some(s) = Segment.open(files[i], id, parent) else { return .None }
-        parent = id
-        x.segments.push(s)
-        x.names.push(names[i].clone())
-    }
-    if x.segments.len() == 0 { return .None }
+    if !x.open_all(names, files) { return .None }
     let .Some(t) = x.fetch(0, WALK_SECTIONS, workers) else { return .None }
     h.commits.raw = std.mem.take(mut t[S_COMMITS])
     h.commits.slots = std.mem.take(mut t[S_COMMIT_SLOTS])
@@ -363,6 +368,17 @@ pub fn Index.ask(x: Index, texts: [Vec<u8>]) -> Vec<(u32, BlockRef)> fails { Han
         }
     }
     todo
+}
+
+/// How many bytes of text the filter leaves to be read for these texts, or `.None` when the index is damaged. Takes
+/// nothing else into memory.
+pub fn Index.much(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [Vec<u8>]) -> Option<u64> {
+    let x = Index.none(dir, sizes)
+    if !x.open_all(names, files) { return .None }
+    let .Ok(todo) = try x.ask(texts) else { return .None }
+    let sum: u64 = 0
+    for b in todo { sum += b.1.text.to_u64() }
+    .Some(sum)
 }
 
 /// Runs a probe over some blocks. Big ones without a text are made again from the repository, which

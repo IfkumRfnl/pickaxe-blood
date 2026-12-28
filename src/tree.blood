@@ -22,9 +22,15 @@ pub struct TreeDiffs {
     pairs: Vec<u32>
     /// Per commit: where its pairs end, in triples.
     ends: Vec<u32>
+    /// Folders that only one side has are not opened but put aside here.
+    lazy: bool
+    folders: Vec<Folder>
 }
 
-pub fn TreeDiffs.new() -> TreeDiffs { TreeDiffs { paths: Names.new(), blobs: Oids.new(), links: [], pairs: [], ends: [] } }
+/// A folder that came or went with everything in it.
+pub struct Folder { path: Vec<u8>, id: [u8; 20], came: bool }
+
+pub fn TreeDiffs.new() -> TreeDiffs { TreeDiffs { paths: Names.new(), blobs: Oids.new(), links: [], pairs: [], ends: [], lazy: false, folders: [] } }
 
 /// One tree entry: `at` is where it starts, `id` where its object id does.
 @derive(Copy)
@@ -115,16 +121,29 @@ pub fn diff_trees(
     let _ = diff_trees_within(mut r, st, mut w, old_tree, .Some(new_tree), limits, std.u64.MAX, mut out)?
 }
 
+/// Opens a folder that was put aside: appends the files right in it, and puts aside the folders in it.
+pub fn open_folder(mut r: Reader, st: Store, mut w: TreeWalker, f: Folder, limits: PathSpec, mut out: TreeDiffs) needs { std.sys.Fs } fails { Handoff } {
+    let _ = walk_trees(mut r, st, mut w, f.path, if f.came { .None } else { .Some(f.id[0..]) }, if f.came { .Some(f.id[0..]) } else { .None }, limits, std.u64.MAX, mut out)?
+}
+
 /// The same, but gives up with nothing appended, and answers false, once there are more than `cap`.
 pub fn diff_trees_within(
     mut r: Reader, st: Store, mut w: TreeWalker, old_tree: Option<[u8]>, new_tree: Option<[u8]>, limits: PathSpec, cap: u64, mut out: TreeDiffs,
+) -> bool needs { std.sys.Fs } fails { Handoff } {
+    walk_trees(mut r, st, mut w, b"", old_tree, new_tree, limits, cap, mut out)?
+}
+
+/// The same for the folder at `path`, which ends in a slash.
+priv fn walk_trees(
+    mut r: Reader, st: Store, mut w: TreeWalker, path: [u8], old_tree: Option<[u8]>, new_tree: Option<[u8]>, limits: PathSpec, cap: u64, mut out: TreeDiffs,
 ) -> bool needs { std.sys.Fs } fails { Handoff } {
     let first = out.pairs.len()
     let a = if old_tree is .Some(t) { r.load_oid(st, t)? } else { NO_TREE }
     let b = if new_tree is .Some(t) { r.load_oid(st, t)? } else { NO_TREE }
     w.frames.clear()
     w.path.clear()
-    if a != b { w.frames.push(TreeFrame { a, b, i: 0, j: 0, base: 0 }) }
+    w.path.push_bytes(path)
+    if a != b { w.frames.push(TreeFrame { a, b, i: 0, j: 0, base: path.len() }) }
     while w.frames.len() > 0 {
         let top = w.frames.len() - 1
         let f = w.frames[top]
@@ -172,6 +191,11 @@ pub fn diff_trees_within(
                         w.path.push('/')
                         if !limits.may_hold(w.path) { continue }
                         w.path.truncate(w.path.len() - 1)
+                    }
+                    if out.lazy && !(use_a && use_b) {
+                        w.path.push('/')
+                        out.folders.push(Folder { path: w.path.clone(), id: own_oid(if use_a { x[ea.id..ea.id + 20] } else { y[eb.id..eb.id + 20] }), came: use_b })
+                        continue
                     }
                     let ida: [u8; 20] = if dir_a { own_oid(x[ea.id..ea.id + 20]) } else { [0; 20] }
                     let idb: [u8; 20] = if dir_b { own_oid(y[eb.id..eb.id + 20]) } else { [0; 20] }

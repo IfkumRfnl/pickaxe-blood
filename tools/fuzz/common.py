@@ -67,11 +67,15 @@ SETTINGS = {
     "PICKAXE_EVERY": _some("2", "10"),
     "PICKAXE_ALONE": _some("1"),
     # The way for searches with path limits.
-    "PICKAXE_WAY": [(3, None), (2, "direct"), (2, "index"), (1, "far"), (1, "short")],
+    "PICKAXE_WAY": [(4, None), (2, "direct"), (2, "index"), (1, "far"), (1, "short"), (3, "newest")],
     "PICKAXE_AHEAD": _some("1", "4"),
     "PICKAXE_ROUNDS": _some("1", "4"),
     "PICKAXE_STEPS": _some("1", "20"),
     "PICKAXE_SAMPLES": _some("1", "9"),
+    # The first look for a few hits: what one core unpacks before the others help, and how much one commit may have in it before
+    # they share it. "newest" above lets it go on to the end, and with small numbers here it ends in the middle.
+    "PICKAXE_LOOK": _some("1", "600", "3000", "20000"),
+    "PICKAXE_HEAVY": _some("1", "1500", "10000"),
     # What a reader keeps, buffers that are given back, cells for a regular expression, bytes printed at once.
     "PICKAXE_MEMORY": _some("1", "3000"),
     "PICKAXE_SPARE": _some("1", "500"),

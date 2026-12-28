@@ -39,9 +39,10 @@ pub struct LazyCommits {
     limits: view PathSpec
     first_parent: bool
     layers: Vec<GraphLayer>
-    /// How many commits are in the graph, and which number each has got, plus one.
+    /// How many commits are in the graph, and which number each has got, plus one. A walk that ends soon
+    /// is only ever in a few places, so this comes in pages of `PAGE`, made when they are needed.
     total: u64
-    place: Vec<u32>
+    place: Vec<Vec<u32>>
     /// Commits that are not in the graph, their trees, and the numbers they have got.
     others: Oids
     trees: Vec<u8>
@@ -80,6 +81,7 @@ pub struct LazyCommits {
 }
 
 const OTHER: u32 = 0x8000_0000
+const PAGE: u64 = 4096
 
 /// `layers` are those of the commit-graph.
 pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool, move layers: Vec<GraphLayer>, most: u64, workers: u64) -> LazyCommits {
@@ -89,21 +91,29 @@ pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool
         total += g.count
         if g.filter_kind() is .Some(kind) { filter = PathFilter.new(limits, kind) }
     }
-    let scouts: Vec<Scout> = []
-    for _ in 0..std.num.max(workers, 1) {
-        scouts.push(Scout {
+    let s = LazyCommits {
+        st, limits, first_parent, layers: move layers, total, place: Vec.filled(total / PAGE + 1, []), others: Oids.new(), trees: [], other_place: [],
+        from: [], dates: [], parent_at: [], parent_n: [], parents: [], state: [], later: Map.new(), filter,
+        reader: Reader.new(st.sizes.reader(4_000_000)), scouts: [], ahead: 1, rounds: 0, steps: 0, compared: 0, most, too_many: false,
+        surveyed: false, oldest: -1, changed: Map.new(), files: History.new(),
+    }
+    s.hire(workers)
+    s
+}
+
+/// Lets so many cores compare trees.
+pub fn LazyCommits.hire(mut s: LazyCommits, workers: u64) {
+    while s.scouts.len() < std.num.max(workers, 1) {
+        s.scouts.push(Scout {
             // Little, so that it stays in the cache.
-            reader: Reader.new(st.sizes.reader(5_000_000)), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(),
+            reader: Reader.new(s.st.sizes.reader(5_000_000)), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(),
             commits: [], same: [], tasks: [], done: [], trouble: .None,
         })
     }
-    LazyCommits {
-        st, limits, first_parent, layers: move layers, total, place: Vec.filled(total, 0), others: Oids.new(), trees: [], other_place: [],
-        from: [], dates: [], parent_at: [], parent_n: [], parents: [], state: [], later: Map.new(), filter,
-        reader: Reader.new(st.sizes.reader(4_000_000)), scouts, ahead: 1, rounds: 0, steps: 0, compared: 0, most, too_many: false,
-        surveyed: false, oldest: -1, changed: Map.new(), files: History.new(),
-    }
 }
+
+/// How much has been unpacked to get this far.
+pub fn LazyCommits.work(s: LazyCommits) -> u64 { let sum = s.reader.work; for x in s.scouts { sum += x.reader.work }; sum }
 
 @inline
 priv fn later_key(c: u64, n: u64) -> u64 { (c << 24) | n }
@@ -126,7 +136,7 @@ impl Commits for LazyCommits {
     @inline
     fn parent(s: LazyCommits, c: u64, n: u64) -> u32 { s.parents[s.parent_at[c].to_u64() + n] }
     @inline
-    fn has_limits(_s: LazyCommits) -> bool { true }
+    fn has_limits(s: LazyCommits) -> bool { !s.limits.is_empty() }
     @inline
     fn same(s: LazyCommits, c: u64, n: u64) -> bool {
         if n == 0 { (s.state[c] & FIRST_KNOWN) == FIRST_SAME } else { s.later.get_cloned(later_key(c, n)) ?? false }
@@ -162,10 +172,12 @@ priv fn LazyCommits.number(mut s: LazyCommits, from: u32) -> u32 {
 /// The number of the commit at this position in the graph.
 @inline
 priv fn LazyCommits.at_position(mut s: LazyCommits, at: u32) -> u32 {
-    let known = s.place[at.to_u64()]
+    let (page, i) = (at.to_u64() / PAGE, at.to_u64() % PAGE)
+    if s.place[page].len() == 0 { s.place[page] = Vec.filled(PAGE, 0) }
+    let known = s.place[page][i]
     if known != 0 { return known - 1 }
     let c = s.number(at)
-    s.place[at.to_u64()] = c + 1
+    s.place[page][i] = c + 1
     c
 }
 
@@ -418,7 +430,10 @@ pub fn LazyCommits.begin(mut s: LazyCommits, w: Walk, o: WalkOptions) {
 /// Gets ready for the walk's next step, which is about `c`.
 pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     let count = s.parent_count(c)
-    if w.has(c, UNINTERESTING) || (o.max_age != -1 && s.date(c) < o.max_age) {
+    if s.limits.is_empty() {
+        // Every commit counts, whatever it changes.
+        for n in 0..(if s.first_parent && !w.has(c, UNINTERESTING) { std.num.min(count, 1) } else { count }) { s.read(s.parent(c, n).to_u64())? }
+    } else if w.has(c, UNINTERESTING) || (o.max_age != -1 && s.date(c) < o.max_age) {
         // These are not compared with anything.
         for n in 0..count { s.read(s.parent(c, n).to_u64())? }
     } else {
@@ -600,8 +615,14 @@ priv fn LazyCommits.take_in(mut s: LazyCommits, k: u64, tasks: [Task]) fails { H
     }
 }
 
-/// Fills the tables for commits with these ones and their parents, and nothing else.
-pub fn LazyCommits.show_only(mut s: LazyCommits, list: [u32]) fails { Handoff } {
+/// Makes sure that the files of these commits are known, for `show_only`.
+pub fn LazyCommits.compare_all(mut s: LazyCommits, list: [u32]) needs { std.sys.Fs } fails { Handoff } {
+    for c in list { if !s.changed.contains(c) { s.compare_first(c.to_u64())? } }
+}
+
+/// Fills the tables for commits with these ones and their parents, and nothing else. `files`: they are
+/// to be searched, and not only printed.
+pub fn LazyCommits.show_only(mut s: LazyCommits, list: [u32], files: bool) fails { Handoff } {
     let h = std.mem.replace(mut s.files, History.new())
     h.commits = Oids.new()
     h.trees = Table.new()
@@ -627,9 +648,9 @@ pub fn LazyCommits.show_only(mut s: LazyCommits, list: [u32]) fails { Handoff } 
         h.trees.d.push_bytes(s.tree(c))
         h.dates.d.push_u64_le(s.date(c).to_u64())
         if i >= list.len() { h.parent_ends.push((h.parents.size() / 4).to_u32()) }
-        let files: Option<(u32, u32)> = if i < list.len() { s.changed.get_cloned(known[i]) } else { .None }
-        if files is .None && i < list.len() { fail Handoff { why: "a commit was never compared" } }
-        let (at, n) = files ?? (NONE, 0)
+        let own: Option<(u32, u32)> = if files && i < list.len() { s.changed.get_cloned(known[i]) } else { .None }
+        if own is .None && files && i < list.len() { fail Handoff { why: "a commit was never compared" } }
+        let (at, n) = own ?? (NONE, 0)
         h.pair_at.push(at)
         h.pair_n.push(n)
         h.done.d.push(0)

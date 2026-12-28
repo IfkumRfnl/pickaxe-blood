@@ -60,10 +60,20 @@ priv fn dated_graph(offset: u32, dates: u64, overflow: u64) -> Vec<u8> {
     d
 }
 
+/// Whether reading the one commit says that the graph is damaged, which has to be what a look at all dates says.
+priv fn has_wrong_date(offset: u32, overflow: u64) -> bool {
+    let d = dated_graph(offset, 4, overflow)
+    let .Ok(g) = try GraphLayer.open(d, 0, 0) else { return true }
+    let parents: Vec<u32> = []
+    let read = (try g.parents(0, 1, mut parents)) is .Err(_)
+    assert read != g.dates_are_sound()
+    read
+}
+
 test "graph: dates that point past the table of large ones are damage, as in git" {
-    assert (try GraphLayer.open(dated_graph(7, 4, 0), 0, 0)) is .Ok(_)
-    assert (try GraphLayer.open(dated_graph(0x8000_0000, 4, 8), 0, 0)) is .Ok(_)
-    assert (try GraphLayer.open(dated_graph(0x8000_0000, 4, 0), 0, 0)) is .Err(_)
-    assert (try GraphLayer.open(dated_graph(0x8000_0001, 4, 8), 0, 0)) is .Err(_)
+    assert !has_wrong_date(7, 0)
+    assert !has_wrong_date(0x8000_0000, 8)
+    assert has_wrong_date(0x8000_0000, 0)
+    assert has_wrong_date(0x8000_0001, 8)
     assert (try GraphLayer.open(dated_graph(7, 8, 0), 0, 0)) is .Err(_)
 }

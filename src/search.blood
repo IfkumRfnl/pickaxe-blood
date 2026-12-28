@@ -411,6 +411,8 @@ struct Finder {
     /// Among the hits of the last batch those that git has to confirm, and how many so far need no such thing.
     doubtful: Vec<u32>
     sure: u64
+    /// git gets to every commit that this one is given, so what it says about too many files for renames is known.
+    exact: bool
     /// Some program converts files for git's diff.
     converts: bool
 }
@@ -429,7 +431,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
-        whole_records: Records.new(), keep: 0, near, crowded: [], needed: 0, doubtful: [], sure: 0, converts: q.textconv && has_converters(place.config),
+        whole_records: Records.new(), keep: 0, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config),
         writer: Writer.new(dir, if keeps { part_file(dir) } else { "" }, sizes),
     }
 }
@@ -526,7 +528,7 @@ pub fn Finder.show_some(
 ) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let found = f.batch(mut h, mut index, st, q, place, limits, batch, workers, mut watch)?
     for m in f.crowded { f.needed = std.num.max(f.needed, m.1) }
-    if f.crowded.len() > 0 && (!q.git_does.is_empty() || (q.max_count >= 0 && !q.reverse)) { fail Handoff { why: "there are too many files to look for renames" } }
+    if f.crowded.len() > 0 && (!q.git_does.is_empty() || (q.max_count >= 0 && !q.reverse && !f.exact)) { fail Handoff { why: "there are too many files to look for renames" } }
     f.crowded.clear()
     let trouble = ""
     if f.doubtful.len() > 0 && q.git_does.is_empty() { found = git_filters(q, place, h, found, f.doubtful, mut trouble)?; watch.lap("asking git") }
@@ -552,7 +554,7 @@ pub fn Finder.warn(f: Finder, sink: Sink) needs { std.sys.Stdio } {
 }
 
 /// Texts of which every hit holds at least one; none when nothing is known.
-priv fn Probe.texts(p: Probe) -> Vec<Vec<u8>> {
+pub fn Probe.texts(p: Probe) -> Vec<Vec<u8>> {
     match p {
         .Text { needle } => [needle.text.clone()],
         .Lines { re } | .Matches { re } => if re.facts.odd_case { [] } else { re.facts.literals.clone() },
@@ -803,7 +805,7 @@ pub fn repeats_bytes(p: [u8]) -> bool {
 /// matter. The escape character is not ASCII to git (`has_non_ascii`).
 pub fn follows_locale(text: [u8]) -> bool { text.any { c => c >= 128 || c == 0x1b } }
 
-priv fn make_probe(q: Query, sizes: Sizes) -> Probe needs { std.sys.Env } fails { Handoff } {
+pub fn make_probe(q: Query, sizes: Sizes) -> Probe needs { std.sys.Env } fails { Handoff } {
     let text: [u8] = q.text
     if q.look == .Text && !q.pickaxe_regex {
         if q.fold && follows_locale(text) { fail Handoff { why: "-i with a text that is not ASCII" } }
@@ -1067,7 +1069,7 @@ pub fn Shower.new(
 }
 
 /// Prints hits; true once there have been as many as asked for.
-priv fn show_batch(mut shower: Option<Shower>, q: Query, place: Place, st: Store, h: History, hits: [u32], mut r: Reader, mut sink: Sink) -> bool
+pub fn show_batch(mut shower: Option<Shower>, q: Query, place: Place, st: Store, h: History, hits: [u32], mut r: Reader, mut sink: Sink) -> bool
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Handoff } {
     let .Some(s) = std.mem.replace(mut shower, .None) else { return true }
     let done = s.show(q, place, st, h, hits, mut r, mut sink)?

@@ -16,6 +16,10 @@ pub struct GraphLayer {
     commits: u64
     edges: u64
     edges_end: u64
+    /// The dates that git sorts by, as offsets from the real ones, 0 when there are none, and how many
+    /// are in the table of those too large for that.
+    offsets: u64
+    large: u64
     /// Where the filters end, one number per commit, and where they are; 0 when there are none.
     filter_ends: u64
     filters: u64
@@ -49,16 +53,13 @@ pub fn GraphLayer.open(data: [u8], first: u64, layers: u64) -> GraphLayer fails 
     let bad = GRAPH_DAMAGED
     let n = data.len()
     if n < 8 + 12 + 1024 + 20 || !starts_with_at(data, 0, b"CGPH") || data[4] != 1 || data[5] != 1 || data[7].to_u64() != layers { fail Handoff { why: bad } }
-    let g = GraphLayer { data, count: 0, first, fan: 0, ids: 0, commits: 0, edges: 0, edges_end: 0, filter_ends: 0, filters: 0, filters_end: 0, bases: 0, bases_end: 0 }
+    let g = GraphLayer { data, count: 0, first, fan: 0, ids: 0, commits: 0, edges: 0, edges_end: 0, offsets: 0, large: 0, filter_ends: 0, filters: 0, filters_end: 0, bases: 0, bases_end: 0 }
     let chunks = data[6].to_u64()
     if n < 8 + (chunks + 1) * 12 + 20 { fail Handoff { why: bad } }
     let ids_end: u64 = 0
     let commits_end: u64 = 0
     let ends_end: u64 = 0
-    // The dates that git sorts by, as offsets from the real ones, and the table of those too large for that.
-    let offsets: u64 = 0
     let offsets_end: u64 = 0
-    let large: u64 = 0
     let before: u64 = 0
     if std.bytes.load_u32_be(data, 8 + chunks * 12) != 0 { fail Handoff { why: bad } }
     for k in 0..chunks {
@@ -75,8 +76,8 @@ pub fn GraphLayer.open(data: [u8], first: u64, layers: u64) -> GraphLayer fails 
         if starts_with_at(data, at, b"CDAT") { g.commits = from; commits_end = to }
         if starts_with_at(data, at, b"EDGE") { g.edges = from; g.edges_end = to }
         if starts_with_at(data, at, b"BASE") { g.bases = from; g.bases_end = to }
-        if starts_with_at(data, at, b"GDA2") { offsets = from; offsets_end = to }
-        if starts_with_at(data, at, b"GDO2") { large = (to - from) / 8 }
+        if starts_with_at(data, at, b"GDA2") { g.offsets = from; offsets_end = to }
+        if starts_with_at(data, at, b"GDO2") { g.large = (to - from) / 8 }
         if starts_with_at(data, at, b"BIDX") { g.filter_ends = from; ends_end = to }
         if starts_with_at(data, at, b"BDAT") { g.filters = from; g.filters_end = to }
     }
@@ -89,14 +90,7 @@ pub fn GraphLayer.open(data: [u8], first: u64, layers: u64) -> GraphLayer fails 
     }
     g.count = last.to_u64()
     if ids_end - g.ids != g.count * 20 || commits_end - g.commits != g.count * 36 { fail Handoff { why: bad } }
-    if offsets != 0 {
-        if (offsets_end - offsets) / 4 != g.count { fail Handoff { why: bad } }
-        // Git stops at a commit whose offset is said to be in a table that does not have it.
-        for i in 0..g.count {
-            let v = std.bytes.load_u32_be(data, offsets + i * 4)
-            if v >= 0x8000_0000 && (v & 0x7FFF_FFFF).to_u64() >= large { fail Handoff { why: bad } }
-        }
-    }
+    if g.offsets != 0 && (offsets_end - g.offsets) / 4 != g.count { fail Handoff { why: bad } }
     if g.filter_ends != 0 && (ends_end - g.filter_ends) / 4 != g.count || g.filters != 0 && g.filters_end - g.filters < 12 { fail Handoff { why: bad } }
     if g.filter_ends == 0 || g.filters == 0 { g.filter_ends = 0; g.filters = 0 }
     g
@@ -135,6 +129,7 @@ pub fn GraphLayer.date(g: GraphLayer, i: u64) -> i64 {
 /// Appends where in the whole graph the parents of a commit are. `total` counts the commits of all
 /// layers.
 pub fn GraphLayer.parents(g: GraphLayer, i: u64, total: u64, mut out: Vec<u32>) fails { Handoff } {
+    if g.offsets != 0 && !g.has_date(i) { fail Handoff { why: GRAPH_DAMAGED } }
     let at = g.commits + i * 36
     let p1 = std.bytes.load_u32_be(g.data, at + 20)
     let p2 = std.bytes.load_u32_be(g.data, at + 24)
@@ -151,6 +146,20 @@ pub fn GraphLayer.parents(g: GraphLayer, i: u64, total: u64, mut out: Vec<u32>) 
         }
     } else if p2 != GRAPH_NO_PARENT { out.push(p2) }
     for k in first..out.len() { if out[k].to_u64() >= total { fail Handoff { why: GRAPH_DAMAGED } } }
+}
+
+/// Whether no commit's date points past the table of large ones. Of the commits it reads `parents` says so.
+pub fn GraphLayer.dates_are_sound(g: GraphLayer) -> bool {
+    if g.offsets == 0 { return true }
+    for i in 0..g.count { if !g.has_date(i) { return false } }
+    true
+}
+
+/// Git stops at a commit whose offset is said to be in a table that does not have it.
+@inline
+priv fn GraphLayer.has_date(g: GraphLayer, i: u64) -> bool {
+    let v = std.bytes.load_u32_be(g.data, g.offsets + i * 4)
+    v < 0x8000_0000 || (v & 0x7FFF_FFFF).to_u64() < g.large
 }
 
 /// Whether all filters are where they should be.

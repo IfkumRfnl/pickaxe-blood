@@ -16,7 +16,14 @@ pub struct Store {
     /// Object directories: the repository's own, then its alternates.
     dirs: Vec<str>
     sizes: Sizes
+    /// Set when nobody wants to know any more what is being read. Every reader then gives up at its next
+    /// object, so that a thread with a large file does not keep all others waiting.
+    halt: std.sync.Atomic<bool>
 }
+
+pub fn Store.new(move packs: Vec<PackView>, dirs: [str], sizes: Sizes) -> Store { Store { packs: move packs, dirs: dirs.to_vec(), sizes, halt: std.sync.Atomic.new(false) } }
+
+const HALTED: str = "nobody wants to know"
 
 pub const KIND_COMMIT: u8 = 1
 pub const KIND_TREE: u8 = 2
@@ -168,6 +175,8 @@ pub struct Reader {
     now: u32
     held: u64
     budget: u64
+    /// How much has been unpacked so far: bytes, and a little for each object.
+    work: u64
     /// Where the objects asked for lately are, by their first bytes: an index is slow to search, and
     /// what was the new tree a moment ago is the old one now.
     lately: Vec<Whereabouts>
@@ -181,7 +190,7 @@ const LATELY: u64 = 512
 pub fn Reader.new(budget: u64) -> Reader {
     Reader {
         scratch: std.compress.deflate.InflateScratch.new(), delta: [], chain: [], table: Vec.filled(1024, 0),
-        keys: [], keys2: [], age: [], kinds: [], data: [], spare: [], now: 1, held: 0, budget, lately: Vec.filled(LATELY, Whereabouts { a: 0, b: 0, c: 0, loc: 0 }),
+        keys: [], keys2: [], age: [], kinds: [], data: [], spare: [], now: 1, held: 0, budget, work: 0, lately: Vec.filled(LATELY, Whereabouts { a: 0, b: 0, c: 0, loc: 0 }),
     }
 }
 
@@ -216,6 +225,7 @@ priv fn Reader.reindex(mut r: Reader, size: u64) {
 priv fn Reader.keep(mut r: Reader, key: u64, key2: u64, kind: u8, move content: Vec<u8>) -> u64 {
     let s = r.keys.len()
     r.held += content.len()
+    r.work += content.len() + 512
     r.keys.push(key)
     r.keys2.push(key2)
     r.age.push(r.now)
@@ -300,6 +310,7 @@ pub fn Reader.load(mut r: Reader, st: Store, loc: u64) -> u64 fails { Handoff } 
         if slot != NONE.to_u64() { kind = r.kinds[slot]; break }
     }
     while r.chain.try_pop() is .Some(next) {
+        if st.halt.load(.Relaxed) { fail Handoff { why: HALTED } }
         let e = st.entry(next)?
         let delta = std.mem.take(mut r.delta)
         delta.clear()
@@ -341,6 +352,31 @@ pub fn Reader.size_of(mut r: Reader, st: Store, oid: [u8]) -> u64 needs { std.sy
     }
     let slot = r.load_oid(st, oid)?
     r.data[slot].len()
+}
+
+/// Roughly what it will cost to load an object, in bytes to unpack: that of the version at the end of
+/// its chain of deltas, which is about as long, and something for each delta.
+pub fn Reader.weigh(mut r: Reader, st: Store, oid: [u8]) -> u64 needs { std.sys.Fs } {
+    let a = std.bytes.load_u64_le(oid, 0)
+    let b = std.bytes.load_u64_le(oid, 8)
+    let c = std.bytes.load_u32_le(oid, 16)
+    let last = r.lately[a & (LATELY - 1)]
+    let loc = if last.loc != 0 && last.a == a && last.b == b && last.c == c { last.loc } else { st.locate(oid) }
+    if loc == 0 {
+        for dir in st.dirs { if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(loose_path(dir, oid)))) is .Ok(s) { return s.len * 4 } }
+        return 0
+    }
+    r.lately[a & (LATELY - 1)] = Whereabouts { a, b, c, loc }
+    let steps: u64 = 0
+    while loc != 0 && steps < 100 {
+        // What is there already costs nothing.
+        if r.find(loc, 0) != NONE.to_u64() { return steps * 512 }
+        let .Ok(e) = try st.entry(loc) else { return 0 }
+        if e.kind <= KIND_TAG { return e.size + steps * (e.size / 4 + 512) }
+        loc = e.base
+        steps += 1
+    }
+    0
 }
 
 /// A loose object that an earlier `load_loose_file` already brought in.

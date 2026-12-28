@@ -155,7 +155,7 @@ priv fn push_lines(mut text: Vec<u8>, d: [u8]) -> bool {
 }
 
 /// Appends what version `b` adds to and takes from version `a`.
-priv fn Block.add(mut k: Block, mut s: LineDiff, blob: u32, a: Option<[u8]>, b: [u8]) {
+pub fn Block.add(mut k: Block, mut s: LineDiff, blob: u32, a: Option<[u8]>, b: [u8]) {
     let flags: u32 = if is_binary(b) { BINARY } else { 0 }
     let start = k.text.len()
     let mid = start
@@ -410,6 +410,17 @@ pub struct Counts {
 
 pub fn Counts.new() -> Counts { Counts { any: false, count: [], sum: [], unsure: [], touched: [], summed: [] } }
 
+/// Makes room for this many blobs.
+pub fn Counts.cover(mut c: Counts, blobs: u64) {
+    while c.count.len() < blobs {
+        c.count.push(0)
+        c.sum.push(0)
+        c.unsure.push(false)
+        c.touched.push(false)
+        c.summed.push(false)
+    }
+}
+
 /// Takes in what was found in the blocks about all versions that have a base by now, and adds the
 /// differences up along the bases.
 @overflow(wrap)
@@ -424,13 +435,7 @@ pub fn Counts.add(mut c: Counts, bases: Table, done: [BlockDone]) {
         c.touched = Vec.filled(n, false)
         c.summed = Vec.filled(n, false)
     }
-    while c.count.len() < n {
-        c.count.push(0)
-        c.sum.push(0)
-        c.unsure.push(false)
-        c.touched.push(false)
-        c.summed.push(false)
-    }
+    c.cover(n)
     for d in done {
         for h in d.hits {
             let b = h.blob.to_u64()

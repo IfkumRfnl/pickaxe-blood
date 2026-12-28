@@ -92,7 +92,7 @@ priv fn text_key(path: u32, file: u32) -> u64 { (path.to_u64() << 32) | file.to_
 
 /// Adds the pairs of a list under the path limits.
 @overflow(wrap)
-priv fn Case.count(k: Case, list: [u8], add: u32, mut t: Tally) {
+pub fn Case.count(k: Case, list: [u8], add: u32, mut t: Tally) {
     let o = k.options
     for i in 0..list.len() / 12 {
         let path = nth(list, i * 3)
@@ -143,7 +143,7 @@ pub fn Case.tally(k: Case, h: History, commit: u64, mut known: Map<u32, Tally>) 
 }
 
 /// The verdict where the numbers are enough for one.
-priv fn Tally.verdict(t: Tally, k: Case) -> Option<Verdict> {
+pub fn Tally.verdict(t: Tally, k: Case) -> Option<Verdict> {
     let o = k.options
     if t.changed > 0 { return .Some(.Yes) }
     let held = t.holds + t.may_hold > 0
@@ -200,7 +200,7 @@ priv fn rename_file(h: History, path: u32, file: u32, path_kind: u8, mut names: 
 }
 
 /// Appends a file's content the way git's diff sees it: a submodule is a line of text.
-priv fn load_file(mut r: Reader, h: History, st: Store, file: u32, mut out: Vec<u8>) needs { std.sys.Fs } fails { Handoff } {
+pub fn load_file(mut r: Reader, h: History, st: Store, file: u32, mut out: Vec<u8>) needs { std.sys.Fs } fails { Handoff } {
     if file == 0 { return }
     let b = (file & BLOB_MASK).to_u64()
     let oid = h.blobs.id(b)
@@ -369,7 +369,7 @@ priv fn Judge.diff_lines(mut j: Judge, h: History, st: Store, re: Regex, old: u3
 }
 
 /// Whether a line that git's diff calls changed matches.
-priv fn Judge.compare_lines(mut j: Judge, re: Regex, mut ta: Vec<u8>, mut tb: Vec<u8>) -> Verdict {
+pub fn Judge.compare_lines(mut j: Judge, re: Regex, mut ta: Vec<u8>, mut tb: Vec<u8>) -> Verdict {
     // Git takes its diff giving up for a hit.
     if ta.len() > XDIFF_MAX_SIZE || tb.len() > XDIFF_MAX_SIZE { return .Yes }
     j.old.clear()
@@ -394,7 +394,7 @@ priv fn Judge.compare_lines(mut j: Judge, re: Regex, mut ta: Vec<u8>, mut tb: Ve
 }
 
 /// A commit that its tally does not settle; `j.pairs` holds its pairs.
-priv fn Judge.commit(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u64, Verdict>, t: Tally) -> Verdict needs { std.sys.Fs } fails { Handoff } {
+pub fn Judge.commit(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u64, Verdict>, t: Tally) -> Verdict needs { std.sys.Fs } fails { Handoff } {
     let ask = t.ask > 0
     let ps = std.mem.take(mut j.pairs)
     if t.close > 0 {
@@ -452,7 +452,7 @@ priv fn Judge.moved(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u
     if pairing {
         let r = Reader.new(0)
         std.mem.swap(mut r, mut j.reader)
-        j.needed = rename_detect(mut j.rename, j.names, j.gone, j.come, RenameOptions { limit: o.rename_limit }, mut j.matches) { f, want, mut out =>
+        let needed = try rename_detect(mut j.rename, j.names, j.gone, j.come, RenameOptions { limit: o.rename_limit }, mut j.matches) { f, want, mut out =>
             if f.mode == 0o160000 {
                 let text = std.bytes.Bytes.new()
                 text.push_str("Subproject commit ")
@@ -466,8 +466,9 @@ priv fn Judge.moved(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u
             let n = r.data[slot].len()
             r.tidy()
             n
-        }?
+        }
         std.mem.swap(mut r, mut j.reader)
+        j.needed = needed?
     }
     let ask = false
     for n in 0..j.come.len() {

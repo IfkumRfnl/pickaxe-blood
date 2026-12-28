@@ -54,6 +54,10 @@ pub struct Sizes {
     rounds: u64
     steps: u64
     samples: u64
+    /// The first look of a search with a limit: how much one core unpacks before the others are woken, and
+    /// how much there may be in one commit before all of them share it.
+    look: u64
+    heavy: u64
     /// What a reader keeps unpacked, or 0 for what is usual where it is used.
     memory: u64
     /// Buffers larger than this are given back.
@@ -71,6 +75,7 @@ pub fn Sizes.usual() -> Sizes {
         group: 96, window: 16_384, near: 2048, far: 512, crowd: 500,
         first: 256, first_later: 8192, many: 10_000, single: 64, every: 512, alone: 500_000,
         ahead: 1024, rounds: 200, steps: 3000, samples: 512,
+        look: 1_500_000, heavy: 8_000_000,
         memory: 0, spare: 8_000_000, cells: 1 << 18, print: 32_768,
     }
 }
@@ -93,6 +98,7 @@ pub fn Sizes.read() -> Sizes needs { std.sys.Env } {
         first: setting("PICKAXE_BATCH", u.first), first_later: setting("PICKAXE_BATCH", u.first_later), many: setting("PICKAXE_MANY", u.many),
         single: setting("PICKAXE_SINGLE", u.single), every: setting("PICKAXE_EVERY", u.every), alone: setting("PICKAXE_ALONE", u.alone),
         ahead: setting("PICKAXE_AHEAD", u.ahead), rounds: setting("PICKAXE_ROUNDS", u.rounds), steps: setting("PICKAXE_STEPS", u.steps), samples: setting("PICKAXE_SAMPLES", u.samples),
+        look: setting("PICKAXE_LOOK", u.look), heavy: setting("PICKAXE_HEAVY", u.heavy),
         memory: setting("PICKAXE_MEMORY", u.memory), spare: setting("PICKAXE_SPARE", u.spare), cells: setting("PICKAXE_CELLS", u.cells), print: setting("PICKAXE_PRINT", u.print),
     }
     // The one that is meant for users.
