@@ -248,8 +248,8 @@ pub fn Question.read(mut q: Query, place: Place, st: Store, mut r: Reader) -> Qu
 }
 
 /// Answers a question with the index, and with the history of the whole repository.
-pub fn run_search(q: Query, move question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, files: [[u8]], mut r: Reader, mut sink: Sink) -> u8
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+pub fn run_search(q: Query, move question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, files: [[u8]], mut r: Reader, mut sink: Sink, move known: Known) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let workers = std.tasks.Tasks.width()
     let near = st.sizes.near
     let watch = Stopwatch.start()
@@ -264,7 +264,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         if !question.limits.is_empty() {
             let much: u64 = 0
             for b in loaded.index.ask(make_probe(q, st.sizes)?.texts())? { much += b.1.text.to_u64() }
-            if much >= st.sizes.much { if run_direct(true, q, question, style, place, st, names, from, store, mut r, mut sink)? is .Some(code) { return code } }
+            if much >= st.sizes.much { if run_direct(true, q, question, style, place, st, names, from, store, mut r, mut sink, mut known)? is .Some(code) { return code } }
         }
     }
     let Question { refs, tip_ids, tip_flags, bases_of, passed, limits, walk } = move question
@@ -342,6 +342,10 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     refuse_ways(q, place)?
     let shower: Option<Shower> = if q.git_does.is_empty() { .Some(Shower.new(q, style, place, st, names, from, refs, move flags, mut r)?) } else { .None }
     let finder = Finder.new(q, place, move records, near, st.sizes, if store.home.is_empty() { "" } else { store.dir }, !store.home.is_empty())?
+    finder.known = move known
+    // What is known to be none would only make the batches look larger than they are.
+    let any = commits[0]
+    commits.retain { c => finder.known.of(h.commits.id(c.to_u64())) != MISS }
     if q.full_diff { limits = PathSpec.none() }
     let hits: Vec<u32> = []
     let searched = try finder.go(mut h, mut index, st, q, place, limits, commits, workers, mut shower, mut r, mut sink, mut hits, mut watch)
@@ -354,7 +358,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         trim_home(store.home, store.dir, limit)
         watch.lap("saving")
     }
-    finish(q, style, place, st, h, commits[0], move hits, mut sink)?
+    finish(q, style, place, st, h, any, move hits, mut sink)?
 }
 
 /// The end of a search: whatever git is to print. `any` is one of the commits that were looked at.
@@ -421,6 +425,8 @@ struct Finder {
     exact: bool
     /// Some program converts files for git's diff.
     converts: bool
+    /// What need not be found out again.
+    known: Known
 }
 
 /// `dir` is where the index is, or empty. `keeps`: write down what is found out, for the index.
@@ -437,7 +443,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
-        whole_records: Records.new(), keep: 0, pending: [], asked: [], near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config),
+        whole_records: Records.new(), keep: 0, pending: [], asked: [], near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(),
         writer: Writer.new(dir, if keeps { part_file(dir) } else { "" }, sizes),
     }
 }
@@ -545,7 +551,19 @@ pub fn Finder.show_some(
     mut f: Finder, mut h: History, mut index: Index, st: Store, q: Query, place: Place, limits: PathSpec, batch: [u32], workers: u64,
     mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut hits: Vec<u32>, mut watch: Stopwatch,
 ) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
-    let found = f.batch(mut h, mut index, st, q, place, limits, batch, workers, mut watch)?
+    let known = [f.known.of(h.commits.id(c.to_u64())) for c in batch]
+    let some: Vec<u32> = []
+    for i in 0..batch.len() { if known[i] == OPEN { some.push(batch[i]) } }
+    f.doubtful.clear()
+    let found: Vec<u32> = []
+    if some.len() > 0 { found = f.batch(mut h, mut index, st, q, place, limits, some, workers, mut watch)? }
+    if some.len() < batch.len() {
+        let judged = std.mem.take(mut found)
+        let at: u64 = 0
+        for i in 0..batch.len() {
+            if at < judged.len() && judged[at] == batch[i] { found.push(batch[i]); at += 1 } else if known[i] == HIT { found.push(batch[i]); f.sure += 1 }
+        }
+    }
     for m in f.crowded { f.needed = std.num.max(f.needed, m.1) }
     if f.crowded.len() > 0 && (!q.git_does.is_empty() || (q.max_count >= 0 && !q.reverse && !f.exact)) { fail Handoff { why: "there are too many files to look for renames" } }
     f.crowded.clear()

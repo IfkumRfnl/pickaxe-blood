@@ -24,7 +24,28 @@ pub fn Front.move_on(mut f: Front, wanted: u64) {
     }
 }
 
-/// A first look under way.
+/// What was offered of a commit: the last job for it, and how much that might unpack. `back`: that was not enough.
+@derive(Copy)
+struct Tried { ticket: u64, room: u64, back: bool }
+
+/// A commit whose files are shared: its parts, and which of them are done.
+struct Apart { at: u64, trees: Vec<u8>, list: Vec<Vec<u32>>, there: Vec<bool>, left: u64, first: u64, hard: bool, whole: bool }
+
+/// What a first look has found out about commits before it gave up: which are hits for certain, and which are none.
+pub struct Known { ids: Oids, got: Vec<u8> }
+
+pub fn Known.new() -> Known { Known { ids: Oids.new(), got: [] } }
+
+pub fn Known.note(mut k: Known, id: [u8], got: u8) { if k.ids.add(id, 0).1 { k.got.push(got) } }
+
+/// `HIT`, `MISS`, or `OPEN` when nothing is known.
+pub fn Known.of(k: Known, id: [u8]) -> u8 {
+    if k.got.len() == 0 { return OPEN }
+    let i = k.ids.find(id, 0)
+    if i == NONE { OPEN } else { k.got[i.to_u64()] }
+}
+
+/// A first look under way. The thread that answers has all of it to itself.
 struct Newest {
     commits: LazyCommits
     walk: Walk
@@ -40,26 +61,56 @@ struct Newest {
     /// Nothing more can be told here.
     stuck: bool
     front: Front
-    /// Up to where the hits have been delivered.
+    /// Up to where the hits have been delivered, and how many are known after that.
     told: u64
+    waiting: u64
     /// Hits for git to show.
     hits: Vec<u32>
-    lookers: Vec<Looker>
+    looker: Looker
+    /// Up to where commits have been offered, and what became of that; how many jobs are out, and how many may be.
+    sent: u64
+    tried: Vec<Tried>
+    tickets: u64
+    out: u64
+    window: u64
+    /// A job that was taken back to be done after another one.
+    hand: Option<Job>
+    apart: Option<Apart>
+    /// Parts of a commit that is settled by now may still be on offer.
+    stale: bool
+    /// What helpers have unpacked, and how many of them there is work for.
+    lent: u64
+    wish: u64
+    /// Since when the front has not moved, and when somebody last checked that anybody is listening.
+    waits_since: u64
+    asked_at: u64
 }
 
+/// How a step ended: nothing to tell yet, commits in front are settled, or it is not worth it any longer.
+@derive(Copy)
+enum Step { More, Settled, GivesUp }
+
+/// How a stretch of steps ended: more helpers are welcome, there are enough hits, there is nothing more to look at,
+/// or the answer is for others to give.
+@derive(Copy)
+enum Stage { Wants, Complete, Through, Over }
+
+/// One more helper for so much to unpack, which is several milliseconds of work.
+const HELP: u64 = 3_000_000
+
 /// Goes on with the walk until so many commits wait, or so much has been unpacked in all.
-priv fn Newest.fill(mut l: Newest, want: u64, most: u64, skip: i64) needs { std.sys.Fs, std.tasks.Tasks } {
-    while l.queue.len() < want && !l.ended && !l.broken && l.work() <= most { l.walk_on(skip) }
+priv fn Newest.fill(mut l: Newest, want: u64, most: u64, skip: i64, crew: Option<view Crew>) needs { std.sys.Fs, std.tasks.Tasks } {
+    while l.queue.len() < want && !l.ended && !l.broken && l.work() <= most { l.walk_on(skip, crew) }
     while l.front.state.len() < l.queue.len() { l.front.state.push(OPEN) }
 }
 
 /// Goes on with the walk by one step.
-priv fn Newest.walk_on(mut l: Newest, skip: i64) needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs { std.sys.Fs, std.tasks.Tasks } {
     l.steps += 1
     // Comparing ahead of the walk is a bet as well: a part of what it has done so far.
     l.commits.reach = std.num.clamp(l.steps / 64, 1, l.commits.st.sizes.ahead)
     let c = l.walk.upcoming()
-    if c != NONE { if (try l.commits.prepare(mut l.walk, l.options, c.to_u64())) is .Err(_) { l.broken = true; return } }
+    if c != NONE { if (try l.commits.prepare(mut l.walk, l.options, c.to_u64(), crew)) is .Err(_) { l.broken = true; return } }
     if !l.walk.step(l.commits, l.options) { l.ended = true }
     while l.used < l.walk.out.len() {
         let c = l.walk.out[l.used]
@@ -79,111 +130,180 @@ priv fn trees_of(s: LazyCommits, c: u32) -> Vec<u8> {
     out
 }
 
-/// Settles waiting commits on all cores, until `wanted` of them may be hits or so much is unpacked.
-priv fn Newest.round(mut l: Newest, st: Store, limits: PathSpec, r: Round) needs { std.sys.Fs, std.tasks.Tasks } {
-    let next = std.sync.Atomic.new(l.front.at)
-    let spent = std.sync.Atomic.new(0u64)
-    let known = l.front.state.clone()
-    let front = std.sync.Mutex.new(std.mem.replace(mut l.front, Front { state: [], at: 0, hits: 0 }))
-    let lookers = std.mem.take(mut l.lookers)
-    let busy = std.num.min(lookers.len(), std.num.max(l.queue.len() - next.load(.Relaxed), 1))
-    std.tasks.par_for_chunks_mut(mut lookers[0..busy], 1) { _, mut one =>
-        while !st.halt.load(.Relaxed) {
-            let i = next.fetch_add(1, .Relaxed)
-            if i >= l.queue.len() { break }
-            if known[i] != OPEN { continue }
-            let trees = trees_of(l.commits, l.queue[i])
-            let _ = one[0].settle_next(st, limits, trees, i, front, spent, r)
+/// Hands out the next commits, so many that no helper has to wait for more.
+priv fn Newest.hand_out(mut l: Newest, crew: Crew, most: u64, sizes: Sizes) {
+    let spent = l.work()
+    while l.sent < l.queue.len() && l.out < l.window && spent < most {
+        let i = l.sent
+        l.sent += 1
+        if l.front.state[i] == OPEN && i >= l.front.at { l.offer(crew, i, std.num.min(most - spent, sizes.heavy)) }
+    }
+}
+
+/// Offers a commit to whoever is free.
+priv fn Newest.offer(mut l: Newest, crew: Crew, i: u64, room: u64) {
+    while l.tried.len() <= i { l.tried.push(Tried { ticket: 0, room: 0, back: false }) }
+    l.tickets += 1
+    l.tried[i] = Tried { ticket: l.tickets, room, back: false }
+    l.out += 1
+    crew.offer(Job { ticket: l.tickets, at: i, trees: trees_of(l.commits, l.queue[i]), room, part: NO_PART, files: [] })
+}
+
+/// Takes in what the others have found out.
+priv fn Newest.take_notes(mut l: Newest, crew: Crew, sizes: Sizes) {
+    while crew.notes.try_recv() is .Ok(n) {
+        l.lent += n.work
+        l.out -= 1
+        l.note(n, sizes)
+    }
+}
+
+priv fn Newest.note(mut l: Newest, n: Note, sizes: Sizes) {
+    if n.part == NO_PART {
+        if l.front.state[n.at] != OPEN || n.got == OPEN { return }
+        // Only what one core should not do alone is heavy, not what there was no room for.
+        if n.got == HEAVY && l.tried[n.at].room < sizes.heavy { l.tried[n.at].back = true; return }
+        l.settled(n.at, n.got)
+        return
+    }
+    let .Some(p) = std.mem.replace(mut l.apart, .None) else { return }
+    if p.at == n.at && !p.there[n.part] && n.got != OPEN {
+        if n.got == HIT { l.settled(n.at, HIT); l.stale = true; return }
+        p.there[n.part] = true
+        p.left -= 1
+        if n.got == HARD { p.hard = true }
+        l.looker.take_counts(n.counts)
+    }
+    l.apart = .Some(move p)
+}
+
+priv fn Newest.settled(mut l: Newest, i: u64, got: u8) {
+    l.front.state[i] = got
+    if got == HIT || got == HARD { l.waiting += 1 }
+}
+
+/// Calls back what nobody has begun with.
+priv fn Newest.call_back(mut l: Newest, crew: Crew) {
+    while crew.take() is .Some(j) {
+        if j.ticket == 0 { continue }
+        l.out -= 1
+        if j.part == NO_PART { l.sent = std.num.min(l.sent, j.at) }
+    }
+    l.stale = false
+    if l.hand is .Some(j) { l.sent = std.num.min(l.sent, j.at) }
+    l.hand = .None
+}
+
+/// Begins with the commit in front, which is too much for one core: its files are shared.
+priv fn Newest.take_apart(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, room: u64) needs { std.sys.Fs } {
+    let at = l.front.at
+    l.call_back(crew)
+    let trees = trees_of(l.commits, l.queue[at])
+    let p = l.looker.take_apart(st, limits, trees, at, room)
+    if p.answer != OPEN { l.settled(at, p.answer); return }
+    let first = l.tickets + 1
+    for k in 0..p.list.len() {
+        l.tickets += 1
+        l.out += 1
+        crew.offer(Job { ticket: l.tickets, at, trees: trees.clone(), room: 0, part: k, files: p.list[k].clone() })
+    }
+    l.wish = std.num.max(l.wish, p.weight / HELP)
+    let n = p.list.len()
+    l.apart = .Some(Apart { at, trees: move trees, list: move p.list, there: Vec.filled(n, false), left: n, first, hard: false, whole: p.whole })
+}
+
+/// Goes on with a commit in parts: one that nobody has begun with, or one that a helper still has, or the end of it.
+priv fn Newest.go_on_with_parts(mut l: Newest, st: Store, limits: PathSpec, mine: Option<Job>) -> Step needs { std.sys.Fs } {
+    if mine is .Some(_) { l.do_it(st, limits, mine); return .More }
+    let .Some(p) = std.mem.replace(mut l.apart, .None) else { return .More }
+    if p.left > 0 {
+        for k in 0..p.list.len() {
+            if p.there[k] { continue }
+            let j = Job { ticket: p.first + k, at: p.at, trees: p.trees.clone(), room: 0, part: k, files: p.list[k].clone() }
+            l.apart = .Some(move p)
+            l.work_on(st, limits, j, true)
+            return .More
         }
     }
-    st.halt.store(false, .Relaxed)
-    l.lookers = move lookers
-    l.front = std.sync.Mutex.into_inner(move front)
+    if !p.whole { return .GivesUp }
+    l.settled(p.at, l.looker.put_together(st, p.hard))
+    .More
 }
 
-/// A commit on its way to a core: its place in the queue and its trees.
-struct Waiting { at: u64, trees: Vec<u8> }
+/// Does a job here. `again`: a helper has it, and may still be faster.
+priv fn Newest.work_on(mut l: Newest, st: Store, limits: PathSpec, j: Job, again: bool) needs { std.sys.Fs } {
+    if again { st.await_ticket(j.ticket); l.looker.judge.reader.ticket = j.ticket }
+    let n = l.looker.do_job(st, limits, j)
+    l.looker.judge.reader.ticket = 0
+    l.note(n, st.sizes)
+}
 
-/// What the cores have to know while they settle commits: how many hits are wanted, after how many bytes to
-/// stop and see, and how many there are for one commit.
-@derive(Copy)
-struct Round { wanted: u64, most: u64, room: u64 }
+/// Does a job that nobody has begun with.
+priv fn Newest.do_it(mut l: Newest, st: Store, limits: PathSpec, mine: Option<Job>) needs { std.sys.Fs } { if mine is .Some(j) { l.work_on(st, limits, j, false) } }
 
-/// Takes commits as they come and settles them, until nobody wants any more.
-priv fn Looker.work_off(mut w: Looker, st: Store, limits: PathSpec, line: std.sync.Channel<Waiting>, front: std.sync.Mutex<Front>, spent: std.sync.Atomic<u64>, r: Round) needs { std.sys.Fs } {
-    while !st.halt.load(.Relaxed) {
-        let .Ok(next) = try line.recv() else { return }
-        if w.settle_next(st, limits, next.trees, next.at, front, spent, r) { line.close() }
+/// The next job that nobody has begun with and that is still to be done.
+priv fn Newest.take_job(mut l: Newest, crew: Crew) -> Option<Job> {
+    let first = std.mem.replace(mut l.hand, .None)
+    if first is .Some(j) { if l.front.state[j.at] == OPEN { return .Some(move j) } }
+    while crew.take() is .Some(j) {
+        if j.ticket == 0 { continue }
+        l.out -= 1
+        if j.part == NO_PART { if l.front.state[j.at] == OPEN { return .Some(move j) } }
+        else if l.apart is .Some(p) { if p.at == j.at && !p.there[j.part] { return .Some(move j) } }
     }
+    .None
 }
 
-/// Settles one of many. True when that was the last one to be settled for now.
-priv fn Looker.settle_next(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], at: u64, front: std.sync.Mutex<Front>, spent: std.sync.Atomic<u64>, r: Round) -> bool needs { std.sys.Fs } {
-    let before = w.judge.reader.work
-    // Only what one core should not do alone is heavy, not what there is no room for.
-    let room = r.room - std.num.min(spent.load(.Relaxed), r.room)
-    let got = w.settle(st, limits, trees, std.num.min(room, st.sizes.heavy))
-    if got == HEAVY && room < st.sizes.heavy { got = OPEN }
-    // A commit costs something even if it is small.
-    let sum = spent.fetch_add(w.judge.reader.work - before + 1024, .Relaxed)
-    let over = std.sync.Mutex.with(front) { mut f => {
-        f.state[at] = got
-        f.move_on(r.wanted)
-        // Nothing behind a heavy one can be told before it is settled.
-        f.hits >= r.wanted || sum > r.most || (f.at < f.state.len() && f.state[f.at] == HEAVY)
-    } }
-    if over { st.halt.store(true, .Relaxed) }
-    over
-}
-
-/// The same with path limits, where the walk itself has to compare trees to find its way. So it goes on beside
-/// the cores that settle what it finds, and ends with them.
-priv fn Newest.round_on_the_way(mut l: Newest, st: Store, limits: PathSpec, r: Round, skip: i64) needs { std.sys.Fs, std.tasks.Tasks } {
-    let spent = std.sync.Atomic.new(0u64)
-    let start = l.commits.work()
+/// One step of the search: hands out work, takes in results, and does what nobody has done yet. It never waits.
+/// So many hits are still needed.
+priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stake: Stake, need: u64, wanted: u64, skip: i64) -> Step needs { std.sys.Fs, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+    let now = std.sys.Clock.now()
+    if now - l.asked_at > 1_000_000 { l.asked_at = now; st.is_heard()? }
+    l.take_notes(crew, st.sizes)
     let from = l.front.at
-    let front = std.sync.Mutex.new(std.mem.replace(mut l.front, Front { state: [], at: 0, hits: 0 }))
-    let line = std.sync.Channel.new<Waiting>(256)
-    // They go to their cores and come back.
-    let crew = std.sync.Channel.new<Looker>(0)
-    let count = l.lookers.len()
-    let lookers = std.mem.take(mut l.lookers)
-    for w in move lookers { let _ = crew.send(move w) }
-    scope {
-        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..count {
-            tasks.push_linear(fork {
-                if (try crew.recv()) is .Ok(w) {
-                    w.work_off(st, limits, line, front, spent, r)
-                    let _ = crew.send(move w)
-                }
-            })
-        }
-        let i = from
-        while !st.halt.load(.Relaxed) {
-            if i == l.queue.len() {
-                if l.ended || l.broken || l.commits.work() - start + spent.load(.Relaxed) > r.most { break }
-                l.walk_on(skip)
-                // What stops the others stops the walk as well, in the middle of a step, which is then done again.
-                if l.broken && st.halt.load(.Relaxed) { l.broken = false; break }
-                std.sync.Mutex.with(front) { mut f => { while f.state.len() < l.queue.len() { f.state.push(OPEN) } } }
-                continue
-            }
-            let open = std.sync.Mutex.with(front) { mut f => f.state[i] == OPEN }
-            if open { if line.send(Waiting { at: i, trees: trees_of(l.commits, l.queue[i]) }) is .Err(_) { break } }
-            i += 1
-        }
-        line.close()
-        Vec.drain_with(move tasks) { move t => std.tasks.Task.join_ok(move t) }
+    l.front.move_on(need)
+    if l.front.at > from { l.waits_since = 0; return .Settled }
+    if l.is_through() { return .Settled }
+    // Once all that are wanted have been met, only the gaps before the last of them are left.
+    let enough = l.waiting >= need
+    let most = stake.now(wanted - need + l.waiting, wanted) + (if enough { st.sizes.heavy * 2 } else { 0 })
+    let spent = l.work()
+    if spent >= most { return .GivesUp }
+    if l.apart is .None {
+        if l.stale { l.call_back(crew) }
+        if l.front.at < l.queue.len() && l.front.state[l.front.at] == HEAVY { l.take_apart(crew, st, limits, most - spent); return .More }
     }
-    l.lookers = std.sync.Channel.into_vec(move crew)
-    std.sync.Channel.release(move line)
-    st.halt.store(false, .Relaxed)
-    l.front = std.sync.Mutex.into_inner(move front)
+    // Under path limits the walk is work, too.
+    let walks = !limits.is_empty() && !l.ended && !l.broken && l.queue.len() < l.sent + l.window && l.out < l.window && !enough
+    if l.apart is .None && (!enough || l.sent <= l.front.at) {
+        if walks { l.walk_on(skip, .Some(crew)); l.fill(0, 0, skip, .None) } else if limits.is_empty() || l.sent >= l.queue.len() { l.fill(l.sent + (if limits.is_empty() { l.window } else { 1 }), most, skip, .Some(crew)) }
+        l.hand_out(crew, most, st.sizes)
+        l.window = std.num.min(l.window + l.window / 8 + 1, 256)
+    }
+    if l.front.at >= l.queue.len() { return .More }
+    let mine = l.take_job(crew)
+    if l.apart is .Some(_) { return l.go_on_with_parts(st, limits, mine) }
+    let i = l.front.at
+    let next = if mine is .Some(j) { j.at } else { NO_PART }
+    if next == i { l.do_it(st, limits, mine); return .More }
+    if l.waits_since == 0 { l.waits_since = now }
+    let idle = next == NO_PART && !walks
+    if i < l.sent && (idle || enough || l.tried[i].back || now - l.waits_since > st.sizes.patience) {
+        // The front is with a helper, or there was too little to spend for it.
+        l.hand = move mine
+        let t = l.tried[i]
+        let room = if t.back { std.num.min(most - spent, st.sizes.heavy) } else { t.room }
+        if t.back && room <= t.room { return .GivesUp }
+        if t.back { l.tried[i] = Tried { ticket: t.ticket, room, back: false } }
+        l.work_on(st, limits, Job { ticket: t.ticket, at: i, trees: trees_of(l.commits, l.queue[i]), room, part: NO_PART, files: [] }, !t.back)
+        return .More
+    }
+    l.do_it(st, limits, mine)
+    .More
 }
 
 /// How much has been unpacked.
-priv fn Newest.work(l: Newest) -> u64 { let sum = l.commits.work() + l.steps * 256; for w in l.lookers { sum += w.judge.reader.work }; sum }
+priv fn Newest.work(l: Newest) -> u64 { l.commits.work() + l.steps * 256 + l.lent + l.looker.judge.reader.work }
 
 /// Whether a search is one that a first look can answer.
 priv fn may_look(q: Query, question: Question, way: str) -> bool {
@@ -193,13 +313,22 @@ priv fn may_look(q: Query, question: Question, way: str) -> bool {
 }
 
 /// Answers a question from the newest commits, or `.None` when there are not enough hits among them.
-/// Then `sink` may have the first ones already.
-pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, move graph: Vec<GraphLayer>, mut r: Reader, mut sink: Sink) -> Option<u8>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+/// Then `sink` may have the first ones already, and `known` what was found out about them.
+pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, move graph: Vec<GraphLayer>, mut r: Reader, mut sink: Sink, mut known: Known) -> Option<u8>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
     if !may_look(q, question, way) { return .None }
     // With an index the other way begins with the newest commits as well, and is quick to get there.
     if q.max_count < 0 && (way != "" || !q.git_does.is_empty() || !question.limits.is_empty() || !store.home.is_empty() && path_exists("${store.dir}/head")) { return .None }
+    let crew = Crew.new(["${st.dirs[from[k]]}/pack/${names[k]}" for k in 0..names.len()])
+    let answer = try look_with(crew, way, q, question, style, place, st, names, from, store, move graph, mut r, mut sink, mut known)
+    // The answer is out. Helpers that are still busy, or waiting for a turn, hold nobody up any more.
+    crew.dismiss(st)
+    match move answer { .Ok(code) => code, .Err(e) => fail e }
+}
+
+priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, move graph: Vec<GraphLayer>, mut r: Reader, mut sink: Sink, mut known: Known) -> Option<u8>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let watch = Stopwatch.start()
     let o = question.walk
     let commits = LazyCommits.new(st, question.limits, o.first_parent, move graph, std.u64.MAX, 1)
@@ -218,7 +347,8 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     finder.case.options.attrs = .None
     let l = Newest {
         commits: move commits, walk: move walk, options: o, queue: [], passed: 0, used: 0, steps: 0, ended: false, broken: false, stuck: false,
-        front: Front { state: [], at: 0, hits: 0 }, told: 0, hits: [], lookers: [move looker],
+        front: Front { state: [], at: 0, hits: 0 }, told: 0, waiting: 0, hits: [], looker: move looker,
+        sent: 0, tried: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0,
     }
     let shower: Option<Shower> = .None
     // Without a limit the reader may still want no more than a few: `| head`.
@@ -236,26 +366,72 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     while l.front.hits < wanted {
         let spent = l.work()
         if spent >= alone { break }
-        l.fill(l.front.at + 1, alone, q.skip)
+        l.fill(l.front.at + 1, alone, q.skip, .None)
         if l.front.at >= l.queue.len() { break }
         let trees = trees_of(l.commits, l.queue[l.front.at])
         // One that was begun may take longer than that.
-        let got = l.lookers[0].settle(st, question.limits, trees, std.num.min(stake.now(0, wanted) - spent, st.sizes.heavy))
-        if got == OPEN || got == HEAVY { break }
-        l.front.state[l.front.at] = got
+        let room = std.num.min(stake.now(0, wanted) - spent, st.sizes.heavy)
+        let got = l.looker.settle(st, question.limits, trees, room)
+        if got == OPEN || (got == HEAVY && room < st.sizes.heavy) { break }
+        l.settled(l.front.at, got)
+        if got == HEAVY { break }
         l.front.move_on(wanted)
     }
+    l.sent = l.front.at
     watch.lap("first commits")
     let over = l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut r, mut sink, mut watch)?
-    let window: u64 = 16
-    while !over && !l.is_through() {
-        if l.stuck || !l.go_on(st, question.limits, stake, wanted, l.found(finder, shower), q.skip, window)? { return .None }
-        window = std.num.min(window * 2, 1024)
-        watch.lap("next commits")
-        over = l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut r, mut sink, mut watch)?
-        if endless && l.found(finder, shower) >= wanted { return .None }
+    if over || l.stuck || l.is_through() {
+        return if over || !l.stuck { l.end(over, q, question, style, place, st, names, from, finder, shower, mut r, mut sink, mut watch)? } else { .None }
     }
-    if !over && (l.broken || l.stuck) { return .None }
+    let most_helpers = std.tasks.Tasks.width() - 1
+    let least = std.num.min(most_helpers, 2)
+    let helpers: u64 = 0
+    while true {
+        // To wake one takes time, and on a busy computer the answer to a small question is there before it gets a turn.
+        while helpers < std.num.clamp(l.wish, least, most_helpers) {
+            if !crew.hire(st, question.limits, l.looker.like(st.sizes)) { most_helpers = helpers; break }
+            helpers += 1
+        }
+        l.commits.helpers = helpers
+        match l.go_on(crew, stake, wanted, endless, if helpers < most_helpers { helpers } else { std.u64.MAX }, q, question, style, place, st, names, from, mut finder, mut shower, mut r, mut sink, mut watch)? {
+            .Wants => {},
+            .Over => { break },
+            .Complete => { return l.end(true, q, question, style, place, st, names, from, finder, shower, mut r, mut sink, mut watch)? },
+            .Through => { if l.end(false, q, question, style, place, st, names, from, finder, shower, mut r, mut sink, mut watch)? is .Some(code) { return .Some(code) }; break },
+        }
+    }
+    // With an index the search that follows writes down what it finds out, so it looks at everything itself.
+    if store.home.is_empty() { for i in 0..l.queue.len() { let s = l.front.state[i]; if s == MISS || s == HIT { known.note(l.commits.id(l.queue[i].to_u64()), s) } } }
+    watch.lap("nothing yet")
+    .None
+}
+
+/// Takes steps until there is an answer, or more helpers than these would be of use.
+priv fn Newest.go_on(
+    mut l: Newest, crew: Crew, stake: Stake, wanted: u64, endless: bool, helpers: u64, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut finder: Finder,
+    mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
+) -> Stage needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
+    while true {
+        match l.step(crew, st, question.limits, stake, wanted - l.found(finder, shower), wanted, q.skip)? {
+            .GivesUp => { return .Over },
+            .Settled => {
+                if l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut r, mut sink, mut watch)? { return .Complete }
+                if l.stuck || (endless && l.found(finder, shower) >= wanted) { return .Over }
+                if l.is_through() { return .Through }
+            },
+            .More => {},
+        }
+        l.wish = std.num.max(l.wish, l.work() / HELP)
+        if l.wish > helpers { return .Wants }
+    }
+    .Over
+}
+
+/// The end of an answer: what git prints, or has to say. `.None` when it is not for us to tell after all.
+priv fn Newest.end(
+    mut l: Newest, over: bool, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], finder: Finder, shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
+) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
+    if !over && l.broken { return .None }
     // Nothing to show, but git should still get to complain about its options.
     if !q.git_does.is_empty() && l.hits.len() == 0 { return .None }
     // Without a hit there may still be something to say about names and formats.
@@ -263,53 +439,13 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     watch.lap("done")
     finder.warn(sink)
     if q.git_does.is_empty() { return .Some(sink.failed) }
-    l.commits.show_only(l.hits, false)?
-    .Some(finish(q, style, place, st, l.commits.files, 0, [i.to_u32() for i in 0..l.hits.len()], mut sink)?)
+    let hits = std.mem.take(mut l.hits)
+    l.commits.show_only(hits, false)?
+    .Some(finish(q, style, place, st, l.commits.files, 0, [i.to_u32() for i in 0..hits.len()], mut sink)?)
 }
 
 /// Whether there is nothing more to look at, or something that only the other way can deal with.
 priv fn Newest.is_through(l: Newest) -> bool { l.front.at == l.queue.len() && (l.ended || l.broken) }
-
-/// Settles some more commits on all cores. False when it is not worth it any longer.
-priv fn Newest.go_on(mut l: Newest, st: Store, limits: PathSpec, stake: Stake, wanted: u64, found: u64, skip: i64, window: u64) -> bool needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
-    let spent = l.work()
-    // Those behind a gap count as well: they say how many there are.
-    let met: u64 = 0
-    let open: u64 = 0
-    for x in l.front.state { if x == HIT || x == HARD { met += 1 }; if x == OPEN { open += 1 } }
-    let most = stake.now(met, wanted)
-    if spent >= most || found >= wanted { return false }
-    st.is_heard()?
-    let workers = std.tasks.Tasks.width()
-    let limited = !limits.is_empty()
-    if l.lookers.len() < workers {
-        if limited { l.commits.hire(workers) }
-        while l.lookers.len() < workers { l.lookers.push(l.lookers[0].like(st.sizes)) }
-    }
-    // Without path limits the walk costs nothing.
-    let known = l.queue.len()
-    l.fill(l.front.at + (if limited { 1 } else { window }), most, skip)
-    open += l.queue.len() - known
-    // The last round may have settled more than was wanted then.
-    let from = l.front.at
-    l.front.move_on(wanted - found)
-    if l.front.at > from { return true }
-    if l.front.at == l.queue.len() { return l.ended || l.broken }
-    if l.front.state[l.front.at] == HEAVY {
-        let got = settle_together(mut l.lookers, st, limits, trees_of(l.commits, l.queue[l.front.at]), most - spent)
-        if got == HEAVY || got == OPEN { return false }
-        l.front.state[l.front.at] = got
-        l.front.move_on(wanted - found)
-        return true
-    }
-    let now = Round { wanted: wanted - found, most: std.num.min(most - spent, spent * 2 + 4_000_000), room: most - spent }
-    known = l.queue.len()
-    if limited { l.round_on_the_way(st, limits, now, skip) } else { l.round(st, limits, now) }
-    // When nothing was settled, nothing will be: there is no room for what is left.
-    let left: u64 = 0
-    for x in l.front.state { if x == OPEN { left += 1 } }
-    left < open + (l.queue.len() - known)
-}
 
 /// How many hits there are for certain.
 priv fn Newest.found(_l: Newest, f: Finder, shower: Option<Shower>) -> u64 { if shower is .Some(s) { s.shown.to_u64() } else { f.sure } }
@@ -318,9 +454,11 @@ priv fn Newest.found(_l: Newest, f: Finder, shower: Option<Shower>) -> u64 { if 
 /// certain to the finder. True once there are enough.
 priv fn Newest.deliver(
     mut l: Newest, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut finder: Finder, mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
-) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let list: Vec<u32> = []
     let hard = false
+    // Those that are certain by now do not wait any more.
+    l.waiting -= l.front.hits
     for i in l.told..l.front.at {
         if l.front.state[i] == HARD {
             // To ask git takes longer than a small look may.

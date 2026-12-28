@@ -55,8 +55,8 @@ priv fn few_files(mut r: Reader, st: Store, tree: [u8], limits: PathSpec, few: u
 
 /// Answers the question, or `.None` when that is for the index to do. Then `sink` is ready to be
 /// told the whole answer from its beginning. `again`: the index has been asked, and has a lot to read.
-pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, mut r: Reader, mut sink: Sink) -> Option<u8>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, mut r: Reader, mut sink: Sink, mut known: Known) -> Option<u8>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     // For tests: `direct` forces this way, `index` forbids it. `far` compares everything ahead at once,
     // and `short` gives up early on.
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
@@ -80,11 +80,11 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
         // Whichever way it is, git looks into the graph and may have something to say about it.
         let graph = open_graph(files)?
         if !question.limits.is_empty() { for g in graph { if !g.filters_are_sound() { fail Handoff { why: "the filters of the commit-graph are damaged" } } } }
-        let answer: Option<u8> = if again { .None } else { look_first(q, question, style, place, st, names, from, store, graph.clone(), mut r, mut sink)? }
+        let answer: Option<u8> = if again { .None } else { look_first(q, question, style, place, st, names, from, store, graph.clone(), mut r, mut sink, mut known)? }
         if answer is .None {
             for g in graph { if !g.dates_are_sound() { fail Handoff { why: GRAPH_DAMAGED } } }
             if sink.sent > 0 { sink.start_over() }
-            if possible { answer = search_directly(q, question, style, place, st, names, from, store, move graph, budget, mut r, mut sink)? }
+            if possible { answer = search_directly(q, question, style, place, st, names, from, store, move graph, budget, mut r, mut sink, known)? }
         }
         .Ok(answer)
     } catch { e => .Err(e) }
@@ -116,8 +116,8 @@ pub fn LazyCommits.take_tips(mut commits: LazyCommits, question: Question) -> (V
     (tips, read)
 }
 
-priv fn search_directly(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, move graph: Vec<GraphLayer>, budget: Option<Budget>, mut r: Reader, mut sink: Sink) -> Option<u8>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+priv fn search_directly(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, move graph: Vec<GraphLayer>, budget: Option<Budget>, mut r: Reader, mut sink: Sink, known: Known) -> Option<u8>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let workers = std.tasks.Tasks.width()
     let watch = Stopwatch.start()
     let o = question.walk
@@ -149,6 +149,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     refuse_ways(q, place)?
     let shower: Option<Shower> = if q.git_does.is_empty() { .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?) } else { .None }
     let finder = Finder.new(q, place, Records.new(), std.u64.MAX, st.sizes, if store.home.is_empty() { "" } else { store.dir }, false)?
+    finder.known = known.clone()
     let index = Index.none(store.dir, st.sizes)
     let hits: Vec<u32> = []
     let walk = Walk.start(commits, tips, read, o)
@@ -162,7 +163,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     while more {
         while walk.out.len() - used < size {
             let c = walk.upcoming()
-            if c != NONE { commits.prepare(mut walk, o, c.to_u64())? }
+            if c != NONE { commits.prepare(mut walk, o, c.to_u64(), .None)? }
             if commits.too_many { return .None }
             more = walk.step(commits, o)
             if budget is .Some(b) { if walk.out.len() > b.commits || commits.compared > b.compared { return .None } }

@@ -19,11 +19,13 @@ pub struct Store {
     /// Set when nobody wants to know any more what is being read. Every reader then gives up at its next
     /// object, so that a thread with a large file does not keep all others waiting.
     halt: std.sync.Atomic<bool>
+    /// Between the first look and its helpers.
+    signals: view std.sync.Shared<Signals>
     /// Some hits are printed, so the reader may have what it wanted and be gone.
     talking: std.sync.Atomic<bool>
 }
 
-pub fn Store.new(move packs: Vec<PackView>, dirs: [str], sizes: Sizes) -> Store { Store { packs: move packs, dirs: dirs.to_vec(), sizes, halt: std.sync.Atomic.new(false), talking: std.sync.Atomic.new(false) } }
+pub fn Store.new(move packs: Vec<PackView>, dirs: [str], sizes: Sizes, signals: view std.sync.Shared<Signals>) -> Store { Store { packs: move packs, dirs: dirs.to_vec(), sizes, halt: std.sync.Atomic.new(false), signals, talking: std.sync.Atomic.new(false) } }
 
 pub const HALTED: str = "nobody wants to know"
 
@@ -207,6 +209,9 @@ pub struct Reader {
     /// How much has been unpacked so far: bytes that were packed as such, a part of those that a delta copied,
     /// and something for each object.
     work: u64
+    /// It works for a helper of the first look; and the ticket of the job it does once more, or 0.
+    helps: bool
+    ticket: u64
     /// Where the objects asked for lately are, by their first bytes: an index is slow to search, and
     /// what was the new tree a moment ago is the old one now.
     lately: Vec<Whereabouts>
@@ -220,7 +225,7 @@ const LATELY: u64 = 512
 pub fn Reader.new(budget: u64) -> Reader {
     Reader {
         scratch: std.compress.deflate.InflateScratch.new(), delta: [], chain: [], table: Vec.filled(1024, 0),
-        keys: [], keys2: [], age: [], kinds: [], data: [], spare: [], now: 1, held: 0, budget, work: 0, lately: Vec.filled(LATELY, Whereabouts { a: 0, b: 0, c: 0, loc: 0 }),
+        keys: [], keys2: [], age: [], kinds: [], data: [], spare: [], now: 1, held: 0, budget, work: 0, helps: false, ticket: 0, lately: Vec.filled(LATELY, Whereabouts { a: 0, b: 0, c: 0, loc: 0 }),
     }
 }
 
@@ -267,6 +272,13 @@ priv fn Reader.keep(mut r: Reader, key: u64, key2: u64, kind: u8, move content: 
         r.table[i] = (s + 1).to_u32()
     }
     s
+}
+
+/// Whether nobody waits for this one any more: nobody at all, or for a helper the first look is over, or somebody
+/// else was faster with this job.
+@inline
+pub fn Reader.is_stopped(r: Reader, st: Store) -> bool {
+    st.halt.load(.Relaxed) || (r.helps && st.is_dismissed()) || (r.ticket != 0 && !st.awaits(r.ticket))
 }
 
 /// Forgets what was not used since the last time, once over budget. Slot numbers are only good
@@ -341,7 +353,7 @@ pub fn Reader.load(mut r: Reader, st: Store, loc: u64) -> u64 fails { Handoff } 
         if slot != NONE.to_u64() { kind = r.kinds[slot]; break }
     }
     while r.chain.try_pop() is .Some(next) {
-        if st.halt.load(.Relaxed) { fail Handoff { why: HALTED } }
+        if r.is_stopped(st) { fail Handoff { why: HALTED } }
         let e = st.entry(next)?
         let delta = std.mem.take(mut r.delta)
         delta.clear()

@@ -73,6 +73,10 @@ pub struct LazyCommits {
     too_many: bool
     /// The whole way has been compared.
     surveyed: bool
+    /// How many help the first look, and what they have unpacked for this.
+    helpers: u64
+    helped: u64
+    errands: u64
     /// Commits before this date are hardly of interest: the walk does not get there, or only to
     /// find out what is excluded.
     oldest: i64
@@ -97,7 +101,7 @@ pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool
         st, limits, first_parent, layers: move layers, total, place: Vec.filled(total / PAGE + 1, []), others: Oids.new(), trees: [], other_place: [],
         from: [], dates: [], parent_at: [], parent_n: [], parents: [], state: [], later: Map.new(), filter,
         reader: Reader.new(st.sizes.reader(4_000_000)), scouts: [], ahead: 1, reach: st.sizes.ahead, rounds: 0, steps: 0, compared: 0, most, too_many: false,
-        surveyed: false, oldest: -1, changed: Map.new(), files: History.new(),
+        surveyed: false, helpers: 0, helped: 0, errands: 0, oldest: -1, changed: Map.new(), files: History.new(),
     }
     s.hire(workers)
     s
@@ -106,16 +110,28 @@ pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool
 /// Lets so many cores compare trees.
 pub fn LazyCommits.hire(mut s: LazyCommits, workers: u64) {
     while s.scouts.len() < std.num.max(workers, 1) {
-        s.scouts.push(Scout {
-            // Little, so that it stays in the cache. One alone needs room for all chains that it follows.
-            reader: Reader.new(s.st.sizes.reader(if workers <= 1 { 24_000_000 } else { 5_000_000 })), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(),
-            commits: [], same: [], tasks: [], done: [], trouble: .None,
-        })
+        // Little, so that it stays in the cache. One alone needs room for all chains that it follows.
+        s.scouts.push(Scout.new(s.st.sizes.reader(if workers <= 1 { 24_000_000 } else { 5_000_000 })))
+    }
+}
+
+pub fn Scout.new(budget: u64) -> Scout {
+    Scout { reader: Reader.new(budget), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(), commits: [], same: [], tasks: [], done: [], trouble: .None }
+}
+
+/// Compares the trees of an errand.
+pub fn Scout.run(mut x: Scout, st: Store, limits: PathSpec, e: Errand) -> Report needs { std.sys.Fs } {
+    let before = x.reader.work
+    for i in 0..e.tasks.len() {
+        if (try x.compare(st, limits, e.tasks[i], e.first + i.to_u32(), e.trees)) is .Err(why) { x.trouble = .Some(why); break }
+    }
+    Report {
+        round: e.round, piece: e.piece, found: std.mem.replace(mut x.found, TreeDiffs.new()), done: std.mem.take(mut x.done), trouble: std.mem.replace(mut x.trouble, .None), work: x.reader.work - before,
     }
 }
 
 /// How much has been unpacked to get this far.
-pub fn LazyCommits.work(s: LazyCommits) -> u64 { let sum = s.reader.work; for x in s.scouts { sum += x.reader.work }; sum }
+pub fn LazyCommits.work(s: LazyCommits) -> u64 { let sum = s.reader.work + s.helped; for x in s.scouts { sum += x.reader.work }; sum }
 
 @inline
 priv fn later_key(c: u64, n: u64) -> u64 { (c << 24) | n }
@@ -337,7 +353,7 @@ priv fn LazyCommits.survey(mut s: LazyCommits, move starts: Vec<u32>, oldest: i6
         }
         let tasks = s.compare_line(line)?
         if s.too_many { return }
-        s.compare_merges(tasks)?
+        s.compare_merges(tasks, .None)?
         starts.clear()
         for t in tasks {
             let m = t.commit.to_u64()
@@ -374,7 +390,7 @@ priv fn LazyCommits.compare_line(mut s: LazyCommits, line: [u32]) -> Vec<Task> n
     for k in 0..busy {
         let tasks = std.mem.take(mut s.scouts[k].tasks)
         s.compared += tasks.len()
-        s.take_in(k, tasks)?
+        s.take_from(k, tasks)?
         for x in std.mem.take(mut s.scouts[k].same) { s.state[x.to_u64()] |= FIRST_SAME }
         for t in tasks { all.push(t) }
     }
@@ -434,7 +450,7 @@ pub fn LazyCommits.begin(mut s: LazyCommits, w: Walk, o: WalkOptions) {
 }
 
 /// Gets ready for the walk's next step, which is about `c`.
-pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u64, crew: Option<view Crew>) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     let count = s.parent_count(c)
     if s.limits.is_empty() {
         // Every commit counts, whatever it changes.
@@ -444,7 +460,7 @@ pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u
         // These are not compared with anything.
         for n in 0..count { s.read(s.parent(c, n).to_u64())? }
     } else {
-        if (s.state[c] & FIRST_KNOWN) == 0 { s.look_ahead(w, c)? }
+        if (s.state[c] & FIRST_KNOWN) == 0 { s.look_ahead(w, c, crew)? }
         if s.too_many { return }
         if (s.state[c] & FIRST_KNOWN) == 0 { s.compare_first(c)? }
         for n in 0..count {
@@ -461,7 +477,7 @@ pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u
 
 /// Follows first parents from `c` on, which is where the walk is most likely to go, and compares
 /// the commits on the way.
-priv fn LazyCommits.look_ahead(mut s: LazyCommits, w: Walk, c: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+priv fn LazyCommits.look_ahead(mut s: LazyCommits, w: Walk, c: u64, crew: Option<view Crew>) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     let oldest = s.oldest
     s.rounds += 1
     // A walk that has asked this often, or come this far, is likely to go all the way.
@@ -495,13 +511,13 @@ priv fn LazyCommits.look_ahead(mut s: LazyCommits, w: Walk, c: u64) needs { std.
     }
     s.steps += steps
     if tasks.len() == s.ahead || steps == s.ahead * 64 { s.ahead = std.num.min(s.ahead * 2, s.reach) }
-    s.compare(tasks, trees)?
-    s.compare_merges(tasks)?
+    s.compare(tasks, trees, crew)?
+    s.compare_merges(tasks, crew)?
 }
 
 /// Merges that differ from their first parent often got the files from another. Compares those among
 /// the tasks that are done.
-priv fn LazyCommits.compare_merges(mut s: LazyCommits, tasks: [Task]) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+priv fn LazyCommits.compare_merges(mut s: LazyCommits, tasks: [Task], crew: Option<view Crew>) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     if s.first_parent { return }
     let merges: Vec<Task> = []
     let trees: Vec<u8> = []
@@ -516,13 +532,14 @@ priv fn LazyCommits.compare_merges(mut s: LazyCommits, tasks: [Task]) needs { st
         trees.push_bytes(s.tree(c))
         for n in 1..count { trees.push_bytes(s.tree(s.parent(c, n).to_u64())) }
     }
-    s.compare(merges, trees)?
+    s.compare(merges, trees, crew)?
 }
 
-/// Does these tasks on all cores.
-priv fn LazyCommits.compare(mut s: LazyCommits, tasks: [Task], trees: [u8]) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+/// Does these tasks on all cores, or with a crew.
+priv fn LazyCommits.compare(mut s: LazyCommits, tasks: [Task], trees: [u8], crew: Option<view Crew>) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     s.compared += tasks.len()
     if tasks.len() == 0 { return }
+    if crew is .Some(c) { if s.helpers > 0 && tasks.len() > 4 { return s.compare_with(c, tasks, trees)? } }
     let step: u64 = std.num.clamp(tasks.len() / (s.scouts.len() * 4), 4, 64)
     let chunks = (tasks.len() + step - 1) / step
     let next = std.sync.Atomic.new(0u64)
@@ -538,7 +555,58 @@ priv fn LazyCommits.compare(mut s: LazyCommits, tasks: [Task], trees: [u8]) need
         }
     }
     s.scouts = move scouts
-    for k in 0..busy { s.take_in(k, tasks)? }
+    for k in 0..busy { s.take_from(k, tasks)? }
+}
+
+/// Does these tasks together with the helpers, but waits for none of them: they begin at the front, this one at
+/// the back, and it goes on until all is there, from whomever.
+priv fn LazyCommits.compare_with(mut s: LazyCommits, c: Crew, tasks: [Task], trees: [u8]) needs { std.sys.Fs } fails { Handoff } {
+    let step: u64 = std.num.clamp(tasks.len() / (s.helpers * 4), 4, 64)
+    let pieces = (tasks.len() + step - 1) / step
+    s.errands += 1
+    let round = s.errands
+    s.st.set_round(round)
+    let there: Vec<bool> = Vec.filled(pieces, false)
+    for k in 0..pieces - 1 {
+        c.send_out(errand(round, k, k * step, tasks[k * step..std.num.min((k + 1) * step, tasks.len())], trees))
+        if k < s.helpers { c.nudge() }
+    }
+    let left = pieces
+    let at = pieces
+    while left > 0 {
+        while c.reports.try_recv() is .Ok(x) {
+            s.helped += x.work
+            if x.round != round || there[x.piece] { continue }
+            there[x.piece] = true
+            left -= 1
+            s.take_in(x.found, x.done, tasks)?
+        }
+        if left == 0 { break }
+        // From the back, and what the others have not finished by then as well.
+        at = if at == 0 { pieces - 1 } else { at - 1 }
+        if there[at] { continue }
+        let mine = errand(round, at, at * step, tasks[at * step..std.num.min((at + 1) * step, tasks.len())], trees)
+        let x = s.scouts[0].run(s.st, s.limits, mine)
+        there[at] = true
+        left -= 1
+        s.take_in(x.found, x.done, tasks)?
+    }
+    // What is still on its way is of no use any more.
+    s.errands += 1
+    s.st.set_round(s.errands)
+}
+
+/// These tasks and their trees, on their own.
+priv fn errand(round: u64, piece: u64, first: u64, tasks: [Task], trees: [u8]) -> Errand {
+    let e = Errand { round, piece, tasks: [], first: first.to_u32(), trees: [] }
+    for t in tasks {
+        let own = t
+        own.at = (e.trees.len() / 20).to_u32()
+        // Its own tree, and those of the parents it is compared with.
+        e.trees.push_bytes(trees[t.at.to_u64() * 20..(t.at + 1 + t.end - t.first).to_u64() * 20])
+        e.tasks.push(own)
+    }
+    e
 }
 
 /// Does one task.
@@ -572,7 +640,7 @@ priv fn LazyCommits.compare_first(mut s: LazyCommits, c: u64) needs { std.sys.Fs
     let t = Task { commit: c.to_u32(), at: 0, first: 0, end: std.num.min(count, 1).to_u32(), quick: s.is_quick(c) }
     s.scouts[0].compare(s.st, s.limits, t, 0, trees)?
     s.compared += 1
-    s.take_in(0, [t])?
+    s.take_from(0, [t])?
 }
 
 /// Compares a merge with one of its later parents.
@@ -587,12 +655,16 @@ priv fn LazyCommits.compare_later(mut s: LazyCommits, c: u64, n: u64) needs { st
 }
 
 /// Takes in what one scout found.
-priv fn LazyCommits.take_in(mut s: LazyCommits, k: u64, tasks: [Task]) fails { Handoff } {
-    let d = TreeDiffs.new()
-    std.mem.swap(mut d, mut s.scouts[k].found)
+priv fn LazyCommits.take_from(mut s: LazyCommits, k: u64, tasks: [Task]) fails { Handoff } {
+    let d = std.mem.replace(mut s.scouts[k].found, TreeDiffs.new())
     let done = std.mem.take(mut s.scouts[k].done)
     // Trouble with a commit that the walk never gets to is none. Otherwise it will come up again.
     s.scouts[k].trouble = .None
+    s.take_in(d, done, tasks)?
+}
+
+/// Takes in what was found out about some of these tasks.
+priv fn LazyCommits.take_in(mut s: LazyCommits, d: TreeDiffs, done: [(u32, u32)], tasks: [Task]) fails { Handoff } {
     let path_no = [s.files.paths.add(d.paths.at(i)).0 for i in 0..d.paths.len()]
     if s.files.blobs.len() >= BLOB_MASK.to_u64() { fail Handoff { why: "there are too many files to number" } }
     let before: u64 = 0
