@@ -28,7 +28,10 @@ def one(k):
     if time.time()>end: return
     a,e=k; e=dict(os.environ,PICKAXE_CACHE_DIR=T,**e)
     try: x,y=(subprocess.run([p,"log",*a],cwd=repo,env=e,capture_output=True,timeout=40) for p in (GIT,PK))
-    except subprocess.TimeoutExpired: C["too slow"]+=1; return
+    except subprocess.TimeoutExpired as x:
+        C["too slow: "+("git" if x.cmd[0]==GIT else "pickaxe")]+=1
+        if x.cmd[0]!=GIT: print("SLOW",a,{k:v for k,v in e.items() if k.startswith("PICKAXE")},flush=True)
+        return
     ok=(x.returncode,x.stdout)==(y.returncode,y.stdout); C["same" if ok else "DIFFERENT"]+=1; C["hits"]+=bool(x.stdout)
     if not ok: print("DIFFERENT",a,{k:v for k,v in e.items() if k.startswith("PICKAXE_") and k!="PICKAXE_CACHE_DIR"},x.returncode,y.returncode,len(x.stdout),len(y.stdout),y.stderr[-200:],flush=True)
 end=time.time()+limit; # The first look to its end, given up early, and the index read bit by bit.
