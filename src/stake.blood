@@ -26,10 +26,11 @@ pub fn Stake.now(b: Stake, found: u64, wanted: u64) -> u64 {
 /// changes, and so the next hit is near. And to unpack twice the size of the tables takes about as long as to
 /// take them in, which is where the other way begins.
 pub fn Stake.of(w: Weight, bet: u64) -> Stake {
-    let part = std.num.clamp(w.some * 100 / std.num.max(w.total, 1), 1, 100)
+    let part = std.num.clamp(w.part, 1, 100)
     let all = w.some / 5 * 2 + w.total / 40
-    // The blocks for its first batch of commits have to be read as well, which is a lot when those change much.
-    let blocks = std.num.min(w.some / std.num.max(w.commits, 1) * 256, 30_000_000)
+    // The blocks for its first batch of commits have to be read as well, which is a lot when those change much:
+    // all of it where there are no more commits than that.
+    let blocks = std.num.min(w.some / std.num.max(w.commits, 256) * 256, 30_000_000)
     Stake {
         base: std.num.min(w.some / 40 / 100 * part, w.tables) + w.total / 2000 + blocks / 3 / 100 * part / 100 * part,
         most: std.num.min(all / 3, w.tables * 6) + blocks + bet,

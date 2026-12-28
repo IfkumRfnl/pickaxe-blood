@@ -383,6 +383,9 @@ pub struct Weight {
     tables: u64
     /// How many commits all of that is about.
     commits: u64
+    /// How many percent of the ordinary texts may hold it. Models, pictures and generated files have blocks to
+    /// themselves; they are most of what some repositories hold, and say nothing about how far the next hit is.
+    part: u64
 }
 
 /// Finds out how common a text is. `.None` when the index is damaged. Takes nothing else into memory, and stops once `plenty` have
@@ -393,6 +396,7 @@ pub fn Index.weigh(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [
     let (left, seen, all) = (0u64, 0u64, 0u64)
     let tables: u64 = 0
     let commits: u64 = 0
+    let (few, usual) = (0u64, 0u64)
     for s in x.segments { tables += s.data.len() - s.section(S_DATA).len(); commits += s.section(S_COMMITS).len() / 20 }
     let may: Vec<bool> = []
     // The newest segment comes last.
@@ -415,10 +419,18 @@ pub fn Index.weigh(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [
                 if !columns_with(c, piece(data, c.from, c.len), texts, x.sizes.enough, mut may) { return .None }
             }
             seen += b.text.to_u64()
-            for c in b.column.to_u64()..b.column.to_u64() + b.columns.to_u64() { if c < may.len() && may[c] { left += b.text.to_u64(); break } }
+            if b.blob == NONE { usual += b.text.to_u64() }
+            for c in b.column.to_u64()..b.column.to_u64() + b.columns.to_u64() {
+                if c >= may.len() || !may[c] { continue }
+                left += b.text.to_u64()
+                if b.blob == NONE { few += b.text.to_u64() }
+                break
+            }
         }
     }
-    .Some(Weight { some: if left >= plenty && seen > 0 { left * (all / 1024 + 1) / (seen / 1024 + 1) } else { left }, total: all, tables, commits })
+    // Where all of it is large, all of it counts.
+    let part = if usual == 0 { left / 1024 * 100 / (seen / 1024 + 1) } else { few / 1024 * 100 / (usual / 1024 + 1) }
+    .Some(Weight { some: if left >= plenty && seen > 0 { left * (all / 1024 + 1) / (seen / 1024 + 1) } else { left }, total: all, tables, commits, part: std.num.clamp(part, 1, 100) })
 }
 
 /// Runs a probe over some blocks. Big ones without a text are made again from the repository, which
