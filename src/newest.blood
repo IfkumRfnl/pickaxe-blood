@@ -442,14 +442,14 @@ pub fn Looker.settle(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], mo
     }
 }
 
-/// The same for a commit with a lot in it, on all cores.
+/// The same for a commit with a lot in it, on all cores. How much that is comes out only in the end, so each of
+/// them may unpack `most` bytes.
 priv fn settle_together(mut lookers: Vec<Looker>, st: Store, limits: PathSpec, trees: [u8], most: u64) -> u8 needs { std.sys.Fs, std.tasks.Tasks } {
     let next = std.sync.Atomic.new(0u64)
-    let share = most / lookers.len()
     std.tasks.par_for_chunks_mut(mut lookers[0..], 1) { _, mut one =>
         one[0].answer = try {
             let first = one[0].open(st, limits, trees, true)?
-            if first != OPEN { first } else { one[0].go_through(st, next, one[0].judge.reader.work + share)? }
+            if first != OPEN { first } else { one[0].go_through(st, next, one[0].judge.reader.work + most)? }
         } catch { Handoff { .. } => if st.halt.load(.Relaxed) { OPEN } else { HARD } }
         if one[0].answer == HIT { st.halt.store(true, .Relaxed) }
     }
@@ -544,31 +544,25 @@ priv fn trees_of(s: LazyCommits, c: u32) -> Vec<u8> {
     out
 }
 
-/// Settles waiting commits on all cores, until `wanted` of them may be hits or so much is unpacked. One of
-/// them finds out first what the other way would cost, if that is not known yet.
-priv fn Newest.round(mut l: Newest, st: Store, limits: PathSpec, wanted: u64, most: u64, store: IndexFiles, mut cost: Option<Cost>) needs { std.sys.Fs, std.tasks.Tasks } {
+/// Settles waiting commits on all cores, until `wanted` of them may be hits or so much is unpacked.
+priv fn Newest.round(mut l: Newest, st: Store, limits: PathSpec, wanted: u64, most: u64) needs { std.sys.Fs, std.tasks.Tasks } {
     let next = std.sync.Atomic.new(l.front.at)
     let spent = std.sync.Atomic.new(0u64)
     let known = l.front.state.clone()
     let front = std.sync.Mutex.new(std.mem.replace(mut l.front, Front { state: [], at: 0, hits: 0 }))
     let lookers = std.mem.take(mut l.lookers)
-    let unknown = cost is .None
-    let told = std.sync.Mutex.new(cost)
-    let before_all = l.work()
-    let busy = std.num.min(lookers.len(), std.num.max(l.queue.len() - next.load(.Relaxed), if unknown { 2 } else { 1 }))
-    std.tasks.par_for_chunks_mut(mut lookers[0..busy], 1) { me, mut one =>
-        if unknown && me + 1 == busy {
-            let c = cost_of_all(st, store, one[0].case.probe)
-            std.sync.Mutex.with(told) { mut t => { t = .Some(c) } }
-            if c.base < before_all { st.halt.store(true, .Relaxed) }
-        }
+    let busy = std.num.min(lookers.len(), std.num.max(l.queue.len() - next.load(.Relaxed), 1))
+    std.tasks.par_for_chunks_mut(mut lookers[0..busy], 1) { _, mut one =>
         while !st.halt.load(.Relaxed) {
             let i = next.fetch_add(1, .Relaxed)
             if i >= l.queue.len() { break }
             if known[i] != OPEN { continue }
             let trees = trees_of(l.commits, l.queue[i])
             let before = one[0].judge.reader.work
-            let got = one[0].settle(st, limits, trees, st.sizes.heavy)
+            // Only what one core should not do alone is heavy, not what this round has no room for.
+            let room = most - std.num.min(spent.load(.Relaxed), most)
+            let got = one[0].settle(st, limits, trees, std.num.min(room, st.sizes.heavy))
+            if got == HEAVY && room < st.sizes.heavy { got = OPEN }
             // A commit costs something even if it is small.
             let sum = spent.fetch_add(one[0].judge.reader.work - before + 1024, .Relaxed)
             std.sync.Mutex.with(front) { mut f => {
@@ -580,7 +574,6 @@ priv fn Newest.round(mut l: Newest, st: Store, limits: PathSpec, wanted: u64, mo
         }
     }
     st.halt.store(false, .Relaxed)
-    cost = std.sync.Mutex.into_inner(move told)
     l.lookers = move lookers
     l.front = std.sync.Mutex.into_inner(move front)
 }
@@ -588,26 +581,46 @@ priv fn Newest.round(mut l: Newest, st: Store, limits: PathSpec, wanted: u64, mo
 /// How much has been unpacked.
 priv fn Newest.work(l: Newest) -> u64 { let sum = l.commits.work() + l.steps * 256; for w in l.lookers { sum += w.judge.reader.work }; sum }
 
-/// What the other way would have to do for a search, in bytes to unpack, and how much of that may be
-/// spent here as long as there are no hits.
+/// How much a first look may unpack, in bytes. The search that takes over when it fails costs some amount
+/// `all`, and as long as nothing is found, `base` of that may be spent in vain.
+///
+/// More than that is a bet on the last hit being near. Before the first is found, one is taken to come
+/// every `gap` bytes, and with each hit the real distance counts for more. The bet is on while the last
+/// one is expected before `most` bytes, a part of what the other way costs.
 @derive(Copy)
-struct Cost { all: u64, base: u64 }
+pub struct Stake { base: u64, most: u64, gap: u64 }
 
-/// All that the index lets through, or, without one, what is in the packs.
-priv fn cost_of_all(st: Store, store: IndexFiles, probe: Probe) -> Cost needs { std.sys.Fs } {
+/// How much may be spent when this many hits have been met and so many are wanted.
+pub fn Stake.now(b: Stake, found: u64, wanted: u64) -> u64 {
+    let far = b.most / std.num.max(wanted, 1) * (found + 1)
+    std.num.max(b.base, if far > b.gap { far - b.gap } else { 0 })
+}
+
+/// A stake for a text that the filter finds in `some` bytes of the records out of `total`. One that is in
+/// nearly every block is in every hundred kilobytes of changes, and so the next hit is near.
+pub fn Stake.of(some: u64, total: u64) -> Stake {
+    let all = some / 5 * 2 + total / 40
+    let part = std.num.clamp(some * 100 / std.num.max(total, 1), 1, 100)
+    let gap = std.num.min(total / 300, 4_000_000)
+    Stake { base: some / 40 + total / 1000, most: all / 3 / 100 * part + 4_000_000, gap: gap * 100 / part * 100 / part * 100 / part * 100 / part }
+}
+
+/// What it may cost to look at the newest commits first: that depends on how much the index would have to
+/// read for this text, or, without one, on what is in the packs.
+priv fn Stake.ask(st: Store, store: IndexFiles, probe: Probe) -> Stake needs { std.sys.Fs } {
     let packs: u64 = 0
     for p in st.packs { packs += p.data.len() }
     let maps = Vec.new_linear<std.ReadMap>()
     let names: Vec<str> = if store.home.is_empty() { [] } else { map_index(store.dir, st.sizes, mut maps) }
-    let much: Option<u64> = .None
+    let much: Option<(u64, u64)> = .None
     if names.len() > 0 {
         let files = [maps[k].view_of() for k in 0..names.len()]
-        much = Index.much(store.dir, st.sizes, names, files, probe.texts())
+        much = Index.weigh(store.dir, st.sizes, names, files, probe.texts(), 16_000_000)
     }
     Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
     match much {
-        .Some(n) => Cost { all: n * 5 / 4, base: n / 24 + st.sizes.look * 4 },
-        .None => Cost { all: packs * 9, base: packs / 4 + st.sizes.look * 4 },
+        .Some((some, total)) => Stake.of(some, total),
+        .None => Stake { base: packs / 4, most: packs * 2 + 4_000_000, gap: std.num.min(packs / 200, 4_000_000) },
     }
 }
 
@@ -646,14 +659,18 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     let wanted = q.max_count.to_u64()
     watch.lap("start")
 
+    // Is it worth a look? The filter of the index knows whether the text is a common one.
+    let stake = if way == "newest" { Stake { base: std.u64.MAX / 4, most: 0, gap: 0 } } else { Stake.ask(st, store, finder.case.probe) }
+    watch.lap("asking the filter")
     // The first few on this core alone: to wake the others would take longer.
+    let alone = std.num.min(st.sizes.look, stake.now(0, wanted))
     while l.front.hits < wanted {
         let spent = l.work()
-        if spent >= st.sizes.look { break }
-        l.fill(l.front.at + 1, st.sizes.look / 256, q.skip)
+        if spent >= alone { break }
+        l.fill(l.front.at + 1, alone / 256 + 1, q.skip)
         if l.front.at >= l.queue.len() { break }
         let trees = trees_of(l.commits, l.queue[l.front.at])
-        let got = l.lookers[0].settle(st, question.limits, trees, st.sizes.look - spent)
+        let got = l.lookers[0].settle(st, question.limits, trees, alone - spent)
         if got == OPEN || got == HEAVY { break }
         l.front.state[l.front.at] = got
         l.front.move_on(wanted)
@@ -661,33 +678,34 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     watch.lap("first commits: ${l.front.at} ${l.work() / 1000} KB")
     let over = l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut r, mut sink, mut watch)?
     if !over && !l.ended_early() {
-        // Is it worth going on? The filter of the index knows whether the text is a common one.
-        let cost: Option<Cost> = if way == "newest" { .Some(Cost { all: std.u64.MAX / 4, base: std.u64.MAX / 4 }) } else { .None }
         let window: u64 = 16
         let workers = std.tasks.Tasks.width()
         while !over && !(l.front.at == l.queue.len() && (l.ended || l.broken)) {
             let spent = l.work()
             let found = l.found(finder, shower)
-            // As the hits have come so far, this is where the last one will be.
-            let hope = if found == 0 { std.u64.MAX } else { spent / found * wanted }
-            let most = if cost is .Some(c) { std.num.max(c.base, if hope > c.all / 4 { 0 } else { hope * 2 }) } else { spent + st.sizes.look * 4 }
+            // Those behind a gap count as well: they say how many there are.
+            let met: u64 = 0
+            for x in l.front.state { if x == HIT || x == HARD { met += 1 } }
+            let most = stake.now(met, wanted)
             if spent >= most { return .None }
             if l.lookers.len() < workers {
                 if !question.limits.is_empty() { l.commits.hire(workers) }
                 while l.lookers.len() < workers { l.lookers.push(l.lookers[0].like(st.sizes)) }
             }
             l.fill(l.front.at + window, most / 256, q.skip)
-            if l.front.at < l.queue.len() && l.front.state[l.front.at] == HEAVY {
+            // The last round may have settled more than was wanted then.
+            l.front.move_on(wanted - found)
+            if l.front.at > l.told {} else if l.front.at < l.queue.len() && l.front.state[l.front.at] == HEAVY {
                 let trees = trees_of(l.commits, l.queue[l.front.at])
                 let got = settle_together(mut l.lookers, st, question.limits, trees, most - spent)
                 if got == HEAVY || got == OPEN { return .None }
                 l.front.state[l.front.at] = got
                 l.front.move_on(wanted - found)
             } else if l.front.at < l.queue.len() {
-                l.round(st, question.limits, wanted - found, std.num.min(most - spent, spent * 2 + 4_000_000), store, mut cost)
+                l.round(st, question.limits, wanted - found, std.num.min(most - spent, spent * 2 + 4_000_000))
                 window = std.num.min(window * 2, 1024)
             } else if !l.ended && !l.broken { return .None }
-            watch.lap("next commits: ${l.front.at} of ${l.queue.len()}, state ${if l.front.at < l.queue.len() { l.front.state[l.front.at] } else { 9 }}, ${l.work() / 1000} KB, most ${most / 1000}")
+            watch.lap("next commits")
             over = l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut r, mut sink, mut watch)?
         }
     }

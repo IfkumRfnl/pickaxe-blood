@@ -370,15 +370,38 @@ pub fn Index.ask(x: Index, texts: [Vec<u8>]) -> Vec<(u32, BlockRef)> fails { Han
     todo
 }
 
-/// How many bytes of text the filter leaves to be read for these texts, or `.None` when the index is damaged. Takes
-/// nothing else into memory.
-pub fn Index.much(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [Vec<u8>]) -> Option<u64> {
+/// How common a text is: how many bytes of records the filter leaves to be read for it, and how many there
+/// are. `.None` when the index is damaged. Takes nothing else into memory, and stops once `plenty` have
+/// come together: then the rest is likely to be like what was seen.
+pub fn Index.weigh(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [Vec<u8>], plenty: u64) -> Option<(u64, u64)> {
     let x = Index.none(dir, sizes)
     if !x.open_all(names, files) { return .None }
-    let .Ok(todo) = try x.ask(texts) else { return .None }
-    let sum: u64 = 0
-    for b in todo { sum += b.1.text.to_u64() }
-    .Some(sum)
+    let (left, seen, all) = (0u64, 0u64, 0u64)
+    let may: Vec<bool> = []
+    // The newest segment comes last.
+    for i in 0..x.segments.len() {
+        let s = x.segments[x.segments.len() - 1 - i]
+        if !s.is_sound(S_BLOCKS) || !s.is_sound(S_CHUNKS) { return .None }
+        let data = s.section(S_DATA)
+        let blocks = s.section(S_BLOCKS)
+        let rows = s.section(S_CHUNKS)
+        let chunk = NONE
+        for k in 0..blocks.len() / BLOCK_ROW {
+            let b = block_row(blocks, k)
+            all += b.text.to_u64()
+            if left >= plenty { continue }
+            if b.chunk != chunk {
+                chunk = b.chunk
+                if chunk.to_u64() >= rows.len() / CHUNK_ROW { return .None }
+                let c = chunk_row(rows, chunk.to_u64())
+                may.clear()
+                if !columns_with(c, piece(data, c.from, c.len), texts, x.sizes.enough, mut may) { return .None }
+            }
+            seen += b.text.to_u64()
+            for c in b.column.to_u64()..b.column.to_u64() + b.columns.to_u64() { if c < may.len() && may[c] { left += b.text.to_u64(); break } }
+        }
+    }
+    .Some((if left >= plenty && seen > 0 { left * (all / 1024 + 1) / (seen / 1024 + 1) } else { left }, all))
 }
 
 /// Runs a probe over some blocks. Big ones without a text are made again from the repository, which

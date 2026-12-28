@@ -225,7 +225,7 @@ priv fn Reader.reindex(mut r: Reader, size: u64) {
 priv fn Reader.keep(mut r: Reader, key: u64, key2: u64, kind: u8, move content: Vec<u8>) -> u64 {
     let s = r.keys.len()
     r.held += content.len()
-    r.work += content.len() + 512
+    r.work += content.len() + 2048
     r.keys.push(key)
     r.keys2.push(key2)
     r.age.push(r.now)
@@ -370,9 +370,9 @@ pub fn Reader.weigh(mut r: Reader, st: Store, oid: [u8]) -> u64 needs { std.sys.
     let steps: u64 = 0
     while loc != 0 && steps < 100 {
         // What is there already costs nothing.
-        if r.find(loc, 0) != NONE.to_u64() { return steps * 512 }
+        if r.find(loc, 0) != NONE.to_u64() { return steps * 2048 }
         let .Ok(e) = try st.entry(loc) else { return 0 }
-        if e.kind <= KIND_TAG { return e.size + steps * (e.size / 4 + 512) }
+        if e.kind <= KIND_TAG { return e.size + steps * (e.size / 4 + 2048) }
         loc = e.base
         steps += 1
     }
