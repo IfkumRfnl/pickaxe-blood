@@ -55,7 +55,7 @@ for k in range(int(sys.argv[2])):
     e={"PICKAXE_CACHE_DIR":os.path.join(T,"cache%d"%rng.randrange(6))}
     if rng.random()<.6: e["PICKAXE_BATCH"]=rng.choice(["1","3","10","100"])
     if len(sys.argv)>4: e["PICKAXE_WAY"]=sys.argv[4]
-    elif rng.random()<.2: e["PICKAXE_WAY"]=rng.choice(["index","direct"])
+    elif rng.random()<.3: e["PICKAXE_WAY"]=rng.choice(["index","direct","newest"])
     todo.append((rng.choice(repos),query(),e))
 with ThreadPoolExecutor(4) as ex:
     for r in ex.map(one,todo): C.update(r)

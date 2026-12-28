@@ -371,8 +371,12 @@ def trust(args, world):
         for p in paths:
             os.chown(p, uid, 0, follow_symlinks=False)
 
-    search(["config"], "no index, nothing known", PICKAXE_NO_INDEX="1")
-    search(["config", "var"], "the first search")
+    # What is noted about git and the repository is no index, so it is kept without one as well.
+    search(["config", "var"], "no index, nothing known", PICKAXE_NO_INDEX="1")
+    if any(os.path.isdir(os.path.join(world.at("notes"), n)) for n in os.listdir(world.at("notes"))):
+        failed += 1
+        print("DIFFERENCE trust: a search without an index made one")
+    search([], "the first search with one")
     search([], "the second")
     search([], "no index, but a note", PICKAXE_NO_INDEX="1")
     search([], "-G", ("-Gfoo",))

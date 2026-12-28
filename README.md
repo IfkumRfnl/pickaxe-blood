@@ -10,9 +10,7 @@
   <img src="assets/bench-light.svg" alt="Benchmark: the first search is 3.4x as fast as git log on express, 6.1x on git, 6.1x on rust and 44x on git with 3,000 snapshot refs; every later one 40x, 179x, 202x and 1,622x. Searches of one file or a small folder are 2.0x to 5.9x as fast, with an index or without" width="100%">
 </picture>
 
-Six searches of the whole history per repository, then one of a single file and one of a small folder, all picked by a rule before anything was timed. git ran in its best shape: one pack, a commit-graph, a warm cache, a larger delta cache. Both may use every core; git's search uses one. The index takes 6 MB for express, 131 MB for git and 439 MB for rust, whose packs have 11 MB, 337 MB and 1226 MB.
-
-One kind of search git often wins: the newest few hits of a very common word, with `-n1` or `-n5`. It stops in milliseconds there, where this takes [up to half a second](DESIGN.md#searches-that-end-after-a-few-hits). For a rare word it is the other way round, by far.
+Six searches of the whole history per repository, two that stop after the newest five hits, then one of a single file and one of a small folder, all picked by a rule before anything was timed. git ran in its best shape: one pack, a commit-graph, a warm cache, a larger delta cache. Both may use every core; git's search uses one. The index takes 6 MB for express, 131 MB for git and 439 MB for rust, whose packs have 11 MB, 337 MB and 1226 MB.
 
 Every output was compared with git's, and had one differed, nothing would have been recorded. [Method](DESIGN.md#the-benchmark) and [raw numbers](bench/results.json), or run it yourself: `node bench/run.mjs`.
 
@@ -77,6 +75,7 @@ git() {
 - **It searches what changed, not what is there.** Each version of a file is kept as the lines that differ from the version before it. The number of times a text occurs follows by addition.
 - **One pass answers for every commit.** git counts each version again for each commit that touches it. Here every line that ever changed is read once, on all cores.
 - **An index rules out the rest.** For every three bytes in a row it knows which blocks of history have them, so a later search unpacks only a handful. Of pictures, models and other binary files it knows what is readable in them, and leaves the rest alone. It holds nothing that can go out of date, and a damaged one is ignored.
+- **Five hits cost five hits.** A search with `-n`, or one that ends in `| head`, begins at the newest commits, on all cores, and stops at the last hit it needs. Often one small file is enough to know that a commit is one.
 - **One file costs one file.** A search limited to a file or a small folder follows only the commits that matter to it and compares nothing but the way to that path. It never opens the index.
 - **Snapshots cost what they change.** Thousands of saved working trees that all add the same folder are each kept as the difference to the most similar one.
 - **The costly work comes last.** Rename detection and real diffs run only for commits that could still be hits, and then exactly as git does them.

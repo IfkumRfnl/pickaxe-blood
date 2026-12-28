@@ -33,9 +33,11 @@ Three decisions cause that:
 | Compare a snapshot with its parent, file by file | tens of thousands of files, for each of thousands of snapshots | A long list of changed files is kept as a patch on the most similar one |
 | One core | | Unpacking, comparing, searching and compressing use all of them |
 
-### Two ways to search
+### Three ways to search
 
-A search of the whole history and a search of one file have nothing in common but the answer. The first is worth an index. The second needs a few hundred objects out of a million, and git, which looks only at those, is quick at it. So there are two ways, and they share everything from the counting on.
+A search of the whole history, one of a single file and one for the newest few hits have nothing in common but the answer. The first is worth an index. The second needs a few hundred objects out of a million, and git, which looks only at those, is quick at it. The third needs a few commits. So there are three ways, and they share the rules by which a commit is judged.
+
+**The newest commits first**, when only a few hits are wanted: see "Searches that end after a few hits". When there are not enough among them, one of the other two goes on.
 
 **Directly**, for a file or a small folder (`src/direct.blood`). This way never opens the index, and what it costs depends on the history of those paths, not on the size of the repository or of anything we keep.
 
@@ -69,13 +71,14 @@ One folder per repository in the user's cache folder, never inside the repositor
 
 - Everything in it is stored under the hash of a commit, tree or file, so it can be incomplete but not out of date.
 - Which commits a search covers never comes from the index: refs, the walk and the path limits are read from the repository every time.
-- **It is opened in steps.** The files are mapped. Every search takes the small tables about commits into memory, a few megabytes. A question to the filter reads some rows of it. The lists of files, names and versions are only taken in when something was found or a commit is new. Each table, group of rows and block has a checksum, looked at before what it covers is used. If one is wrong, the search starts again as if there were no index.
+- **It is opened in steps.** The files are mapped. Every search takes the small tables about commits into memory, a few megabytes. A question to the filter reads some rows of it. Of a common text each batch of commits reads only the blocks that it needs, newest first. The lists of files, names and versions are only taken in when something was found or a commit is new. Each table, group of rows and block has a checksum, looked at before what it covers is used. If one is wrong, the search starts again as if there were no index.
+- **A block says which versions it speaks of,** as the lowest and the highest of their numbers. Numbers are given as the history is read, from the newest commit on, so a few commits need few blocks.
 - **It is written while searching.** Every worker puts its finished blocks into the new file at once, at a place of its own. So the packed text never lies in memory.
 - **Big records can do without their text.** A record of 1 MB or more has a block to itself. From 8 MB on its text is never kept, and the others lose theirs, largest first, when the index would exceed 40% of the packs. The filter stays, in slices of 256 KB, and when it lets a search through, the two versions are read from the repository again. What comes out is the same record.
 - **And not every one that the filter lets through has to be read.** With path limits it may be a file somewhere else, and `-G` does not look into a file that git takes for binary. When 4 MB or more of big records are left, the lists of files say which versions the search is about, and the others are left out. A version that another one is described against stays in, because the other's count builds on it. Attributes can make any file a text, so they are looked up first.
 - Two processes that save at the same time both write good segments, and the last `head` wins. The other's segment is deleted by a later run.
 - All indexes together stay below 4 GB (`PICKAXE_CACHE_MB`). The ones used least recently go first.
-- `PICKAXE_NO_INDEX=1` neither reads nor writes one.
+- `PICKAXE_NO_INDEX=1` neither reads nor writes one. The notes about git and about whom it trusts (below) are no index and are kept.
 - The index of another version is no index: its `head` begins with another line.
 
 ### The filter
@@ -123,7 +126,7 @@ Anything else runs `git log` with the same arguments, before a byte is printed. 
 There are two shades of this:
 
 - **All of it goes to git:** options that change the walk or draw it (`--graph`, `--follow`, `--topo-order`, `-L`), `--all-match` with several patterns, replace refs, grafts, shallow and partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, `A...B` with path limits, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
-- **Only the printing goes to git:** `-p`, `--stat`, `--name-only`, `--diff-filter`, `--author`, `--grep` and their like. The commits are found here, and git is given just those, which takes milliseconds.
+- **Only the printing goes to git:** `-p`, `--stat`, `--name-only`, `--diff-filter`, `--author`, `--grep` and their like. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
 
 ## What was measured
 
@@ -159,7 +162,7 @@ What lost:
 
 ### The benchmark
 
-`bench/run.mjs`. Whole programs, output through a pipe, all cores for everyone. Six searches of the whole history per repository, chosen from the pinned tree by a rule in `bench/repos.mjs` that was fixed before anything was timed: the word in the most files, a word that occurs once, one that never does, one added recently, the rare one as a `-G` pattern, and the common one within the largest folder. Then the common word again in one file, the source file that the newest 1,000 commits changed most often, and in one small folder, the one of 10 to 100 files whose source files they changed most often.
+`bench/run.mjs`. Whole programs, output through a pipe, all cores for everyone. Six searches of the whole history per repository, chosen from the pinned tree by a rule in `bench/repos.mjs` that was fixed before anything was timed: the word in the most files, a word that occurs once, one that never does, one added recently, the rare one as a `-G` pattern, and the common one within the largest folder. Then the common word again in one file, the source file that the newest 1,000 commits changed most often, and in one small folder, the one of 10 to 100 files whose source files they changed most often. And the newest five hits of the common word (`-n5`), once with `-S` and once with `-G`.
 
 git gets one pack, a commit-graph with changed-path filters, a warm cache and `core.deltaBaseCacheLimit=2g`.
 
@@ -217,7 +220,7 @@ Five rounds each for pickaxe, 15 for the single files and folders. git had five 
 
 These times come from another cloud machine than the ones in the sections below, a slower one for git as well. So the program was also compared with the third version on it, in turns: 58 searches, first, later and without an index, on all four repositories. The new times are 0.99 of the old ones (geometric mean), and none is more than 7% longer. The numbers above belong to the program as it is written for Blood 0.0.25. That one was compared with the version before it in the same way, both built with 0.0.25: later searches take 0.99 of the time on git and 1.00 on rust, those of one file or small folder 1.00.
 
-What the table shows as well: the first search of a very large folder in rust takes about as long as git, because it makes the index for all that follow. And there is a search where git is faster: a few hits of a very common text at the newest end of the history, see "Searches that end after a few hits".
+What the table shows as well: the first search of a very large folder in rust takes about as long as git, because it makes the index for all that follow.
 
 Jujutsu 0.46 has the closest thing to a rival, `jj log -r 'diff_lines(...)'`. It is not in the chart, because it answers another question: with its own diff, and merges compared with a merge of their parents, 20 of 84 commits on express were different from `git log -G`. It took 1.9 s where git took 0.8 s. The other tools we found are front ends that run git.
 
@@ -269,47 +272,50 @@ What was decided on the way:
 
 ### Searches that end after a few hits
 
-`-n5` used to be judged like a search without a limit: with an index, the first batch had 8,192 commits, and in most repositories that is all of them. The counts are quick to look at, but a pattern that many versions have needs a diff for every commit, and on macOS git's opinion of many. `-G'reconstruct' -n5` took 1.55 s on a Mac where git took 0.31 s.
+For the newest few hits of a common word git looks at the newest commit, then at the next, and stops at the last hit that is wanted. This program used to load the history and ask the index about all of it first, so git won `-n1` by up to 59x. Now a search with `-n` begins like git, with three advantages: it settles a commit without looking at all of it, it has all cores, and it knows from the index whether a text is a common one.
 
-- **With `-n` the first batch is small,** four commits for each hit that is wanted, and each batch after it is four times as large.
+**A first look at the newest commits** (`src/newest.blood`). The walk is the one for path limits, which reads commits from the commit-graph as it gets to them, and neither the history nor a table of the index is loaded.
+
+- **Commits stream.** Each core takes the next one, and results are taken in order. When enough hits stand in front without a gap, everything stops, even in the middle of a file. The first commits are settled on one core, because to wake the others takes 0.7 ms, longer than most of these searches need.
+- **A commit is settled as early as possible** (`src/settle.blood`). For `-S`, one changed file whose two counts differ makes it a hit whatever the other files say, so the small files come first, and a file of megabytes is not unpacked if it can be helped. For `-G` the same holds for one whose changed lines match. git looks at every file of every commit, which costs it 80 ms in one commit near the top of rust.
+- **When exactly is that certain?** Not before it is known that a commit has no more files that came and went than git's limit for renames, because git says something about that. Not when a program converts files, because git converts all of them first and stops if one fails. A file that came is only a hit by itself if none went, or if none of those that went has the same count, whatever git pairs it with. Attributes are asked before a match of `-G` counts, and a line that depends on the locale is never certain. All that is left goes to the code that judges every other commit, for this one commit, and to git if that says so.
+- **Folders that are new are opened one at a time.** A saved working tree can add 25,000 files. If nothing went, the first of them that holds the text settles it. A folder in which nothing was found is remembered by its tree, and the next snapshot has the same ones.
+- **With path limits the walk itself is the work,** because it compares trees to find its way. It runs on a core of its own beside those that settle what it finds, and all stop together. Of a merge it only asks whether it differs from a parent, so the first difference ends the comparison, as in git.
+- **What is wrong with a commit counts only when git gets there.** A missing object or a damaged commit behind the last hit is no error, and too many files for renames are only mentioned if git would have met them.
+
+**The look has a stake** (`src/stake.blood`), counted in bytes to unpack. The filter is asked first how much of all records may hold the text; for a common one that is clear after a single piece of the filter, and a rare one drops out of each piece early. A rare text is left to the index after next to nothing. For a common one a fortieth of what the index would read may be spent in vain. Beyond that the look goes on as long as the last hit is expected before a third of what the other way costs, and with each hit the distance between them is known better. Without an index the packs take the place of the records.
+
+**The other way goes on bit by bit.** It used to search all blocks that may hold the text before it judged one commit. Now, if that is more than 24 MB, each batch of commits searches the blocks with versions that it needs, together with those that these are described against. For the hits of a search without a limit that costs nothing, as all blocks have to be read anyway, and the newest are printed after a tenth of the time.
+
+**`pickaxe -Sword | head -5`** is the same question, and the usual way to ask it for a coding agent. With an index the newest hits come first by themselves. Without one a search with no limit also takes a look, for at most ten hits and an eightieth of what it will cost. And it asks the pipe now and then whether anybody still reads. git notices that when it prints the next hit. (On Linux. Elsewhere the next line finds out.)
+
+**What counts as enough:**
+
 - **When git prints the hits** (`-p`, `--stat`), the search ends at enough hits that need no confirmation. An option that can make git leave out a hit (`--author`, `--grep`, `--diff-filter`, and every one that is not on the short list in `only_shows`) takes that shortcut away: a hit is then only enough once git has printed it.
-- **Only the doubtful commits go to git.** Before, all hits of a batch went along with them. Doubtful is also a commit with a converted file that we have no text of, even when another file makes it a hit: git converts them all and stops if that fails.
-- **A converter that fails** no longer ends in a hand-over, which did all the work twice and could keep nothing for the index. The commit that git stops at is found by halving. In a repository with 15,800 commits and one Word file with a password, a word that never occurs went from 5.0 s to 0.7 s; git takes 3.6 s to get to that file.
+- **Only the doubtful commits go to git.** Doubtful is also a commit with a converted file that we have no text of, even when another file makes it a hit: git converts them all and stops if that fails.
+- **A converter that fails** does not end in a hand-over, which would do all the work twice and could keep nothing for the index. The commit that git stops at is found by halving. In a repository with 15,800 commits and one Word file with a password, a word that never occurs takes 0.7 s; git takes 3.6 s to get to that file.
+- **What is out stays out.** When the look gives up after some hits, the other way begins from the start and leaves out what has been printed. So both have to print the same, and the time that `%ar` counts from is read once per run.
 
-On a Windows laptop, a private repository with 1,300 commits, medians of three:
+The steps, `-S` with the common word and an index, milliseconds on one cloud machine, with other work going on now and then:
 
-| Search | git | Before | Now |
-|---|---|---|---|
-| `-G` with an operator, common, `-n1` | 298 ms | 608 ms | 106 ms |
-| the same, `-n5` | 427 ms | 598 ms | 180 ms |
-| the same, `-n20` | 941 ms | 608 ms | 306 ms |
-| `-G`, common word, `-n5` | 255 ms | 48 ms | 21 ms |
-| `-S`, common word, `-n5` | 266 ms | 31 ms | 19 ms |
-| `-S`, the same, `-n3 -p`: git shows the commits | 265 ms | 298 ms | 283 ms |
-| `-S`, the same, `-n3 --author=…`: git picks from the commits | 263 ms | 296 ms | 298 ms |
-
-Against git 2.98 on the four repositories of the benchmark, with its words, by `bench/few.mjs`, taken before the move to Blood 0.0.25 and on the slower machine of that time: git / pickaxe without any index / with one. Medians of seven, of three where a search takes a second or more, and one run where it takes more than ten. Every output was compared. The rare words have one or two hits, so a larger limit than `-n5` changes nothing for them. Where git is the fastest of the three, its time is bold.
-
-| Repository | Search | `-n1` | `-n5` | `-n20` |
+| | git's repository, `-n1` / `-n20` / `-n100` | 3,000 snapshots, `-n20` | Folder `t`, `-n1` | Rare word, `-n1` |
 |---|---|---|---|---|
-| express | common, `-S` | **5.4 ms** / 12 ms / 14 ms | **12 ms** / 15 ms / 14 ms | 32 ms / 29 ms / 14 ms |
-|  | common, `-G` | **5.8 ms** / 12 ms / 15 ms | **13 ms** / 14 ms / 16 ms | 43 ms / 33 ms / 22 ms |
-|  | rare, `-S` | 252 ms / 92 ms / 8.2 ms | 464 ms / 90 ms / 8.4 ms | the same as `-n5` |
-|  | rare, `-G` | 281 ms / 50 ms / 8.5 ms | 1.2 s / 98 ms / 12 ms | the same as `-n5` |
-| git | common, `-S` | **18 ms** / 73 ms / 219 ms | **60 ms** / 88 ms / 224 ms | 123 ms / 90 ms / 210 ms |
-|  | common, `-G` | **8.5 ms** / 79 ms / 241 ms | **69 ms** / 87 ms / 223 ms | 187 ms / 108 ms / 224 ms |
-|  | rare, `-S` | 17.0 s / 2.2 s / 37 ms | 17.4 s / 2.1 s / 38 ms | the same as `-n5` |
-|  | rare, `-G` | 39.3 s / 2.2 s / 37 ms | 40.3 s / 1.9 s / 37 ms | the same as `-n5` |
-| rust | common, `-S` | **92 ms** / 315 ms / 471 ms | **112 ms** / 289 ms / 476 ms | **264 ms** / 328 ms / 468 ms |
-|  | common, `-G` | **8.5 ms** / 260 ms / 502 ms | **140 ms** / 326 ms / 510 ms | **216 ms** / 449 ms / 529 ms |
-|  | rare, `-S` | 59.8 s / 10.3 s / 232 ms | 1 min 35 s / 9.8 s / 207 ms | the same as `-n5` |
-|  | rare, `-G` | 1 min 38 s / 9.5 s / 261 ms | 3 min 11 s / 9.4 s / 266 ms | the same as `-n5` |
-| snapshots | common, `-S` | **123 ms** / 146 ms / 172 ms | 1.1 s / 147 ms / 182 ms | 3.7 s / 163 ms / 180 ms |
-|  | common, `-G` | 181 ms / 148 ms / 178 ms | 2.1 s / 159 ms / 186 ms | 7.1 s / 161 ms / 174 ms |
-|  | rare, `-S` | 5 min 6 s / 3.3 s / 44 ms | 4 min 54 s / 3.7 s / 47 ms | the same as `-n5` |
-|  | rare, `-G` | 8 min 52 s / 3.3 s / 64 ms | 9 min 58 s / 3.4 s / 62 ms | the same as `-n5` |
+| git 2.98 | 15 / 105 / | 3,300 | 26 | 17,000 |
+| Before | 209 / 212 / 187 | 180 | 138 | 29 |
+| 1. The newest commits first, on all cores | 6.6 / 31 / | 87 | | 49 |
+| 2. New folders are opened one at a time | 6.5 / 27 / | 32 | | |
+| 3. The filter is asked before the look, not after it | 7.0 / 29 / 187 | 34 | 157 | 29 |
+| 4. The walk beside the other cores, merges only until they differ | 7 / 30 / | 34 | 20 | |
+| 5. The index block by block | 7 / 30 / 51 | 34 | 20 | 30 |
 
-**With a common word, git is often faster.** It looks at the newest commits, finds what it needs there and stops. This program has a start that does not depend on the limit: it reads the list of commits, and with an index it asks the whole history first, which for a common word means reading many blocks. That comes to 10 to 20 ms on express, 70 to 240 ms on git and 260 to 530 ms on rust, so that git wins `-n1` there by 2x to 59x and most searches with `-n5`. The more hits are wanted, and the longer git has to look for them, the sooner that turns around: at `-n20` git is ahead on rust alone, by up to 2.4x, and on git only of the search with an index. With the snapshots and `--all`, `-n1` is about even, and from `-n5` on git pays for the folders that they add. For a rare word the limit does not help git at all: it goes on to the commit that has the word, or to the end.
+What lost:
+
+- **Waking the other cores at once.** `-n1` took 11 ms on git's repository instead of 6.5: they begin with files that nobody needs in the end, and those must be finished. Now one that unpacks a chain of versions stops between two of them, and the first commits are looked at alone.
+- **Asking the filter while the first commits are looked at.** It costs 0.2 ms for a common text and up to 2 ms for a rare one, and not to know the answer cost rare texts 6 to 70 ms.
+- **Comparing far ahead of the walk.** For a search of all hits of a file that is worth it. Here it compared four times as many commits as the walk got to.
+- **Adding up hits only up to the first gap** when judging whether to go on. The hits behind it say as much about how frequent they are, and without them the look gave up one time in ten just before the end.
+
+TABLE
 
 ## How it was compared with git
 
@@ -402,9 +408,5 @@ Times of both on the same private repository with 1,300 commits. "First" builds 
 | `-G`, whole history, 4 hits | 1.31 s | 8 ms | 6 ms | 2.62 s | 18 ms | 19 ms |
 | `--all`, 1,469 and 680 refs | 6.36 s | 364 ms | 141 ms | 5.38 s | 966 ms | 250 ms |
 | One file | 10 ms | 5 ms | 5 ms | 34 ms | 20 ms | 19 ms |
-| `-G` with an operator, `-n5` | 196 ms | 74 ms | 73 ms | 332 ms | 162 ms | 160 ms |
-| `-G`, `-n1`, the newest commit is a hit | 12 ms | 14 ms | 14 ms | 23 ms | 32 ms | 31 ms |
-
-The last row is slower than git, which has its answer after one commit. So are some searches with `-n5` when there is no index: up to 407 ms on the M2 where git takes 196 ms.
 
 `blood build` makes a program for Apple's processors. Intel Macs are not an official target of Blood 0.0.25 ([anomalyco/blood#179](https://github.com/anomalyco/blood/issues/179)), but what it builds for `x86_64-apple-macosx15.0` runs there.
