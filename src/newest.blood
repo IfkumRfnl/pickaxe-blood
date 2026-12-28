@@ -301,9 +301,10 @@ priv fn Looker.go_through(mut w: Looker, st: Store, next: std.sync.Atomic<u64>, 
             at += 1
         }
         if st.halt.load(.Relaxed) { return OPEN }
-        if w.judge.reader.work > limit { return HEAVY }
         let (path, old, new) = w.triple(order[n])
-        if order.len() > 1 && w.weight(st, old, new) > level { w.late.push(n.to_u32()); continue }
+        let weight = w.weight(st, old, new)
+        if w.judge.reader.work + weight > limit { return HEAVY }
+        if weight > level && order.len() > 1 { w.late.push(n.to_u32()); continue }
         w.done.push(order[n])
         if n < w.changed.len() {
             let v = w.pair(st, path, old, new)?
@@ -342,6 +343,7 @@ priv fn Looker.go_through(mut w: Looker, st: Store, next: std.sync.Atomic<u64>, 
 priv fn Looker.look_inside(mut w: Looker, st: Store, limits: PathSpec, f: Folder, limit: u64) -> u8 needs { std.sys.Fs } fails { Handoff } {
     if w.empty.find(f.id, 0) != NONE { return MISS }
     if st.halt.load(.Relaxed) { return OPEN }
+    if w.judge.reader.work > limit { return HEAVY }
     let passed = w.passed
     std.mem.swap(mut w.diffs.paths, mut w.h.paths)
     std.mem.swap(mut w.diffs.blobs, mut w.h.blobs)
@@ -669,13 +671,17 @@ pub fn Stake.now(b: Stake, found: u64, wanted: u64) -> u64 {
     std.num.max(b.base, if far > b.gap { far - b.gap } else { 0 })
 }
 
-/// A stake for a text that the filter finds in `some` bytes of the records out of `total`. One that is in
-/// nearly every block is in every hundred kilobytes of changes, and so the next hit is near.
-pub fn Stake.of(some: u64, total: u64, bet: u64) -> Stake {
-    let all = some / 5 * 2 + total / 40
-    let part = std.num.clamp(some * 100 / std.num.max(total, 1), 1, 100)
-    let gap = std.num.min(total / 300, bet)
-    Stake { base: some / 40 + total / 1000, most: all / 3 / 100 * part + bet, gap: gap * 100 / part * 100 / part * 100 / part * 100 / part }
+/// A stake for a text of this weight. One that is in nearly every block is in every hundred kilobytes of
+/// changes, and so the next hit is near. And to unpack twice the size of the tables takes about as long as to
+/// take them in, which is where the other way begins.
+pub fn Stake.of(w: Weight, bet: u64) -> Stake {
+    let part = std.num.clamp(w.some * 100 / std.num.max(w.total, 1), 1, 100)
+    let all = w.some / 5 * 2 + w.total / 40
+    Stake {
+        base: std.num.min(w.some / 40 / 100 * part, w.tables) + w.total / 2000,
+        most: std.num.min(all / 3 / 100 * part, w.tables * 6) + bet,
+        gap: std.num.min(w.total / 300, bet) * 100 / part * 100 / part * 100 / part * 100 / part,
+    }
 }
 
 /// What it may cost to look at the newest commits first: that depends on how much the index would have to
@@ -685,14 +691,14 @@ priv fn Stake.ask(st: Store, store: IndexFiles, probe: Probe) -> Stake needs { s
     for p in st.packs { packs += p.data.len() }
     let maps = Vec.new_linear<std.ReadMap>()
     let names: Vec<str> = if store.home.is_empty() { [] } else { map_index(store.dir, st.sizes, mut maps) }
-    let much: Option<(u64, u64)> = .None
+    let much: Option<Weight> = .None
     if names.len() > 0 {
         let files = [maps[k].view_of() for k in 0..names.len()]
         much = Index.weigh(store.dir, st.sizes, names, files, probe.texts(), 16_000_000)
     }
     Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
     match much {
-        .Some((some, total)) => Stake.of(some, total, st.sizes.bet),
+        .Some(w) => Stake.of(w, st.sizes.bet),
         .None => Stake { base: packs / 4, most: packs * 2 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) },
     }
 }
@@ -737,6 +743,8 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     // Is it worth a look? The filter of the index knows whether the text is a common one.
     let stake = if way == "newest" { Stake { base: std.u64.MAX / 4, most: 0, gap: 0 } } else { Stake.ask(st, store, finder.case.probe) }
     watch.lap("asking the filter")
+    // Where even the first commits take long to list, a rare text is better left to the index.
+    if question.tip_flags.len() > 100 && stake.now(0, wanted) < st.sizes.look { return .None }
     // The first few on this core alone: to wake the others would take longer.
     let alone = std.num.min(st.sizes.look, stake.now(0, wanted))
     while l.front.hits < wanted {
@@ -745,7 +753,8 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
         l.fill(l.front.at + 1, alone, q.skip)
         if l.front.at >= l.queue.len() { break }
         let trees = trees_of(l.commits, l.queue[l.front.at])
-        let got = l.lookers[0].settle(st, question.limits, trees, alone - spent)
+        // One that was begun may take longer than that.
+        let got = l.lookers[0].settle(st, question.limits, trees, std.num.min(stake.now(0, wanted) - spent, st.sizes.heavy))
         if got == OPEN || got == HEAVY { break }
         l.front.state[l.front.at] = got
         l.front.move_on(wanted)

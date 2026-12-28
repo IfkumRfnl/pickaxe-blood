@@ -425,8 +425,22 @@ pub fn Counts.cover(mut c: Counts, blobs: u64) {
 /// differences up along the bases.
 @overflow(wrap)
 pub fn Counts.add(mut c: Counts, bases: Table, done: [BlockDone]) {
+    if !c.take(bases, done) { return }
+    for first in 0..bases.size() / 4 { c.sum_up(bases, first) }
+}
+
+/// The same when some blocks have not been searched yet: only these blobs are added up. The blocks of all
+/// that they build on have been searched.
+pub fn Counts.add_some(mut c: Counts, bases: Table, done: [BlockDone], blobs: [u32]) {
+    if !c.take(bases, done) { return }
+    for b in blobs { c.sum_up(bases, b.to_u64()) }
+}
+
+/// Takes in what was found. False as long as that is nothing.
+@overflow(wrap)
+priv fn Counts.take(mut c: Counts, bases: Table, done: [BlockDone]) -> bool {
     if any_hits(done) { c.any = true }
-    if !c.any { return }
+    if !c.any { return false }
     let n = bases.size() / 4
     if c.count.len() == 0 {
         c.count = Vec.filled(n, 0)
@@ -446,25 +460,31 @@ pub fn Counts.add(mut c: Counts, bases: Table, done: [BlockDone]) {
         }
     }
     for d in done { for b in d.doubt { c.touched[b.to_u64()] = true } }
+    true
+}
+
+/// Adds the differences up along the bases of one blob.
+@inline
+@overflow(wrap)
+priv fn Counts.sum_up(mut c: Counts, bases: Table, first: u64) {
+    if c.summed[first] { return }
     let chain: Vec<u32> = []
-    for first in 0..n {
-        let b = first
-        while !c.summed[b] {
-            let base = bases.at(b)
-            // One without a record may get it later.
-            if base == NO_RECORD { break }
-            c.summed[b] = true
-            if base == NONE { break }
-            chain.push(b.to_u32())
-            b = base.to_u64()
-        }
-        while chain.try_pop() is .Some(last) {
-            let x = last.to_u64()
-            let o = bases.at(x).to_u64()
-            c.count[x] += c.count[o]
-            c.sum[x] += c.sum[o]
-            if c.unsure[o] { c.unsure[x] = true }
-        }
+    let b = first
+    while !c.summed[b] {
+        let base = bases.at(b)
+        // One without a record may get it later.
+        if base == NO_RECORD { break }
+        c.summed[b] = true
+        if base == NONE { break }
+        chain.push(b.to_u32())
+        b = base.to_u64()
+    }
+    while chain.try_pop() is .Some(last) {
+        let x = last.to_u64()
+        let o = bases.at(x).to_u64()
+        c.count[x] += c.count[o]
+        c.sum[x] += c.sum[o]
+        if c.unsure[o] { c.unsure[x] = true }
     }
 }
 

@@ -13,9 +13,9 @@
 /// tables about commits, some rows of the filter, and a handful of blocks.
 namespace pickaxe
 
-const MAGIC: str = "pickaxe-segment-5\n"
+const MAGIC: str = "pickaxe-segment-6\n"
 /// The first line of `head`. Another version's list is no list.
-const HEAD: str = "pickaxe index 5"
+const HEAD: str = "pickaxe index 6"
 const SECTIONS: u64 = 25
 const FOOTER: u64 = 18 + 8 + 8 + 6 * 8 + 25 * 24 + 8
 
@@ -293,7 +293,7 @@ pub fn Index.rest(mut x: Index, mut h: History, mut r: Records, workers: u64) ne
     }
 }
 
-const BLOCK_ROW: u64 = 44
+const BLOCK_ROW: u64 = 52
 const CHUNK_ROW: u64 = 24
 
 priv fn block_row(d: [u8], i: u64) -> BlockRef {
@@ -302,6 +302,7 @@ priv fn block_row(d: [u8], i: u64) -> BlockRef {
         from: std.bytes.load_u64_le(d, at), len: std.bytes.load_u32_le(d, at + 8), raw: std.bytes.load_u32_le(d, at + 12), text: std.bytes.load_u32_le(d, at + 16),
         sum: std.bytes.load_u64_le(d, at + 20), chunk: std.bytes.load_u32_le(d, at + 28), column: std.bytes.load_u32_le(d, at + 32).to_u16(),
         columns: std.bytes.load_u32_le(d, at + 36).to_u16(), blob: std.bytes.load_u32_le(d, at + 40),
+        first: std.bytes.load_u32_le(d, at + 44), last: std.bytes.load_u32_le(d, at + 48),
     }
 }
 
@@ -315,6 +316,8 @@ priv fn push_block_row(mut out: Vec<u8>, b: BlockRef) {
     out.push_u32_le(b.column.to_u32())
     out.push_u32_le(b.columns.to_u32())
     out.push_u32_le(b.blob)
+    out.push_u32_le(b.first)
+    out.push_u32_le(b.last)
 }
 
 priv fn chunk_row(d: [u8], i: u64) -> ChunkRef {
@@ -370,13 +373,24 @@ pub fn Index.ask(x: Index, texts: [Vec<u8>]) -> Vec<(u32, BlockRef)> fails { Han
     todo
 }
 
-/// How common a text is: how many bytes of records the filter leaves to be read for it, and how many there
-/// are. `.None` when the index is damaged. Takes nothing else into memory, and stops once `plenty` have
+/// How common a text is.
+@derive(Copy)
+pub struct Weight {
+    /// How many bytes of records the filter leaves to be read for it, and how many there are.
+    some: u64
+    total: u64
+    /// How large the tables are that have to be taken in before the first of them is read.
+    tables: u64
+}
+
+/// Finds out how common a text is. `.None` when the index is damaged. Takes nothing else into memory, and stops once `plenty` have
 /// come together: then the rest is likely to be like what was seen.
-pub fn Index.weigh(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [Vec<u8>], plenty: u64) -> Option<(u64, u64)> {
+pub fn Index.weigh(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [Vec<u8>], plenty: u64) -> Option<Weight> {
     let x = Index.none(dir, sizes)
     if !x.open_all(names, files) { return .None }
     let (left, seen, all) = (0u64, 0u64, 0u64)
+    let tables: u64 = 0
+    for s in x.segments { tables += s.data.len() - s.section(S_DATA).len() }
     let may: Vec<bool> = []
     // The newest segment comes last.
     for i in 0..x.segments.len() {
@@ -401,7 +415,7 @@ pub fn Index.weigh(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [
             for c in b.column.to_u64()..b.column.to_u64() + b.columns.to_u64() { if c < may.len() && may[c] { left += b.text.to_u64(); break } }
         }
     }
-    .Some((if left >= plenty && seen > 0 { left * (all / 1024 + 1) / (seen / 1024 + 1) } else { left }, all))
+    .Some(Weight { some: if left >= plenty && seen > 0 { left * (all / 1024 + 1) / (seen / 1024 + 1) } else { left }, total: all, tables })
 }
 
 /// Runs a probe over some blocks. Big ones without a text are made again from the repository, which
