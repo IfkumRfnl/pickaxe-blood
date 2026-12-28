@@ -12,6 +12,12 @@ git init -q -b main r; cd r; mkdir d
 echo foo > b; git add .; c 1; echo foo > d/b; git add .; c 2; echo foo > a; git add .; c 3; echo bar > b; git add .; c 4
 """
 MAILMAP = "echo 'Mapped <m@x> <a@example.com>' > .mailmap; git add .; c map; "
+
+
+def few(looks, numbers=(1, 2, 3, 9), more=" --oneline"):
+    return [look + " -n%d" % n + more for look in looks for n in numbers]
+
+
 CASES = [
     ("plain", BASE, "r", ["-Sfoo", "-Gfoo -- d", "-Sfoo --all --oneline"]),
     ("dot-bare", BASE + MAILMAP + "cd ..; git clone -q --bare r x/.bare; echo 'gitdir: ./.bare' > x/.git; mkdir -p x/d", "x", ["-Sfoo --format='%h %aN'"]),
@@ -93,6 +99,26 @@ mk Z 1; mk X 5; mk R 60; mk Q 80 R; mk P2 90 Q; mk M 10 X P2; mk C 120 M; mk B 1
     ("broken settings", BASE + "git config core.autocrlf xx", "r", ["-Sfoo"]),
     ("a brackets pattern in a locale that is not there", BASE + "printf 'a\\303b\\n' > u; git add .; c 9; printf 'a\\303\\274b\\n' > u; git add .; c 10", "r",
         ["LC_ALL=en_US.UTF-8 ! -G'[\u00fc]' --oneline", "LC_ALL=C.UTF-8 ! -G'[\u00fc]' --oneline", "LC_ALL=C ! -G'[\u00fc]' --oneline"]),
+    ("how many, and how many not", BASE,"r",["-Sfoo -n0","-Sfoo -n0 --format=%q","-Sfoo -n0 -p","-Sfoo -n0 --skip=1 nope","-Sfoo -n -1","-Sfoo -n1 --skip=100","-Sfoo -n1 --skip=1","-Sfoo -n2147483647","-Sfoo -n2147483648","-Sfoo -n1 --skip=2147483648","-Sfoo -n2 -n1","-Sfoo -1 -2 --oneline","-Sfoo -n0 -- nope","-Sfoo -n1 --pretty=nope","-Snone -n1 --pretty=nope","-Snone -n1 --stat=x","-Snone -n1 --date=nope","-Sfoo -n1 --max-count=0","-Sfoo -n1 --max-count=-5 --oneline"]),
+    ("a path is a file, a link, a folder, a submodule", BASE+"rm b; ln -s foo b; git add .; c link; rm b; mkdir b; echo foo > b/x; echo y > b/y; git add .; c folder; git rm -qr b; echo foo > b; git add .; c file; chmod +x b; git add .; c mode; rm b; ln -s foofoo b; git add .; c l2; ln -sfn foo b; git add .; c l3; "
+   "git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),s; git commit -qm sub; git update-index --cacheinfo 160000,$(git rev-parse HEAD),s; git commit -qm sub2; git rm -q --cached s; mkdir s; echo Subproject commit > s/k; git add s; git commit -qm sub3; git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),z/deep/s; git commit -qm deep","r",
+   few(["-Sfoo","-Gfoo","-SSubproject","-GSubproject","-Gcommit --no-renames","-S'commit '","-Sfoo -- b","-GSubproject -- s","-GSubproject -- z","-Gfo+$ --pickaxe-regex"],(1,2,3,9))),
+    ("folders move, split and are copied", BASE+"mkdir -p x/y/z; for i in $(seq 70); do echo line$i foo > x/y/f$i; echo o$i > x/y/z/g$i; done; git add .; c came; git mv x w; c moved; git mv w/y w/v; echo foo >> w/v/f3; git add .; c moved2; mkdir -p k/l; git mv w/v/z k/l/z; echo foo > k/n; git add .; c split; git rm -q w/v/f1; echo line1 foo foo > k/f1; git add .; c almost; cp -r w w2; git rm -qr k; git add .; c copy; git rm -qr w2 w; c gone","r",
+   few(["-Sfoo","-Gfoo","-Sfoo --no-renames","-Go6","-So6","-Sline1","-Gline1 --no-renames","-Sfoo -- w","-Sfoo -- k x"],(1,2,3,9))+["-Sfoo -n2 --name-status","-Sfoo -n9 --diff-filter=R --oneline","-Gfoo -n1 --diff-filter=A --oneline"]),
+    ("one text at many paths, each with its own rule", BASE+"printf '*.x -diff\\n*.t diff\\n*.m binary\\nq/* !diff\\n' > .gitattributes; mkdir q; for e in x t m n; do printf 'foo\\n' > a.$e; printf 'foo\\0\\n' > b.$e; cp a.$e b.$e q; done; git add .; c all; for e in x t m n; do echo foo >> a.$e; git add .; c a$e; echo foo >> b.$e; git add .; c b$e; done; git mv a.x q/c.x; git mv b.n b.t2; c mv; git mv b.t c.x; c mv2; git mv q/a.n q.x; c mv3; git rm -qr q; c rm; printf 'foo\\0' > n.x; printf 'foo\\0' > n.t; git add .; c new","r",
+   few(["-Gfoo","-Sfoo","-Gfoo -a","-Gfoo --no-renames","-Gfoo -- q","-Gfoo -- '*.t'"],(1,2,3,5,20))),
+    ("trees with nothing in them", BASE+"git commit -q --allow-empty -m e1; : > emp; git add .; c emp; t=$(git mktree </dev/null); x=$(printf '100644 blob %s\\tq\\n040000 tree %s\\tnone\\n' $(git rev-parse HEAD:a) $t | git mktree); y=$(echo et | git commit-tree $x -p HEAD); z=$(echo nothing | git commit-tree $t -p $y); w=$(echo back | git commit-tree $x -p $z); git reset -q --hard $w; r=$(echo root | git commit-tree $t); r2=$(echo r2 | git commit-tree $x -p $r); git branch root $r2","r",few(["-Sfoo","-Gfoo","-Sfoo root","-Sfoo --all","-Sfoo -- none","-Sfoo --all -- q none"],(1,2,3,9))),
+    ("dates that are equal or run backwards, and few hits", """git init -q -b main r; cd r
+mk() { n=$1; d=$2; shift 2; b=$(echo "word $n" | git hash-object -w --stdin); t=$(printf "100644 blob $b\\tf\\n100644 blob $b\\tg$((d%3))\\n" | git mktree); p=; for q; do p="$p -p $q"; done
+    git tag $n $(echo $n | GIT_AUTHOR_DATE="@$d +0000" GIT_COMMITTER_DATE="@$d +0000" git commit-tree $t $p); }
+mk A 1700000500; mk B 1700000100 A; mk C 1700000900 B; mk D 1700000050 B; mk E 1700000900 D C; mk F 1700000001 E; mk G 1700000900 A; mk H 1700000000 F G; mk I 0 H; mk J 1700000901 I; mk K 1700000901 J D; mk L 1700000100 K; git update-ref HEAD L""","r",
+   few([p+x for p in ("-Sword","-G'word [A-F]'") for x in (""," --all"," --first-parent"," L ^B"," L ^G -- f"," L G C -- g0 g1"," --since=@1700000200"," --since=@1700000200 --first-parent -- g2"," --until=@1700000800 --all"," --all --skip=4"," K..L"," D..L -- f"," C...L"," --all --no-merges --skip=2 -- g1")],(1,2,3,9)," --format=%s")),
+    # The cores that share a commit must not go on with the files of the one before it. That depends on who comes first, so it is asked often.
+    ("a folder is gone in a commit that all cores share", BASE + "mkdir n; echo foo > n/f; for i in 1 2 3 4 5 6; do echo big$i > b$i; done; git add .; c gone; t=$(git rev-parse HEAD:n); "
+        "for i in $(seq 12); do echo q$i > c$i; done; echo only here > c5; git add .; c came; rm -f .git/objects/$(echo $t | cut -c1-2)/$(echo $t | cut -c3-)", "r",
+        ["PICKAXE_WAY=newest PICKAXE_LOOK=1 PICKAXE_HEAVY=1 PICKAXE_NO_INDEX=1 ! -%shere -n9 --oneline" % look for look in "SG"] * 30),
+    ("the reader goes, and there is no other hit", BASE + "for i in $(seq 40); do echo x$i > x; git add .; c more$i; done", "r",
+        ["-Sbar --oneline | head -1; echo ${PIPESTATUS[0]}", "PICKAXE_BATCH=1 ! -Sbar --oneline | head -1; echo ${PIPESTATUS[0]}"]),
 ]
 
 HEAD = """set -e
@@ -127,7 +153,7 @@ def main():
                 r = subprocess.run(["bash", "-c", "%s %s%s%s" % (before, prog, log, words)], cwd=os.path.join(top, where), env=dict(env, **more), capture_output=True)
                 return r.returncode, r.stdout, r.stderr
             want = ask(git, {})
-            for more in ({}, {}, {"PICKAXE_NO_INDEX": "1"}):
+            for more in ({}, {}, {"PICKAXE_NO_INDEX": "1"}, {"PICKAXE_WAY": "newest", "PICKAXE_LOOK": "1", "PICKAXE_HEAVY": "1"}):
                 got = ask(program, more)
                 compared += 1
                 if got != want:
