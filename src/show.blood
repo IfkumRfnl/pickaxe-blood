@@ -41,8 +41,9 @@ pub linear struct Shows {
     args: Vec<str>
     /// What git puts between two commits; nothing when that is not known, and then one git shows all.
     format: Option<Format>
-    /// The last of `gits` has no order yet. There are to be no more than `most`. `on` is false when there are to be none.
-    idle: bool
+    /// So many of the last ones in `gits` have no order yet. There are to be no more than `most`. `on` is false when
+    /// there are to be none.
+    idle: u64
     on: bool
     most: u64
     /// All hits, a line for each, and how much there is in each of them; how many are with a git, and how much is in
@@ -56,14 +57,18 @@ pub linear struct Shows {
 pub fn Shows.new(q: Query, style: Style, place: Place, most: u64) -> Shows {
     let on = !q.git_does.is_empty()
     Shows {
-        gits: Vec.new_linear<EarlyGit>(), dir: place.dir.clone(), args: if on { show_args(q) } else { [] }, format: if on { (try Format.compile(style)).ok() } else { .None }, idle: false, on, most,
+        gits: Vec.new_linear<EarlyGit>(), dir: place.dir.clone(), args: if on { show_args(q) } else { [] }, format: if on { (try Format.compile(style)).ok() } else { .None }, idle: 0, on, most,
         lines: std.bytes.Bytes.new(), hefts: [], given: 0, weight: 0,
     }
 }
 
-/// Starts a git that will soon be wanted.
-pub fn Shows.get_ready(mut s: Shows) needs { std.sys.Process, std.sys.Clock, std.sys.Threads } {
-    if !s.on || s.idle { return }
+/// Starts as many gits as will be wanted for so many hits: two show a few small commits in half the time.
+pub fn Shows.get_ready(mut s: Shows, hits: u64) needs { std.sys.Process, std.sys.Clock, std.sys.Threads } {
+    let few = if s.format is .Some(_) && hits > 2 { std.num.min(s.most, 2) } else { 1 }
+    while s.on && s.idle < few { s.start_one() }
+}
+
+priv fn Shows.start_one(mut s: Shows) needs { std.sys.Process, std.sys.Clock, std.sys.Threads } {
     let orders = std.sync.Channel.new<Order>(0)
     let said = std.sync.Channel.new<Result<GitSaid, Handoff>>(0)
     let own = std.sync.Channel.new<std.sys.Thread<()>>(0)
@@ -74,7 +79,7 @@ pub fn Shows.get_ready(mut s: Shows) needs { std.sys.Process, std.sys.Clock, std
         .Ok(t) => {
             leave_alone(move t, hand)
             s.gits.push_linear(EarlyGit { orders: move order_door, said: move said })
-            s.idle = true
+            s.idle += 1
         },
         .Err(e) => {
             // There is no thread to be had. The hits are shown in the end.
@@ -101,24 +106,45 @@ pub fn Shows.add(mut s: Shows, id: [u8], weight: u64) {
 
 /// Gives away the hits up to this one.
 priv fn Shows.order(mut s: Shows, until: u64) {
-    if !s.idle || until == s.given { return }
+    if s.idle == 0 || until == s.given { return }
     let input = std.bytes.Bytes.new()
     input.push_bytes(s.lines.view_of()[s.given * 41..until * 41])
     for i in s.given..until { s.weight -= s.hefts[i] }
     s.given = until
-    s.idle = false
-    let _ = s.gits[s.gits.len() - 1].orders.send(Order.Show { input: move input })
+    let at = s.gits.len() - s.idle
+    s.idle -= 1
+    let _ = s.gits[at].orders.send(Order.Show { input: move input })
+}
+
+/// Has those shown that are known, though more may come.
+pub fn Shows.begin(mut s: Shows, sizes: Sizes) needs { std.sys.Process, std.sys.Clock, std.sys.Threads } { if s.format is .Some(_) { let _ = s.share(sizes.shown) } }
+
+/// Takes over all hits of a search, of which some may be with a git already. False when that does not fit together, or
+/// no git was started.
+pub fn Shows.take(mut s: Shows, h: History, hits: [u32], sizes: Sizes) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Threads } {
+    if !s.on || s.gits.len() == 0 { return false }
+    let known = s.hefts.len()
+    for i in 0..std.num.max(known, hits.len()) {
+        if i >= hits.len() { return false }
+        let id = h.commits.id(hits[i].to_u64())
+        // Nobody has weighed these.
+        if i >= known { s.add(id, sizes.shown); continue }
+        let line = std.bytes.Bytes.new()
+        push_hex(mut line, id, 40)
+        if !std.bytes.eq(line.view_of(), s.lines.view_of()[i * 41..i * 41 + 40]) { return false }
+    }
+    s.share(sizes.shown)
 }
 
 /// Shares the hits among as many gits as they are worth. False when there can be none.
-pub fn Shows.share(mut s: Shows, group: u64) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Threads } {
-    let parts = if s.format is .None { 1 } else { std.num.clamp(s.weight / std.num.max(group, 1), 1, std.num.max(s.most, 1)) }
+priv fn Shows.share(mut s: Shows, group: u64) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Threads } {
+    let parts = if s.format is .None { 1 } else { std.num.clamp(s.weight / std.num.max(group, 1), std.num.max(s.idle, 1), std.num.max(s.most, 2)) }
     while s.given < s.hefts.len() && s.on {
         let sum: u64 = 0
         let until = s.given
         while until < s.hefts.len() && (sum == 0 || parts == 1 || sum + s.hefts[until] / 2 < s.weight / parts) { sum += s.hefts[until]; until += 1 }
         if parts > 1 { parts -= 1 }
-        s.get_ready()
+        if s.idle == 0 { s.start_one() }
         s.order(until)
     }
     s.on
@@ -127,7 +153,7 @@ pub fn Shows.share(mut s: Shows, group: u64) -> bool needs { std.sys.Process, st
 /// Prints what the gits have to say, and answers the exit code.
 pub fn Shows.finish(mut s: Shows, mut sink: Sink) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { Handoff } {
     let said: Vec<GitSaid> = []
-    let count = s.gits.len() - (if s.idle { 1 } else { 0 })
+    let count = s.gits.len() - s.idle
     for k in 0..count {
         let got = s.gits[k].said.recv() ?? .Err(Handoff { why: "git does not run" })
         said.push((move got)?)

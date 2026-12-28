@@ -392,7 +392,8 @@ pub fn Index.weigh(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [
     if !x.open_all(names, files) { return .None }
     let (left, seen, all) = (0u64, 0u64, 0u64)
     let tables: u64 = 0
-    for s in x.segments { tables += s.data.len() - s.section(S_DATA).len() }
+    let commits: u64 = 0
+    for s in x.segments { tables += s.data.len() - s.section(S_DATA).len(); commits += s.section(S_COMMITS).len() / 20 }
     let may: Vec<bool> = []
     // The newest segment comes last.
     for i in 0..x.segments.len() {
@@ -417,7 +418,7 @@ pub fn Index.weigh(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [
             for c in b.column.to_u64()..b.column.to_u64() + b.columns.to_u64() { if c < may.len() && may[c] { left += b.text.to_u64(); break } }
         }
     }
-    .Some(Weight { some: if left >= plenty && seen > 0 { left * (all / 1024 + 1) / (seen / 1024 + 1) } else { left }, total: all, tables, commits: x.have.commits })
+    .Some(Weight { some: if left >= plenty && seen > 0 { left * (all / 1024 + 1) / (seen / 1024 + 1) } else { left }, total: all, tables, commits })
 }
 
 /// Runs a probe over some blocks. Big ones without a text are made again from the repository, which

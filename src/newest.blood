@@ -324,7 +324,7 @@ priv fn may_look(q: Query, question: Question, way: str) -> bool {
 
 /// Answers a question from the newest commits, or `.None` when there are not enough hits among them.
 /// Then `sink` may have the first ones already, and `known` what was found out about them.
-pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, move graph: Vec<GraphLayer>, mut r: Reader, mut sink: Sink, mut known: Known) -> Option<u8>
+pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, move graph: Vec<GraphLayer>, mut r: Reader, mut sink: Sink, mut known: Known, mut shows: Shows) -> Option<u8>
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
     if !may_look(q, question, way) { return .None }
@@ -332,17 +332,15 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     // With an index the other way begins with the newest commits as well, and in most repositories it gets there at once.
     if q.max_count < 0 && !store.home.is_empty() && st.packed() < st.sizes.vast && path_exists("${store.dir}/head") { return .None }
     let crew = Crew.new(["${st.dirs[from[k]]}/pack/${names[k]}" for k in 0..names.len()])
-    let shows = Shows.new(q, style, place, std.tasks.Tasks.width())
     // It takes about as long to start git as to find the first hits, so it starts now.
-    shows.get_ready()
-    let answer = try look_with(crew, mut shows, way, q, question, style, place, st, names, from, store, move graph, mut r, mut sink, mut known)
+    shows.get_ready(std.num.max(q.max_count, 0).to_u64())
+    let answer = try look_with(crew, way, q, question, style, place, st, names, from, store, move graph, mut r, mut sink, mut known, mut shows)
     // The answer is out. Helpers that are still busy, or waiting for a turn, hold nobody up any more.
     crew.dismiss(st)
-    shows.release()
     match move answer { .Ok(code) => code, .Err(e) => fail e }
 }
 
-priv fn look_with(crew: Crew, mut shows: Shows, way: str, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, move graph: Vec<GraphLayer>, mut r: Reader, mut sink: Sink, mut known: Known) -> Option<u8>
+priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, move graph: Vec<GraphLayer>, mut r: Reader, mut sink: Sink, mut known: Known, mut shows: Shows) -> Option<u8>
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let watch = Stopwatch.start()
     let o = question.walk
@@ -421,6 +419,8 @@ priv fn look_with(crew: Crew, mut shows: Shows, way: str, q: Query, question: Qu
     }
     // With an index the search that follows writes down what it finds out, so it looks at everything itself.
     if store.home.is_empty() { for i in 0..l.queue.len() { let s = l.front.state[i]; if s == MISS || s == HIT { known.note(l.commits.id(l.queue[i].to_u64()), s) } } }
+    // Those hits that are certain can be shown while the others are looked for.
+    if l.hits.len() > 0 && !l.broken { shows.begin(st.sizes) }
     watch.lap("nothing yet")
     .None
 }
@@ -460,11 +460,7 @@ priv fn Newest.end(
     if q.git_does.is_empty() { return .Some(sink.failed) }
     let hits = std.mem.take(mut l.hits)
     l.commits.show_only(hits, false)?
-    if hits.len().to_i64() <= q.max_count && shows.share(st.sizes.shown) {
-        need_messages(q, st, l.commits.files, [i.to_u32() for i in 0..hits.len()])?
-        return .Some(shows.finish(mut sink)?)
-    }
-    .Some(finish(q, style, place, st, l.commits.files, 0, [i.to_u32() for i in 0..hits.len()], mut sink)?)
+    .Some(finish(q, style, place, st, l.commits.files, 0, [i.to_u32() for i in 0..hits.len()], mut shows, mut sink)?)
 }
 
 /// Whether there is nothing more to look at, or something that only the other way can deal with.
@@ -502,7 +498,9 @@ priv fn Newest.deliver(
         l.commits.show_only(list, true)?
         let index = Index.none("", st.sizes)
         let got: Vec<u32> = []
-        over = finder.show_some(mut l.commits.files, mut index, st, q, place, question.limits, batch, std.tasks.Tasks.width(), mut shower, mut r, mut sink, mut got, mut watch)?
+        // To share little work takes longer than to do it, and a pool of threads would have to be waited for.
+        let workers = if l.commits.files.pairs.size() / 12 < 500 { 1 } else { std.tasks.Tasks.width() }
+        over = finder.show_some(mut l.commits.files, mut index, st, q, place, question.limits, batch, workers, mut shower, mut r, mut sink, mut got, mut watch)?
         for g in got { l.hits.push(list[g.to_u64()]); shows.add(l.commits.id(list[g.to_u64()].to_u64()), st.sizes.heavy) }
     } else if shower is .None {
         for k in 0..list.len() {

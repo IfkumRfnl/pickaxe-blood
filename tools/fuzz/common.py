@@ -270,9 +270,14 @@ def _run_fast(argv, env, cwd, timeout):
         _child.update(pid=pid, late=False)
         signal.signal(signal.SIGALRM, _too_late)
         signal.setitimer(signal.ITIMER_REAL, timeout, 1)
-        status = os.waitpid(pid, 0)[1]
+        began = time.monotonic()
+        _, status, used = os.wait4(pid, 0)
         _child["pid"] = 0
         signal.setitimer(signal.ITIMER_REAL, 0)
+        # On a busy machine everything takes long, but something that hardly computes should not take seconds.
+        wall, cpu = time.monotonic() - began, used.ru_utime + used.ru_stime
+        if wall > 1.5 and cpu < wall / 10:
+            print("STOOD STILL %.1f s, computed %.2f s: ( cd %s && %s )" % (wall, cpu, quote_all([cwd]), quote_all(argv)), {k: v for k, v in env.items() if k.startswith(("PICKAXE_", "BLOOD_"))}, flush=True)
         code = None if _child["late"] else os.waitstatus_to_exitcode(status)
         return Result(code, _contents(out), _contents(err))
     finally:

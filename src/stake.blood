@@ -17,7 +17,9 @@ pub struct Stake { base: u64, most: u64, gap: u64 }
 /// How much may be spent when this many hits have been met and so many are wanted.
 pub fn Stake.now(b: Stake, found: u64, wanted: u64) -> u64 {
     let far = b.most / std.num.max(wanted, 1) * (found + 1)
-    std.num.max(b.base, if far > b.gap { far - b.gap } else { 0 })
+    // What was taken for granted before the first hit counts for less and less.
+    let gap = b.gap / (found + 1) / (found + 1)
+    std.num.max(b.base, if far > gap { far - gap } else { 0 })
 }
 
 /// A stake for a text of this weight. One that is in nearly every block is in every hundred kilobytes of
@@ -27,10 +29,10 @@ pub fn Stake.of(w: Weight, bet: u64) -> Stake {
     let part = std.num.clamp(w.some * 100 / std.num.max(w.total, 1), 1, 100)
     let all = w.some / 5 * 2 + w.total / 40
     // The blocks for its first batch of commits have to be read as well, which is a lot when those change much.
-    let blocks = std.num.min(w.some / std.num.max(w.commits, 1) * 256, 30_000_000) / 100 * part
+    let blocks = std.num.min(w.some / std.num.max(w.commits, 1) * 256, 30_000_000)
     Stake {
-        base: std.num.min(w.some / 40 / 100 * part, w.tables) + w.total / 2000 + blocks / 3 / 100 * part,
-        most: std.num.min(all / 3 / 100 * part, w.tables * 6) + blocks + bet,
+        base: std.num.min(w.some / 40 / 100 * part, w.tables) + w.total / 2000 + blocks / 3 / 100 * part / 100 * part,
+        most: std.num.min(all / 3, w.tables * 6) + blocks + bet,
         gap: std.num.min(w.total / 300, bet) * 100 / part * 100 / part * 100 / part * 100 / part,
     }
 }
@@ -63,6 +65,6 @@ pub fn Stake.ask(st: Store, store: IndexFiles, probe: Probe, all: bool) -> Stake
     Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
     match much {
         .Some(w) => if all { Stake.of_all(w, st.sizes.look) } else { Stake.of(w, st.sizes.bet) },
-        .None => if all { Stake.small(st, !store.home.is_empty()) } else { Stake { base: packs / 8, most: packs / 4 * 3 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) } },
+        .None => if all { Stake.small(st, !store.home.is_empty()) } else { Stake { base: packs / 16, most: packs / 2 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) } },
     }
 }

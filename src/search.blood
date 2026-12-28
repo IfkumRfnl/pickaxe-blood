@@ -120,7 +120,7 @@ pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio } {
         std.sys.IoError { kind, .. } => {
             s.closed = true
             // Git puts /dev/null in the place of a stdout that is closed.
-            if !(kind is .BrokenPipe | .Other { code: 9 }) {
+            if !is_gone(kind) {
                 s.failed = 128
                 let why = match kind {
                     .Other { code: 28 } => "No space left on device",
@@ -132,6 +132,20 @@ pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio } {
         },
     }
     s.out.clear()
+}
+
+/// Whether a write failed because nobody reads any more. Programs that start others often give them a socket and no
+/// pipe, and then it has other names. Descriptor 9 is `EBADF`.
+pub fn is_gone(kind: std.sys.IoKind) -> bool {
+    let .Other { code } = kind else { return kind is .BrokenPipe }
+    if code == 9 { return true }
+    match std.os.target() {
+        // Reset, not connected.
+        .MacOs => code == 54 || code == 57,
+        // The pipe is broken, closing or not connected; the connection aborted, reset, not there or shut down.
+        .Windows => code == 109 || code == 232 || code == 233 || (code >= 10_052 && code <= 10_054) || code == 10_057 || code == 10_058,
+        _ => code == 104 || code == 107,
+    }
 }
 
 /// The same answer will be given again from its beginning: what is out already is left out.
@@ -257,7 +271,7 @@ pub fn Question.read(mut q: Query, place: Place, st: Store, mut r: Reader) -> Qu
 }
 
 /// Answers a question with the index, and with the history of the whole repository.
-pub fn run_search(q: Query, move question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, files: [[u8]], mut r: Reader, mut sink: Sink, move known: Known) -> u8
+pub fn run_search(q: Query, move question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, files: [[u8]], mut r: Reader, mut sink: Sink, move known: Known, mut shows: Shows) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let workers = std.tasks.Tasks.width()
     let near = st.sizes.near
@@ -273,7 +287,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         if !question.limits.is_empty() {
             let much: u64 = 0
             for b in loaded.index.ask(make_probe(q, st.sizes)?.texts())? { much += b.1.text.to_u64() }
-            if much >= st.sizes.much { if run_direct(true, q, question, style, place, st, names, from, store, mut r, mut sink, mut known)? is .Some(code) { return code } }
+            if much >= st.sizes.much { if run_direct(true, q, question, style, place, st, names, from, store, mut r, mut sink, mut known, mut shows)? is .Some(code) { return code } }
         }
     }
     let Question { refs, tip_ids, tip_flags, bases_of, passed, limits, walk } = move question
@@ -364,11 +378,12 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         trim_home(store.home, store.dir, limit)
         watch.lap("saving")
     }
-    finish(q, style, place, st, h, commits[0], move hits, mut sink)?
+    finder.cut(q, mut hits)
+    finish(q, style, place, st, h, commits[0], move hits, mut shows, mut sink)?
 }
 
 /// The end of a search: whatever git is to print. `any` is one of the commits that were looked at.
-pub fn finish(q: Query, style: Style, place: Place, st: Store, h: History, any: u32, move hits: Vec<u32>, mut sink: Sink) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Handoff } {
+pub fn finish(q: Query, style: Style, place: Place, st: Store, h: History, any: u32, move hits: Vec<u32>, mut shows: Shows, mut sink: Sink) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     if hits.len() == 0 && !q.git_does.is_empty() {
         // Nothing to show, but git should still get to complain about its options.
         hits.push(any)
@@ -378,8 +393,10 @@ pub fn finish(q: Query, style: Style, place: Place, st: Store, h: History, any: 
     }
     if sink.failed != 0 { return sink.failed }
     need_messages(q, st, h, hits)?
-    if hits.len() > 0 { return git_shows(q, style, place, h, hits, mut sink)? }
-    0
+    if hits.len() == 0 { return 0 }
+    // A git may be waiting for them, or have the first ones already.
+    if hits.len().to_i64() <= q.max_count && shows.take(h, hits, st.sizes) { return shows.finish(mut sink)? }
+    git_shows(q, style, place, h, hits, mut sink)?
 }
 
 /// git gets one commit at a time to show, and may print what is left over from the one before.
@@ -600,6 +617,11 @@ pub fn Finder.show_some(
         sink.failed = 128
     }
     done || sink.closed
+}
+
+/// Drops the hits beyond the last one that is wanted. When git may leave some out, they stay, and git counts.
+pub fn Finder.cut(f: Finder, q: Query, mut hits: Vec<u32>) {
+    if q.max_count >= 0 && !q.reverse && !q.git_drops && f.sure == hits.len() { hits.truncate(q.max_count.to_u64()) }
 }
 
 /// Says what git says at the end when there were too many files for renames.

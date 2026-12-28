@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Readers of all kinds: a pipe, a socket of the system or one over TCP, that read all, close one side, or go away early.
+
+    readers.py --program P [--git G] --repo R [--word W] [--time SECONDS]
+
+Whoever reads to the end must get git's answer, also when it has closed its own side for writing. Whoever goes away must not make the
+program complain. Programs that start others, Node among them, often give them a socket and no pipe.
+"""
+import argparse
+import collections
+import os
+import random
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def pair(kind):
+    if kind == "pipe":
+        r, w = os.pipe()
+        return os.fdopen(r, "rb", 0), w
+    if kind == "socket":
+        x, y = socket.socketpair()
+    else:
+        l = socket.socket()
+        l.bind(("127.0.0.1", 0))
+        l.listen(1)
+        y = socket.create_connection(l.getsockname())
+        x, _ = l.accept()
+        l.close()
+    return x, y.detach()
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--program", required=True)
+    p.add_argument("--git", default="git")
+    p.add_argument("--repo", required=True)
+    p.add_argument("--word", default="return")
+    p.add_argument("--time", type=float, default=30)
+    o = p.parse_args()
+    git, program = os.path.abspath(o.git), os.path.abspath(o.program)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PICKAXE_"))}
+    env.update(PATH=os.path.dirname(git) + os.pathsep + env["PATH"], GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, LC_ALL="C", TZ="UTC", PICKAXE_NO_GIT="1", PICKAXE_CACHE_DIR=tempfile.mkdtemp(prefix="readers-"))
+    rng, count, end, wants, bad = random.Random(1), collections.Counter(), time.time() + o.time, {}, 0
+    while time.time() < end:
+        kind, how = rng.choice(["pipe", "socket", "tcp"]), rng.choice(["all", "half closed", "gone", "gone", "gone after a while"])
+        args = ("log", rng.choice(["-S", "-G"]) + o.word) + rng.choice([("--oneline",), ("-n20", "--oneline"), ("-n5", "-p"), ()])
+        more = rng.choice([{}, {"PICKAXE_NO_INDEX": "1"}])
+        if args not in wants:
+            wants[args] = subprocess.run([git, *args], cwd=o.repo, env=env, capture_output=True).stdout
+        reader, writer = pair(kind)
+        child = subprocess.Popen([program, *args], cwd=o.repo, env={**env, **more}, stdout=writer, stderr=subprocess.PIPE)
+        os.close(writer)
+        take = reader.read if kind == "pipe" else reader.recv
+        out = b""
+        if how == "half closed" and kind != "pipe":
+            reader.shutdown(socket.SHUT_WR)
+        if how in ("all", "half closed"):
+            while (d := take(65536)):
+                out += d
+        else:
+            take(rng.choice([1, 10, 200]))
+            if how == "gone after a while":
+                time.sleep(rng.random() / 50)
+        reader.close()
+        said, code = child.stderr.read(), child.wait()
+        right = not said and (code == 0 and out == wants[args] if how in ("all", "half closed") else code in (0, -13))
+        count[kind, how] += 1
+        if not right:
+            bad += 1
+            print("DIFFERENT", kind, how, args, more, code, said[:200], len(out), len(wants[args]), flush=True)
+    print("readers: %d searches, %d wrong; " % (sum(count.values()), bad) + ", ".join("%s %s %d" % (*k, v) for k, v in sorted(count.items())))
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == "__main__":
+    main()
