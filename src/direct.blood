@@ -80,7 +80,7 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
         // Whichever way it is, git looks into the graph and may have something to say about it.
         let graph = open_graph(files)?
         if !question.limits.is_empty() { for g in graph { if !g.filters_are_sound() { fail Handoff { why: "the filters of the commit-graph are damaged" } } } }
-        let answer = look_first(q, question, style, place, st, names, from, store, graph.clone(), mut r, mut sink)?
+        let answer: Option<u8> = if again { .None } else { look_first(q, question, style, place, st, names, from, store, graph.clone(), mut r, mut sink)? }
         if answer is .None {
             for g in graph { if !g.dates_are_sound() { fail Handoff { why: GRAPH_DAMAGED } } }
             if sink.sent > 0 { sink.start_over() }

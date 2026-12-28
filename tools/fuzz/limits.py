@@ -17,13 +17,19 @@ p.add_argument("--seed", type=int, default=1)
 p.add_argument("--ways", default="direct,default,index,small,short")
 p.add_argument("--cache")
 p.add_argument("--window", type=int, default=0)
+p.add_argument("--few-hits", action="store_true", help="nearly every question has -n, and more ways are tried in which the first look may go")
 o = p.parse_args()
 program, git = os.path.abspath(o.program), os.path.abspath(o.git)
 cache = os.path.abspath(o.cache) if o.cache else tempfile.mkdtemp(prefix="limits-")
 env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PICKAXE_", "LC_", "LANG"))}
 env.update(PATH=os.path.dirname(git) + ":" + env["PATH"], LC_ALL="C", TZ="UTC", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", PICKAXE_NO_GIT="1", PICKAXE_CACHE_DIR=cache)
 ways = {"direct": {"PICKAXE_WAY": "direct", "PICKAXE_NO_INDEX": "1"}, "far": {"PICKAXE_WAY": "far"}, "short": {"PICKAXE_WAY": "short", "PICKAXE_ROUNDS": "3", "PICKAXE_AHEAD": "4"},
-        "small": {"PICKAXE_WAY": "direct", "PICKAXE_NO_INDEX": "1", "PICKAXE_ROUNDS": "2", "PICKAXE_AHEAD": "8", "PICKAXE_SAMPLES": "7", "PICKAXE_BATCH": "3", "PICKAXE_MANY": "5", "PICKAXE_PRINT": "100"}, "default": {}, "index": {"PICKAXE_WAY": "index"}, "noindex": {"PICKAXE_NO_INDEX": "1"}}
+        "small": {"PICKAXE_WAY": "direct", "PICKAXE_NO_INDEX": "1", "PICKAXE_ROUNDS": "2", "PICKAXE_AHEAD": "8", "PICKAXE_SAMPLES": "7", "PICKAXE_BATCH": "3", "PICKAXE_MANY": "5", "PICKAXE_PRINT": "100"}, "default": {}, "index": {"PICKAXE_WAY": "index"}, "noindex": {"PICKAXE_NO_INDEX": "1"},
+        # The first look to the end, and one that gives up early, before and after the index is asked.
+        "newest": {"PICKAXE_WAY": "newest"}, "heavy": {"PICKAXE_WAY": "newest", "PICKAXE_LOOK": "1", "PICKAXE_HEAVY": "3000"},
+        "brief": {"PICKAXE_LOOK": "20000", "PICKAXE_BET": "1"}, "tiny": {"PICKAXE_NO_INDEX": "1", "PICKAXE_LOOK": "1", "PICKAXE_BET": "50000"}}
+if o.few_hits and o.ways == p.get_default("ways"):
+    o.ways = "default,newest,heavy,brief,tiny"
 
 
 def ask(*args):
@@ -88,6 +94,10 @@ def question():
     for _ in range(rng.choice([0, 0, 1, 1, 2])):
         more += rng.choice([[b"--first-parent"], [b"--no-merges"], [b"--merges"], [b"--reverse"], [b"-n%d" % rng.choice([1, 2, 5, 30])], [b"--skip=%d" % rng.randrange(40)],
                             [b"--since=%d" % rng.choice(dates)], [b"--until=%d" % rng.choice(dates)], [b"--no-renames"], [b"--stat"], [b"--full-diff"], [b"-i"], [b"--pickaxe-regex"]])
+    if o.few_hits and b"--reverse" not in more and rng.random() < 0.9:
+        more = [x for x in more if not x.startswith(b"-n")] + [b"-n%d" % rng.choice([1, 1, 2, 3, 5, 5, 10, 20, 60])]
+        if rng.random() < 0.5:
+            paths = []
     word = rng.choice([b"the", b"if", b"return", b"int", b"TODO", b"self", b"static", b"x", b"error", b"=", b"zq_no_such_word", b"2011", b"function", b"struct"])
     look = [rng.choice([b"-S", b"-S", b"-G"]) + word]
     if look[0].startswith(b"-G") and b"--pickaxe-regex" in more:

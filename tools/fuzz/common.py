@@ -76,6 +76,8 @@ SETTINGS = {
     # they share it. "newest" above lets it go on to the end, and with small numbers here it ends in the middle.
     "PICKAXE_LOOK": _some("1", "600", "3000", "20000"),
     "PICKAXE_HEAVY": _some("1", "1500", "10000"),
+    # What it may always try. With little it gives up in the middle, and the other ways have to go on from there.
+    "PICKAXE_BET": _some("1", "3000", "20000", "100000"),
     # What a reader keeps, buffers that are given back, cells for a regular expression, bytes printed at once.
     "PICKAXE_MEMORY": _some("1", "3000"),
     "PICKAXE_SPARE": _some("1", "500"),

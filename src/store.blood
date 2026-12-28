@@ -175,7 +175,8 @@ pub struct Reader {
     now: u32
     held: u64
     budget: u64
-    /// How much has been unpacked so far: bytes, and a little for each object.
+    /// How much has been unpacked so far: bytes that were packed as such, a part of those that a delta copied,
+    /// and something for each object.
     work: u64
     /// Where the objects asked for lately are, by their first bytes: an index is slow to search, and
     /// what was the new tree a moment ago is the old one now.
@@ -225,7 +226,7 @@ priv fn Reader.reindex(mut r: Reader, size: u64) {
 priv fn Reader.keep(mut r: Reader, key: u64, key2: u64, kind: u8, move content: Vec<u8>) -> u64 {
     let s = r.keys.len()
     r.held += content.len()
-    r.work += content.len() + 2048
+    r.work += content.len() / 8 + 2048
     r.keys.push(key)
     r.keys2.push(key2)
     r.age.push(r.now)
@@ -274,6 +275,7 @@ priv fn Reader.blank(mut r: Reader) -> Vec<u8> { r.spare.pop() ?? [] }
 
 /// Unpacks the zlib stream at `body` and checks its length and checksum.
 pub fn Reader.unzip(mut r: Reader, d: [u8], body: u64, size: u64, mut out: Vec<u8>) fails { Handoff } {
+    r.work += size
     out.reserve(size + 16)
     let options = std.compress.deflate.Options { max_out: size, max_blocks: std.u64.MAX }
     let got = match try std.compress.deflate.inflate_zlib_consumed_with_scratch_into(d[body..], options, mut r.scratch, mut out) { .Ok(x) => x.written, .Err(_) => std.u64.MAX }
@@ -372,7 +374,7 @@ pub fn Reader.weigh(mut r: Reader, st: Store, oid: [u8]) -> u64 needs { std.sys.
         // What is there already costs nothing.
         if r.find(loc, 0) != NONE.to_u64() { return steps * 2048 }
         let .Ok(e) = try st.entry(loc) else { return 0 }
-        if e.kind <= KIND_TAG { return e.size + steps * (e.size / 4 + 2048) }
+        if e.kind <= KIND_TAG { return e.size + steps * (e.size / 8 + 2048) }
         loc = e.base
         steps += 1
     }
@@ -424,6 +426,7 @@ priv fn Reader.load_loose_file(mut r: Reader, st: Store, oid: [u8]) -> u64 needs
             digits += 1
         }
         if size != n - nul - 1 { fail Handoff { why: "a loose object is damaged" } }
+        r.work += n
         let out = r.blank()
         out.push_bytes(raw[nul + 1..n])
         return r.keep(key, key2, kind, move out)

@@ -517,23 +517,28 @@ struct Newest {
     lookers: Vec<Looker>
 }
 
-/// Goes on with the walk until so many commits wait, or `far` steps are done.
-priv fn Newest.fill(mut l: Newest, want: u64, far: u64, skip: i64) needs { std.sys.Fs, std.tasks.Tasks } {
-    while l.queue.len() < want && !l.ended && !l.broken && l.steps < far {
-        l.steps += 1
-        let c = l.walk.upcoming()
-        if c != NONE { if (try l.commits.prepare(mut l.walk, l.options, c.to_u64())) is .Err(_) { l.broken = true; break } }
-        if !l.walk.step(l.commits, l.options) { l.ended = true }
-        while l.used < l.walk.out.len() {
-            let c = l.walk.out[l.used]
-            l.used += 1
-            l.passed += 1
-            if l.passed <= skip { continue }
-            // Merges have no diff of their own, except with --first-parent.
-            if l.options.first_parent || l.commits.parent_count(c.to_u64()) < 2 { l.queue.push(c) }
-        }
-    }
+/// Goes on with the walk until so many commits wait, or so much has been unpacked in all.
+priv fn Newest.fill(mut l: Newest, want: u64, most: u64, skip: i64) needs { std.sys.Fs, std.tasks.Tasks } {
+    while l.queue.len() < want && !l.ended && !l.broken && l.work() <= most { l.walk_on(skip) }
     while l.front.state.len() < l.queue.len() { l.front.state.push(OPEN) }
+}
+
+/// Goes on with the walk by one step.
+priv fn Newest.walk_on(mut l: Newest, skip: i64) needs { std.sys.Fs, std.tasks.Tasks } {
+    l.steps += 1
+    // Comparing ahead of the walk is a bet as well: a part of what it has done so far.
+    l.commits.reach = std.num.clamp(l.steps / 64, 1, l.commits.st.sizes.ahead)
+    let c = l.walk.upcoming()
+    if c != NONE { if (try l.commits.prepare(mut l.walk, l.options, c.to_u64())) is .Err(_) { l.broken = true; return } }
+    if !l.walk.step(l.commits, l.options) { l.ended = true }
+    while l.used < l.walk.out.len() {
+        let c = l.walk.out[l.used]
+        l.used += 1
+        l.passed += 1
+        if l.passed <= skip { continue }
+        // Merges have no diff of their own, except with --first-parent.
+        if l.options.first_parent || l.commits.parent_count(c.to_u64()) < 2 { l.queue.push(c) }
+    }
 }
 
 /// The tree of a commit and that of its first parent, if it has one, 20 bytes each.
@@ -545,7 +550,7 @@ priv fn trees_of(s: LazyCommits, c: u32) -> Vec<u8> {
 }
 
 /// Settles waiting commits on all cores, until `wanted` of them may be hits or so much is unpacked.
-priv fn Newest.round(mut l: Newest, st: Store, limits: PathSpec, wanted: u64, most: u64) needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn Newest.round(mut l: Newest, st: Store, limits: PathSpec, r: Round) needs { std.sys.Fs, std.tasks.Tasks } {
     let next = std.sync.Atomic.new(l.front.at)
     let spent = std.sync.Atomic.new(0u64)
     let known = l.front.state.clone()
@@ -558,23 +563,91 @@ priv fn Newest.round(mut l: Newest, st: Store, limits: PathSpec, wanted: u64, mo
             if i >= l.queue.len() { break }
             if known[i] != OPEN { continue }
             let trees = trees_of(l.commits, l.queue[i])
-            let before = one[0].judge.reader.work
-            // Only what one core should not do alone is heavy, not what this round has no room for.
-            let room = most - std.num.min(spent.load(.Relaxed), most)
-            let got = one[0].settle(st, limits, trees, std.num.min(room, st.sizes.heavy))
-            if got == HEAVY && room < st.sizes.heavy { got = OPEN }
-            // A commit costs something even if it is small.
-            let sum = spent.fetch_add(one[0].judge.reader.work - before + 1024, .Relaxed)
-            std.sync.Mutex.with(front) { mut f => {
-                f.state[i] = got
-                f.move_on(wanted)
-                // Nothing behind a heavy one can be told before it is settled.
-                if f.hits >= wanted || sum > most || (f.at < f.state.len() && f.state[f.at] == HEAVY) { st.halt.store(true, .Relaxed) }
-            } }
+            let _ = one[0].settle_next(st, limits, trees, i, front, spent, r)
         }
     }
     st.halt.store(false, .Relaxed)
     l.lookers = move lookers
+    l.front = std.sync.Mutex.into_inner(move front)
+}
+
+/// A commit on its way to a core: its place in the queue and its trees.
+struct Waiting { at: u64, trees: Vec<u8> }
+
+/// What the cores share while they settle commits.
+@derive(Copy)
+struct Round { wanted: u64, most: u64 }
+
+/// Takes commits as they come and settles them, until nobody wants any more.
+priv fn Looker.work_off(mut w: Looker, st: Store, limits: PathSpec, line: std.sync.Channel<Waiting>, front: std.sync.Mutex<Front>, spent: std.sync.Atomic<u64>, r: Round) needs { std.sys.Fs } {
+    while !st.halt.load(.Relaxed) {
+        let .Ok(next) = try line.recv() else { return }
+        if w.settle_next(st, limits, next.trees, next.at, front, spent, r) { line.close() }
+    }
+}
+
+/// Settles one of many. True when that was the last one to be settled for now.
+priv fn Looker.settle_next(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], at: u64, front: std.sync.Mutex<Front>, spent: std.sync.Atomic<u64>, r: Round) -> bool needs { std.sys.Fs } {
+    let before = w.judge.reader.work
+    // Only what one core should not do alone is heavy, not what this round has no room for.
+    let room = r.most - std.num.min(spent.load(.Relaxed), r.most)
+    let got = w.settle(st, limits, trees, std.num.min(room, st.sizes.heavy))
+    if got == HEAVY && room < st.sizes.heavy { got = OPEN }
+    // A commit costs something even if it is small.
+    let sum = spent.fetch_add(w.judge.reader.work - before + 1024, .Relaxed)
+    let over = std.sync.Mutex.with(front) { mut f => {
+        f.state[at] = got
+        f.move_on(r.wanted)
+        // Nothing behind a heavy one can be told before it is settled.
+        f.hits >= r.wanted || sum > r.most || (f.at < f.state.len() && f.state[f.at] == HEAVY)
+    } }
+    if over { st.halt.store(true, .Relaxed) }
+    over
+}
+
+/// The same with path limits, where the walk itself has to compare trees to find its way. So it goes on beside
+/// the cores that settle what it finds, and ends with them.
+priv fn Newest.round_on_the_way(mut l: Newest, st: Store, limits: PathSpec, r: Round, skip: i64) needs { std.sys.Fs, std.tasks.Tasks } {
+    let spent = std.sync.Atomic.new(0u64)
+    let start = l.commits.work()
+    let from = l.front.at
+    let front = std.sync.Mutex.new(std.mem.replace(mut l.front, Front { state: [], at: 0, hits: 0 }))
+    let line = std.sync.Channel.new<Waiting>(256)
+    // They go to their cores and come back.
+    let crew = std.sync.Channel.new<Looker>(0)
+    let count = l.lookers.len()
+    let lookers = std.mem.take(mut l.lookers)
+    for w in move lookers { let _ = crew.send(move w) }
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..count {
+            tasks.push_linear(fork {
+                if (try crew.recv()) is .Ok(w) {
+                    w.work_off(st, limits, line, front, spent, r)
+                    let _ = crew.send(move w)
+                }
+            })
+        }
+        let i = from
+        while !st.halt.load(.Relaxed) {
+            if i == l.queue.len() {
+                if l.ended || l.broken || l.commits.work() - start + spent.load(.Relaxed) > r.most { break }
+                l.walk_on(skip)
+                // What stops the others stops the walk as well, in the middle of a step, which is then done again.
+                if l.broken && st.halt.load(.Relaxed) { l.broken = false; break }
+                std.sync.Mutex.with(front) { mut f => { while f.state.len() < l.queue.len() { f.state.push(OPEN) } } }
+                continue
+            }
+            let open = std.sync.Mutex.with(front) { mut f => f.state[i] == OPEN }
+            if open { if line.send(Waiting { at: i, trees: trees_of(l.commits, l.queue[i]) }) is .Err(_) { break } }
+            i += 1
+        }
+        line.close()
+        Vec.drain_with(move tasks) { move t => std.tasks.Task.join_ok(move t) }
+    }
+    l.lookers = std.sync.Channel.into_vec(move crew)
+    std.sync.Channel.release(move line)
+    st.halt.store(false, .Relaxed)
     l.front = std.sync.Mutex.into_inner(move front)
 }
 
@@ -598,11 +671,11 @@ pub fn Stake.now(b: Stake, found: u64, wanted: u64) -> u64 {
 
 /// A stake for a text that the filter finds in `some` bytes of the records out of `total`. One that is in
 /// nearly every block is in every hundred kilobytes of changes, and so the next hit is near.
-pub fn Stake.of(some: u64, total: u64) -> Stake {
+pub fn Stake.of(some: u64, total: u64, bet: u64) -> Stake {
     let all = some / 5 * 2 + total / 40
     let part = std.num.clamp(some * 100 / std.num.max(total, 1), 1, 100)
-    let gap = std.num.min(total / 300, 4_000_000)
-    Stake { base: some / 40 + total / 1000, most: all / 3 / 100 * part + 4_000_000, gap: gap * 100 / part * 100 / part * 100 / part * 100 / part }
+    let gap = std.num.min(total / 300, bet)
+    Stake { base: some / 40 + total / 1000, most: all / 3 / 100 * part + bet, gap: gap * 100 / part * 100 / part * 100 / part * 100 / part }
 }
 
 /// What it may cost to look at the newest commits first: that depends on how much the index would have to
@@ -619,8 +692,8 @@ priv fn Stake.ask(st: Store, store: IndexFiles, probe: Probe) -> Stake needs { s
     }
     Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
     match much {
-        .Some((some, total)) => Stake.of(some, total),
-        .None => Stake { base: packs / 4, most: packs * 2 + 4_000_000, gap: std.num.min(packs / 200, 4_000_000) },
+        .Some((some, total)) => Stake.of(some, total, st.sizes.bet),
+        .None => Stake { base: packs / 4, most: packs * 2 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) },
     }
 }
 
@@ -649,6 +722,8 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     finder.case.options.attrs = (try Attributes.open(place.dir, place.repo, place.config, q.textconv)).ok()
     let walk = Walk.start(commits, tips, read, o)
     commits.begin(walk, o)
+    // Whoever wants a few hits does not want to compare the whole way.
+    commits.surveyed = true
     let looker = Looker.new(finder.case, finder.converts, st.sizes)
     finder.case.options.attrs = .None
     let l = Newest {
@@ -667,7 +742,7 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     while l.front.hits < wanted {
         let spent = l.work()
         if spent >= alone { break }
-        l.fill(l.front.at + 1, alone / 256 + 1, q.skip)
+        l.fill(l.front.at + 1, alone, q.skip)
         if l.front.at >= l.queue.len() { break }
         let trees = trees_of(l.commits, l.queue[l.front.at])
         let got = l.lookers[0].settle(st, question.limits, trees, alone - spent)
@@ -675,7 +750,7 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
         l.front.state[l.front.at] = got
         l.front.move_on(wanted)
     }
-    watch.lap("first commits: ${l.front.at} ${l.work() / 1000} KB")
+    watch.lap("first commits")
     let over = l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut r, mut sink, mut watch)?
     if !over && !l.ended_early() {
         let window: u64 = 16
@@ -692,7 +767,9 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
                 if !question.limits.is_empty() { l.commits.hire(workers) }
                 while l.lookers.len() < workers { l.lookers.push(l.lookers[0].like(st.sizes)) }
             }
-            l.fill(l.front.at + window, most / 256, q.skip)
+            // Without path limits the walk costs nothing.
+            let limited = !question.limits.is_empty()
+            l.fill(l.front.at + (if limited { 1 } else { window }), most, q.skip)
             // The last round may have settled more than was wanted then.
             l.front.move_on(wanted - found)
             if l.front.at > l.told {} else if l.front.at < l.queue.len() && l.front.state[l.front.at] == HEAVY {
@@ -702,7 +779,8 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
                 l.front.state[l.front.at] = got
                 l.front.move_on(wanted - found)
             } else if l.front.at < l.queue.len() {
-                l.round(st, question.limits, wanted - found, std.num.min(most - spent, spent * 2 + 4_000_000))
+                let r = Round { wanted: wanted - found, most: std.num.min(most - spent, spent * 2 + 4_000_000) }
+                if limited { l.round_on_the_way(st, question.limits, r, q.skip) } else { l.round(st, question.limits, r) }
                 window = std.num.min(window * 2, 1024)
             } else if !l.ended && !l.broken { return .None }
             watch.lap("next commits")
