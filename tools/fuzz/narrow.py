@@ -198,7 +198,7 @@ def compare(both, q, index, more, tally, reports, label, size, want=None):
         if index:
             both.remember()
         dice = random.Random("rewriter " + label)
-        rewriter = {**Settings(dice).draw(), "PICKAXE_AGE": "1"} if index and dice.random() < 0.15 else None
+        rewriter = {**Settings(dice, large=not both.ours).draw(), "PICKAXE_AGE": "1"} if index and dice.random() < 0.15 else None
         got = both.program(q, index, more, no_git, rewriter, dice.choice([0, 0.002, 0.01, 0.03]))
         tally["index rewritten meanwhile"] += rewriter is not None
         calls = both.called()
