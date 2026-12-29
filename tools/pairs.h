@@ -151,6 +151,31 @@ static void gen_costly(struct buf *f, int shape)
 	}
 }
 
+/*
+ * A long text over and over, once more in one file than in the other. The group can slide further than git looks for
+ * the best indent, and most lines of the text are alike, so that it matters where git stops looking.
+ */
+static void gen_period(struct buf *f)
+{
+	struct buf text = { 0 };
+	uint32_t i, k, lines = 80 + rnd(60), more = rnd(2), times = 1 + rnd(3), deep = rnd(4) ? 0 : 23;
+	/* the one line that is better than all others, often just where git stops */
+	uint32_t special = lines > 101 && rnd(3) ? lines - 101 + rnd(3) : rnd(lines);
+	for (i = 0; i < lines; i++) {
+		static const char tabs[] = "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t";
+		char t[80];
+		int indent = deep + (i == special ? rnd(3) : 2 + !rnd(40));
+		int n = rnd(100) ? snprintf(t, sizeof t, "%.*sline %u\n", indent, tabs, i) : snprintf(t, sizeof t, "\n");
+		put(&text, t, n);
+	}
+	for (k = 0; k < 2; k++) {
+		if (!rnd(4)) put_line(&f[k], 3, 6);
+		for (i = 0; i < times + (k == more); i++) put(&f[k], text.p, text.n);
+		if (!rnd(4)) put_line(&f[k], 3, 6);
+	}
+	free(text.p);
+}
+
 static void gen(long count, int shape)
 {
 	static const uint32_t alphabets[] = { 1, 2, 3, 5, 12, 40, 1000, 1000000 };
@@ -167,6 +192,10 @@ static void gen(long count, int shape)
 		huge_lines = rnd(4);
 		if (shape >= 3) {
 			gen_costly(f, shape);
+			lines = 0;
+			mode = 8;
+		} else if (styles > 6 && !rnd(shape ? 10 : 200)) {
+			gen_period(f);
 			lines = 0;
 			mode = 8;
 		}
