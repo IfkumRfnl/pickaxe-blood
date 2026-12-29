@@ -179,6 +179,41 @@ static void gen_period(struct buf *f)
 	free(text.p);
 }
 
+/*
+ * Changes whose lines the other file does not have near them, but does have, once or very often, in what both files
+ * start or end with. That decides which lines git leaves out of its search, and how long the search is.
+ */
+static void gen_outside(struct buf *f, int shape)
+{
+	uint32_t i, k, parts = 1 + rnd(5), size = shape ? 600 : 60, names[2] = { 1 + rnd(rnd(2) ? 3 : 60), 1 + rnd(rnd(2) ? 3 : 60) };
+	uint32_t kinds = rnd(2) ? 1000000 : 1 + rnd(30), alone = 1 + rnd(6);
+	struct buf ends[2] = { { 0 } };
+	char t[40];
+	for (k = 0; k < 2; k++)
+		for (i = rnd(3) ? rnd(size * 3) : 0; i; i--) {
+			uint32_t kind = rnd(5);
+			if (kind < 4) put(&ends[k], t, snprintf(t, sizeof t, "%s %u\n", kind & 1 ? "old" : "new", rnd(names[kind & 1])));
+			else put(&ends[k], t, snprintf(t, sizeof t, "both %u\n", rnd(kinds)));
+		}
+	for (k = 0; k < 2; k++) put(&f[k], ends[0].p, ends[0].n);
+	while (parts--) {
+		for (k = 0; k < 2; k++)
+			for (i = rnd(4) ? rnd(12) : rnd(size); i; i--)
+				put(&f[k], t, rnd(alone) ? snprintf(t, sizeof t, "%s %u\n", k ? "new" : "old", rnd(names[!k]))
+							 : snprintf(t, sizeof t, "only %u %u\n", k, rnd(1000000)));
+		for (i = !parts ? 0 : rnd(2) ? 1 + rnd(9) : rnd(300); i; i--) {
+			int n = snprintf(t, sizeof t, "both %u\n", rnd(kinds));
+			put(&f[0], t, n);
+			put(&f[1], t, n);
+		}
+	}
+	for (k = 0; k < 2; k++) {
+		put(&f[k], ends[1].p, ends[1].n);
+	}
+	free(ends[0].p);
+	free(ends[1].p);
+}
+
 static void gen(long count, int shape)
 {
 	static const uint32_t alphabets[] = { 1, 2, 3, 5, 12, 40, 1000, 1000000 };
@@ -199,6 +234,10 @@ static void gen(long count, int shape)
 			mode = 8;
 		} else if (styles > 6 && !rnd(shape ? 10 : 200)) {
 			gen_period(f);
+			lines = 0;
+			mode = 8;
+		} else if (!rnd(12)) {
+			gen_outside(f, shape);
 			lines = 0;
 			mode = 8;
 		}
