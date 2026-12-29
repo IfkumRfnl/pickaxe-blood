@@ -442,14 +442,17 @@ pub struct Weight {
 }
 
 /// Finds out how common a text is. `.None` when the index is damaged. Takes nothing else into memory, and stops once `plenty` have
-/// come together: then the rest is likely to be like what was seen.
+/// come together: then the rest is likely to be like what was seen. That is counted for ordinary texts and for large files on their
+/// own, as a repository may begin with a gigabyte of models and none of its words in them.
 pub fn Index.weigh(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [Vec<u8>], limited: bool, plenty: u64) -> Option<Weight> {
     let x = Index.none(dir, sizes)
     if !x.open_all(names, files) { return .None }
-    let (left, seen, all) = (0u64, 0u64, 0u64)
     let tables: u64 = 0
     let commits: u64 = 0
-    let (few, usual) = (0u64, 0u64)
+    // What may hold it, what was looked at, and all: of ordinary texts, and of large files.
+    let few: [u64; 2] = [0, 0]
+    let seen: [u64; 2] = [0, 0]
+    let all: [u64; 2] = [0, 0]
     for s in x.segments { tables += s.data.len() - s.section(S_DATA).len(); commits += s.section(S_COMMITS).len() / 20 }
     let may: Vec<bool> = []
     // The newest segment comes last.
@@ -462,8 +465,9 @@ pub fn Index.weigh(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [
         let chunk = NONE
         for k in 0..blocks.len() / BLOCK_ROW {
             let b = block_row(blocks, k)
-            all += b.text.to_u64()
-            if left >= plenty { continue }
+            let kind: u64 = if b.blob == NONE { 0 } else { 1 }
+            all[kind] += b.text.to_u64()
+            if few[kind] >= plenty { continue }
             if b.chunk != chunk {
                 chunk = b.chunk
                 if chunk.to_u64() >= rows.len() / CHUNK_ROW { return .None }
@@ -471,19 +475,19 @@ pub fn Index.weigh(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [
                 may.clear()
                 if !columns_with(c, piece(data, c.from, c.len), texts, x.sizes.enough, mut may) { return .None }
             }
-            seen += b.text.to_u64()
-            if b.blob == NONE { usual += b.text.to_u64() }
+            seen[kind] += b.text.to_u64()
             for c in b.column.to_u64()..b.column.to_u64() + b.columns.to_u64() {
                 if c >= may.len() || !may[c] { continue }
-                left += b.text.to_u64()
-                if b.blob == NONE { few += b.text.to_u64() }
+                few[kind] += b.text.to_u64()
                 break
             }
         }
     }
     // Where all of it is large, all of it counts.
-    let part = if usual == 0 { left / 1024 * 100 / (seen / 1024 + 1) } else { few / 1024 * 100 / (usual / 1024 + 1) }
-    .Some(Weight { some: if left >= plenty && seen > 0 { left * (all / 1024 + 1) / (seen / 1024 + 1) } else { left }, total: all, tables, commits, gaps: if limited { x.gaps() } else { 0 }, part: std.num.clamp(part, 1, 100) })
+    let most: u64 = if seen[0] == 0 { 1 } else { 0 }
+    let some: u64 = 0
+    for k in 0u64..2 { some += if few[k] >= plenty { few[k] * (all[k] / 1024 + 1) / (seen[k] / 1024 + 1) } else { few[k] } }
+    .Some(Weight { some, total: all[0] + all[1], tables, commits, gaps: if limited { x.gaps() } else { 0 }, part: std.num.clamp(few[most] / 1024 * 100 / (seen[most] / 1024 + 1), 1, 100) })
 }
 
 /// How many commits have no list of files.

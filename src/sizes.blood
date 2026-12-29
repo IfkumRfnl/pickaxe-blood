@@ -62,6 +62,8 @@ pub struct Sizes {
     stage: u64
     pause: u64
     samples: u64
+    /// With fewer commits than this the way to all hits in one file is so short that nobody looks for the first few.
+    long: u64
     /// Up to how many commits are read from one pack in a row for a stage. Beyond that those that the walk does not need are
     /// too many: with first parents alone it needs fewer.
     row: u64
@@ -97,7 +99,7 @@ pub fn Sizes.usual() -> Sizes {
         chain: 8, tail: 64_000_000, age: 600, limit: 4_000_000_000, texts: 64_000_000,
         group: 96, window: 16_384, near: 2048, far: 512, crowd: 500,
         first: 256, first_later: 8192, many: 10_000, single: 64, every: 512, alone: 500_000,
-        ahead: 1024, rounds: 200, steps: 3000, stage: 150, pause: 256, samples: 512, row: 1000,
+        ahead: 1024, rounds: 200, steps: 3000, stage: 150, pause: 256, samples: 512, long: 16_000, row: 1000,
         look: 1_500_000, glance: 300_000, heavy: 8_000_000, bet: 4_000_000, patience: 2_000_000, vast: 1_000_000_000,
         // To start a process takes much longer on Windows.
         shown: if std.os.target() is .Windows { 8_000_000 } else { 1_500_000 },
@@ -122,7 +124,7 @@ pub fn Sizes.read() -> Sizes needs { std.sys.Env } {
         group: setting("PICKAXE_GROUP", u.group), window: setting("PICKAXE_WINDOW", u.window), near: setting("PICKAXE_NEIGHBOUR", u.near), far: setting("PICKAXE_FAR", u.far), crowd: setting("PICKAXE_CROWD", u.crowd),
         first: setting("PICKAXE_BATCH", u.first), first_later: setting("PICKAXE_BATCH", u.first_later), many: setting("PICKAXE_MANY", u.many),
         single: setting("PICKAXE_SINGLE", u.single), every: setting("PICKAXE_EVERY", u.every), alone: setting("PICKAXE_ALONE", u.alone),
-        ahead: setting("PICKAXE_AHEAD", u.ahead), rounds: setting("PICKAXE_ROUNDS", u.rounds), steps: setting("PICKAXE_STEPS", u.steps), stage: setting("PICKAXE_STAGE", u.stage), pause: setting("PICKAXE_PAUSE", u.pause), samples: setting("PICKAXE_SAMPLES", u.samples), row: setting("PICKAXE_ROW", u.row),
+        ahead: setting("PICKAXE_AHEAD", u.ahead), rounds: setting("PICKAXE_ROUNDS", u.rounds), steps: setting("PICKAXE_STEPS", u.steps), stage: setting("PICKAXE_STAGE", u.stage), pause: setting("PICKAXE_PAUSE", u.pause), samples: setting("PICKAXE_SAMPLES", u.samples), long: setting("PICKAXE_LONG", u.long), row: setting("PICKAXE_ROW", u.row),
         look: setting("PICKAXE_LOOK", u.look), glance: setting("PICKAXE_GLANCE", u.glance), heavy: setting("PICKAXE_HEAVY", u.heavy), bet: setting("PICKAXE_BET", u.bet), patience: setting("PICKAXE_PATIENCE", u.patience), shown: setting("PICKAXE_SHOWN", u.shown), vast: setting("PICKAXE_VAST", u.vast),
         canvas: setting("PICKAXE_CANVAS", u.canvas), memory: setting("PICKAXE_MEMORY", u.memory), spare: setting("PICKAXE_SPARE", u.spare), cells: setting("PICKAXE_CELLS", u.cells), print: setting("PICKAXE_PRINT", u.print),
     }

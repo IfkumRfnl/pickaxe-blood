@@ -94,9 +94,12 @@ test "stake: in a few files a rare text gets less of a look, and never more than
     assert Stake.narrow(0, true, .None, 0, z).now(0, 5) == z.look
 }
 
+/// So many commits to read, and to compare where there are filters.
+priv fn ahead(read: u64, compared: Option<u64>) -> Ahead { Ahead { read, compared } }
+
 test "scale: the direct way goes on while it is the shorter one, or the hits are near" {
-    let way = Scale { there: 60_000_000, before: 0, size: 10_000, commits: 50_000, suspects: .None, each: 40_000, sure: false }
-    let far = SoFar { spent: 12_000_000, searched: 0, compared: 1000, read: 2000, slow: true }
+    let way = Scale { there: 60_000_000, before: 0, size: 10_000, commits: 50_000, each: 40_000, sure: false }
+    let far = SoFar { spent: 12_000_000, searched: 0, compared: 1000, read: 2000, slow: true, ahead: ahead(48_000, .None) }
     assert way.says(far, 0, 1, false) is .On
     assert way.says(far, 0, 20, false) is .Back
     assert way.says(far, 18, 20, false) is .On
@@ -104,12 +107,12 @@ test "scale: the direct way goes on while it is the shorter one, or the hits are
     // Nobody waits for the last one when all are wanted.
     assert way.says(far, 0, 5, true) is .Back
     assert way.says(far, 5, 5, true) is .Back
-    assert way.says(SoFar { spent: 80_000_000, searched: 0, compared: 9000, read: 45_000, slow: true }, 0, 20, false) is .ToTheEnd
+    assert way.says(SoFar { spent: 80_000_000, searched: 0, compared: 9000, read: 45_000, slow: true, ahead: ahead(5_000, .None) }, 0, 20, false) is .ToTheEnd
 }
 
 test "scale: in a short history large files say early that the way is a long one" {
-    let way = Scale { there: 5_500_000, before: 0, size: 3_000, commits: 2_200, suspects: .None, each: 30_000, sure: true }
-    let now = SoFar { spent: 630_000, searched: 500_000, compared: 15, read: 17, slow: false }
+    let way = Scale { there: 5_500_000, before: 0, size: 3_000, commits: 2_200, each: 30_000, sure: true }
+    let now = SoFar { spent: 630_000, searched: 500_000, compared: 15, read: 17, slow: false, ahead: ahead(2_183, .None) }
     assert way.says(now, 2, 5, false) is .On
     assert way.says(now, 0, 0, false) is .Back
     // To compare the first few costs a lot, and says nothing about the others.
@@ -117,17 +120,24 @@ test "scale: in a short history large files say early that the way is a long one
 }
 
 test "scale: with filters it is known beforehand how much there is to do" {
-    let file = Scale { there: 40_000_000, before: 0, size: 20_000, commits: 80_000, suspects: .Some(300), each: 40_000, sure: false }
-    let start = SoFar { spent: 0, searched: 0, compared: 0, read: 1, slow: false }
+    let file = Scale { there: 40_000_000, before: 0, size: 20_000, commits: 80_000, each: 40_000, sure: false }
+    let start = SoFar { spent: 0, searched: 0, compared: 0, read: 1, slow: false, ahead: ahead(40_000, .Some(300)) }
     assert file.says(start, 0, 5, false) is .ToTheEnd
-    assert Scale { suspects: .Some(30_000), ..file }.says(start, 0, 0, false) is .Back
+    assert file.says(SoFar { ahead: ahead(40_000, .Some(3_000)), ..start }, 0, 0, false) is .Back
+    // To go by a very long history takes its time, even if nothing in it counts.
+    assert file.says(SoFar { ahead: ahead(400_000, .Some(0)), ..start }, 0, 0, false) is .Back
     // What was guessed to be the shorter way once is not left for a guess that is a little off.
-    let now = SoFar { spent: 10_000_000, searched: 0, compared: 100, read: 5000, slow: false }
-    let more = Scale { suspects: .Some(900), ..file }
-    assert more.says(now, 0, 0, false) is .Back
-    assert Scale { sure: true, ..more }.says(now, 0, 0, false) is .ToTheEnd
-    // Nothing is left, whatever the filters said.
-    assert more.says(SoFar { spent: 900_000_000, searched: 0, compared: 5000, read: 80_000, slow: false }, 0, 5, false) is .ToTheEnd
+    let now = SoFar { spent: 10_000_000, searched: 0, compared: 100, read: 5000, slow: false, ahead: ahead(35_000, .Some(400)) }
+    assert file.says(now, 0, 0, false) is .Back
+    assert Scale { sure: true, ..file }.says(now, 0, 0, false) is .ToTheEnd
+    // Nothing is left, whatever it has cost.
+    assert file.says(SoFar { spent: 900_000_000, searched: 0, compared: 5000, read: 80_000, slow: false, ahead: ahead(0, .Some(0)) }, 0, 5, false) is .ToTheEnd
+}
+
+test "part: how much of the history a walk goes by" {
+    assert part_read(100, 100) == 600 && part_read(0, 0) == 600
+    assert part_read(500, 1000) == 500 && part_read(1000, 1000) == 1000 && part_read(2000, 1000) == 1000
+    assert part_read(1, 100_000) == 50
 }
 
 test "known: what the first look has settled" {

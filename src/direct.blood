@@ -19,8 +19,7 @@ const INDEX_TO_MAKE: Budget = Budget { files: 512, commits: 16_000, compared: 60
 const NO_INDEX: Budget = Budget { files: 512, commits: 24_000, compared: 1_000_000, bytes: std.u64.MAX }
 
 /// This way against the one with the index, in nanoseconds on the machine of the benchmark, where it takes about one to unpack
-/// a byte and look at it. What is ahead is guessed: from the hits so far how far away the last one is that is wanted, and from
-/// the filters of the commit-graph, or from how much of the history has been read, how far it is to the end.
+/// a byte and look at it. From the hits so far it is guessed how far away the last one is that is wanted.
 @derive(Copy)
 struct Scale {
     /// What the other way costs.
@@ -28,9 +27,8 @@ struct Scale {
     /// What the first look has unpacked apart from commits and trees, and how large a file is.
     before: u64
     size: u64
-    /// How many commits there are, and how many of them the filters do not rule out, if there are any.
+    /// How many commits there are.
     commits: u64
-    suspects: Option<u64>
     /// What one of those costs that are compared, before that is known here.
     each: u64
     /// That this way is the shorter one has been said before. To turn back then it takes more than a guess that is a little off.
@@ -51,23 +49,24 @@ const READ: u64 = 500
 const READ_SOME: u64 = 16
 
 /// How far this way has come: how much it has unpacked, a part of it to search files, and how many commits it has compared and
-/// read. `slow`: there is no
-/// commit-graph, so each of them had to be unpacked.
+/// read. `slow`: there is no commit-graph, so each of them had to be unpacked. And what is likely to be ahead of it.
 @derive(Copy)
-struct SoFar { spent: u64, searched: u64, compared: u64, read: u64, slow: bool }
+struct SoFar { spent: u64, searched: u64, compared: u64, read: u64, slow: bool, ahead: Ahead }
+
+/// To go by a commit that the graph has takes so long, in nanoseconds.
+const PASSED: u64 = 350
 
 /// So many `hits` have been found, and so many are `wanted`, or `all` and those only soon.
 pub fn Scale.says(x: Scale, now: SoFar, hits: u64, wanted: u64, all: bool) -> Goes {
-    let each: u64 = if x.suspects is .Some(_) { x.each } else if now.slow { 5_000 } else { 3_000 }
-    let rest = x.commits - std.num.min(now.read, x.commits)
-    if x.suspects is .Some(n) {
-        if now.compared >= COMPARED { each = now.spent / now.compared }
-        // The graph may have branches where these files change more often, or less.
-        let (left, likely) = (n - std.num.min(now.compared, n), rest * now.compared / std.num.max(now.read, 1))
-        rest = if now.compared < COMPARED || now.read < READ { left } else if left == 0 { std.num.min(now.compared / 4, likely) } else { std.num.min(left, likely) }
-    } else if now.read >= READ { each = now.spent / now.read } else if now.read >= READ_SOME { each += now.searched / now.read }
-    // What is done in one go takes little more than half as long as in short stages.
-    let ahead = rest * each / 5 * 3
+    // What is done in one go takes little more than half as long as in short stages. But several cores that share a longer way unpack
+    // more for each commit.
+    let ahead = if now.ahead.compared is .Some(n) {
+        now.ahead.read * PASSED + n * (if now.compared >= COMPARED { now.spent / now.compared } else { x.each }) / 6 * 5
+    } else {
+        let each: u64 = if now.slow { 5_000 } else { 3_000 }
+        if now.read >= READ { each = now.spent / now.read } else if now.read >= READ_SOME { each += now.searched / now.read }
+        now.ahead.read * each / 5 * 3
+    }
     if ahead <= (if x.sure { x.there / 2 * 3 } else { x.there }) { return .ToTheEnd }
     if hits >= wanted { return .Back }
     // The more hits are missing the further away is the last one. Whoever wants them all gets the first ones sooner by going on,
@@ -81,8 +80,8 @@ pub fn Scale.says(x: Scale, now: SoFar, hits: u64, wanted: u64, all: bool) -> Go
 /// `searched`: how much has been unpacked to search files. The more cores compare commits, the more of them unpack what another
 /// one has as well: for the same 1,100 commits 9.7 MB with 4 cores, 12.2 with 8 and 15.4 with 16. That takes no longer, so it is
 /// counted as if there were 4, as on the machine of the benchmark.
-priv fn LazyCommits.so_far(c: LazyCommits, before: u64, searched: u64) -> SoFar {
-    SoFar { spent: before + c.work() * 20 / (16 + c.scouts.len()) + searched, searched, compared: c.compared, read: c.size(), slow: c.total == 0 }
+priv fn LazyCommits.so_far(mut c: LazyCommits, w: Walk, count: u64, before: u64, searched: u64) -> SoFar needs { std.sys.Fs } {
+    SoFar { spent: before + c.work() * 20 / (16 + c.scouts.len()) + searched, searched, compared: c.compared, read: c.size(), slow: c.total == 0, ahead: c.ahead_of(w, count) }
 }
 
 /// The first of these commits with so much to search in it that all before it should be done with first, and how much that is, or
@@ -270,6 +269,8 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         watch.lap("size of the limits")
     }
 
+    let early = begun is .Some(_)
+    let walk = if move begun is .Some(w) { w } else { let w = Walk.start(commits, tips, read, o); commits.begin(w, o); w }
     // So many hits say how far away the last one is, and whoever wants them all wants the first few soon.
     let wanted: u64 = if !at_once { 0 } else if q.max_count >= 0 { q.max_count.to_u64() } else if again { 0 } else { ENDLESS / 4 }
     // A rare text is hardly in the next few commits, so either all of them or none. But the index speaks of all files, and most
@@ -279,20 +280,15 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     if !way_is_short && budget is .Some(_) && store.is_there() {
         if known.weigh(mut store, make_probe(q, st.sizes)?, true, st.sizes) is .Some(w) {
             scarce = w.part < RARE && (q.max_count < 0 || known.hits == 0)
-            let (some, of) = commits.share_of()
-            // The graph may have those of other branches as well.
-            let all = if commits.total > 0 { std.num.min(commits.total, w.commits) } else { w.commits }
             let each = if known.compared >= COMPARED { known.spent / known.compared } else { 30_000 + bytes / 2 }
             // The second time a part of the other way is behind us already.
             let there = if again { w.price() / 3 * 2 } else { w.price() }
             let x = Scale {
-                there: there / 100 * st.sizes.price, before: known.spent - std.num.min(commits.work(), known.spent), size: bytes,
-                commits: all, // The walk goes round most merges, but about one for every two of these has to be compared to know that.
-                suspects: if of > 0 { .Some(all * some / of / 2 * 3) } else { .None }, each, sure: false,
+                there: there / 100 * st.sizes.price, before: known.spent - std.num.min(commits.work(), known.spent), size: bytes, commits: w.commits, each, sure: false,
             }
             // The first look was somewhere else, but it has seen how far apart the hits are. All of them are to be found anew.
             if again && known.spent > 0 {
-                if (known.spent / (known.hits + 1) > x.there / 2 / (wanted + 1) || scarce) && x.says(commits.so_far(x.before, 0), 0, 0, false) is .Back { return .None }
+                if (known.spent / (known.hits + 1) > x.there / 2 / (wanted + 1) || scarce) && x.says(commits.so_far(walk, x.commits, x.before, 0), 0, 0, false) is .Back { return .None }
                 x.before = 0
             }
             scale = .Some(x)
@@ -310,8 +306,6 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     finder.needed = needed
     let index = Index.none("", st.sizes)
     let hits: Vec<u32> = []
-    let early = begun is .Some(_)
-    let walk = if move begun is .Some(w) { w } else { let w = Walk.start(commits, tips, read, o); commits.begin(w, o); w }
     commits.stages = at_once
     if at_once && graph.len() == 0 { for k in 0..names.len() { commits.packs.push("${st.dirs[from[k]]}/pack/${names[k]}") } }
     let size: u64 = if !at_once { std.u64.MAX } else if early { std.num.min(st.sizes.first, 16) } else if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64(), 1, st.sizes.first) } else if budget is .Some(b) { std.num.min(st.sizes.first, b.commits / 2) } else { st.sizes.first }
@@ -325,14 +319,15 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         // they are not among the newest commits they are rare. What is left is compared in one go then, as long as it is not
         // more than this way should do.
         let shown = if shower is .Some(s) { s.shown } else { 0 }
-        if q.max_count < 0 && commits.stages && (shown >= ENDLESS.to_i64() || (commits.total > 0 && before >= std.num.max(commits.total / 64, 800)) || finder.work >= st.sizes.bet) {
+        if q.max_count < 0 && commits.stages && (shown >= ENDLESS.to_i64() || commits.is_far(walk, before) || finder.work >= st.sizes.bet) {
             commits.stages = false
             if budget is .Some(b) && scale is .None && !way_is_short { commits.most = if extended { b.commits } else { b.commits * 2 } }
         }
         let rare = scarce && (q.max_count < 0 || shown == 0)
         let leaving = false
         if scale is .Some(x) {
-            let goes = x.says(commits.so_far(x.before, finder.work), shown.to_u64(), if rare { 0 } else { wanted }, q.max_count < 0)
+            let now = commits.so_far(walk, x.commits, x.before, finder.work)
+            let goes = x.says(now, shown.to_u64(), if rare { 0 } else { wanted }, q.max_count < 0)
             // To compare the commits of a stage is what costs, as long as the files are small. Nobody turns back before those are
             // looked at that have been compared.
             let next = walk.upcoming()
@@ -348,7 +343,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
                     scale = .Some(settled)
                     if rare && commits.stages && commits.compared >= COMPARED { commits.stages = false; size = std.num.max(size, st.sizes.first) }
                     // Without filters that was a guess, so the first few commits are to say what it costs to search them.
-                    else if x.suspects is .None && at_once && finder.work == 0 { size = std.num.min(size, READ_SOME) }
+                    else if now.ahead.compared is .None && at_once && finder.work == 0 { size = std.num.min(size, READ_SOME) }
                 },
             }
         }

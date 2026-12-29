@@ -525,8 +525,8 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         let weight = known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), st.sizes)
         stake = if narrow { Stake.narrow(l.work(), graph.len() == 0, weight, st.packed(), st.sizes) } else { Stake.ask(st, weight, endless, wanted, !question.limits.is_empty(), graph.len() == 0, !store.home.is_empty()) }
         asked = true
-        // All hits in one file: those are hardly near, and the direct way is quicker at the rest.
-        if endless && graph.len() > 0 && within is .Some(n) { if n <= 1 { stake = Stake { base: l.work() + st.sizes.glance, most: 0, gap: 0 }; l.stuck = true } }
+        // All hits in one file: where the history is short the direct way is through before this look has found the first few.
+        if endless && graph.len() > 0 && l.commits.total < st.sizes.long && within is .Some(n) { if n <= 1 { stake = Stake { base: l.work() + st.sizes.glance, most: 0, gap: 0 }; l.stuck = true } }
         watch.lap(if narrow { "a look at the limits" } else { "asking the filter" })
         // Where even the first commits take long to list, a rare text is better left to the index.
         if stake.now(0, wanted) == 0 || (question.tip_flags.len() > 100 && !narrow && stake.now(0, wanted) < st.sizes.look) { l.stuck = true; break }
