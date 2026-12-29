@@ -7,7 +7,8 @@
 /// `xdl_change_compact` is left out on purpose. It only slides a group of changed lines by one line at a time,
 /// and only when the line it gives up and the line it takes have the same class, that is the same bytes, newline
 /// included. The changed lines may end up elsewhere, but the multiset of their texts, which is all `-G` tests,
-/// stays what the search found. Its re-diff of merged groups runs for the histogram algorithm only.
+/// stays what the search found. Its re-diff of merged groups runs for the histogram algorithm only. What is to be
+/// printed goes through `src/hunks.blood`, which does all that, and which also asks for the other ways to search.
 namespace pickaxe
 
 /// One line of a file, as byte offsets: its text and, unless the file ends without one, its '\n'.
@@ -19,22 +20,49 @@ namespace pickaxe
 /// git refuses to diff a file larger than this, and `-G` then counts the pair as a match without any search.
 pub const XDIFF_MAX_SIZE: u64 = 1072693248
 
+/// How the search is done; the default is what `-G` uses.
+@derive(Copy) pub struct XdiffHow {
+    /// `--minimal`: no way of giving up early.
+    pub minimal: bool = false
+    /// Whether lines with very many matches may be left out of the search. Not with `--minimal` since git 2.50.
+    pub clean: bool = true
+}
+
+/// What lies between the lines that both files start with and those that both end with, as byte offsets.
+@derive(Copy) pub struct XdiffMiddle {
+    pub from: u64
+    pub a_to: u64
+    pub b_to: u64
+    /// Every line in it differs. Then `a_action` and `b_action` say nothing.
+    pub whole: bool
+    /// Whether `a_ids` and `b_ids` were filled.
+    pub classes: bool
+}
+
 /// Buffers reused from one pair of files to the next.
 ///
 /// Records are numbered inside the "middle": what is left after dropping the lines both files start and end with.
 pub struct XdiffScratch {
+    /// How many lines the middles have. The lists by line are longer: they only ever grow, and what is behind the last
+    /// line of the middle is left over from other files.
+    priv a_lines: u64
+    priv b_lines: u64
     /// Where each record of the middle starts, and one last entry for where the middle ends.
     priv a_starts: Vec<u32>
     priv b_starts: Vec<u32>
     /// The class of each record. Two records are the same line exactly when their classes are equal.
     priv a_ids: Vec<u32>
     priv b_ids: Vec<u32>
+    /// The table that finds classes by the hash of their text; the first `size` slots of the list.
     priv slots: Vec<u32>
+    priv size: u64
     priv classes: Vec<XdiffClass>
     priv seen: Vec<u64>
     priv a_action: Vec<u8>
     priv b_action: Vec<u8>
-    /// The records the search works on: their numbers, and their classes side by side.
+    /// The records the search works on: how many, their numbers, and their classes side by side.
+    priv a_keeps: u64
+    priv b_keeps: u64
     priv a_kept: Vec<u32>
     priv b_kept: Vec<u32>
     priv a_line: Vec<u32>
@@ -51,8 +79,10 @@ pub struct XdiffScratch {
     len: u32
     /// The first record with this text, in the file the text is in.
     record: u32
+    /// How many lines of the middles have it, and how many outside, as far as that was counted.
     a_count: u32
     b_count: u32
+    common: u32
 }
 
 @derive(Copy) priv struct XdiffBox {
@@ -82,21 +112,28 @@ priv const XDIFF_MAX_COST_MIN: i64 = 256
 priv const XDIFF_HEUR_MIN_COST: i64 = 256
 priv const XDIFF_SNAKE: i64 = 20
 priv const XDIFF_K_HEUR: i64 = 4
+/// With so many lonely lines git's search still ends before its limit of `XDIFF_HEUR_MIN_COST` steps.
+priv const XDIFF_MOST_SETTLED: u64 = 500
 /// Stands for git's `XDL_LINE_MAX`: larger than any record number.
 priv const XDIFF_FAR: i32 = 0x7fffffff
 priv const XDIFF_FAR_WIDE: i64 = 0x7fffffffffff
 
 pub fn XdiffScratch.new() -> XdiffScratch {
     XdiffScratch {
+        a_lines: 0
+        b_lines: 0
         a_starts: []
         b_starts: []
         a_ids: []
         b_ids: []
         slots: []
+        size: 0
         classes: []
         seen: []
         a_action: []
         b_action: []
+        a_keeps: 0
+        b_keeps: 0
         a_kept: []
         b_kept: []
         a_line: []
@@ -139,7 +176,6 @@ priv fn xdiff_tail_cut(a: [u8], b: [u8]) -> u64 {
     if newline == a.len() { 0 } else { a.len() - newline - 1 }
 }
 
-@overflow(wrap)
 priv fn xdiff_search(
     a: [u8]
     b: [u8]
@@ -149,8 +185,26 @@ priv fn xdiff_search(
 ) {
     a_changed.clear()
     b_changed.clear()
+    let middle = xdiff_middle(a, b, XdiffHow {}, mut s)
+    if middle.whole {
+        xdiff_push_all(s.a_starts[0..s.a_lines + 1], mut a_changed)
+        xdiff_push_all(s.b_starts[0..s.b_lines + 1], mut b_changed)
+    } else {
+        xdiff_push_changed(s.a_starts, s.a_action[0..s.a_lines], mut a_changed)
+        xdiff_push_changed(s.b_starts, s.b_action[0..s.b_lines], mut b_changed)
+    }
+}
+
+/// The search itself. Afterwards `a_starts` and `b_starts` hold the lines of the middle, and the actions are 1 for
+/// each that differs.
+@overflow(wrap)
+priv fn xdiff_middle(a: [u8], b: [u8], how: XdiffHow, mut s: XdiffScratch) -> XdiffMiddle {
     let same = std.bytes.common_prefix_len(a, b)
-    if same == a.len() && same == b.len() { return }
+    if same == a.len() && same == b.len() {
+        s.a_lines = xdiff_split_lines(a, same, same, mut s.a_starts)
+        s.b_lines = xdiff_split_lines(b, same, same, mut s.b_starts)
+        return XdiffMiddle { from: same, a_to: same, b_to: same, whole: true, classes: false }
+    }
     // The lines both files start with, then those both end with: git's xdl_trim_ends. Whole lines are equal
     // exactly when their bytes are, so comparing bytes and backing up to a line start gives the same cut.
     let head: u64 = 0
@@ -158,30 +212,209 @@ priv fn xdiff_search(
     let tail = xdiff_common_tail_lines(a[head..], b[head..])
     let a_end = a.len() - tail
     let b_end = b.len() - tail
-    xdiff_split_lines(a, head, a_end, mut s.a_starts)
-    let a_count = s.a_starts.len() - 1
+    let middle = XdiffMiddle { from: head, a_to: a_end, b_to: b_end, whole: true, classes: false }
+    s.a_lines = xdiff_split_lines(a, head, a_end, mut s.a_starts)
     // With no line of one middle present in the other, nothing can be kept. That covers plain insertions and
     // deletions, where one middle is empty.
-    if a_count == 0 || head == b_end || !xdiff_classify(a, b, head, b_end, mut s) {
-        if a_count == 0 || head == b_end { xdiff_split_lines(b, head, b_end, mut s.b_starts) }
-        xdiff_push_all(s.a_starts, mut a_changed)
-        xdiff_push_all(s.b_starts, mut b_changed)
-        return
+    if s.a_lines == 0 || head == b_end {
+        s.b_lines = xdiff_split_lines(b, head, b_end, mut s.b_starts)
+        return middle
     }
-    // From here on the lines outside the middle matter too: git counts occurrences in whole files.
-    let b_count = s.b_ids.len()
-    let common = xdiff_count_common(a, b, 0, head, mut s) + xdiff_count_common(a, b, a_end, a.len(), mut s)
-    let a_many = std.num.min(xdiff_bogosqrt(common + a_count), XDIFF_MAX_EQLIMIT)
-    let b_many = std.num.min(xdiff_bogosqrt(common + b_count), XDIFF_MAX_EQLIMIT)
+    middle.classes = true
+    if !xdiff_classify(a, b, head, b_end, mut s) { return middle }
+    middle.whole = false
+    if xdiff_is_settled(mut s) { return middle }
+    xdiff_choose(a, b, middle, how, mut s)
+    xdiff_compare(mut s, 0, 0, how.minimal)
+    middle
+}
+
+/// Gives classes to all lines of both files and marks none of them, for the algorithms that search in their own way
+/// and call [[xdiff_part]] where they cannot go on. Neither file may be empty.
+priv fn xdiff_classify_all(a: [u8], b: [u8], mut s: XdiffScratch) -> XdiffMiddle {
+    s.a_lines = xdiff_split_lines(a, 0, a.len(), mut s.a_starts)
+    let shared = xdiff_classify(a, b, 0, b.len(), mut s)
     s.a_action.clear()
     s.b_action.clear()
-    for id in s.a_ids { s.a_action.push(xdiff_action(s.classes[id.to_u64()].b_count.to_u64(), a_many)) }
-    for id in s.b_ids { s.b_action.push(xdiff_action(s.classes[id.to_u64()].a_count.to_u64(), b_many)) }
-    xdiff_keep(mut s.a_action, s.a_ids, mut s.a_kept, mut s.a_line)
-    xdiff_keep(mut s.b_action, s.b_ids, mut s.b_kept, mut s.b_line)
-    xdiff_compare(mut s)
-    xdiff_push_changed(s.a_starts, s.a_action, mut a_changed)
-    xdiff_push_changed(s.b_starts, s.b_action, mut b_changed)
+    s.a_action.resize_u8(s.a_lines, 0)
+    s.b_action.resize_u8(s.b_lines, 0)
+    XdiffMiddle { from: 0, a_to: a.len(), b_to: b.len(), whole: !shared, classes: true }
+}
+
+/// The lonely lines of a middle, that is those the other middle does not have: 1 in `action`, and their numbers in
+/// `lonely`. Returns how many there are.
+@overflow(wrap)
+priv fn xdiff_find_lonely(ids: [u32], classes: [XdiffClass], a_side: bool, mut action: Vec<u8>, mut lonely: Vec<u32>) -> u64 {
+    if action.len() < ids.len() { action.resize_u8(ids.len() * 2, 0) }
+    xdiff_room(mut lonely, ids.len())
+    let n: u64 = 0
+    for i in 0..ids.len() {
+        let c = classes[ids[i].to_u64()]
+        let alone: u8 = if (if a_side { c.b_count } else { c.a_count }) == 0 { 1 } else { 0 }
+        action[i] = alone
+        lonely[n] = i.to_u32()
+        n += alone.to_u64()
+    }
+    n
+}
+
+/// Whether the lonely lines are all that differs. That is so when the other lines are the same ones in the same order
+/// in both files: then only one set of changes is the smallest, whichever way it is looked for. It is most often so
+/// for a few small edits, and saves counting the lines outside the middle and the search.
+///
+/// git's search gives up being exact after 256 steps, each of which gets past one line in both directions. And it
+/// leaves out common lines among lonely ones, see [[xdiff_crowd]].
+@overflow(wrap)
+priv fn xdiff_is_settled(mut s: XdiffScratch) -> bool {
+    s.a_keeps = xdiff_find_lonely(s.a_ids[0..s.a_lines], s.classes, true, mut s.a_action, mut s.a_kept)
+    s.b_keeps = xdiff_find_lonely(s.b_ids[0..s.b_lines], s.classes, false, mut s.b_action, mut s.b_kept)
+    if (
+        s.a_keeps + s.b_keeps > XDIFF_MOST_SETTLED || s.a_lines - s.a_keeps != s.b_lines - s.b_keeps
+            || xdiff_crowd(s.a_kept[0..s.a_keeps]).others || xdiff_crowd(s.b_kept[0..s.b_keeps]).others
+    ) { return false }
+    let i: u64 = 0
+    let j: u64 = 0
+    let p: u64 = 0
+    let q: u64 = 0
+    // From one lonely line to the next, in either file.
+    while true {
+        while p < s.a_keeps && s.a_kept[p].to_u64() == i { i += 1; p += 1 }
+        while q < s.b_keeps && s.b_kept[q].to_u64() == j { j += 1; q += 1 }
+        let a_run = (if p < s.a_keeps { s.a_kept[p].to_u64() } else { s.a_lines }) - i
+        let b_run = (if q < s.b_keeps { s.b_kept[q].to_u64() } else { s.b_lines }) - j
+        let run = std.num.min(a_run, b_run)
+        if run == 0 { return true }
+        if xdiff_same_ids(s.a_ids[i..i + run], s.b_ids[j..j + run]) < run { return false }
+        i += run
+        j += run
+    }
+    false
+}
+
+/// How many of the numbers at the start of both lists are equal.
+@inline @overflow(wrap)
+priv fn xdiff_same_ids(a: [u32], b: [u32]) -> u64 {
+    let most = std.num.min(a.len(), b.len())
+    let n: u64 = 0
+    while n + 8 <= most {
+        let same = (std.simd.u32x8.load_slice(a, n) == std.simd.u32x8.load_slice(b, n)).bitmask()
+        if same & 0xff != 0xff { return n + std.u32.trailing_zeros(same ^ 0xff).to_u64() }
+        n += 8
+    }
+    while n < most && a[n] == b[n] { n += 1 }
+    n
+}
+
+/// Whether enough lonely lines stand close to each other for git to leave out a line with very many matches among
+/// them (see [[xdiff_noise]]): one of the lonely lines, which may have matches outside the middle, or one of the
+/// others. It takes seven lonely lines within a hundred, on both sides.
+@derive(Copy) priv struct XdiffCrowd {
+    lonely: bool
+    others: bool
+}
+
+@overflow(wrap)
+priv fn xdiff_crowd(lonely: [u32]) -> XdiffCrowd {
+    let crowd = XdiffCrowd { lonely: false, others: false }
+    if lonely.len() < 7 { return crowd }
+    let window = XDIFF_SIMSCAN_WINDOW.to_u32()
+    let low: u64 = 0
+    let high: u64 = 0
+    for k in 0..lonely.len() {
+        while lonely[low] + window < lonely[k] { low += 1 }
+        while high < lonely.len() && lonely[high] <= lonely[k] + window { high += 1 }
+        if high - low > 7 { crowd.lonely = true }
+        if k + 1 == lonely.len() || lonely[k + 1] == lonely[k] + 1 || lonely[k + 1] - lonely[k] > window * 2 { continue }
+        let past = high
+        while past < lonely.len() && lonely[past] <= lonely[k + 1] + window { past += 1 }
+        if past - low >= 7 { crowd.others = true; break }
+    }
+    crowd
+}
+
+/// Chooses the lines that go into the search, git's `xdl_cleanup_records`. For that the lines outside the middle matter
+/// too, as git counts occurrences in whole files, but not all of them: the lonely lines of the middle may have matches
+/// there, and how often the others occur only matters among many lonely ones.
+@overflow(wrap)
+priv fn xdiff_choose(a: [u8], b: [u8], middle: XdiffMiddle, how: XdiffHow, mut s: XdiffScratch) {
+    let a_crowd = xdiff_crowd(s.a_kept[0..s.a_keeps])
+    let b_crowd = xdiff_crowd(s.b_kept[0..s.b_keeps])
+    let others = how.clean && (a_crowd.others || b_crowd.others)
+    // A class with lines in one middle only gets its matches in the other file here.
+    let common = xdiff_count_common(a, b, middle, true, others, mut s)
+    let a_many: u64 = std.u64.MAX
+    let b_many: u64 = std.u64.MAX
+    if how.clean && (others || a_crowd.lonely || b_crowd.lonely) {
+        a_many = std.num.min(xdiff_bogosqrt(common + s.a_lines), XDIFF_MAX_EQLIMIT)
+        b_many = std.num.min(xdiff_bogosqrt(common + s.b_lines), XDIFF_MAX_EQLIMIT)
+        // Is there a lonely line that may be left out? Then the lines around it count.
+        if !others && xdiff_any_many(s, a_many, b_many) { let _ = xdiff_count_common(a, b, middle, false, true, mut s) }
+    }
+    let a_noisy = xdiff_set_actions(s.a_ids[0..s.a_lines], s.classes, true, a_many, mut s.a_action)
+    let b_noisy = xdiff_set_actions(s.b_ids[0..s.b_lines], s.classes, false, b_many, mut s.b_action)
+    s.a_keeps = xdiff_keep(mut s.a_action[0..s.a_lines], s.a_ids, a_noisy, mut s.a_kept, mut s.a_line)
+    s.b_keeps = xdiff_keep(mut s.b_action[0..s.b_lines], s.b_ids, b_noisy, mut s.b_kept, mut s.b_line)
+}
+
+/// Whether a lonely line has very many matches.
+priv fn xdiff_any_many(s: XdiffScratch, a_many: u64, b_many: u64) -> bool {
+    for k in s.a_kept[0..s.a_keeps] { if s.classes[s.a_ids[k.to_u64()].to_u64()].common.to_u64() >= a_many { return true } }
+    for k in s.b_kept[0..s.b_keeps] { if s.classes[s.b_ids[k.to_u64()].to_u64()].common.to_u64() >= b_many { return true } }
+    false
+}
+
+/// Sets what is to happen to each line. Returns whether some have very many matches.
+@overflow(wrap)
+priv fn xdiff_set_actions(ids: [u32], classes: [XdiffClass], a_side: bool, many: u64, mut action: [u8]) -> bool {
+    let noisy = false
+    for i in 0..ids.len() {
+        let c = classes[ids[i].to_u64()]
+        let act = xdiff_action((c.common + if a_side { c.b_count } else { c.a_count }).to_u64(), many)
+        action[i] = act
+        noisy = noisy || act == XDIFF_INVESTIGATE
+    }
+    noisy
+}
+
+/// Lines `a_from..a_to` of the middle of a against `b_from..b_to` of b, as if they were files: git's
+/// `xdl_fall_back_diff`, without cutting them out and hashing them again. Neither may be empty.
+@overflow(wrap)
+priv fn xdiff_part(mut s: XdiffScratch, a_from: u64, a_to: u64, b_from: u64, b_to: u64) {
+    let a_many = std.num.min(xdiff_bogosqrt(a_to - a_from), XDIFF_MAX_EQLIMIT)
+    let b_many = std.num.min(xdiff_bogosqrt(b_to - b_from), XDIFF_MAX_EQLIMIT)
+    for i in a_from..a_to { s.classes[s.a_ids[i].to_u64()].a_count = 0; s.classes[s.a_ids[i].to_u64()].b_count = 0 }
+    for i in b_from..b_to { s.classes[s.b_ids[i].to_u64()].a_count = 0; s.classes[s.b_ids[i].to_u64()].b_count = 0 }
+    for i in a_from..a_to { s.classes[s.a_ids[i].to_u64()].a_count += 1 }
+    for i in b_from..b_to { s.classes[s.b_ids[i].to_u64()].b_count += 1 }
+    let i = a_from
+    let j = b_from
+    while i < a_to && j < b_to && s.a_ids[i] == s.b_ids[j] {
+        s.a_action[i] = 0
+        s.b_action[j] = 0
+        i += 1
+        j += 1
+    }
+    let a_end = a_to
+    let b_end = b_to
+    while i < a_end && j < b_end && s.a_ids[a_end - 1] == s.b_ids[b_end - 1] {
+        a_end -= 1
+        b_end -= 1
+        s.a_action[a_end] = 0
+        s.b_action[b_end] = 0
+    }
+    let a_noisy = xdiff_set_actions(s.a_ids[i..a_end], s.classes, true, a_many, mut s.a_action[i..a_end])
+    let b_noisy = xdiff_set_actions(s.b_ids[j..b_end], s.classes, false, b_many, mut s.b_action[j..b_end])
+    s.a_keeps = xdiff_keep(mut s.a_action[i..a_end], s.a_ids[i..a_end], a_noisy, mut s.a_kept, mut s.a_line)
+    s.b_keeps = xdiff_keep(mut s.b_action[j..b_end], s.b_ids[j..b_end], b_noisy, mut s.b_kept, mut s.b_line)
+    xdiff_compare(mut s, i, j, false)
+}
+
+/// Makes the first file the second and the other way round.
+priv fn xdiff_turn(mut s: XdiffScratch) {
+    std.mem.swap(mut s.a_lines, mut s.b_lines)
+    std.mem.swap(mut s.a_starts, mut s.b_starts)
+    std.mem.swap(mut s.a_ids, mut s.b_ids)
+    std.mem.swap(mut s.a_action, mut s.b_action)
 }
 
 /// The number of bytes `a` and `b` have in common at their ends.
@@ -216,25 +449,56 @@ priv fn xdiff_common_tail_lines(a: [u8], b: [u8]) -> u64 {
     if newline == a.len() { 0 } else { a.len() - newline - 1 }
 }
 
+/// Makes a list long enough for `n` entries that are written by their index.
+@inline
+priv fn xdiff_room(mut v: Vec<u32>, n: u64) { if v.len() < n { xdiff_grow(mut v, n) } }
+
+@inline(never)
+priv fn xdiff_grow(mut v: Vec<u32>, n: u64) {
+    v.reserve(n * 2 - v.len())
+    while v.len() < n * 2 { v.push(0) }
+}
+
+/// Finds where the lines of `d[from..to]` start. After the last one `to` is entered. Returns how many there are.
 @overflow(wrap)
-priv fn xdiff_split_lines(d: [u8], from: u64, to: u64, mut starts: Vec<u32>) {
-    starts.clear()
-    starts.push(from.to_u32())
-    if from == to { return }
+priv fn xdiff_split_lines(d: [u8], from: u64, to: u64, mut starts: Vec<u32>) -> u64 {
+    xdiff_room(mut starts, 80)
+    starts[0] = from.to_u32()
+    if from == to { return 0 }
+    let n: u64 = 1
     let at = from
-    while at + 32 <= to {
-        let mask: u64 = (std.simd.u8x32.load(d, at) == '\n').bitmask().to_u64()
-        while mask != 0 {
-            starts.push((at + std.u64.trailing_zeros(mask) + 1).to_u32())
-            mask = mask & (mask - 1)
-        }
-        at += 32
+    while at + 64 <= to {
+        let low = (std.simd.u8x32.load(d, at) == '\n').bitmask().to_u64()
+        let high = (std.simd.u8x32.load(d, at + 32) == '\n').bitmask().to_u64()
+        let breaks = low | high << 32
+        xdiff_room(mut starts, n + 80)
+        xdiff_put_breaks(breaks, at.to_u32(), mut starts[n..n + 64])
+        n += std.u64.popcount(breaks)
+        at += 64
     }
     while at < to {
-        if d[at] == '\n' { starts.push((at + 1).to_u32()) }
+        if d[at] == '\n' { starts[n] = (at + 1).to_u32(); n += 1 }
         at += 1
     }
-    if starts[starts.len() - 1].to_u64() != to { starts.push(to.to_u32()) }
+    if starts[n - 1].to_u64() != to { starts[n] = to.to_u32(); n += 1 }
+    n - 1
+}
+
+/// Writes down the line breaks among 64 bytes. Four are written in any case, because guessing how many there are
+/// takes longer when the guess is wrong.
+@inline @overflow(wrap)
+priv fn xdiff_put_breaks(breaks: u64, at: u32, mut out: [u32]) {
+    let left = breaks
+    for k in 0u64..4 {
+        out[k] = at + std.u64.trailing_zeros(left).to_u32() + 1
+        left = left & (left - 1)
+    }
+    let k: u64 = 4
+    while left != 0 {
+        out[k] = at + std.u64.trailing_zeros(left).to_u32() + 1
+        left = left & (left - 1)
+        k += 1
+    }
 }
 
 /// A hash of `d[at..at + len]`. Lines are compared after a match, so any good hash gives git's classes.
@@ -271,7 +535,8 @@ priv fn xdiff_short(d: [u8], at: u64, len: u64) -> u64 {
 /// A cheap fingerprint of a line: 14 bits from its length and its last bytes.
 @inline @overflow(wrap)
 priv fn xdiff_glance(d: [u8], at: u64, len: u64) -> u64 {
-    let w = if len >= 8 { std.bytes.load_u64_le(d, at + len - 8) } else { xdiff_short(d, at, len) }
+    let end = at + len
+    let w = if end >= 8 { std.bytes.load_u64_le(d, end - 8) >> (if len < 8 { 64 - 8 * len } else { 0 }) } else { xdiff_short(d, at, len) }
     ((w ^ len << 56) * 0x9e3779b97f4a7c15) >> 50
 }
 
@@ -286,35 +551,33 @@ priv fn xdiff_text(a: [u8], b: [u8], c: XdiffClass) -> [u8] {
 @overflow(wrap)
 priv fn xdiff_classify(a: [u8], b: [u8], from: u64, to: u64, mut s: XdiffScratch) -> bool {
     // An upper bound for the lines of b would cost a pass over it, so the table grows when it has to.
-    let records = s.a_starts.len() * 2
-    let size: u64 = 16
-    while size < records * 2 { size *= 2 }
-    xdiff_clear_slots(mut s, size)
+    s.size = 16
+    while s.size < s.a_lines * 4 { s.size *= 2 }
+    xdiff_clear_slots(mut s)
     s.classes.clear()
-    s.a_ids.clear()
-    s.b_ids.clear()
-    let mask = size - 1
-    for i in 0..s.a_starts.len() - 1 {
+    xdiff_room(mut s.a_ids, s.a_lines)
+    for i in 0..s.a_lines {
         let at = s.a_starts[i].to_u64()
         let len = s.a_starts[i + 1].to_u64() - at
         let h = xdiff_hash(a, at, len)
-        let slot = xdiff_find(a, b, s.slots, s.classes, mask, h, a[at..at + len])
+        let slot = xdiff_find(a, b, s.slots[0..s.size], s.classes, h, a[at..at + len])
         let id = s.slots[slot]
         if id == 0 {
-            s.classes.push(XdiffClass { hash: h, at: at.to_u32(), len: len.to_u32(), record: i.to_u32(), a_count: 1, b_count: 0 })
+            s.classes.push(XdiffClass { hash: h, at: at.to_u32(), len: len.to_u32(), record: i.to_u32(), a_count: 1, b_count: 0, common: 0 })
             id = s.classes.len().to_u32()
             s.slots[slot] = id
         } else {
             s.classes[(id - 1).to_u64()].a_count += 1
         }
-        s.a_ids.push(id - 1)
+        s.a_ids[i] = id - 1
     }
     let known = s.classes.len()
     let shared = false
-    s.b_starts.clear()
-    s.b_starts.push(from.to_u32())
-    let a_end = s.a_starts[s.a_starts.len() - 1].to_u64()
+    xdiff_room(mut s.b_starts, 2)
+    s.b_starts[0] = from.to_u32()
+    s.b_lines = 0
     let at = from
+    let next: u64 = 0
     // The two files mostly run side by side. While they do, comparing bytes and copying the classes of a will do;
     // after a difference, the next line that a has as well brings them together again.
     while at < to {
@@ -322,32 +585,40 @@ priv fn xdiff_classify(a: [u8], b: [u8], from: u64, to: u64, mut s: XdiffScratch
         if end < to { end += 1 }
         let len = end - at
         let h = xdiff_hash(b, at, len)
-        let slot = xdiff_find(a, b, s.slots, s.classes, mask, h, b[at..end])
+        let slot = xdiff_find(a, b, s.slots[0..s.size], s.classes, h, b[at..end])
         let id = s.slots[slot]
         if id == 0 {
             s.classes.push(XdiffClass {
                 hash: h
                 at: at.to_u32() | XDIFF_IN_B
                 len: len.to_u32()
-                record: s.b_ids.len().to_u32()
+                record: s.b_lines.to_u32()
                 a_count: 0
                 b_count: 1
+                common: 0
             })
             id = s.classes.len().to_u32()
             s.slots[slot] = id
         } else {
             s.classes[(id - 1).to_u64()].b_count += 1
         }
-        s.b_ids.push(id - 1)
-        s.b_starts.push(end.to_u32())
+        xdiff_room(mut s.b_ids, s.b_lines + 1)
+        xdiff_room(mut s.b_starts, s.b_lines + 2)
+        s.b_ids[s.b_lines] = id - 1
+        s.b_lines += 1
+        s.b_starts[s.b_lines] = end.to_u32()
         at = end
         if (id - 1).to_u64() < known {
             shared = true
-            at = xdiff_follow(a, b, at, to, a_end, s.classes[(id - 1).to_u64()].record.to_u64() + 1, mut s)
+            next = xdiff_partner(s, id - 1, next) + 1
+            let before = s.b_lines
+            at = xdiff_follow(a, b, at, to, next, mut s)
+            next += s.b_lines - before
         }
-        if s.classes.len() * 2 > s.slots.len() {
-            xdiff_clear_slots(mut s, s.slots.len() * 2)
-            mask = s.slots.len() - 1
+        if s.classes.len() * 2 > s.size {
+            s.size *= 2
+            xdiff_clear_slots(mut s)
+            let mask = s.size - 1
             for k in 0..s.classes.len() {
                 let free = s.classes[k].hash & mask
                 while s.slots[free] != 0 { free = (free + 1) & mask }
@@ -358,10 +629,21 @@ priv fn xdiff_classify(a: [u8], b: [u8], from: u64, to: u64, mut s: XdiffScratch
     shared
 }
 
-priv fn xdiff_clear_slots(mut s: XdiffScratch, size: u64) {
-    s.slots.clear()
-    s.slots.reserve(size)
-    for _ in 0..size { s.slots.push(0) }
+priv fn xdiff_clear_slots(mut s: XdiffScratch) {
+    xdiff_room(mut s.slots, s.size)
+    std.slice.fill(mut s.slots[0..s.size], 0)
+}
+
+/// A record of a with this class: one just behind `next`, where the files were side by side last, or else the first.
+@inline @overflow(wrap)
+priv fn xdiff_partner(s: XdiffScratch, id: u32, next: u64) -> u64 {
+    if next + 16 <= s.a_lines {
+        let want = std.simd.u32x8.splat(id)
+        let found = (std.simd.u32x8.load_slice(s.a_ids, next) == want).bitmask()
+            | (std.simd.u32x8.load_slice(s.a_ids, next + 8) == want).bitmask() << 8
+        if found != 0 { return next + std.u32.trailing_zeros(found).to_u64() }
+    }
+    s.classes[id.to_u64()].record.to_u64()
 }
 
 /// Takes over the classes of the records of a from number `record` on for as many whole lines as b has the same
@@ -372,28 +654,37 @@ priv fn xdiff_follow(
     b: [u8]
     at: u64
     to: u64
-    a_end: u64
     record: u64
     mut s: XdiffScratch
 ) -> u64 {
     let a_from = s.a_starts[record].to_u64()
+    let a_end = s.a_starts[s.a_lines].to_u64()
     // The next line differs more often than not after a common line such as "}".
     if at >= to || a_from >= a_end || a[a_from] != b[at] { return at }
     let same = std.bytes.common_prefix_len(a[a_from..a_end], b[at..to])
-    let i = record
-    let past = at
-    while i < s.a_ids.len() {
-        let end = s.a_starts[i + 1].to_u64()
-        // A last line without '\n' is only the same line if it is the last one of both.
-        if end - a_from > same || a[end - 1] != '\n' && at + (end - a_from) != to { break }
-        past = at + (end - a_from)
-        let id = s.a_ids[i]
-        s.classes[id.to_u64()].b_count += 1
-        s.b_ids.push(id)
-        s.b_starts.push(past.to_u32())
-        i += 1
+    // The last record that ends within those bytes.
+    let low = record
+    let step: u64 = 1
+    while low + step <= s.a_lines && s.a_starts[low + step].to_u64() - a_from <= same { low += step; step *= 2 }
+    while step > 0 {
+        if low + step <= s.a_lines && s.a_starts[low + step].to_u64() - a_from <= same { low += step }
+        step /= 2
     }
-    past
+    // A last line without '\n' is only the same line if it is the last one of both.
+    if low == s.a_lines && low > record && a[a_end - 1] != '\n' && at + (a_end - a_from) != to { low -= 1 }
+    let count = low - record
+    let n = s.b_lines
+    xdiff_room(mut s.b_ids, n + count)
+    xdiff_room(mut s.b_starts, n + count + 1)
+    let shift = (at - a_from).to_u32()
+    for k in 0..count {
+        let id = s.a_ids[record + k]
+        s.classes[id.to_u64()].b_count += 1
+        s.b_ids[n + k] = id
+        s.b_starts[n + k + 1] = s.a_starts[record + k + 1] + shift
+    }
+    s.b_lines = n + count
+    s.b_starts[s.b_lines].to_u64()
 }
 
 /// The slot that holds the class of `line`, or the empty one where it belongs.
@@ -403,10 +694,10 @@ priv fn xdiff_find(
     b: [u8]
     slots: [u32]
     classes: [XdiffClass]
-    mask: u64
     h: u64
     line: [u8]
 ) -> u64 {
+    let mask = slots.len() - 1
     let slot = h & mask
     loop {
         let id = slots[slot]
@@ -417,15 +708,17 @@ priv fn xdiff_find(
     }
 }
 
-/// Adds the lines of `a[from..to]`, which both files have, to the counts of the classes in the middle.
-/// Returns how many lines there are.
+/// Adds the lines outside the middle, which both files have, to the counts of the classes in it: of those with lines
+/// in one middle only (`lonely`), of the `others`, or of all. Returns how many lines there are.
 @overflow(wrap)
-priv fn xdiff_count_common(a: [u8], b: [u8], from: u64, to: u64, mut s: XdiffScratch) -> u64 {
-    if from == to { return 0 }
+priv fn xdiff_count_common(a: [u8], b: [u8], middle: XdiffMiddle, lonely: bool, others: bool, mut s: XdiffScratch) -> u64 {
+    if middle.from == 0 && middle.a_to == a.len() { return 0 }
     // Most of these lines are not in the middle at all. A look at their last bytes settles that.
     s.seen.clear()
     for _ in 0..XDIFF_SEEN_WORDS { s.seen.push(0) }
+    let wanted = false
     for c in s.classes {
+        if !xdiff_is_wanted(c, lonely, others) { continue }
         let at = (c.at & 0x7fffffff).to_u64()
         let bits = if c.at & XDIFF_IN_B != 0 {
             xdiff_glance(b, at, c.len.to_u64())
@@ -433,7 +726,24 @@ priv fn xdiff_count_common(a: [u8], b: [u8], from: u64, to: u64, mut s: XdiffScr
             xdiff_glance(a, at, c.len.to_u64())
         }
         s.seen[bits >> 6] |= 1u64 << (bits & 63)
+        wanted = true
     }
+    if !wanted { return std.bytes.count_byte(a[0..middle.from], '\n') + xdiff_line_count(a[middle.a_to..]) }
+    xdiff_count_lines(a, b, 0, middle.from, lonely, others, mut s) + xdiff_count_lines(a, b, middle.a_to, a.len(), lonely, others, mut s)
+}
+
+@inline
+priv fn xdiff_is_wanted(c: XdiffClass, lonely: bool, others: bool) -> bool { if c.a_count == 0 || c.b_count == 0 { lonely } else { others } }
+
+/// How many lines there are; the last one may have no '\n'.
+priv fn xdiff_line_count(d: [u8]) -> u64 {
+    if d.len() == 0 { return 0 }
+    std.bytes.count_byte(d, '\n') + (if d[d.len() - 1] == '\n' { 0 } else { 1 })
+}
+
+@overflow(wrap)
+priv fn xdiff_count_lines(a: [u8], b: [u8], from: u64, to: u64, lonely: bool, others: bool, mut s: XdiffScratch) -> u64 {
+    if from == to { return 0 }
     let lines: u64 = 0
     let start = from
     let base = from
@@ -445,12 +755,16 @@ priv fn xdiff_count_common(a: [u8], b: [u8], from: u64, to: u64, mut s: XdiffScr
             for at in base..to { if a[at] == '\n' { ends |= 1u64 << (at - base) } }
             // An unfinished last line ends where the file does, which may be right at `base`.
             ends |= 1u64 << (to - base) >> 1
-            if base == to { return lines + xdiff_count_line(a, b, start, to, mut s) }
+            if base == to {
+                xdiff_count_line(a, b, start, to, lonely, others, mut s)
+                return lines + 1
+            }
         }
         while ends != 0 {
             let end = base + std.u64.trailing_zeros(ends) + 1
             ends = ends & (ends - 1)
-            lines += xdiff_count_line(a, b, start, end, mut s)
+            if xdiff_may_know(s.seen, xdiff_glance(a, start, end - start)) { xdiff_count_line(a, b, start, end, lonely, others, mut s) }
+            lines += 1
             start = end
         }
         base += 32
@@ -459,18 +773,14 @@ priv fn xdiff_count_common(a: [u8], b: [u8], from: u64, to: u64, mut s: XdiffScr
 }
 
 @inline @overflow(wrap)
-priv fn xdiff_count_line(a: [u8], b: [u8], start: u64, end: u64, mut s: XdiffScratch) -> u64 {
-    let len = end - start
-    let bits = xdiff_glance(a, start, len)
-    if s.seen[bits >> 6] >> (bits & 63) & 1 != 0 {
-        let slot = xdiff_find(a, b, s.slots, s.classes, s.slots.len() - 1, xdiff_hash(a, start, len), a[start..end])
-        let id = s.slots[slot]
-        if id != 0 {
-            s.classes[(id - 1).to_u64()].a_count += 1
-            s.classes[(id - 1).to_u64()].b_count += 1
-        }
-    }
-    1
+priv fn xdiff_may_know(seen: [u64], bits: u64) -> bool { seen[bits >> 6] >> (bits & 63) & 1 != 0 }
+
+@inline(never) @overflow(wrap)
+priv fn xdiff_count_line(a: [u8], b: [u8], start: u64, end: u64, lonely: bool, others: bool, mut s: XdiffScratch) {
+    let slot = xdiff_find(a, b, s.slots[0..s.size], s.classes, xdiff_hash(a, start, end - start), a[start..end])
+    if s.slots[slot] == 0 { return }
+    let id = (s.slots[slot] - 1).to_u64()
+    if xdiff_is_wanted(s.classes[id], lonely, others) { s.classes[id].common += 1 }
 }
 
 /// git's rough square root: a power of two.
@@ -491,23 +801,29 @@ priv fn xdiff_action(matches: u64, many: u64) -> u8 {
 }
 
 /// The second half of git's `xdl_cleanup_records`: leaves lines out of the search that have no match, and lines
-/// with very many matches among those. Afterwards `action` is 1 for each record that is changed, else 0.
+/// with very many matches among those, if `noisy` says that there are any. Afterwards `action` is 1 for each record
+/// that is changed, else 0. Returns how many are kept.
 @overflow(wrap)
-priv fn xdiff_keep(mut action: Vec<u8>, ids: [u32], mut kept: Vec<u32>, mut line: Vec<u32>) {
-    kept.clear()
-    line.clear()
-    // Judge every line against the untouched actions first; bit 4 collects the verdicts.
-    for i in 0..action.len() {
-        let act = action[i]
-        let keep = act == XDIFF_KEEP || act == XDIFF_INVESTIGATE && !xdiff_noise(action, i)
-        if keep {
-            kept.push(i.to_u32())
-            line.push(ids[i])
-        } else {
-            action[i] = act | 4
+priv fn xdiff_keep(mut action: [u8], ids: [u32], noisy: bool, mut kept: Vec<u32>, mut line: Vec<u32>) -> u64 {
+    xdiff_room(mut kept, action.len())
+    xdiff_room(mut line, action.len())
+    if noisy {
+        // Judge every line against the untouched actions first; bit 4 collects the verdicts.
+        for i in 0..action.len() {
+            let act = action[i]
+            if act == XDIFF_DISCARD || act == XDIFF_INVESTIGATE && xdiff_noise(action, i) { action[i] = act | 4 }
         }
+        for x in mut action { x = (x >> 2) ^ 1 }
     }
-    for x in mut action { x = x >> 2 }
+    let n: u64 = 0
+    for i in 0..action.len() {
+        let keep = action[i]
+        kept[n] = i.to_u32()
+        line[n] = ids[i]
+        n += keep.to_u64()
+        action[i] = keep ^ 1
+    }
+    n
 }
 
 /// git's `xdl_clean_mmatch`: whether a line with many matches stands in a run of lines without any.
@@ -539,16 +855,17 @@ priv fn xdiff_noise(action: [u8], i: u64) -> bool {
     many * XDIFF_KPDIS_RUN < many + none
 }
 
-/// git's `xdl_recs_cmp`, with its recursion on a list, since a hostile pair could make it deep.
+/// git's `xdl_recs_cmp`, with its recursion on a list, since a hostile pair could make it deep. The numbers in
+/// `a_kept` and `b_kept` count from the records `a_base` and `b_base`.
 @overflow(wrap)
-priv fn xdiff_compare(mut s: XdiffScratch) {
-    let n1 = s.a_line.len().to_i64()
-    let n2 = s.b_line.len().to_i64()
+priv fn xdiff_compare(mut s: XdiffScratch, a_base: u64, b_base: u64, minimal: bool) {
+    let n1 = s.a_keeps.to_i64()
+    let n2 = s.b_keeps.to_i64()
     // The diagonal vectors are only needed when the ends do not settle everything, so they grow below.
     let diagonals = n1 + n2 + 3
     let max_cost = std.num.max(xdiff_bogosqrt(diagonals.to_u64()).to_i64(), XDIFF_MAX_COST_MIN)
     s.boxes.clear()
-    s.boxes.push(XdiffBox { off1: 0, lim1: n1, off2: 0, lim2: n2, minimal: false })
+    s.boxes.push(XdiffBox { off1: 0, lim1: n1, off2: 0, lim2: n2, minimal })
     while s.boxes.len() > 0 {
         let x = s.boxes[s.boxes.len() - 1]
         s.boxes.truncate(s.boxes.len() - 1)
@@ -564,9 +881,9 @@ priv fn xdiff_compare(mut s: XdiffScratch) {
             x.lim2 -= 1
         }
         if x.off1 == x.lim1 {
-            for i in x.off2.to_u64()..x.lim2.to_u64() { s.b_action[s.b_kept[i].to_u64()] = 1 }
+            for i in x.off2.to_u64()..x.lim2.to_u64() { s.b_action[b_base + s.b_kept[i].to_u64()] = 1 }
         } else if x.off2 == x.lim2 {
-            for i in x.off1.to_u64()..x.lim1.to_u64() { s.a_action[s.a_kept[i].to_u64()] = 1 }
+            for i in x.off1.to_u64()..x.lim1.to_u64() { s.a_action[a_base + s.a_kept[i].to_u64()] = 1 }
         } else {
             while s.forward.len() < diagonals.to_u64() {
                 s.forward.push(0)

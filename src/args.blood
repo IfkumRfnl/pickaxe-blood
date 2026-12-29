@@ -35,7 +35,9 @@ pub struct Query {
     renames: Option<bool> = .None
     /// `--abbrev=N`, once given; 0 stands for the full length.
     abbrev: Option<u64> = .None
-    /// What else to show or to filter by, for git to do on the commits we found. Empty most of the time.
+    /// What is shown of the files of a hit.
+    shape: Shape
+    /// What else to show or to filter by, for git to do on the commits we found, all printing included. Empty most of the time.
     git_does: str
     /// One of these options can make git leave out some of the hits.
     git_drops: bool = false
@@ -87,12 +89,14 @@ priv fn git_can_finish(a: str) -> bool {
 
 /// Those of them that only say what is shown of a hit. All others may make git drop some.
 priv fn only_shows(a: str) -> bool {
-    ["-p", "-u", "--patch", "--stat", "--shortstat", "--numstat", "--summary", "--compact-summary", "--name-only", "--name-status", "--raw", "--patch-with-stat", "--patch-with-raw"].any { exact => a == exact }
+    ["-p", "-u", "--patch", "--stat", "--shortstat", "--numstat", "--summary", "--compact-summary", "--name-only", "--name-status", "--raw", "--patch-with-stat", "--patch-with-raw", "-s", "--no-patch"].any { exact => a == exact }
 }
 
 /// Reads the arguments that follow `git log`. Everything not known here for certain is a `Handoff`.
-pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
-    let q = Query { look: .None, text: "", revs: [], paths: [], walk: WalkOptions {}, ages: [], git_does: "", show_args: [] }
+pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fails { Handoff } {
+    let q = Query { look: .None, text: "", revs: [], paths: [], walk: WalkOptions {}, ages: [], shape: move shape, git_does: "", show_args: [] }
+    // Whether git could leave out some of the hits if it is to print them.
+    let drops = false
     let negated = false
     let by_message = false
     let i: u64 = 0
@@ -130,7 +134,7 @@ pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
         else if a == "-a" || a == "--text" { choosing = false; q.as_text = true }
         else if a == "--no-textconv" { choosing = false; q.textconv = false }
         else if a == "--textconv" { choosing = false; q.textconv = true }
-        else if a == "-s" || a == "--no-patch" || a == "-r" { choosing = false }
+        else if a == "-r" { choosing = false }
         else if a == "--all" { q.revs.push(RevArg { kind: .All, text: "", negated }) }
         else if a == "--branches" { q.revs.push(RevArg { kind: .Branches, text: "", negated }) }
         else if a == "--tags" { q.revs.push(RevArg { kind: .Tags, text: "", negated }) }
@@ -141,7 +145,6 @@ pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
         else if a == "--merges" { q.walk.min_parents = 2 }
         else if a == "--first-parent" { choosing = false; q.walk.first_parent = true }
         else if a == "--no-renames" { choosing = false; q.renames = .Some(false) }
-        else if a == "-M" || a == "--find-renames" { choosing = false; q.renames = .Some(true) }
         else if a == "--no-abbrev" { choosing = false; q.abbrev = .Some(0) }
         else if a == "--abbrev" { choosing = false; q.abbrev = .None }
         else if a.starts_with("--abbrev=") {
@@ -174,11 +177,13 @@ pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
             }
             let taken = try { style.option(one)? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }
             if !taken {
-                if !git_can_finish(one) { fail Handoff { why: "the option $a is not done here" } }
                 if one == "--full-diff" { q.full_diff = true }
-                if !only_shows(one) { q.git_drops = true }
+                if one.starts_with("-M") || one.starts_with("--find-renames") { q.renames = .Some(true) }
+                if !only_shows(one) { drops = true }
+                let ours = q.shape.option(one)
+                if !ours && one != "--full-diff" && !git_can_finish(one) { fail Handoff { why: "the option $a is not done here" } }
                 if one.starts_with("--author=") || one.starts_with("--committer=") || one.starts_with("--grep=") || one == "--invert-grep" { by_message = true }
-                if q.git_does.is_empty() { q.git_does = one }
+                if !ours && one != "--full-diff" && q.git_does.is_empty() { q.git_does = one }
             }
         }
         q.before_options = q.revs.len()
@@ -186,11 +191,18 @@ pub fn Query.parse(args: [str], mut style: Style) -> Query fails { Handoff } {
         i += 1
     }
     if q.look == .None { fail Handoff { why: "there is no -S or -G" } }
+    q.shape.nul = style.nul
+    q.shape.settle()?
+    // Whatever git is to print, it looks at the files of each commit once more by its own rules.
+    q.git_drops = drops && !q.git_does.is_empty()
     if q.pickaxe_regex && q.look == .Lines { fail Handoff { why: "-G and --pickaxe-regex are both given" } }
     // These would count commits before the message has a say.
     if by_message && (q.skip > 0 || (q.reverse && q.max_count >= 0)) { fail Handoff { why: "a limit on the number of commits together with one on messages" } }
     q
 }
+
+/// Whether the files of the hits are shown here.
+pub fn Query.paints(q: Query) -> bool { q.git_does.is_empty() && q.shape.shows() }
 
 /// Whether so many certain hits are all that git needs to print what is asked for.
 pub fn Query.has_enough(q: Query, sure: u64) -> bool { q.max_count >= 0 && !q.reverse && !q.git_drops && sure >= q.max_count.to_u64() }

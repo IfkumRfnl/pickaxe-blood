@@ -1,0 +1,141 @@
+/// `--histogram`: the longest run of equal lines around the rarest line that both versions have divides the files,
+/// and so on in both parts. Where all common lines are frequent, the usual search takes over.
+///
+/// git's `xdiff/xhistogram.c` on numbered lines. The classes that [[xdiff_classify_all]] gave to the lines take the
+/// place of git's hash tables, one for each part it looks into. Parts wait on a list and not on the stack.
+namespace pickaxe
+
+pub struct HistogramScratch {
+    /// By class: how often it is in the part of the first file, and the first line there plus one.
+    priv count: Vec<u32>
+    priv first: Vec<u32>
+    /// By line of the first file: the next one of the same class in the part, plus one, or 0.
+    priv next: Vec<u32>
+    priv stretches: Vec<Stretch>
+    priv chains: Vec<u32>
+}
+
+/// git's longest chain. Rarer lines count, and a table with a longer one makes git give up.
+priv const HISTOGRAM_CHAIN: u32 = 64
+
+pub fn HistogramScratch.new() -> HistogramScratch {
+    HistogramScratch { count: [], first: [], next: [], stretches: [], chains: [] }
+}
+
+/// The lines `a..=a_last` are the lines `b..=b_last`, and the rarest of them is in the part `count` times.
+@derive(Copy) priv struct HistogramRun {
+    a: u64
+    a_last: u64
+    b: u64
+    b_last: u64
+    count: u32
+    /// Whether any line of the second file was found in the first one.
+    shared: bool
+}
+
+/// Marks what differs, after [[xdiff_classify_all]]. False when git would fail on this pair.
+priv fn histogram_mark(mut h: HistogramScratch, mut s: XdiffScratch) -> bool {
+    while h.count.len() < s.classes.len() {
+        h.count.push(0)
+        h.first.push(0)
+    }
+    while h.next.len() < s.a_lines { h.next.push(0) }
+    h.stretches.clear()
+    h.stretches.push(Stretch { a_from: 0, a_to: s.a_lines.to_u32(), b_from: 0, b_to: s.b_lines.to_u32() })
+    while h.stretches.len() > 0 {
+        let x = h.stretches[h.stretches.len() - 1]
+        h.stretches.truncate(h.stretches.len() - 1)
+        if stretch_mark_simple(x, mut s) { continue }
+        let fits = h.enter(x, s)
+        let run = h.best(x, s)
+        for i in x.a_from.to_u64()..x.a_to.to_u64() { h.count[s.a_ids[i].to_u64()] = 0 }
+        if !fits { return false }
+        if run.count > HISTOGRAM_CHAIN {
+            if run.shared {
+                xdiff_part(mut s, x.a_from.to_u64(), x.a_to.to_u64(), x.b_from.to_u64(), x.b_to.to_u64())
+            } else {
+                stretch_mark_all(x, mut s)
+            }
+            continue
+        }
+        h.stretches.push(Stretch { a_from: x.a_from, a_to: run.a.to_u32(), b_from: x.b_from, b_to: run.b.to_u32() })
+        h.stretches.push(Stretch { a_from: (run.a_last + 1).to_u32(), a_to: x.a_to, b_from: (run.b_last + 1).to_u32(), b_to: x.b_to })
+    }
+    true
+}
+
+/// Counts the lines of the first file. False when git's table would get a chain that is too long.
+@overflow(wrap)
+priv fn HistogramScratch.enter(mut h: HistogramScratch, x: Stretch, s: XdiffScratch) -> bool {
+    let i = x.a_to
+    while i > x.a_from {
+        i -= 1
+        let id = s.a_ids[i.to_u64()].to_u64()
+        h.next[i.to_u64()] = if h.count[id] == 0 { 0 } else { h.first[id] }
+        h.first[id] = i + 1
+        h.count[id] += 1
+    }
+    let lines = (x.a_to - x.a_from).to_u64()
+    let bits: u64 = 1
+    while 1u64 << bits < lines { bits += 1 }
+    // Classes are numbered as git does it, one after the other, so only a small part of a file with very many
+    // different lines can have so many in one place of its table.
+    if lines <= HISTOGRAM_CHAIN.to_u64() || s.classes.len() <= HISTOGRAM_CHAIN.to_u64() << bits { return true }
+    let slots = 1u64 << bits
+    h.chains.clear()
+    for _ in 0..slots { h.chains.push(0) }
+    for k in x.a_from..x.a_to {
+        let id = s.a_ids[k.to_u64()].to_u64()
+        if h.first[id] != k + 1 { continue }
+        let slot = (id + (id >> bits)) & (slots - 1)
+        h.chains[slot] += 1
+        if h.chains[slot] > HISTOGRAM_CHAIN { return false }
+    }
+    true
+}
+
+/// The run of equal lines that divides the part.
+@overflow(wrap)
+priv fn HistogramScratch.best(mut h: HistogramScratch, x: Stretch, s: XdiffScratch) -> HistogramRun {
+    let best = HistogramRun { a: 0, a_last: 0, b: 0, b_last: 0, count: HISTOGRAM_CHAIN + 1, shared: false }
+    let a_from = x.a_from.to_u64()
+    let b_from = x.b_from.to_u64()
+    let a_ids = s.a_ids[0..x.a_to.to_u64()]
+    let b_ids = s.b_ids[0..x.b_to.to_u64()]
+    let at = b_from
+    while at < b_ids.len() {
+        let id = b_ids[at].to_u64()
+        let past = at + 1
+        let times = h.count[id]
+        if times == 0 { at = past; continue }
+        best.shared = true
+        if times > best.count { at = past; continue }
+        let a = h.first[id].to_u64()
+        while a != 0 {
+            a -= 1
+            let next = h.next[a].to_u64()
+            let b = at
+            let a_last = a
+            let b_last = at
+            let rarest = times
+            while a > a_from && b > b_from && a_ids[a - 1] == b_ids[b - 1] {
+                a -= 1
+                b -= 1
+                if rarest > 1 { rarest = std.num.min(rarest, h.count[a_ids[a].to_u64()]) }
+            }
+            while a_last + 1 < a_ids.len() && b_last + 1 < b_ids.len() && a_ids[a_last + 1] == b_ids[b_last + 1] {
+                a_last += 1
+                b_last += 1
+                if rarest > 1 { rarest = std.num.min(rarest, h.count[a_ids[a_last].to_u64()]) }
+            }
+            past = std.num.max(past, b_last + 1)
+            if best.a_last - best.a < a_last - a || rarest < best.count {
+                best = HistogramRun { a, a_last, b, b_last, count: rarest, shared: true }
+            }
+            while next != 0 && next - 1 <= a_last { next = h.next[next - 1].to_u64() }
+            a = next
+        }
+        at = past
+    }
+    best
+}

@@ -297,7 +297,7 @@ test "macOS: characters that a combining one may join, and those that stand alon
 
 test "revisions: a file with the name of a branch may be meant as the branch" {
     let id = "0123456789012345678901234567890123456789"
-    let refs = Refs { git_dir: "/nowhere", common_dir: "/nowhere", packed: std.bytes.of_str("$id refs/heads/na\u{ef}ve\n$id refs/tags/(x)\n$id refs/remotes/\u{e9}/HEAD\n") }
+    let refs = Refs { git_dir: "/nowhere", common_dir: "/nowhere", packed: std.bytes.of_str("$id refs/heads/na\u{ef}ve\n$id refs/tags/(x)\n$id refs/remotes/\u{e9}/HEAD\n"), head: .None }
     provide { std.sys.MemFs } {
         for w in ["na\u{ef}ve", "heads/na\u{ef}ve", "refs/heads/na\u{ef}ve", "(x)", "\u{e9}", "HEAD:(y)", "a..(y)", "(y)~1"] { assert may_be_revision(refs, w)? }
         for w in ["(y)", "./na\u{ef}ve", "../(x)", "a b/(x)", "src/", ".gitignore"] { assert !may_be_revision(refs, w)? }
@@ -338,14 +338,14 @@ priv fn stops_at_one(more: Vec<str>) -> bool fails { Handoff, Unsupported } {
     let args: Vec<str> = ["-Sfoo", "-n1"]
     for a in more { args.push(a.clone()) }
     let style = Style.new(PrettyConfig {})?
-    let q = Query.parse(args, mut style)?
+    let q = Query.parse(args, mut style, Shape.new(Config.parse(b""))?)?
     assert !q.has_enough(0)
     q.has_enough(1)
 }
 
 test "-n: a hit is only enough when git will not leave it out" {
-    for a in ["--oneline", "-p", "--stat", "--skip=2", "--name-only"] { assert stops_at_one([a.clone()])? }
-    for a in ["--author=A", "--committer=C", "--grep=x", "--diff-filter=A", "--invert-grep", "--find-renames=90", "--reverse"] {
+    for a in ["--oneline", "-p", "--stat", "--skip=2", "--name-only", "--find-renames=90", "--full-index", "-U0", "--pickaxe-all"] { assert stops_at_one([a.clone()])? }
+    for a in ["--author=A", "--committer=C", "--grep=x", "--diff-filter=A", "--invert-grep", "--reverse"] {
         assert !stops_at_one([a.clone()])?
         assert !stops_at_one([a.clone(), "--format=%h"])?
     }

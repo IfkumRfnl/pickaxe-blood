@@ -220,6 +220,20 @@ pub fn Attributes.driver(a: Attributes, path: u32) -> str {
     if a.of(path) == AS_CONVERTED { a.converts[(a.known[path.to_u64()] - 1 - AS_CONVERTED).to_u64()].clone() } else { "" }
 }
 
+/// What the attribute says about a path: how its files are treated, and the name of the driver. That is `default` when nothing is
+/// said, and empty for `diff` and `-diff`, which have a driver without a name.
+pub struct About { kind: u8, driver: str }
+
+/// The same for a path without a number.
+pub fn Attributes.about(mut a: Attributes, path: [u8]) -> About needs { std.sys.Fs } fails { Handoff } {
+    let base = path.len()
+    while base > 0 && path[base - 1] != '/' { base -= 1 }
+    a.enter(path[0..base])?
+    let v = a.value_of(path, base)
+    let kind = std.num.min(a.kind_of(v), AS_CONVERTED)
+    About { kind, driver: if v == SET || v == UNSET { "" } else if v == UNSPECIFIED { "default" } else { move v } }
+}
+
 struct AttrFound { names: Vec<str>, values: Vec<str> }
 
 priv fn AttrFound.get(f: AttrFound, name: str) -> u64 {
@@ -258,7 +272,10 @@ priv fn Attributes.expand_from(a: Attributes, f: AttrFile, name: str, mut found:
     false
 }
 
-priv fn Attributes.look_up(a: Attributes, path: [u8], base: u64) -> u8 {
+priv fn Attributes.look_up(a: Attributes, path: [u8], base: u64) -> u8 { a.kind_of(a.value_of(path, base)) }
+
+/// The value of `diff` for a path whose last part begins at `base`.
+priv fn Attributes.value_of(a: Attributes, path: [u8], base: u64) -> str {
     let found = AttrFound { names: [], values: [] }
     a.apply(a.info, path, base, mut found)
     let up = base
@@ -271,8 +288,10 @@ priv fn Attributes.look_up(a: Attributes, path: [u8], base: u64) -> u8 {
     let k = a.below.len()
     while k > 0 { k -= 1; a.apply(a.below[k], path, base, mut found) }
     let at = found.get("diff")
-    if at == std.u64.MAX { return AS_AUTO }
-    let v = found.values[at]
+    if at == std.u64.MAX { UNSPECIFIED.clone() } else { found.values[at].clone() }
+}
+
+priv fn Attributes.kind_of(a: Attributes, v: str) -> u8 {
     if v == SET { return AS_TEXT }
     if v == UNSET { return AS_BINARY }
     if v == UNSPECIFIED { return AS_AUTO }

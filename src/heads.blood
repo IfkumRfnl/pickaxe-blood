@@ -1,0 +1,296 @@
+/// The text that git puts after the second `@@` of a hunk: the nearest line above that looks like
+/// the head of a function, a class or a chapter. Which lines do is said by a rule: git's own for
+/// files it knows nothing about, that of a language that `.gitattributes` names (`*.py diff=python`),
+/// or the user's (`diff.NAME.xfuncname`).
+///
+/// The lines above a hunk are asked one after the other, and nearly all of them are no heads. So a
+/// table made from the rule looks at the first byte of a line, and at the first after its blanks,
+/// before any regular expression runs.
+namespace pickaxe
+
+/// What git's library takes the bytes of a line for.
+@derive(Copy, Eq, Show)
+pub enum HeadLocale {
+    /// The C locale: one byte is one character.
+    Bytes
+    /// C.UTF-8.
+    Utf8
+    /// UTF-8 if the locale is installed, and otherwise C.
+    Either
+    /// The library that comes with git: always bytes, but the code page says which are letters.
+    Windows
+    /// A library of its own, which stops at a byte that is no character.
+    Mac
+    /// Only ASCII is certain.
+    Unknown
+}
+
+/// Git shows no more than this many bytes.
+priv const HEAD_MOST: u64 = 80
+
+// What the first bytes of a line can tell, a bit each: that a head may begin with this byte, or have
+// it after its first blanks, and whether it is such a blank.
+priv const HEAD_FIRST: u8 = 1
+priv const HEAD_AFTER: u8 = 2
+priv const HEAD_BLANK: u8 = 4
+
+/// One line of a rule.
+priv struct HeadLine {
+    re: Regex
+    scratch: RegexScratch
+    /// Written with a `!`: a line that it matches is no head.
+    negated: bool
+    /// For `HeadLocale.Either`: what the C locale says, once a line needs it. One or none.
+    twin: Vec<HeadTwin>
+    text: Vec<u8>
+    fold: bool
+    basic: bool
+}
+
+priv struct HeadTwin { re: Regex, scratch: RegexScratch }
+
+priv struct HeadRule {
+    /// By the first byte of a line; a line end stands for a line that has nothing more.
+    gate: [u8; 256]
+    lines: Vec<HeadLine>
+}
+
+/// A pattern from the settings; `.None` for a driver that has none of its own.
+priv struct HeadSetting { name: str, text: Option<str>, basic: bool, alone: bool }
+
+/// The rules, compiled when they are first asked for, and what they need to work. One for each core.
+pub struct Heads {
+    priv locale: HeadLocale
+    /// Whether `i` and `I` are the two cases of one letter. In Turkish they are not.
+    priv latin: bool
+    priv version: u32
+    priv settings: Vec<HeadSetting>
+    priv names: Vec<str>
+    priv numbers: Vec<u32>
+    /// The first is git's own rule.
+    priv rules: Vec<HeadRule>
+}
+
+/// What a name stands for that git has to deal with itself.
+priv const HEAD_REFUSED: u32 = 0xffff_ffff
+
+/// What can be known from here about the characters git sees, and whether it folds `i` and `I`.
+pub fn head_locale() -> (HeadLocale, bool) needs { std.sys.Env } {
+    match std.os.target() {
+        .Windows => return (.Windows, true),
+        .MacOs => return (.Mac, true),
+        .Linux => {}
+        _ => return (.Unknown, false),
+    }
+    match locale() {
+        .Bytes => return (.Bytes, true),
+        .Utf8 => return (.Utf8, true),
+        .Unknown => {}
+    }
+    for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
+        if std.sys.Env.var(name) is .Some(v) { if !v.is_empty() { return head_locale_of(v) } }
+    }
+    (.Unknown, false)
+}
+
+/// Reads a name like `en_US.UTF-8`. All locales of glibc for UTF-8 share one table of characters,
+/// except for the upper case of `i` in those that take it from tr_TR.
+priv fn head_locale_of(name: str) -> (HeadLocale, bool) {
+    let end = name.find("@") ?? name.len()
+    let dot = name.find(".") ?? end
+    let turkish = ["tr", "az", "crh", "ku", "tt"].any({ l => name == l || name.starts_with("${l}_") || name.starts_with("${l}.") || name.starts_with("${l}@") })
+    // A name in the wrong form, or a path, may be anything.
+    let known = dot < end && dot >= 2 && !name.contains("/") && is_utf8_name(name[dot + 1..end])
+    (if known { .Either } else { .Unknown }, known && !turkish)
+}
+
+/// `version` is git's, 2098 for 2.98. `locale` and `latin` are from `head_locale`.
+pub fn Heads.new(config: Config, version: u32, locale: HeadLocale, latin: bool) -> Heads {
+    let h = Heads { locale, latin, version, settings: [], names: [], numbers: [], rules: [] }
+    for i in 0..config.keys.len() {
+        let k = config.keys[i]
+        if !k.starts_with("diff.") { continue }
+        let last = k.len()
+        while last > 5 && k.byte(last - 1) != '.' { last -= 1 }
+        // `diff.renames` is no driver.
+        if last <= 5 { continue }
+        let name: str = k[5..last - 1]
+        let key: str = k[last..]
+        let at = h.settings.find_index({ s => s.name == name }) ?? h.settings.len()
+        if at == h.settings.len() { h.settings.push(HeadSetting { name: name.clone(), text: .None, basic: false, alone: false }) }
+        if key != "xfuncname" && key != "funcname" { continue }
+        // Both write to the same place, so the last one counts.
+        h.settings[at].text = .Some(config.values[i].clone())
+        h.settings[at].basic = key == "funcname"
+        h.settings[at].alone = config.alone[i]
+    }
+    h.rules.push(head_default())
+    h
+}
+
+/// The same for another core.
+pub fn Heads.like(h: Heads) -> Heads {
+    let out = Heads { locale: h.locale, latin: h.latin, version: h.version, settings: [], names: [], numbers: [], rules: [] }
+    for s in h.settings { out.settings.push(HeadSetting { name: s.name.clone(), text: s.text.clone(), basic: s.basic, alone: s.alone }) }
+    out.rules.push(head_default())
+    out
+}
+
+/// def_ff in xdiff/xemit.c.
+priv fn head_default() -> HeadRule {
+    let r = HeadRule { gate: [0; 256], lines: [] }
+    for c in 0..=255u8 { if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c == '$' { r.gate[c.to_u64()] = HEAD_FIRST } }
+    r
+}
+
+/// The number of the rule for the driver that the `diff` attribute of a file names; for a file
+/// without that attribute it is `default`. 0 is git's own rule, and right for a file whose attribute
+/// is only set or unset (`diff`, `-diff`).
+///
+/// Where the old version of a file has rule 0, git takes that of the new one, which only differs when
+/// the file was renamed.
+///
+/// `NeedsGit` when git stops because of the pattern, or when it is not done here.
+pub fn Heads.rule(mut h: Heads, driver: str) -> u32 fails { NeedsGit } {
+    let at = h.names.find_index({ n => n == driver }) ?? h.names.len()
+    if at == h.names.len() {
+        let number = h.learn(driver) catch { NeedsGit { .. } => HEAD_REFUSED }
+        h.names.push(driver.clone())
+        h.numbers.push(number)
+    }
+    if h.numbers[at] == HEAD_REFUSED { fail NeedsGit { why: "the pattern for the head of a hunk" } }
+    h.numbers[at]
+}
+
+@cold
+priv fn Heads.learn(mut h: Heads, driver: str) -> u32 fails { NeedsGit } {
+    let known = false
+    for s in h.settings {
+        if s.name != driver { continue }
+        known = true
+        if s.text is .Some(text) {
+            if s.alone { fail NeedsGit { why: "a pattern without a value" } }
+            // Its library reads the basic syntax with extensions.
+            if h.locale == .Mac && s.basic { fail NeedsGit { why: "a basic pattern on macOS" } }
+            return h.compile(text.clone(), false, s.basic, true)?
+        }
+    }
+    if driver != "default" && (h.version < HEADS_FIRST || h.version > HEADS_LAST) { fail NeedsGit { why: "another git may have other drivers" } }
+    for p in HEAD_PATTERNS {
+        if p.name == driver && p.from <= h.version && h.version <= p.to { return h.compile(p.text.clone(), p.fold, false, false)? }
+    }
+    // A driver without a pattern has git's own rule, a name that is no driver is that of `default`.
+    if known || driver == "default" { return 0 }
+    h.rule("default")?
+}
+
+/// xdiff_set_find_func: a pattern has several lines.
+priv fn Heads.compile(mut h: Heads, move text: str, fold: bool, basic: bool, strange: bool) -> u32 fails { NeedsGit } {
+    if fold && !h.latin { fail NeedsGit { why: "upper and lower case in this locale" } }
+    let r = HeadRule { gate: [0; 256], lines: [] }
+    for line in text.split("\n") {
+        let negated = line.starts_with("!")
+        let bytes: Vec<u8> = std.bytes.of_str(if negated { line[1..].clone() } else { line.clone() })
+        if h.locale == .Mac && strange && !plain_operators(bytes) { fail NeedsGit { why: "a pattern that macOS reads in its own way" } }
+        // A repeat after a character of several bytes is about all of them, or about the last alone.
+        if (h.locale == .Either || h.locale == .Unknown) && repeats_bytes(bytes) { fail NeedsGit { why: "a repeated character that depends on the locale" } }
+        let re = head_regex(bytes, fold, h.locale == .Utf8 || h.locale == .Either, basic)?
+        let scratch = re.scratch()
+        if !negated {
+            let gate = re.openings(mut scratch)
+            for b in 0..256 { r.gate[b] |= gate[b] }
+        }
+        r.lines.push(HeadLine { re: move re, scratch: move scratch, negated, twin: [], text: move bytes, fold, basic })
+    }
+    if r.lines[r.lines.len() - 1].negated { fail NeedsGit { why: "a pattern that ends with an exception" } }
+    h.rules.push(move r)
+    (h.rules.len() - 1).to_u32()
+}
+
+priv fn head_regex(text: [u8], fold: bool, utf8: bool, basic: bool) -> Regex fails { NeedsGit } {
+    Regex.with_group(text, fold, utf8, basic) catch { RegexError.Unsupported { .. } => fail NeedsGit { why: "a pattern for heads that is not done here" } }
+}
+
+/// Where in this line, given with its line end if it has one, the text is that git shows; `.None` when
+/// it is no head. The text is cut to 80 bytes and then has no blanks at its end. It may be empty, and
+/// the line is a head all the same.
+@inline
+pub fn Heads.find(mut h: Heads, rule: u32, line: [u8]) -> Option<(u64, u64)> fails { NeedsGit } {
+    let at: u64 = 0
+    let ask = HEAD_FIRST
+    while at < line.len() {
+        let g = h.rules[rule.to_u64()].gate[line[at].to_u64()]
+        if g & ask == 0 { return .None }
+        if g & HEAD_BLANK == 0 { break }
+        ask = HEAD_AFTER
+        at += 1
+    }
+    h.look(rule, line)?
+}
+
+/// ff_regexp in xdiff-interface.c.
+priv fn Heads.look(mut h: Heads, rule: u32, line: [u8]) -> Option<(u64, u64)> fails { NeedsGit } {
+    if rule == 0 { return if line.is_empty() { .None } else { .Some((0, head_end(line, 0, line.len()))) } }
+    let end = line.len()
+    if end > 0 && line[end - 1] == '\n' {
+        end -= 1
+        if end > 0 && line[end - 1] == '\r' { end -= 1 }
+    }
+    let text = line[0..end]
+    let wide = false
+    if h.locale != .Bytes && h.locale != .Utf8 {
+        wide = std.bytes.find_non_ascii(text, 0, end) < end
+        if wide && (h.locale == .Mac || h.locale == .Unknown) || h.locale == .Mac && std.bytes.find_byte(text, 0, end, 0) < end { fail NeedsGit { why: "the head of a hunk depends on the locale" } }
+    }
+    h.rules[rule.to_u64()].look(text, h.locale, wide)?
+}
+
+/// Every line of the pattern is asked in turn, and the first that matches decides.
+priv fn HeadRule.look(mut r: HeadRule, text: [u8], locale: HeadLocale, wide: bool) -> Option<(u64, u64)> fails { NeedsGit } {
+    let doubt = false
+    for i in 0..r.lines.len() {
+        // An exception that may match anywhere in the text can wait until there is something to except.
+        if r.lines[i].negated && !r.lines[i].re.begins_lines() { continue }
+        let m = r.lines[i].ask(text, locale, wide)
+        if m.verdict == .Unsure {
+            if !r.lines[i].negated { fail NeedsGit { why: "the head of a hunk depends on the locale" } }
+            doubt = true
+        }
+        if m.verdict != .Yes { continue }
+        if r.lines[i].negated { return .None }
+        for k in 0..i {
+            if !r.lines[k].negated || r.lines[k].re.begins_lines() { continue }
+            let x = r.lines[k].ask(text, locale, wide)
+            if x.verdict == .Yes { return .None }
+            if x.verdict == .Unsure { doubt = true }
+        }
+        if doubt { fail NeedsGit { why: "the head of a hunk depends on the locale" } }
+        return .Some((m.start, head_end(text, m.start, m.end)))
+    }
+    .None
+}
+
+/// What one line of a rule says about a text.
+priv fn HeadLine.ask(mut l: HeadLine, text: [u8], locale: HeadLocale, wide: bool) -> RegexMatch {
+    let unsure = RegexMatch { verdict: .Unsure, start: 0, end: 0 }
+    if wide && locale == .Windows && (l.fold || l.re.facts.ctype_matters) { return unsure }
+    // Which group is meant does not matter in an exception.
+    let m = l.re.first_group(mut l.scratch, text, locale == .Mac && !l.negated)
+    if !wide || locale != .Either || m.verdict == .Unsure { return m }
+    if l.twin.is_empty() {
+        let re = Regex.with_group(l.text, l.fold, false, l.basic) catch { RegexError.Unsupported { .. } => return unsure }
+        let scratch = re.scratch()
+        l.twin.push(HeadTwin { re: move re, scratch: move scratch })
+    }
+    let other = l.twin[0].ask(text)
+    if m.verdict == other.verdict && (m.verdict == .No || l.negated || m.start == other.start && m.end == other.end) { m } else { unsure }
+}
+
+priv fn HeadTwin.ask(mut t: HeadTwin, text: [u8]) -> RegexMatch { t.re.first_group(mut t.scratch, text, false) }
+
+/// The end of a text that git cuts to 80 bytes. It takes away the blanks only after that.
+priv fn head_end(d: [u8], from: u64, to: u64) -> u64 {
+    let end = std.num.min(to, from + HEAD_MOST)
+    while end > from && (d[end - 1] == ' ' || d[end - 1] == '\t' || d[end - 1] == '\n' || d[end - 1] == '\r') { end -= 1 }
+    end
+}

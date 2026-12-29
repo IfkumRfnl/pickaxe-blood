@@ -21,7 +21,7 @@ priv fn printed(options: Vec<str>, raws: Vec<str>, diff: bool, refs: [RefLabel],
                     oid, raw, parents: parent[0..if diff { 40 } else { 20 }], oid_short: 7, tree_short: 8,
                     parent_shorts: [9u8, 10][0..if diff { 2 } else { 1 }], refs, mark: '>',
                 }
-                p.commit(f, c, people, diff, mut out)?
+                p.commit(f, c, people, diff, false, mut out)?
                 if diff { out.push_str("FILE\n") }
             }
         } catch {
@@ -178,7 +178,7 @@ test "what the caller has to provide" {
 priv fn without_allocating(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut out: std.bytes.Bytes)
     needs { std.sys.Clock } fails { NeedsGit }
 {
-    for _ in 0..50 { out.clear(); p.commit(f, c, people, false, mut out)? }
+    for _ in 0..50 { out.clear(); p.commit(f, c, people, false, false, mut out)? }
 }
 
 test "no commit allocates once the buffers have grown" {
@@ -191,7 +191,7 @@ test "no commit allocates once the buffers have grown" {
         let p = Printer.new(1700000000)
         let out = std.bytes.Bytes.with_capacity(65536)
         provide { std.sys.Clock.Fixed } {
-            p.commit(f, c, Mailmap.new(), false, mut out)?
+            p.commit(f, c, Mailmap.new(), false, false, mut out)?
             without_allocating(mut p, f, c, Mailmap.new(), mut out)?
         }
     }

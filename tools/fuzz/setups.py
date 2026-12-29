@@ -37,7 +37,7 @@ CASES = [
         ["-Sfoo -n1 --author=A", "-Sfoo -n2 --grep=2$ --stat", "-Sfoo -n1 --diff-filter=A --oneline", "-Gfoo -n3 --diff-filter=A -p", "-Sfoo -n2 --author=A -- a d", "-Sfoo -n1 -p"]),
     ("too many files before the last hit, and behind it", BASE + "git config diff.renameLimit 2; for i in 1 2 3 4 5; do echo bar$i > m$i; done; git add .; c add; for i in 1 2 3 4 5; do echo bar$i x y z > n$i; rm m$i; done; git add -A; c move; "
         "echo foo >> b; git add .; c 9", "r",
-        ["-Sfoo -n1", "-Sfoo -n2 --oneline", "-Sfoo -n1 -p", "-Sfoo -n2 --stat", "-Gfoo -n2 --oneline", "-Sfoo --oneline", "PICKAXE_LOOK=1 PICKAXE_BET=1 ! -Sfoo -n2 --oneline", "PICKAXE_WAY=newest PICKAXE_LOOK=1 PICKAXE_HEAVY=1 ! -Sfoo -n2 --oneline"]),
+        ["-Sfoo -n1", "-Sfoo -n2 --oneline", "-Sfoo -n1 -p", "-Sfoo -n2 --stat", "-Gfoo -n2 --oneline", "-Sfoo --oneline", "PICKAXE_GLANCE=1 PICKAXE_LOOK=1 PICKAXE_BET=1 ! -Sfoo -n2 --oneline", "PICKAXE_WAY=newest PICKAXE_LOOK=1 PICKAXE_HEAVY=1 ! -Sfoo -n2 --oneline"]),
     ("what is gone lies behind the last hit", BASE + "for i in 1 2 3 4 5 6; do echo foo$i >> b; git add .; c more$i; done; x=$(git rev-parse HEAD~4); y=$(git rev-parse HEAD~3^{tree}); rm -f .git/objects/$(echo $x | cut -c1-2)/$(echo $x | cut -c3-)", "r",
         ["-Sfoo -n1 --oneline", "-Sfoo -n2 --oneline", "-Sfoo -n3 --oneline", "-Sfoo -n4 --oneline", "-Sfoo -n5 --oneline", "-Gfoo -n2 -p", "-Sfoo -n1 -- b", "PICKAXE_WAY=newest ! -Sfoo -n5 --oneline"]),
     ("a tree is gone behind the last hit", BASE + "for i in 1 2 3 4 5 6; do echo foo$i >> d/b; git add .; c more$i; done; y=$(git rev-parse HEAD~3^{tree}); rm -f .git/objects/$(echo $y | cut -c1-2)/$(echo $y | cut -c3-)", "r",
@@ -129,7 +129,7 @@ mk A 1700000500; mk B 1700000100 A; mk C 1700000900 B; mk D 1700000050 B; mk E 1
         ["PICKAXE_WAY=newest PICKAXE_LOOK=1 PICKAXE_HEAVY=1 PICKAXE_NO_INDEX=1 ! -%sfoo -n1 --oneline" % look for look in "SG"] * 10),
     ("a commit that does not fit into what may be spent, with the text in its largest file", BASE + "for i in $(seq 9); do seq $((i*200)) > s$i; done; seq 40000 > big; git add .; c came; for i in $(seq 9); do echo x >> s$i; done; "
         "echo only here >> big; git add .; c grew; seq 7 > other; git add .; c after", "r",
-        ["PICKAXE_LOOK=1 PICKAXE_HEAVY=1 PICKAXE_BET=%d PICKAXE_NO_INDEX=1 ! -%shere -n%d --oneline" % (bet, look, n) for bet in (1, 20000, 60000, 100000, 200000, 400000) for look in "SG" for n in (1, 2)]),
+        ["PICKAXE_GLANCE=1 PICKAXE_LOOK=1 PICKAXE_HEAVY=1 PICKAXE_BET=%d PICKAXE_NO_INDEX=1 ! -%shere -n%d --oneline" % (bet, look, n) for bet in (1, 20000, 60000, 100000, 200000, 400000) for look in "SG" for n in (1, 2)]),
     ("paths that are written without two dashes, and git prints", BASE + "echo foo >> a; echo foo >> b; echo foo >> d/b; git add .; c all three", "r", [
         "%s -n%d %s %s" % (look, n, how, rest) for look in ("-Sfoo", "-Gfoo") for n in (1, 3, 9) for how in ("-p", "--stat", "--name-only") for rest in ("a", "d", "HEAD d b", "main -- a")]),
     ("the reader goes, and there is no other hit", BASE + "for i in $(seq 40); do echo x$i > x; git add .; c more$i; done", "r",
