@@ -186,9 +186,10 @@ static void gen_period(struct buf *f)
 static void gen_outside(struct buf *f, int shape)
 {
 	uint32_t i, k, parts = 1 + rnd(5), size = shape ? 600 : 60, names[2] = { 1 + rnd(rnd(2) ? 3 : 60), 1 + rnd(rnd(2) ? 3 : 60) };
-	uint32_t kinds = rnd(2) ? 1000000 : 1 + rnd(30), alone = 1 + rnd(6);
+	uint32_t kinds = rnd(3) ? 1 + rnd(rnd(2) ? 4 : 30) : 1000000, known = rnd(9), sparse = shape == 2 && rnd(2);
 	struct buf ends[2] = { { 0 } };
 	char t[40];
+	if (sparse) parts = 300 + rnd(500); /* enough for the search to reach its limits though no two are close */
 	for (k = 0; k < 2; k++)
 		for (i = rnd(3) ? rnd(size * 3) : 0; i; i--) {
 			uint32_t kind = rnd(5);
@@ -198,20 +199,43 @@ static void gen_outside(struct buf *f, int shape)
 	for (k = 0; k < 2; k++) put(&f[k], ends[0].p, ends[0].n);
 	while (parts--) {
 		for (k = 0; k < 2; k++)
-			for (i = rnd(4) ? rnd(12) : rnd(size); i; i--)
-				put(&f[k], t, rnd(alone) ? snprintf(t, sizeof t, "%s %u\n", k ? "new" : "old", rnd(names[!k]))
+			for (i = sparse ? rnd(3) : rnd(4) ? rnd(12) : rnd(size); i; i--)
+				put(&f[k], t, rnd(8) < known ? snprintf(t, sizeof t, "%s %u\n", k ? "new" : "old", rnd(names[!k]))
 							 : snprintf(t, sizeof t, "only %u %u\n", k, rnd(1000000)));
-		for (i = !parts ? 0 : rnd(2) ? 1 + rnd(9) : rnd(300); i; i--) {
+		for (i = !parts ? 0 : sparse ? 40 + rnd(40) : rnd(2) ? 1 + rnd(9) : rnd(300); i; i--) {
 			int n = snprintf(t, sizeof t, "both %u\n", rnd(kinds));
 			put(&f[0], t, n);
 			put(&f[1], t, n);
 		}
 	}
-	for (k = 0; k < 2; k++) {
-		put(&f[k], ends[1].p, ends[1].n);
-	}
+	for (k = 0; k < 2; k++) put(&f[k], ends[1].p, ends[1].n);
 	free(ends[0].p);
 	free(ends[1].p);
+}
+
+/*
+ * A line that both files start with many times, once among just as many new lines as it takes for git to leave it out
+ * of the search, between lines that can be matched in several ways. Leaving it out can change which way is taken.
+ */
+static void gen_crowd(struct buf *f)
+{
+	static const uint32_t sizes[] = { 0, 1, 8, 9, 10 };
+	uint32_t i, k, kinds = 1 + rnd(3), part, parts = 1 + rnd(2);
+	char t[40];
+	for (i = 40 + rnd(50); i; i--) {
+		uint32_t v = rnd(3);
+		int n = v < 2 ? snprintf(t, sizeof t, "often %u\n", v) : snprintf(t, sizeof t, "line %u\n", rnd(9));
+		for (k = 0; k < 2; k++) put(&f[k], t, n);
+	}
+	for (part = 0; part <= parts; part++)
+		for (k = 0; k < 2; k++) {
+			uint32_t size = part && rnd(5) ? sizes[rnd(5)] : 0, at = size && rnd(5) < 3 ? 1 + rnd(size) : 1000;
+			for (i = 0; i < size; i++) {
+				if (i == at) put(&f[k], t, snprintf(t, sizeof t, "often %u\n", k));
+				put(&f[k], t, snprintf(t, sizeof t, "only %u %u\n", k, rnd(1000000)));
+			}
+			for (i = rnd(4); i; i--) put(&f[k], t, snprintf(t, sizeof t, "%c\n", 'x' + rnd(kinds)));
+		}
 }
 
 static void gen(long count, int shape)
@@ -236,8 +260,9 @@ static void gen(long count, int shape)
 			gen_period(f);
 			lines = 0;
 			mode = 8;
-		} else if (!rnd(12)) {
-			gen_outside(f, shape);
+		} else if (!rnd(6)) {
+			if (rnd(2)) gen_crowd(f);
+			else gen_outside(f, shape);
 			lines = 0;
 			mode = 8;
 		}
