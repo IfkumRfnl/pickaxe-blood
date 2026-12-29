@@ -84,6 +84,6 @@ benchPrograms({
     "one file, small folder: without any index, and with the one that a search of the whole history has left",
     "newest five: the common word with -n5, once with -S and once with -G",
     "a workload of several searches is their geometric mean",
-    "in rust and with all 3,000 snapshots git ran each search of the whole history once, on the same machine an hour before the three runs",
+    "in rust and with all 3,000 snapshots git ran each search of the whole history once, in the first of the three runs",
   ],
 });
