@@ -41,10 +41,8 @@ pub fn PatienceScratch.new() -> PatienceScratch {
 
 /// Marks what differs, after [[xdiff_classify_all]].
 priv fn patience_mark(mut p: PatienceScratch, mut s: XdiffScratch) {
-    while p.a_line.len() < s.classes.len() {
-        p.a_line.push(0)
-        p.b_line.push(0)
-    }
+    xdiff_room(mut p.a_line, s.classes.len())
+    xdiff_room(mut p.b_line, s.classes.len())
     p.stretches.clear()
     p.stretches.push(Stretch { a_from: 0, a_to: s.a_lines.to_u32(), b_from: 0, b_to: s.b_lines.to_u32() })
     while p.stretches.len() > 0 {

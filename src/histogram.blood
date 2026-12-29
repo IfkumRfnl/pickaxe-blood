@@ -35,11 +35,9 @@ pub fn HistogramScratch.new() -> HistogramScratch {
 
 /// Marks what differs, after [[xdiff_classify_all]]. False when git would fail on this pair.
 priv fn histogram_mark(mut h: HistogramScratch, mut s: XdiffScratch) -> bool {
-    while h.count.len() < s.classes.len() {
-        h.count.push(0)
-        h.first.push(0)
-    }
-    while h.next.len() < s.a_lines { h.next.push(0) }
+    xdiff_room(mut h.count, s.classes.len())
+    xdiff_room(mut h.first, s.classes.len())
+    xdiff_room(mut h.next, s.a_lines)
     h.stretches.clear()
     h.stretches.push(Stretch { a_from: 0, a_to: s.a_lines.to_u32(), b_from: 0, b_to: s.b_lines.to_u32() })
     while h.stretches.len() > 0 {
