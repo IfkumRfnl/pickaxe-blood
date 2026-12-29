@@ -27,7 +27,7 @@ def settings(rng):
             (0.05, lambda: ("color.pager", rng.choice(["true", "false", "false", "0", "on"]))), (0.02, lambda: ("pager.color", rng.choice(["false", "true", "off"]))), (0.03, lambda: ("color.branch", rng.choice(["always", "never"]))),
             (0.12, lambda: ("log.decorate", rng.choice(["auto", "auto", "short", "full", "no", "true", "false", "0", "1", "x", "Auto"]))), (0.08, lambda: ("log.date", rng.choice(DATES))),
             (0.08, lambda: ("diff.wsErrorHighlight", rng.choice(["all", "none", "default", "old", "new", "context", "old,new", "context,old", "default,old", "old,none", "none,new", "", "x"]))),
-            (0.12, lambda: ("core.whitespace", rng.choice(BLANKS))), (0.04, lambda: ("diff.colorMoved", rng.choice(["no", "false", "zebra", "default", "plain", "dimmed-zebra", "dimmed_zebra", "blocks", "true"]))),
+            (0.25, lambda: ("core.whitespace", rng.choice(BLANKS))), (0.04, lambda: ("diff.colorMoved", rng.choice(["no", "false", "zebra", "default", "plain", "dimmed-zebra", "dimmed_zebra", "blocks", "true"]))),
             (0.02, lambda: ("diff.colorMovedWS", rng.choice(["no", "ignore-all-space", "allow-indentation-change", "x"])))):
         if rng.random() < chance:
             out.append(make())
@@ -44,6 +44,14 @@ DATES = ["auto:short", "auto:iso", "auto:local", "auto:format:%Y %m", "auto:auto
 # The rules for blanks, with their first letters for all of them.
 BLANKS = ["blank-at-eol", "-blank-at-eol", "trailing-space", "-trailing-space", "blank-at-eof", "-blank-at-eof", "space-before-tab", "-space-before-tab", "indent-with-non-tab", "indent-with-non-tab,tabwidth=4", "tab-in-indent", "cr-at-eol",
           "-trailing,cr", "incomplete-line", "incomplete-line,tab-in-indent,cr-at-eol", "tabwidth=2,indent", "tabwidth=63,indent", "-space,-trail", "tabwidth=064", "tab-in-indent,indent-with-non-tab", "cr-at-eol,-blank-at-eof", ",,", "nothing"]
+
+
+def attributes(rng):
+    """Rules for blanks that belong to files, as lines of a .gitattributes. They count instead of core.whitespace and do not add to it."""
+    if rng.random() < 0.6:
+        return b""
+    return b"".join(rng.choice([b"*", b"*", b"*", b"*.c", b"*.txt", b"*.h", b"*.js", b"*.md", b"src/**", b"lib/*"]) + rng.choice([b" whitespace", b" -whitespace", b" !whitespace", b" whitespace="] + [b" whitespace=" + x.encode() for x in BLANKS if " " not in x and x != "tab-in-indent,indent-with-non-tab"] * 2) + b"\n"
+                    for _ in range(rng.choice([1, 1, 2, 4])))
 
 
 def variables(rng):

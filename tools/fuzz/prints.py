@@ -168,7 +168,7 @@ def in_pager(rng, q, chance=0.35):
     more = pager.options(rng)
     if any(b"-z" in g for g in q.groups) and rng.random() < 0.5:
         more = []
-    return q.but(groups=q.groups + more, settings=q.settings + items, env={**q.env, **variables})
+    return q.but(groups=q.groups + more, settings=q.settings + items, env={**q.env, **variables}, attributes=q.attributes + pager.attributes(rng))
 
 
 def config_text(items):
