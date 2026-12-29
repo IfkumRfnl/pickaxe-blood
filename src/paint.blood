@@ -291,7 +291,8 @@ priv fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x:
     let old_about = p.about(s.old_name(x), x.old_mode)?
     let new_about = if x.state == 'R' || x.old_mode == 0 { p.about(s.name(x), x.new_mode)? } else if is_regular(x.new_mode) == is_regular(x.old_mode) { old_about.clone() } else { p.about(s.name(x), x.new_mode)? }
     if old_about.kind == AS_CONVERTED || new_about.kind == AS_CONVERTED { fail NeedsGit { why: "a file that is converted" } }
-    let same = std.bytes.eq(x.old, x.new)
+    // Where there is no file the id is null, and a broken tree can have that for a file as well.
+    let same = x.old_mode != 0 && x.new_mode != 0 && std.bytes.eq(x.old, x.new)
     // Whether git takes a side for binary: known, or to be found out.
     let old_binary = old_about.kind == AS_BINARY || (old_about.kind == AS_AUTO && (x.known & OLD_BINARY) != 0)
     let new_binary = new_about.kind == AS_BINARY || (new_about.kind == AS_AUTO && (x.known & NEW_BINARY) != 0)
@@ -555,7 +556,7 @@ priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8]
         if old_mode == new_mode { out.push_byte(' '); push_mode(mut out, old_mode) }
         out.push_byte('\n')
     }
-    let content = how == AS_BYTES || (how == AS_LINES && !std.bytes.eq(old, new) && a.len() + b.len() > 0)
+    let content = how == AS_BYTES || (how == AS_LINES && !(old_mode != 0 && new_mode != 0 && std.bytes.eq(old, new)) && a.len() + b.len() > 0)
     if !content { if !must { out.truncate(start) }; return }
     let from = out.len()
     out.push_str(if how == AS_BYTES { "Binary files " } else { "--- " })
