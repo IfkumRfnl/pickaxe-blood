@@ -60,13 +60,19 @@ priv fn short_matches(st: Store, digits: str, mut found: Vec<u8>) -> u64 needs {
 /// Follows tags to a commit. `.None` when it leads to a tree or a file.
 pub fn peel_to_commit(mut r: Reader, st: Store, oid: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handoff } {
     let at: Vec<u8> = oid.to_vec()
-    for _ in 0u64..1000 {
-        if st.kind(at)? == KIND_COMMIT { return .Some(move at) }
+    // What the tag says that it names. Git stops when it is something else.
+    let said = KIND_COMMIT
+    for n in 0u64..1000 {
+        if said == KIND_COMMIT && st.kind(at)? == KIND_COMMIT { return .Some(move at) }
         let slot = r.load_oid(st, at)?
+        if n > 0 && r.kinds[slot] != said { fail Handoff { why: "a tag is wrong about what it names" } }
         if r.kinds[slot] == KIND_COMMIT { return .Some(move at) }
         if r.kinds[slot] != KIND_TAG { return .None }
         let next: Vec<u8> = []
         if !starts_with_at(r.data[slot], 0, b"object ") || !push_unhex_oid(r.data[slot], 7, mut next) { fail Handoff { why: "a tag is damaged" } }
+        let d: [u8] = r.data[slot]
+        said = if starts_with_at(d, 47, b"\ntype commit\n") { KIND_COMMIT } else if starts_with_at(d, 47, b"\ntype tag\n") { KIND_TAG }
+            else if starts_with_at(d, 47, b"\ntype tree\n") { KIND_TREE } else if starts_with_at(d, 47, b"\ntype blob\n") { KIND_BLOB } else { fail Handoff { why: "a tag is damaged" } }
         at = move next
     }
     fail Handoff { why: "a tag has no end" }
