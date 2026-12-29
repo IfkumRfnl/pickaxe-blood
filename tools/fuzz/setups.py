@@ -210,6 +210,8 @@ mk A 1700000500; mk B 1700000100 A; mk C 1700000900 B; mk D 1700000050 B; mk E 1
         ["-Sfoo -p --stat --raw --summary", "-Gfoo -p --no-prefix", "-Sfoo -p --no-renames -z", "-Sfoo -p --src-prefix= --no-renames"]),
     ("trees that are not in order", BASE + ODD_TREES + "h $( (e b $b; e a $a) | t); h $( (e a $b; e b $a) | t); h $( (e b $a; e a $b 100755) | t); h $( (e a $b; e b $b) | t); h $( (e b $b; e a $b) | t)", "r",
         ["-Sfoo -p --stat --raw --summary", "-Gfoo -p --numstat", "-Sfoo --name-status", "-Sfoo -p --pickaxe-all --raw --stat", "-Sfoo --no-renames --raw"]),
+    ("a .gitattributes that does not open", BASE + "cp -r ../r ../s; cp -r ../r ../u; ln -s nowhere .gitattributes; ln -s .gitattributes ../s/d/.gitattributes; ln -s nowhere ../u/.git/info/attributes; mkdir ../u/.gitattributes", ".",
+        ["! -C %s log %s" % (d, how) for d in "rsu" for how in ("-Gfoo", "-Sfoo -p", "-Gfoo --stat -- d", "-Gfoo -n1")]),
     ("options of git itself, with patches", BASE, "r", ["! -c diff.context=0 log -Sfoo -p", "! -c diff.noprefix log -Sfoo -p", "! --attr-source=HEAD log -Sfoo -p", "! -c diff.context=x log -Sfoo -p", "! -c diff.context=x log -Sfoo", "! -C d log -Sfoo --stat", "! -c core.quotePath=x log -Sfoo --raw", "! -c diff.algorithm=nope log -Sfoo -n1 --name-only"]),
     ("variables that change a patch", BASE + "seq 30 > a; echo foo >> a; git add .; c 5; sed -i 's/^10$/foo/; s/^19$/foo/' a; git add .; c 6", "r",
         [v + " ! -Sfoo " + how for v in ("GIT_DIFF_OPTS=-u1", "GIT_DIFF_OPTS=--unified=0", "GIT_DIFF_OPTS=-U2", "GIT_DIFF_OPTS=x", "COLUMNS=20", "COLUMNS=0", "COLUMNS=x", "COLUMNS=30000", "LC_ALL=C", "LC_ALL=de_DE.ISO-8859-1") for how in ("-p", "--stat", "-U3 --stat=30", "-p --inter-hunk-context=5")]),
