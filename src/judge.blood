@@ -51,6 +51,10 @@ pub fn JudgeOptions.is_easy(o: JudgeOptions, h: History, c: u64) -> bool {
 @inline
 pub fn JudgeOptions.kind(o: JudgeOptions, path: u32) -> u8 { if o.attrs is .Some(a) { a.of(path) } else { AS_AUTO } }
 
+/// The same for files as they are stored, before anything is converted.
+@inline
+pub fn JudgeOptions.stored_kind(o: JudgeOptions, path: u32) -> u8 { if o.attrs is .Some(a) { a.of_stored(path) } else { AS_AUTO } }
+
 @derive(Copy, Eq, Show)
 pub enum Verdict {
     No
@@ -434,8 +438,8 @@ priv fn Judge.moved(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u
         let old = nth(ps, i * 3 + 1)
         let new = nth(ps, i * 3 + 2)
         if o.inside[path.to_u64()] == 0 { continue }
-        if new == 0 { j.gone.push(rename_file(h, path, old, o.kind(path), mut j.names)); j.gone_file.push(old); j.gone_path.push(path) }
-        else if old == 0 { j.come.push(rename_file(h, path, new, o.kind(path), mut j.names)); j.come_file.push(new); j.come_path.push(path) }
+        if new == 0 { j.gone.push(rename_file(h, path, old, o.stored_kind(path), mut j.names)); j.gone_file.push(old); j.gone_path.push(path) }
+        else if old == 0 { j.come.push(rename_file(h, path, new, o.stored_kind(path), mut j.names)); j.come_file.push(new); j.come_path.push(path) }
     }
     // A file on one side is a sure hit if nothing on the other side could make up for it, whatever
     // git pairs it with.

@@ -139,8 +139,10 @@ pub fn Plan.new(paths: u64, blobs: [u32], homes: [u32], most: u64) -> Plan {
 /// `core.bigFileThreshold` when it is not set: git takes anything larger for binary.
 pub const BIG_FILE: u64 = 536_870_912
 
-pub fn is_binary(d: [u8]) -> bool {
-    if d.len() > BIG_FILE { return true }
+pub fn is_binary(d: [u8]) -> bool { d.len() > BIG_FILE || begins_binary(d) }
+
+/// The same by the content alone, which decides at any size where git has unpacked a file before it asks.
+pub fn begins_binary(d: [u8]) -> bool {
     let n = std.num.min(d.len(), 8000)
     std.bytes.find_byte(d, 0, n, 0) < n
 }

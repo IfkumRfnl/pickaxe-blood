@@ -49,6 +49,8 @@ priv fn tree_entry(d: [u8], at: u64) -> TreeEntry fails { Handoff } {
     }
     let nul = std.bytes.find_byte(d, i, n, 0)
     if nul + 21 > n || nul < i + 2 { fail Handoff { why: "a tree is damaged" } }
+    // Such a name counts as equal to a folder in git, which then goes on in the wrong place, or stops.
+    if std.bytes.find_byte(d, i + 2, nul, '/') < nul { fail Handoff { why: "a name in a tree has a slash in it" } }
     let kind = mode & 0o170000
     let m = if kind == 0o100000 { if (mode & 0o100) != 0 { MODE_EXEC } else { MODE_FILE } }
         else if kind == 0o040000 { MODE_DIR }
@@ -105,11 +107,15 @@ pub fn TreeWalker.new() -> TreeWalker { TreeWalker { frames: [], path: [] } }
 
 const NO_TREE: u64 = 0xFFFF_FFFF
 
+/// Nobody commits that, but a tree can be written by hand. What is known about files goes by their ids.
+pub const LINK_IS_FILE: str = "a submodule has the id of a file"
+
 pub const SLASH_AFTER_LINK: str = "a path limit ends in a slash after a submodule"
 
-priv fn TreeDiffs.file(mut out: TreeDiffs, d: [u8], e: TreeEntry) -> u32 {
+priv fn TreeDiffs.file(mut out: TreeDiffs, d: [u8], e: TreeEntry) -> u32 fails { Handoff } {
     let (id, fresh) = out.blobs.add(d, e.id)
-    if fresh { out.links.push(if e.mode == MODE_GITLINK { 1 } else { 0 }) }
+    let link: u8 = if e.mode == MODE_GITLINK { 1 } else { 0 }
+    if fresh { out.links.push(link) } else if out.links[id.to_u64()] != link { fail Handoff { why: LINK_IS_FILE } }
     id | (e.mode << BLOB_BITS)
 }
 
@@ -209,8 +215,8 @@ priv fn walk_trees(
                     if !yes { continue }
                 }
                 if (out.pairs.len() - first) / 3 >= cap { out.pairs.truncate(first); return false }
-                let was: u32 = if use_a { out.file(x, ea) } else { 0 }
-                let is: u32 = if use_b { out.file(y, eb) } else { 0 }
+                let was: u32 = if use_a { out.file(x, ea)? } else { 0 }
+                let is: u32 = if use_b { out.file(y, eb)? } else { 0 }
                 let (p, _) = out.paths.add(w.path)
                 out.pairs.push(p)
                 out.pairs.push(was)

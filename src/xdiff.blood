@@ -535,6 +535,8 @@ priv fn xdiff_split_lines(d: [u8], from: u64, to: u64, mut starts: Vec<u32>) -> 
         n += std.u64.popcount(breaks)
         at += 64
     }
+    // Each of the last bytes may be a line break, and an unfinished line needs one entry more.
+    xdiff_room(mut starts, n + 64)
     while at < to {
         if d[at] == '\n' { starts[n] = (at + 1).to_u32(); n += 1 }
         at += 1

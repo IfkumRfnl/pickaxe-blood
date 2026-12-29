@@ -99,9 +99,13 @@ pub struct Sink {
     sum: u64
     /// The exit code when printing failed for another reason than a reader that went away.
     failed: u8
+    /// What git says about the settings, before anything else. A git that takes over says it itself.
+    word: str
 }
 
-pub fn Sink.new() -> Sink { Sink { out: std.bytes.Bytes.new(), started: false, closed: false, known: 0, sent: 0, sum: 0, failed: 0 } }
+pub fn Sink.new() -> Sink { Sink { out: std.bytes.Bytes.new(), started: false, closed: false, known: 0, sent: 0, sum: 0, failed: 0, word: "" } }
+
+pub fn Sink.speak(mut s: Sink) needs { std.sys.Stdio } { if !s.word.is_empty() { std.sys.Stdio.eprintln(s.word); s.word = "" } }
 
 /// A hash that does not depend on how the bytes were cut into pieces.
 @overflow(wrap)
@@ -122,15 +126,7 @@ pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio } {
         std.sys.IoError { kind, .. } => {
             s.closed = true
             // Git puts /dev/null in the place of a stdout that is closed.
-            if !is_gone(kind) {
-                s.failed = 128
-                let why = match kind {
-                    .Other { code: 28 } => "No space left on device",
-                    .Other { code } => "error $code",
-                    _ => "$kind",
-                }
-                std.sys.Stdio.eprintln("fatal: write failure on 'stdout': $why")
-            }
+            if !is_gone(kind) { s.failed = 128; s.speak(); std.sys.Stdio.eprintln(write_failure(kind)) }
         },
     }
     s.out.clear()
@@ -148,6 +144,17 @@ pub fn is_gone(kind: std.sys.IoKind) -> bool {
         .Windows => code == 109 || code == 232 || code == 233 || (code >= 10_052 && code <= 10_054) || code == 10_057 || code == 10_058,
         _ => code == 104 || code == 107,
     }
+}
+
+/// What git says when a write failed for another reason than that.
+pub fn write_failure(kind: std.sys.IoKind) -> str {
+    let why = match kind {
+        .Other { code: 27 } => "File too large",
+        .Other { code: 28 } => "No space left on device",
+        .Other { code } => "error $code",
+        _ => "$kind",
+    }
+    "fatal: write failure on 'stdout': $why"
 }
 
 /// The same answer will be given again from its beginning: what is out already is left out.
@@ -205,6 +212,8 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     let repo = place.repo
     let refs = Refs.open(repo)?
     if !repo.work_tree.is_empty() { refs.follow_head()? }
+    // git looks for HEAD by name when no revision is given, and for `HEAD:.gitmodules` when it meets a submodule.
+    if place.config.flag("core.warnambiguousrefs", true)? { refs.refuse_second_head()? }
     refuse_modules(place, refs, st, mut r)?
 
     // Names to commits, and bare words to paths.
@@ -229,7 +238,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
             }
             // Without `--`, everything from the first word that is no revision on is a path.
             if q.dashdash || !word_is_path || text.starts_with("^") || !(as_rev.starts_with("there is no revision") || as_rev.ends_with("is not simple")) { fail Handoff { why: as_rev } }
-            if as_rev.ends_with("is not simple") && may_be_revision(refs, word)? { fail Handoff { why: as_rev } }
+            if (as_rev.ends_with("is not simple") && may_be_revision(refs, word)?) || looks_described(word) { fail Handoff { why: as_rev } }
             if q.before_options > n { fail Handoff { why: "an option comes after a path" } }
             for k in n..q.revs.len() {
                 if q.revs[k].kind != .Name || !path_exists(join(place.dir, q.revs[k].text)) { fail Handoff { why: "${q.revs[k].text} is neither a revision nor a file" } }
@@ -568,7 +577,7 @@ priv fn Finder.go(
         if f.writer.at > limit { f.writer.drop_file() }
     }
     watch.lap("done")
-    f.warn(sink)
+    f.warn(mut sink)
 }
 
 /// -G does not look into files that git takes for binary.
@@ -648,6 +657,7 @@ pub fn Finder.show_some(
     sink.flush()
     if found.len() > 0 { st.talking.store(true, .Relaxed) }
     if !trouble.is_empty() && !done && !sink.closed {
+        sink.speak()
         std.sys.Stdio.write_err_bytes(trouble) ?? ()
         sink.closed = true
         sink.failed = 128
@@ -677,8 +687,9 @@ pub fn Finder.cut(f: Finder, q: Query, mut hits: Vec<u32>) {
 }
 
 /// Says what git says at the end when there were too many files for renames.
-pub fn Finder.warn(f: Finder, sink: Sink) needs { std.sys.Stdio } {
+pub fn Finder.warn(f: Finder, mut sink: Sink) needs { std.sys.Stdio } {
     if f.needed == 0 || sink.closed { return }
+    sink.speak()
     std.sys.Stdio.eprintln("warning: exhaustive rename detection was skipped due to too many files.")
     std.sys.Stdio.eprintln("warning: you may want to set your diff.renameLimit variable to at least ${f.needed} and retry the command.")
 }
@@ -1087,7 +1098,8 @@ priv fn refuse_modules(place: Place, refs: Refs, st: Store, mut r: Reader) needs
     if !plain_modules(text) { fail Handoff { why: ".gitmodules is unusual" } }
 }
 
-/// Whether every line is empty, a comment, a section or a simple setting that is not `ignore`.
+/// Whether every line is empty, a comment, a section or a simple setting that is not `ignore`, and git has nothing to say about it: a
+/// name that leads out of its folder and a value that looks like an option are passed over with a warning, and others end git.
 pub fn plain_modules(text: [u8]) -> bool {
     let at: u64 = 0
     while at < text.len() {
@@ -1100,16 +1112,23 @@ pub fn plain_modules(text: [u8]) -> bool {
         while n > i && (line[n - 1] == ' ' || line[n - 1] == '\t' || line[n - 1] == '\r') { n -= 1 }
         if i == n || line[i] == '#' || line[i] == ';' { continue }
         if line[i] == '[' {
-            if !starts_with_at(line, i, b"[submodule \"") || n < i + 14 || line[n - 1] != ']' || line[n - 2] != '"' { return false }
-            for k in i + 12..n - 2 { if line[k] == '"' || line[k] == '\\' { return false } }
+            if !starts_with_at(line, i, b"[submodule \"") || n < i + 15 || line[n - 1] != ']' || line[n - 2] != '"' { return false }
+            for k in i + 12..n - 2 { if line[k] == '"' || line[k] == '\\' || (line[k] == '.' && line[k + 1] == '.') { return false } }
             continue
         }
         let from = i
         while i < n && (lower_byte(line[i]) >= 'a' && lower_byte(line[i]) <= 'z' || i > from && (line[i] == '-' || line[i] >= '0' && line[i] <= '9')) { i += 1 }
-        if i == from || same_text(line[from..i], b"ignore", true) { return false }
+        let key = line[from..i]
+        if i == from || same_text(key, b"ignore", true) { return false }
         while i < n && (line[i] == ' ' || line[i] == '\t') { i += 1 }
         if i == n || line[i] != '=' { return false }
         for k in i..n { if line[k] == '"' || line[k] == '\\' || line[k] == 0 { return false } }
+        i += 1
+        while i < n && (line[i] == ' ' || line[i] == '\t') { i += 1 }
+        let value = lossy(line[i..n])
+        let yes_or_no = ["true", "false", "yes", "no", "on", "off", "1", "0"].any({ w => w == value })
+        if value.starts_with("-") || (same_text(key, b"update", true) && !["none", "checkout", "rebase", "merge"].any({ w => w == value })) { return false }
+        if (same_text(key, b"shallow", true) && !yes_or_no) || (same_text(key, b"fetchrecursesubmodules", true) && !yes_or_no && value != "on-demand") { return false }
     }
     true
 }
@@ -1217,7 +1236,7 @@ priv fn label_commits(st: Store, refs: Refs, mut r: Reader, mut all: Vec<Ref>, m
     for i in 0..all.len() {
         let name = all[i].name
         let kind: RefKind = if name == "HEAD" { .Head } else if name.starts_with("refs/heads/") { .Branch } else if name.starts_with("refs/tags/") { .Tag }
-            else if name.starts_with("refs/remotes/") || name == "refs/stash" { .Other } else { continue }
+            else if name.starts_with("refs/remotes/") || name == "refs/stash" || name.starts_with("refs/stash/") { .Other } else { continue }
         let what = st.kind(all[i].oid)?
         if what == 0 { what = r.kinds[r.load_oid(st, all[i].oid)?] }
         if what == KIND_COMMIT { out.push(Label { commit: named.add(all[i].oid, 0).0, ref: i.to_u32(), kind }) }
@@ -1229,9 +1248,20 @@ priv fn label_commits(st: Store, refs: Refs, mut r: Reader, mut all: Vec<Ref>, m
     out
 }
 
+/// Leaves a mailmap that git complains about to git, which reads it even when no name is printed.
+priv fn refuse_odd_mailmap(q: Query, place: Place, refs: Refs) needs { std.sys.Fs } fails { Handoff } {
+    if place.config.get("mailmap.blob") is .Some(_) { fail Handoff { why: "mailmap.blob is set" } }
+    if place.repo.work_tree.is_empty() {
+        // There git asks for HEAD:.mailmap.
+        if q.revs.len() > 0 && place.config.flag("core.warnambiguousrefs", true)? { refs.refuse_second_head()? }
+        return
+    }
+    let link = try { std.sys.Fs.stat("${place.repo.work_tree}/.mailmap")?.kind is .Symlink } catch { std.sys.IoError { .. } => false }
+    if link { fail Handoff { why: "the mailmap is a link" } }
+}
+
 priv fn load_mailmap(place: Place, st: Store, refs: Refs, mut r: Reader) -> Mailmap needs { std.sys.Fs } fails { Handoff } {
     let m = Mailmap.new()
-    if place.config.get("mailmap.blob") is .Some(_) { fail Handoff { why: "mailmap.blob is set" } }
     if place.repo.work_tree.is_empty() {
         // There git reads HEAD:.mailmap.
         if place.config.get("mailmap.file") is .Some(_) { fail Handoff { why: "mailmap.file is set" } }
@@ -1248,9 +1278,7 @@ priv fn load_mailmap(place: Place, st: Store, refs: Refs, mut r: Reader) -> Mail
         return m
     }
     let path = "${place.repo.work_tree}/.mailmap"
-    if read_file(path) is .Some(d) {
-        let plain = try { std.sys.Fs.stat_os(std.path.OsPath.from_str(path))?.kind is .File } catch { std.sys.IoError { .. } => false }
-        if !plain { fail Handoff { why: "the mailmap is a link" } }
+    if read_if_there(path)? is .Some(d) {
         try { m.add(d)? } catch { Unsupported { what } => fail Handoff { why: "$what" } }
     }
     if place.config.get("mailmap.file") is .Some(_) { fail Handoff { why: "mailmap.file is set" } }
@@ -1258,14 +1286,23 @@ priv fn load_mailmap(place: Place, st: Store, refs: Refs, mut r: Reader) -> Mail
 }
 
 /// How wide a table may be: what COLUMNS says, or 80, as nothing here looks at a terminal.
-priv fn columns_wanted() -> i64 needs { std.sys.Env } {
-    let v = env_or_empty("COLUMNS")
+priv fn columns_wanted() -> i64 needs { std.sys.Env } fails { Handoff } {
+    match try std.sys.Env.var_strict("COLUMNS") { .Ok(v) => read_columns(v ?? "")?, .Err(_) => fail Handoff { why: "COLUMNS is not UTF-8" } }
+}
+
+/// `atoi`, with 80 for all that is not above 0. What does not fit into its 32 bits depends on the system.
+priv fn read_columns(v: str) -> i64 fails { Handoff } {
     let i: u64 = 0
     while i < v.len() && (v.byte(i) == ' ' || (v.byte(i) >= 9 && v.byte(i) <= 13)) { i += 1 }
-    if i < v.len() && v.byte(i) == '+' { i += 1 }
+    let below = i < v.len() && v.byte(i) == '-'
+    if i < v.len() && (below || v.byte(i) == '+') { i += 1 }
     let n: i64 = 0
-    while i < v.len() && v.byte(i) >= '0' && v.byte(i) <= '9' && n < 100_000_000 { n = n * 10 + (v.byte(i) - '0').to_i64(); i += 1 }
-    if n > 0 { n } else { 80 }
+    while i < v.len() && v.byte(i) >= '0' && v.byte(i) <= '9' {
+        n = n * 10 + (v.byte(i) - '0').to_i64()
+        if n > 2_147_483_647 { fail Handoff { why: "COLUMNS is very large" } }
+        i += 1
+    }
+    if n > 0 && !below { n } else { 80 }
 }
 
 /// Prints commits.
@@ -1299,6 +1336,7 @@ pub fn Shower.new(
     if !f.locale().is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), env_or_empty("LC_TIME"), env_or_empty("LANG"), env_or_empty("LANGUAGE")) {
         fail Handoff { why: "dates depend on the language" }
     }
+    if style.mailmap || f.uses_mailmap() { refuse_odd_mailmap(q, place, refs)? }
     let people = if f.uses_mailmap() { load_mailmap(place, st, refs, mut r)? } else { Mailmap.new() }
     let want = f.wants()
     let all: Vec<Ref> = []
@@ -1312,7 +1350,7 @@ pub fn Shower.new(
     let abbrev = Abbrev.new(st, names, from, place.config.flag("core.multipackindex", true)?)?
     let least: Option<u64> = if q.abbrev is .Some(n) { .Some(n) } else { place.config.abbrev()? }
     let printer = Printer.new(place.now)
-    Shower { format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, shown: 0, press: .None, packs: names.to_vec(), homes: from.to_vec(), columns: columns_wanted(), past: [] }
+    Shower { format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, shown: 0, press: .None, packs: names.to_vec(), homes: from.to_vec(), columns: if q.shape.stat { columns_wanted()? } else { 80 }, past: [] }
 }
 
 /// What a search knows about the hits that it wants printed: their files are in the history under these limits, with what was

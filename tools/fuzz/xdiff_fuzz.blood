@@ -20,6 +20,8 @@ pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.I
             let b_len = std.bytes.load_u32_le(d, at + 8).to_u64()
             at += 12
             let mid = at + a_len
+            // Buffers that have grown for other pairs hide where there is too little room.
+            if rounds == 0 && mid % 2 == 0 { s = pickaxe.XdiffScratch.new() }
             pickaxe.xdiff_changed(d[at..mid], d[mid..mid + b_len], trim, mut s, mut a, mut b)
             at = mid + b_len
             out.push_u32_le(a.len().to_u32())

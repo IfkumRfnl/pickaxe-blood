@@ -106,6 +106,7 @@ priv fn Looker.open(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], lis
             w.diffs.pairs.push(w.h.paths.add(d.paths.at(d.pairs[i * 3].to_u64())).0)
             for side in 1u64..3 { w.diffs.pairs.push(w.h.take_file(d, d.pairs[i * 3 + side])) }
         }
+        if w.h.mixed { fail Handoff { why: LINK_IS_FILE } }
         return w.look_over()?
     }
     // The numbers that the comparison gives are the ones used from here on.

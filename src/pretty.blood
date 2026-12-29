@@ -1400,22 +1400,22 @@ priv fn Printer.padded(
     let whole = pretty_push_field(mut p.field, f, c, parts, people, op, p.now)?
     let width = pretty_width(p.field)
     if pad.flush is .Steal && out.len() > base {
-        // Takes the spaces before it, stepping over colours on the way.
-        let last = out.len() - 1
-        while width > padding && last > base {
-            let b = out.byte(last)
-            if b == ' ' { last -= 1; padding += 1; continue }
+        // Takes the spaces before it, stepping over colours on the way. A colour may be all that is there.
+        let end = out.len()
+        while width > padding && end > base + 1 {
+            let b = out.byte(end - 1)
+            if b == ' ' { end -= 1; padding += 1; continue }
             if b != 'm' { break }
-            let from = last - 1
-            while from > base && last - from < 10 && out.byte(from) != 0x1b { from -= 1 }
-            if out.byte(from) != 0x1b || pretty_escape(out.view_of(), from) != last + 1 - from { break }
+            let from = end - 2
+            while from > base && end - from < 11 && out.byte(from) != 0x1b { from -= 1 }
+            if out.byte(from) != 0x1b || pretty_escape(out.view_of(), from) != end - from { break }
             p.spare.clear()
-            p.spare.push_bytes(out.view_range(from, last + 1))
+            p.spare.push_bytes(out.view_range(from, end))
             p.spare.push_bytes(p.field)
             std.mem.swap(mut p.field, mut p.spare)
-            last = from - 1
+            end = from
         }
-        out.truncate(last + 1)
+        out.truncate(end)
     }
     if width > padding {
         let from: i64 = match pad.trunc { .Middle => padding / 2 - 1, .Right => padding - 2, .Left | .None => 0 }

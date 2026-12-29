@@ -106,6 +106,10 @@ test "padding" {
     assert of_message("%<(6)%s|", "日本") == "日本  |"
     assert of_message("%<(5,trunc)%s|", "日本語") == "日本..|"
     assert of_message("ab  %>>(4)%s", "abcdef") == "ababcdef"
+    // A colour goes to the other side of the spaces that are taken, even when there is nothing before it.
+    assert of_message("%C(always,red)%>>(4)%s", "abcdef") == "\x1b[31mabcdef"
+    assert of_message("  %C(always,red) %>>(4)%s", "abcdef") == " \x1b[31mabcdef"
+    assert of_message("%C(always,red)%C(always,bold)%>>(9)%s", "abcdef") == "\x1b[31m\x1b[1m   abcdef"
     assert of_message("ab%<|(6)%s|", "x") == "abx   |"
     assert of_message("%<(6)ab%s|", "x") == "abx     |"
 }
