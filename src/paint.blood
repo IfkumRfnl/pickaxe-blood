@@ -37,11 +37,11 @@ pub fn Painted.join(mut p: Painted, move o: Painted) {
     p.patch.push_bytes(o.patch)
 }
 
-/// Appends all that is shown, in git's order.
-pub fn Painted.print(p: Painted, s: Shape, columns: i64, mut out: std.bytes.Bytes) fails { NeedsGit } {
+/// Appends all that is shown, in git's order. `table`: `--stat`, laid out.
+pub fn Painted.print(p: Painted, s: Shape, table: [u8], mut out: std.bytes.Bytes) {
     out.push_bytes(p.raw)
     out.push_bytes(p.numbers)
-    if s.stat { p.stats.print(s, columns, mut out)? }
+    out.push_bytes(table)
     if s.short { p.stats.print_sum(mut out) }
     out.push_bytes(p.summary)
     if s.patch {

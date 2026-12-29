@@ -1317,14 +1317,17 @@ priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h:
             for p in move done { ready[places[k]] = move p; k += 1 }
         }
         st.is_heard()?
+        let held: u64 = 0
+        for p in ready { held += p.patch.len() + p.raw.len() + p.stats.text.len() }
         let done = s.show(q, place, st, h, hits[at..to], ready, mut r, mut sink)?
         if facts.keeps && !done && s.past.len() < 64 { for k in 0..ready.len() { if ready[k].patch.len() < 1_000_000 { s.past.push((own_oid(h.commits.id(hits[at + k].to_u64())), ready[k].clone())) } } }
         if done { return true }
         sink.flush()
         if sink.closed { return true }
         st.talking.store(true, .Relaxed)
+        // The next window should hold no more than some tens of megabytes of patches, if its hits are like these.
+        size = std.num.clamp(size * 4, 4, std.num.max(48_000_000 / (held / (to - at) + 1), 16))
         at = to
-        size = std.num.min(size * 4, 4096)
     }
     q.max_count >= 0 && !q.reverse && s.shown >= q.max_count
 }
@@ -1349,20 +1352,20 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
     // Those that git has to print, as many as stand next to each other.
     let foreign: Vec<u32> = []
     let why_foreign = ""
+    let table = std.bytes.Bytes.new()
     for n in 0..hits.len() {
         let c = hits[n]
         if q.max_count >= 0 && !q.reverse && s.shown >= q.max_count { break }
         s.shown += 1
+        table.clear()
         if n < painted.len() {
             let p = painted[n]
-            if !p.why.is_empty() || p.files == 0 {
-                if p.why == HALTED { fail Handoff { why: HALTED } }
-                if p.why == OBJECT_MISSING { why_foreign = OBJECT_MISSING } else { why_foreign = if p.why.is_empty() { "a hit without a file" } else { p.why.clone() } }
-                foreign.push(c)
-                continue
-            }
+            if p.why == HALTED { fail Handoff { why: HALTED } }
+            why_foreign = if p.why.is_empty() && p.files == 0 { "a hit without a file" } else { p.why.clone() }
+            if why_foreign.is_empty() && q.shape.stat { why_foreign = try { p.stats.print(q.shape, s.columns, mut table)?; "" } catch { NeedsGit { why } => why.clone() } }
+            if !why_foreign.is_empty() { foreign.push(c); continue }
         }
-        if foreign.len() > 0 { s.show_foreign(q, place, h, foreign, why_foreign, mut sink)?; foreign.clear() }
+        if foreign.len() > 0 { s.show_foreign(q, place, h, foreign, "git did not show a commit", mut sink)?; foreign.clear() }
         let k = c.to_u64()
         let oid = h.commits.id(k)
         let tree = h.trees.oid(k)
@@ -1401,20 +1404,13 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             ""
         } catch { NeedsGit { why } => why.clone() }
         if !why.is_empty() {
-            // Before anything is printed git may as well do it all.
-            if !sink.started || shows_leftovers(r.data[slot]) { fail Handoff { why } }
+            // What is left over from the commits before cannot be had for one alone.
+            if shows_leftovers(r.data[slot]) { fail Handoff { why } }
             s.show_foreign(q, place, h, [c], why, mut sink)?
-        } else if n < painted.len() {
-            let base = sink.out.len()
-            if (try painted[n].print(q.shape, s.columns, mut sink.out)) is .Err(e) {
-                // The table is only laid out here. What the header has put there goes with it.
-                let _ = base
-                fail Handoff { why: e.why.clone() }
-            }
-        }
+        } else if n < painted.len() { painted[n].print(q.shape, table, mut sink.out) }
         // The first lines one by one: whoever reads them may want no more, and only the next write can tell.
         if sink.out.len() > std.num.min(sink.sent, st.sizes.print) { sink.flush(); if sink.closed { return true } }
     }
-    if foreign.len() > 0 { s.show_foreign(q, place, h, foreign, why_foreign, mut sink)? }
+    if foreign.len() > 0 { s.show_foreign(q, place, h, foreign, "git did not show a commit", mut sink)? }
     q.max_count >= 0 && !q.reverse && s.shown >= q.max_count
 }
