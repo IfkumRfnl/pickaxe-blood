@@ -28,6 +28,7 @@ pub struct Colours {
     pub tag: str = "\x1b[1;33m"
     pub stash: str = "\x1b[1;35m"
     pub head: str = "\x1b[1;36m"
+    pub none: str = RESET
 }
 
 /// Whether there are any.
@@ -89,4 +90,9 @@ pub fn is_diff_colour(key: str) -> bool {
     for x in ["plain", "context", "meta", "frag", "func", "old", "new", "commit", "whitespace", "oldmoved", "oldmovedalternative", "oldmoveddimmed", "oldmovedalternativedimmed",
         "newmoved", "newmovedalternative", "newmoveddimmed", "newmovedalternativedimmed", "contextdimmed", "olddimmed", "newdimmed", "contextbold", "oldbold", "newbold"] { if x == name { return true } }
     false
+}
+
+/// The colour of a name beside a commit. One that git knows no kind for only gets a reset.
+pub fn Colours.of_ref(c: Colours, kind: RefKind) -> view str from { c } {
+    match kind { .Head => c.head, .Branch => c.branch, .Remote => c.remote, .Tag => c.tag, .Stash => c.stash, .Other => c.none }
 }

@@ -50,7 +50,7 @@ def question(o, rng, both):
         if rng.random() < chance:
             groups.append([option])
     text, extra = attributes(rng, not o.no_languages)
-    return prints.Question(groups, both.between(a, min(size, a + count)), [], extra + prints.settings(rng, 0.75 if o.native else 0.5), text, {} if o.native else prints.variables(rng))
+    return prints.in_pager(rng, prints.Question(groups, both.between(a, min(size, a + count)), [], extra + prints.settings(rng, 0.75 if o.native else 0.5), text, {} if o.native else prints.variables(rng)))
 
 
 class Sum:

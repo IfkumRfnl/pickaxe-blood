@@ -41,6 +41,7 @@ import time
 
 import gen_query
 import gen_repo
+import prints
 from common import SETTINGS, Result, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run
 
 TIMEOUT = 30
@@ -82,22 +83,22 @@ class Asker:
     def git(self, query, fresh=False):
         key = None
         if self.git_cache:
-            h = hashlib.sha256(repr((self.git_cache[1], query.args, query.cwd, query.flag_c, sorted(self.repo.env.items()))).encode())
+            h = hashlib.sha256(repr((self.git_cache[1], query.args, query.cwd, query.flag_c, sorted({**self.repo.env, **query.env}.items()))).encode())
             key = os.path.join(self.git_cache[0], h.hexdigest())
             if not fresh and os.path.exists(key):
                 with open(key, "rb") as f:
                     r = Result(*pickle.load(f))
                 return r
         argv, cwd = self.command([self.o.git], query)
-        r = run(argv, self.env, cwd, self.o.timeout)
+        r = run(argv, {**self.env, **query.env}, cwd, self.o.timeout)
         if key and r.code is not None:
             with open(key + ".%d" % os.getpid(), "wb") as f:
                 pickle.dump((r.code, r.out, r.err), f)
             os.replace(key + ".%d" % os.getpid(), key)
         return r
 
-    def program_env(self, index, no_git=True, cache=None):
-        env = dict(self.env)
+    def program_env(self, index, no_git=True, cache=None, query=None):
+        env = {**self.env, **(query.env if query else {})}
         env["PICKAXE_CACHE_DIR"] = cache or self.cache
         if not index:
             env["PICKAXE_NO_INDEX"] = "1"
@@ -108,14 +109,14 @@ class Asker:
 
     def program(self, query, index, no_git=True, cache=None, **kw):
         argv, cwd = self.command(self.o.program, query, True)
-        return run(argv, self.program_env(index, no_git, cache), cwd, self.o.timeout * 2, **kw)
+        return run(argv, self.program_env(index, no_git, cache, query), cwd, self.o.timeout * 2, **kw)
 
     def shell(self, query, index, no_git=True):
         """The whole thing as one line for bash."""
         a, cwd = self.command([self.o.git], query)
         b, _ = self.command(self.o.program, query, True)
-        env = self.program_env(index, no_git)
-        shown = {k: v for k, v in env.items() if k in ("LC_ALL", "TZ", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "HOME") or k.startswith("PICKAXE_") or k in self.repo.env}
+        env = self.program_env(index, no_git, query=query)
+        shown = {k: v for k, v in env.items() if k in ("LC_ALL", "TZ", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "HOME") or k.startswith("PICKAXE_") or k in self.repo.env or k in query.env}
         prefix = " ".join("%s=%s" % (k, shlex.quote(v)) for k, v in sorted(shown.items()))
         return "( cd %s && export PATH=%s:$PATH %s && cmp <(%s 2>&1; echo $?) <(%s 2>&1; echo $?) )" % (
             quote_all([cwd]), shlex.quote(os.path.dirname(self.o.git)), prefix, quote_all(a), quote_all(b))
@@ -226,13 +227,15 @@ def shrink(asker, query, index, kind, budget=250):
     left = [budget]
     stop = time.time() + 40
 
+    env = dict(query.env)
+
     def still(args, cwd=query.cwd):
         if left[0] <= 0 or time.time() > stop:
             return False
         left[0] -= 1
         if index:
             asker.put_back()
-        return same_family(check(asker, gen_query.Query(args, cwd, query.flag_c, query.say_log), index)[0], kind)
+        return same_family(check(asker, gen_query.Query(args, cwd, query.flag_c, query.say_log, env), index)[0], kind)
 
     args = list(query.args)
 
@@ -251,7 +254,7 @@ def shrink(asker, query, index, kind, budget=250):
 
     drop_all()
     if query.cwd and still(args, b""):
-        query = gen_query.Query(args, b"", query.flag_c, query.say_log)
+        query = gen_query.Query(args, b"", query.flag_c, query.say_log, env)
     # The smallest history: one commit alone, else everything up to the oldest commit that shows it.
     for more in ([b"-1"], []):
         found = None
@@ -283,11 +286,23 @@ def shrink(asker, query, index, kind, budget=250):
                 else:
                     j += size
             size //= 2
+    # Without the last setting, and the ones before it, or any other variable
+    items = [(env["GIT_CONFIG_KEY_%d" % i], env["GIT_CONFIG_VALUE_%d" % i]) for i in range(int(env.get("GIT_CONFIG_COUNT", 0)))]
+    others = {k: v for k, v in env.items() if not k.startswith("GIT_CONFIG_")}
+    for one in list(items) + list(others):
+        before = env
+        fewer = [x for x in items if x is not one]
+        rest = {k: v for k, v in others.items() if k != one}
+        env = {**rest, **prints.config_variables(fewer)}
+        if still(args):
+            items, others = fewer, rest
+        else:
+            env = before
     for name in [n for n in asker.settings if n not in asker.o.set]:
         value = asker.settings.pop(name)
         if not still(args):
             asker.settings[name] = value
-    return gen_query.Query(args, query.cwd, query.flag_c, query.say_log)
+    return gen_query.Query(args, query.cwd, query.flag_c, query.say_log, env)
 
 
 def save_failure(o, asker, query, original, index, no_git, kind, want, got, label):
@@ -311,7 +326,7 @@ def save_failure(o, asker, query, original, index, no_git, kind, want, got, labe
                 f.write(data)
     with open(os.path.join(d, "query.json"), "w") as f:
         json.dump({"args": [a.decode("latin-1") for a in query.args], "cwd": query.cwd.decode("latin-1"), "flag_c": query.flag_c,
-                   "say_log": query.say_log, "index": index, "no_git": no_git, "kind": kind,
+                   "say_log": query.say_log, "env": query.env, "index": index, "no_git": no_git, "kind": kind,
                    "settings": asker.settings, "place": asker.repo.root, "as_found": str(original), "timeout": o.timeout,
                    "code": [want.code, got.code], "features": asker.repo.features}, f, indent=1)
     line = asker.shell(query, index, no_git)
@@ -379,6 +394,7 @@ def ask_all(o, asker, rng, tally, reports, label, deadline):
                     break   # with an index it would be handed over just the same: ask that only now and then
             elif no_git:
                 tally["native"] += 1
+                tally["in colour"] += b"\x1b[" in want.out
                 answered += 1
             if kind:
                 tally["different"] += 1
@@ -545,6 +561,8 @@ def summary(o, t):
     print("%s: %d repositories, %d comparisons in %.1f s (%.0f per second, %d workers)" % (
         o.mode, t["repositories"], t["compared"], t["wall"], t["compared"] / max(t["wall"], 0.001), o.jobs))
     print("  answered by the program itself %d (%.1f%%), handed to git %d (%.1f%%)" % (t["native"], 100 * t["native"] / n, t["handed"], 100 * t["handed"] / n))
+    if t["in colour"]:
+        print("  of those that it answered, in colour: %d" % t["in colour"])
     if t["cut short"]:
         print("  repositories left after 8 questions, all of them handed over: %d" % t["cut short"])
     print("  git printed something in %d, failed in %d, was too slow in %d" % (t["with output"], t["git failed"], t["git too slow"]))
@@ -587,7 +605,7 @@ def replay(o):
 
 
 def replay_at(o, q, repo):
-    query = gen_query.Query([a.encode("latin-1") for a in q["args"]], q["cwd"].encode("latin-1"), q["flag_c"], q["say_log"])
+    query = gen_query.Query([a.encode("latin-1") for a in q["args"]], q["cwd"].encode("latin-1"), q["flag_c"], q["say_log"], q.get("env"))
     asker = Asker(o, repo)
     asker.settings = {**q.get("settings", {}), **o.set}
     print(asker.shell(query, q["index"], q["no_git"]))

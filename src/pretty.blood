@@ -1,5 +1,5 @@
 /// How `git log` prints a commit: a port of git's pretty.c and of the parts of log-tree.c and
-/// builtin/log.c that decide what goes around it. Output is never to a terminal, so never coloured.
+/// builtin/log.c that decide what goes around it.
 ///
 /// `Style` collects the options, `Format.compile` turns them into a flat program once, and a
 /// `Printer` runs it for each commit, appending to the caller's buffer.
@@ -202,6 +202,8 @@ priv enum PrettyWhat {
     Slug
     Body
     Wrap
+    /// `%C(auto)`, which takes back the colours before it if there is any text yet.
+    Reset
 }
 
 /// One step of a user format.
@@ -214,6 +216,8 @@ priv struct PrettyOp {
     part: u8 = 0
     /// Index of the padding plus one, or 0.
     pad: u32 = 0
+    /// Ids and names behind `%C(auto)` have their own colours.
+    auto: bool = false
     /// Text: a range of the pool. Refs and Wrap: `from` is an index.
     from: u64 = 0
     to: u64 = 0
@@ -279,6 +283,10 @@ pub struct Format {
     priv wraps: Vec<PrettyWrap>
     priv ref_texts: Vec<PrettyRefs>
     priv pool: std.bytes.Bytes
+    priv colours: Colours
+    /// There are colours, and while a format is parsed whether the last word about them was `%C(auto)`.
+    priv coloured: bool
+    priv auto: bool
     /// Whether the header, the subject and the body have to be found.
     priv header: bool
     priv message: bool
@@ -321,7 +329,7 @@ pub fn Format.compile(s: Style) -> Format fails { Unsupported } {
         date: DateMode { kind: s.date.kind, local: s.date.local, format: s.date.format.clone() },
         refs: s.refs, notes: !s.no_notes && !s.pretty_given, mailmap: false,
         wants: Wants { raw: false, oid_short: false, tree_short: false, parent_shorts: false, parents: false, refs: false },
-        ops: [], pads: [], wraps: [], ref_texts: [], pool: std.bytes.Bytes.new(),
+        ops: [], pads: [], wraps: [], ref_texts: [], pool: std.bytes.Bytes.new(), colours: s.colours.clone(), coloured: s.colours.are_on(), auto: false,
         header: false, message: false, body: false, blank: false,
     }
     if s.date.needs_zone() && !(std.os.target() is .Linux | .MacOs) { fail Unsupported { what: "local dates on this system" } }
@@ -365,7 +373,7 @@ pub fn Format.compile(s: Style) -> Format fails { Unsupported } {
                 .Encoding | .RawBody => { f.wants.raw = true; f.header = true }
                 .Subject | .Slug => { f.wants.raw = true; f.header = true; f.message = true }
                 .Body => { f.wants.raw = true; f.header = true; f.message = true; f.body = true }
-                .Nothing | .Text | .Oid | .Mark | .Wrap => {}
+                .Nothing | .Text | .Oid | .Mark | .Wrap | .Reset => {}
             }
         }
         // Refs are loaded only for a format that prints them, and then whatever --decorate says.
@@ -443,6 +451,7 @@ priv fn Format.item(mut f: Format, mut pad: PrettyPad, s: [u8], start: u64) -> u
         let used = one.used + lead
         let op = one.op
         op.magic = magic
+        op.auto = f.auto
         if op.what is .Text && magic != '-' {
             if magic != 0 && op.to > op.from { f.text(if magic == '+' { "\n" } else { " " }) }
             let text = f.pool.view_range(op.from, op.to).to_vec()
@@ -466,6 +475,7 @@ priv fn Format.item(mut f: Format, mut pad: PrettyPad, s: [u8], start: u64) -> u
         total += one.used
         if !is_colour { op = one.op; break }
         if one.op.what is .Text { colours.push_bytes(f.pool.view_range(one.op.from, one.op.to)) }
+        if one.op.what is .Reset && colours.len() > 0 { colours.push_str(RESET) }
         at += one.used
         if pretty_at(s, at) != '%' { break }
         at += 1
@@ -480,6 +490,7 @@ priv fn Format.item(mut f: Format, mut pad: PrettyPad, s: [u8], start: u64) -> u
     f.pads.push(pad)
     pad.flush = .None
     op.magic = magic
+    op.auto = f.auto
     op.pad = f.pads.len().to_u32()
     f.push_op(op, total, s, at)
     total
@@ -580,16 +591,25 @@ priv fn pretty_hex(c: u8) -> u64 {
     if l >= 'a' && l <= 'f' { (l - 'a').to_u64() + 10 } else { 99 }
 }
 
-/// `%C...`: nothing but `%C(always,...)` shows when output is not a terminal.
+/// `%C...`. Without colours nothing but `%C(always,...)` shows.
 priv fn Format.colour(mut f: Format, s: [u8]) -> PrettyOne fails { Unsupported } {
+    if s.starts_with("C(auto)") {
+        f.auto = f.coloured
+        return if f.coloured { pretty_step(7, .Reset) } else { pretty_nothing(7) }
+    }
     if pretty_at(s, 1) == '(' {
         let end = std.bytes.find_byte(s, 0, s.len(), ')')
         if end == s.len() { return pretty_nothing(0) }
-        if !s[2..].starts_with("always,") { return pretty_nothing(end + 1) }
-        return f.one_text(end + 1, pretty_colour(s[9..end])?)
+        f.auto = false
+        let always = s[2..].starts_with("always,")
+        if !always && !f.coloured { return pretty_nothing(end + 1) }
+        return f.one_text(end + 1, pretty_colour(s[(if always { 9 } else if s[2..].starts_with("auto,") { 7 } else { 2 })..end])?)
     }
-    for name in ["red", "green", "blue", "reset"] {
-        if s[1..].starts_with(name) { return pretty_nothing(1 + name.len()) }
+    for k in 0..4u64 {
+        let name = ["red", "green", "blue", "reset"][k]
+        if !s[1..].starts_with(name) { continue }
+        f.auto = false
+        return if f.coloured { f.one_text(1 + name.len(), ["\x1b[31m", "\x1b[32m", "\x1b[34m", RESET][k]) } else { pretty_nothing(1 + name.len()) }
     }
     pretty_nothing(0)
 }
@@ -838,7 +858,7 @@ priv fn pretty_starts_lower(s: [u8], prefix: [u8]) -> bool {
 priv fn pretty_same_lower(a: [u8], b: [u8]) -> bool { a.len() == b.len() && pretty_starts_lower(a, b) }
 
 @derive(Copy, Eq, Show)
-pub enum RefKind { Head, Branch, Tag, Other }
+pub enum RefKind { Head, Branch, Remote, Tag, Stash, Other }
 
 /// A name on a commit, in git's order.
 @derive(Copy)
@@ -938,9 +958,11 @@ priv fn Printer.named(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut
     needs { std.sys.Clock } fails { NeedsGit }
 {
     let oneline = f.kind is .Oneline
+    if f.coloured { out.push_str(f.colours.commit) }
     if !oneline { out.push_str("commit ") }
     pretty_push_oid(mut out, c.oid, if f.abbrev_commit { c.oid_short } else { 0 })
-    if !(f.refs is .Off) { pretty_push_refs(mut out, f, c, 0) }
+    if f.coloured { out.push_str(RESET) }
+    if !(f.refs is .Off) { pretty_push_refs(mut out, f, c, 0, f.coloured) }
     out.push_byte(if oneline { ' ' } else { '\n' })
 
     let msg = pretty_message(c.raw)
@@ -1176,7 +1198,7 @@ priv fn pretty_push_parents(mut out: std.bytes.Bytes, c: Commit, short: bool, le
 }
 
 /// git's format_decorations.
-priv fn pretty_push_refs(mut out: std.bytes.Bytes, f: Format, c: Commit, texts: u64) {
+priv fn pretty_push_refs(mut out: std.bytes.Bytes, f: Format, c: Commit, texts: u64, coloured: bool) {
     if c.refs.len() == 0 { return }
     let t = f.ref_texts[texts]
     let short = !(f.refs is .Full)
@@ -1188,28 +1210,40 @@ priv fn pretty_push_refs(mut out: std.bytes.Bytes, f: Format, c: Commit, texts: 
     }
     // Only beside HEAD is the current branch special: "HEAD -> main".
     if !head { current = c.refs.len() }
+    let k = f.colours
+    let none: view str = ""
+    let commit: view str = if coloured { k.commit } else { none }
+    let reset: view str = if coloured { k.none } else { none }
     let before = t.prefix
     for i in 0..c.refs.len() {
         if i == current { continue }
-        out.push_bytes(f.pool.view_range(before.from, before.to))
-        if c.refs[i].kind is .Tag { out.push_bytes(f.pool.view_range(t.tag.from, t.tag.to)) }
-        pretty_push_ref(mut out, c.refs[i].name, short)
+        let own: view str = if coloured { k.of_ref(c.refs[i].kind) } else { none }
+        if before.to > before.from { pretty_push_in(mut out, commit, f.pool.view_range(before.from, before.to), reset) }
+        if c.refs[i].kind is .Tag && t.tag.to > t.tag.from { pretty_push_in(mut out, own, f.pool.view_range(t.tag.from, t.tag.to), reset) }
+        pretty_push_in(mut out, own, pretty_ref_name(c.refs[i].name, short), reset)
         if current < c.refs.len() && c.refs[i].kind is .Head {
-            out.push_bytes(f.pool.view_range(t.pointer.from, t.pointer.to))
-            pretty_push_ref(mut out, c.refs[current].name, short)
+            pretty_push_in(mut out, commit, f.pool.view_range(t.pointer.from, t.pointer.to), reset)
+            pretty_push_in(mut out, if coloured { k.of_ref(c.refs[current].kind) } else { none }, pretty_ref_name(c.refs[current].name, short), reset)
         }
         before = t.separator
     }
-    out.push_bytes(f.pool.view_range(t.suffix.from, t.suffix.to))
+    if t.suffix.to > t.suffix.from { pretty_push_in(mut out, commit, f.pool.view_range(t.suffix.from, t.suffix.to), reset) }
 }
 
-priv fn pretty_push_ref(mut out: std.bytes.Bytes, name: [u8], short: bool) {
+/// Text in a colour, which `reset` takes back.
+priv fn pretty_push_in(mut out: std.bytes.Bytes, colour: str, text: [u8], reset: str) {
+    out.push_str(colour)
+    out.push_bytes(text)
+    out.push_str(reset)
+}
+
+priv fn pretty_ref_name(name: [u8], short: bool) -> [u8] from { name } {
     let cut: u64 = if !short { 0 }
         else if name.starts_with("refs/heads/") { 11 }
         else if name.starts_with("refs/tags/") { 10 }
         else if name.starts_with("refs/remotes/") { 13 }
         else { 0 }
-    out.push_bytes(name[cut..])
+    name[cut..]
 }
 
 /// Where the parts of a commit object are, for user formats.
@@ -1275,7 +1309,10 @@ priv fn Printer.user(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut 
             continue
         }
         let before = out.len()
-        let whole = if op.pad == 0 {
+        let whole = if op.what is .Reset && op.pad == 0 {
+            if out.len() > base { out.push_str(RESET) }
+            true
+        } else if op.pad == 0 {
             pretty_push_field(mut out, f, c, parts, people, op, p.now)?
         } else {
             p.padded(mut out, base, f, c, parts, people, op)?
@@ -1304,14 +1341,17 @@ priv fn pretty_push_field(
 ) -> bool needs { std.sys.Clock } fails { NeedsGit } {
     match op.what {
         .Text => out.push_bytes(f.pool.view_range(op.from, op.to)),
-        .Oid => pretty_push_oid(mut out, c.oid, 0),
-        .ShortOid => pretty_push_oid(mut out, c.oid, c.oid_short),
+        .Oid | .ShortOid => {
+            if op.auto { out.push_str(f.colours.commit) }
+            pretty_push_oid(mut out, c.oid, if op.what is .Oid { 0 } else { c.oid_short })
+            if op.auto { out.push_str(RESET) }
+        }
         .Tree => pretty_push_tree(mut out, c, 0)?,
         .ShortTree => pretty_push_tree(mut out, c, c.tree_short)?,
         .Parents => pretty_push_parents(mut out, c, false, false)?,
         .ShortParents => pretty_push_parents(mut out, c, true, false)?,
         .Mark => out.push_byte(c.mark),
-        .Refs => pretty_push_refs(mut out, f, c, op.from),
+        .Refs => pretty_push_refs(mut out, f, c, op.from, op.auto),
         .Author => return pretty_push_person(mut out, f, parts.author, people, op.part, now)?,
         .Committer => return pretty_push_person(mut out, f, parts.committer, people, op.part, now)?,
         .Encoding => { if parts.encoding.found { out.push_bytes(parts.msg[parts.encoding.value..parts.encoding.to]) } }
@@ -1322,7 +1362,7 @@ priv fn pretty_push_field(
         .Subject => { let _ = pretty_push_subject(mut out, parts.msg, parts.subject) }
         .Slug => pretty_push_slug(mut out, parts.msg, parts.subject),
         .Body => out.push_bytes(parts.msg[parts.body..]),
-        .Nothing | .Wrap => {}
+        .Nothing | .Wrap | .Reset => {}
     }
     true
 }

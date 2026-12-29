@@ -1266,7 +1266,7 @@ priv fn label_commits(st: Store, refs: Refs, mut r: Reader, mut all: Vec<Ref>, m
     for i in 0..all.len() {
         let name = all[i].name
         let kind: RefKind = if name == "HEAD" { .Head } else if name.starts_with("refs/heads/") { .Branch } else if name.starts_with("refs/tags/") { .Tag }
-            else if name.starts_with("refs/remotes/") || name == "refs/stash" || name.starts_with("refs/stash/") { .Other } else { continue }
+            else if name.starts_with("refs/remotes/") { .Remote } else if name == "refs/stash" { .Stash } else if name.starts_with("refs/stash/") { .Other } else { continue }
         let what = st.kind(all[i].oid)?
         if what == 0 { what = r.kinds[r.load_oid(st, all[i].oid)?] }
         if what == KIND_COMMIT { out.push(Label { commit: named.add(all[i].oid, 0).0, ref: i.to_u32(), kind }) }
@@ -1556,7 +1556,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         let here: Vec<RefLabel> = []
         if want.refs {
             let me = s.named.find(oid, 0)
-            let has_head = s.labels.any { l => l.commit == me && l.kind == .Head }
+            let has_head = me != NONE && s.labels.any { l => l.commit == me && l.kind == .Head }
             // Git keeps adding to the front of its list.
             let i: u64 = if me == NONE { 0 } else { s.labels.len() }
             while i > 0 {

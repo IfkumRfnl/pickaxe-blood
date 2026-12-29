@@ -211,6 +211,7 @@ def compare(both, q, index, more, tally, reports, label, size, want=None):
             tally["handed", got.handed] += 1
         elif no_git:
             tally["native"] += 1
+            tally["in colour"] += b"\x1b[" in want.out
             tally["with a git"] += any(x not in ("config", "var", "version") for x in calls)
         if got.handed is None:
             tally["compared"] += 1
@@ -571,6 +572,7 @@ def summary(o, t):
     print("  answered by the program itself %d (%.1f%%), handed to git %d (%.1f%%); %d comparisons in all" % (t["native"], 100 * t["native"] / n, t["handed"], 100 * t["handed"] / n, t["compared"]))
     if o.watch_git:
         print("  of those it answered itself %d with the help of a git" % t["with a git"])
+    print("  of those it answered itself in colour: %d" % t["in colour"])
     print("  while another one wrote the index anew: %d" % t["index rewritten meanwhile"])
     print("  git printed something in %d, failed in %d, was too slow in %d, did not agree with itself in %d" % (t["with output"], t["git failed"], t["git too slow"], t["undecided"]))
     alike = Counter()

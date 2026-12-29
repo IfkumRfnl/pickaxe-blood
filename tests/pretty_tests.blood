@@ -122,12 +122,33 @@ test "wrapping" {
 test "decorations" {
     let refs: [RefLabel; 4] = [
         RefLabel { kind: .Head, name: b"HEAD" }, RefLabel { kind: .Tag, name: b"refs/tags/v1" },
-        RefLabel { kind: .Other, name: b"refs/remotes/o/x" }, RefLabel { kind: .Branch, current: true, name: b"refs/heads/main" },
+        RefLabel { kind: .Remote, name: b"refs/remotes/o/x" }, RefLabel { kind: .Branch, current: true, name: b"refs/heads/main" },
     ]
     assert printed(["--format=format:%d|%D|%(decorate:prefix=<,suffix=>,separator=%x20,tag=)"], [RAW], false, refs, "")
         == " (HEAD -> main, tag: v1, o/x)|HEAD -> main, tag: v1, o/x|<HEAD -> main v1 o/x>"
     assert printed(["--oneline", "--decorate=full"], [with_message("s")], false, refs[1..], "") == "abababa (tag: refs/tags/v1, refs/remotes/o/x, refs/heads/main) s\n"
     assert printed(["--oneline"], [with_message("s")], false, refs, "") == "abababa s\n"
+}
+
+test "headers in colour" {
+    let refs: [RefLabel; 5] = [
+        RefLabel { kind: .Stash, name: b"refs/stash" }, RefLabel { kind: .Head, name: b"HEAD" }, RefLabel { kind: .Tag, name: b"refs/tags/v1" },
+        RefLabel { kind: .Remote, name: b"refs/remotes/o/x" }, RefLabel { kind: .Branch, current: true, name: b"refs/heads/main" },
+    ]
+    let on: str = "--color=always"
+    let id: str = "\x1b[33mabababa\x1b[m"
+    // What git 2.98 prints.
+    assert printed([on.clone(), "--oneline", "--decorate"], [with_message("s")], false, refs, "")
+        == "$id\x1b[33m (\x1b[m\x1b[1;35mrefs/stash\x1b[m\x1b[33m, \x1b[m\x1b[1;36mHEAD\x1b[m\x1b[33m -> \x1b[m\x1b[1;32mmain\x1b[m\x1b[33m, \x1b[m\x1b[1;33mtag: \x1b[m\x1b[1;33mv1\x1b[m\x1b[33m, \x1b[m\x1b[1;31mo/x\x1b[m\x1b[33m)\x1b[m s\n"
+    assert printed([on.clone(), "--pretty=short"], [with_message("s")], false, [], "") == "\x1b[33mcommit $ID\x1b[m\nAuthor: A U Thor <author@example.com>\n\n    s\n"
+    assert printed([on.clone(), "--color=never", "--oneline"], [with_message("s")], false, [], "") == "abababa s\n"
+    assert printed([on.clone(), "--format=%h %C(auto)%h%D%C(blue)%h%Cred%s%Creset%C(auto,bold)."], [with_message("s")], false, refs[2..3], "")
+        == "abababa \x1b[m$id\x1b[1;33mtag: \x1b[m\x1b[1;33mv1\x1b[m\x1b[34mabababa\x1b[31ms\x1b[m\x1b[1m.\n"
+    // Without a text before it there is nothing to take back.
+    assert printed([on.clone(), "--format=%C(auto)%h%Cfoo%h"], [RAW], false, [], "") == "$id%Cfoo$id\n"
+    assert printed([on.clone(), "--format=%<(9)%C(red)%C(auto)%h|%<(9)%C(auto)%h|"], [RAW], false, [], "") == "\x1b[31m\x1b[m$id  |$id  |\n"
+    assert printed([on.clone(), "--format=%C(sometimes)"], [RAW], false, [], "").starts_with("unsupported: ")
+    assert printed(["--format=%C(sometimes)%Cred%C(auto)%h"], [RAW], false, [], "") == "abababa\n"
 }
 
 test "mailmap" {
