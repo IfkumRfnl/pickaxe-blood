@@ -237,7 +237,7 @@ pub fn is_ref_name(n: str) -> bool {
 priv fn Repo.refuse_special(r: Repo) needs { std.sys.Fs } fails { Handoff } {
     let c = r.common_dir
     if r.has("shallow") { fail Handoff { why: "the repository is a shallow clone" } }
-    if r.has("info") && path_exists("$c/info/grafts") { fail Handoff { why: "the repository has grafts" } }
+    if r.has("info") && !leads_nowhere("$c/info/grafts") { fail Handoff { why: "the repository has grafts" } }
     if r.has("reftable") { fail Handoff { why: "the repository keeps its refs in a reftable" } }
     if is_dir("$c/refs/replace") {
         let refs: Vec<Ref> = []

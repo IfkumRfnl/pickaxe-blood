@@ -72,6 +72,13 @@ pub fn peel_to_commit(mut r: Reader, st: Store, oid: [u8]) -> Option<Vec<u8>> ne
     fail Handoff { why: "a tag has no end" }
 }
 
+/// Whether a word ends like what `git describe` prints, in `-g` and the first digits of an id: `v1.2-14-g2414721`.
+pub fn looks_described(word: str) -> bool {
+    let n = word.len()
+    while n > 0 && hex_digit(word.byte(n - 1)) <= 15 { n -= 1 }
+    n >= 2 && word.byte(n - 1) == 'g' && word.byte(n - 2) == '-' && word.len() - n >= 4
+}
+
 /// Whether git could take a word for a revision that `resolve_commit` finds not simple. With an operator in it
 /// that is not worth finding out; `../` at the start is none.
 pub fn may_be_revision(refs: Refs, word: str) -> bool needs { std.sys.Fs } fails { Handoff } {
