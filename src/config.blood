@@ -429,6 +429,8 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
     } else if k.starts_with("log.") {
         for name in ["abbrevcommit", "showroot", "showsignature", "mailmap"] { if k == "log.$name" { let _ = read_flag(k, v)? } }
         ok = k == "log.date" || k == "log.decorate" || k == "log.abbrevcommit" || k == "log.showroot" || k == "log.showsignature" || k == "log.follow" || k == "log.mailmap"
+        // Any number but 0 means yes. What is none of its words git passes over.
+        if k == "log.decorate" && !v.is_empty() && v != "0" && v != "1" { let c = v.byte(0); ok = !((c >= '0' && c <= '9') || c == '-' || c == '+' || is_space(c)) }
     } else if k.starts_with("core.") {
         for name in ["filemode", "bare", "symlinks", "ignorecase", "quotepath", "logallrefupdates", "trustctime", "precomposeunicode", "protecthfs", "protectntfs",
             "longpaths", "fscache", "fsyncobjectfiles", "ignorestat", "usenanosec", "preloadindex", "commitgraph", "multipackindex", "warnambiguousrefs", "sparsecheckout", "sparsecheckoutcone", "usereplacerefs"] {
