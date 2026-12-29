@@ -195,25 +195,27 @@ pub fn GraphLayer.filter(g: GraphLayer, i: u64) -> [u8] {
 }
 
 /// Not worth thinking about: read it at once.
-pub fn graph_is_small(dirs: [str]) -> bool needs { std.sys.Fs } {
-    let size = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("${dirs[0]}/info/commit-graph"))?.len } catch { std.sys.IoError { .. } => std.u64.MAX }
+pub fn graph_is_small(dirs: [ObjectDir]) -> bool needs { std.sys.Fs } {
+    if !dirs[0].graph { return false }
+    let size = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("${dirs[0].path}/info/commit-graph"))?.len } catch { std.sys.IoError { .. } => std.u64.MAX }
     size < 1_000_000
 }
 
 /// The files of all layers, lowest first. Empty when there is no graph.
-pub fn graph_files(dirs: [str]) -> Vec<str> needs { std.sys.Fs } {
+pub fn graph_files(dirs: [ObjectDir]) -> Vec<str> needs { std.sys.Fs } {
     let out: Vec<str> = []
     for dir in dirs {
-        if path_exists("$dir/info/commit-graph") { out.push("$dir/info/commit-graph"); return out }
-        let .Some(chain) = read_file("$dir/info/commit-graphs/commit-graph-chain") else { continue }
-        for line in lossy(chain).lines() { if !line.is_empty() { out.push("$dir/info/commit-graphs/graph-$line.graph") } }
+        if dir.graph { out.push("${dir.path}/info/commit-graph"); return out }
+        if !dir.graphs { continue }
+        let .Some(chain) = read_file("${dir.path}/info/commit-graphs/commit-graph-chain") else { continue }
+        for line in lossy(chain).lines() { if !line.is_empty() { out.push("${dir.path}/info/commit-graphs/graph-$line.graph") } }
         return out
     }
     out
 }
 
 /// Takes all commits of the graph in, if this is the first that `found` hears of.
-pub fn Found.take_graph(mut found: Found, dirs: [str]) -> bool needs { std.sys.Fs } fails { Handoff } {
+pub fn Found.take_graph(mut found: Found, dirs: [ObjectDir]) -> bool needs { std.sys.Fs } fails { Handoff } {
     let files: Vec<Vec<u8>> = []
     for name in graph_files(dirs) {
         // A layer may live with an alternate, or be gone: leave it all be.

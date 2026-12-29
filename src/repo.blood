@@ -347,14 +347,22 @@ pub fn Refs.other_heads(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Hando
     out
 }
 
+/// An object directory, and what a look into `info` and `pack` has shown: whether there is a commit-graph, in one file or
+/// in layers, and a multi-pack-index, in the same two ways.
+pub struct ObjectDir { path: str, graph: bool, graphs: bool, midx: bool, midx_layers: bool }
+
 /// Every object directory: the repository's own and its alternates, theirs included.
-pub fn object_dirs(r: Repo) -> Vec<str> needs { std.sys.Fs } fails { Handoff } {
+pub fn object_dirs(r: Repo) -> Vec<ObjectDir> needs { std.sys.Fs } fails { Handoff } {
     let dirs: Vec<str> = ["${r.common_dir}/objects"]
+    let out: Vec<ObjectDir> = []
     let i: u64 = 0
     while i < dirs.len() {
         if i > 20 { fail Handoff { why: "there are too many alternates" } }
         let dir = dirs[i].clone()
         i += 1
+        let names = [lower_text(e.name) for e in std.sys.Fs.list("$dir/info") ?? []]
+        out.push(ObjectDir { path: dir.clone(), graph: names.contains("commit-graph"), graphs: names.contains("commit-graphs"), midx: false, midx_layers: false })
+        if !names.contains("alternates") { continue }
         let .Some(d) = read_file("$dir/info/alternates") else { continue }
         let text = try { std.text.from_utf8_slice(d)? } catch { _ => fail Handoff { why: "an alternate has an odd name" } }
         for line in text.lines() {
@@ -364,5 +372,5 @@ pub fn object_dirs(r: Repo) -> Vec<str> needs { std.sys.Fs } fails { Handoff } {
             if !dirs.contains(full) { dirs.push(full) }
         }
     }
-    dirs
+    out
 }

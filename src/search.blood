@@ -47,13 +47,17 @@ pub fn ask_git(dir: str, args: [str]) -> std.bytes.Bytes needs { std.sys.Process
     move said.out
 }
 
-/// Maps every pack that has an index.
-pub fn open_packs(dirs: [str], mut maps: std.Vec<std.ReadMap>, mut names: Vec<str>, mut from: Vec<u64>) needs { std.sys.Fs } fails { Handoff } {
+/// Maps every pack that has an index, and notes what else is there.
+pub fn open_packs(mut dirs: Vec<ObjectDir>, mut maps: std.Vec<std.ReadMap>, mut names: Vec<str>, mut from: Vec<u64>) needs { std.sys.Fs } fails { Handoff } {
     for k in 0..dirs.len() {
-        let folder = "${dirs[k]}/pack"
+        let folder = "${dirs[k].path}/pack"
         let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => continue }
         for e in entries {
-            if !e.name.ends_with(".idx") { continue }
+            if !e.name.ends_with(".idx") {
+                let name = lower_text(e.name)
+                if name == "multi-pack-index" { dirs[k].midx = true } else if name == "multi-pack-index.d" { dirs[k].midx_layers = true }
+                continue
+            }
             let stem = e.name[0..e.name.len() - 4].clone()
             let data = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str("$folder/$stem.pack"))? } catch { std.sys.IoError { .. } => continue }
             maps.push_linear(move data)
@@ -79,8 +83,6 @@ pub fn Stopwatch.lap(mut w: Stopwatch, what: str) needs { std.sys.Stdio } {
     w.last = now
 }
 
-/// Where the index is kept, if there is to be one.
-pub struct IndexFiles { home: str, dir: str, names: Vec<str> }
 
 /// Raised when the index turns out to be damaged: the search starts over without it.
 pub const INDEX_DAMAGED: str = "the index is damaged"
@@ -287,7 +289,12 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         if !question.limits.is_empty() {
             let much: u64 = 0
             for b in loaded.index.ask(make_probe(q, st.sizes)?.texts())? { much += b.1.text.to_u64() }
-            if much >= st.sizes.much { if run_direct(true, q, question, style, place, st, names, from, store, mut r, mut sink, mut known, mut shows)? is .Some(code) { return code } }
+            if much >= st.sizes.much {
+                let twin = store.twin()
+                let answer = try run_direct(true, q, question, style, place, st, names, from, mut twin, mut r, mut sink, mut known, mut shows)
+                twin.release()
+                if (move answer)? is .Some(code) { return code }
+            }
         }
     }
     let Question { refs, tip_ids, tip_flags, bases_of, passed, limits, walk } = move question

@@ -238,7 +238,7 @@ pub fn History.extend(mut h: History, st: Store, tips: [u8], use_graph: bool, wo
             if !found.known(c) {
                 read_one += 1
                 if read_one % 4096 == 1 { st.is_heard()? }
-                if use_graph && (read_one == st.sizes.single || (read_one == 1 && graph_is_small(st.dirs))) { let _ = found.take_graph(st.dirs)? }
+                if use_graph && (read_one == st.sizes.single || (read_one == 1 && graph_is_small(st.places))) { let _ = found.take_graph(st.places)? }
                 if read_one == st.sizes.every { all_packed_commits(st, workers, mut found)? }
                 if !found.known(c) { found.read(st, mut r, c)? }
                 while state.len() < found.ids.len() { state.push(0) }
