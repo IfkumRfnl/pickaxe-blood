@@ -109,6 +109,9 @@ priv fn Painter.about(mut p: Painter, path: [u8], mode: u32) -> About needs { st
     found
 }
 
+/// The state of a pair that is left out, as nothing about it has changed.
+const UNCHANGED: u8 = 0
+
 /// Pairs the files that moved. Those that came take the place of the pair, and those that went are left out.
 pub fn Painter.pair_up(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) needs { std.sys.Fs } fails { NeedsGit } {
     if s.paired { return }
@@ -142,9 +145,9 @@ pub fn Painter.pair_up(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) n
         x.old_mode = was.old_mode
         x.old = was.old
         x.old_value = was.old_value
-        // In a tree that is not in order a file can go and come at the same path. That is a change to git, and has no score.
+        // In a tree that is not in order a file can go and come at the same path. To git that is a change without a score, or nothing.
         let stays = std.bytes.eq(s.name(x), s.name(was))
-        x.state = if stays { 'M' } else { 'R' }
+        x.state = if !stays { 'R' } else if x.old_mode == x.new_mode && std.bytes.eq(x.old, x.new) { UNCHANGED } else { 'M' }
         x.score = if stays { 0 } else { matches[n].score }
         // Each has said that it knows all about the side where it had no file.
         x.known = (x.known & (NEW_COUNTED | NEW_BINARY)) | (was.known & (OLD_COUNTED | OLD_BINARY)) | ((x.known | was.known) & HOPELESS)
@@ -154,6 +157,7 @@ pub fn Painter.pair_up(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) n
     let n: u64 = 0
     for i in 0..s.rows.len() {
         if n < gone_at.len() && gone_at[n] == i { n += 1; if used[n - 1] { continue } }
+        if s.rows[i].state == UNCHANGED { continue }
         kept.push(s.rows[i])
     }
     s.rows = move kept

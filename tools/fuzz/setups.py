@@ -15,7 +15,7 @@ MAILMAP = "echo 'Mapped <m@x> <a@example.com>' > .mailmap; git add .; c map; "
 
 # Trees that git itself does not write: `e NAME ID [MODE]` is an entry, `t` makes a tree of some, and `h TREE` a commit.
 ODD_TREES = r"""
-e() { printf "${3:-100644} $1\0"; printf "$(echo $2 | sed 's/../\x&/g')"; }; t() { git hash-object -t tree -w --stdin --literally; }
+e() { printf "${3:-100644} $1\0"; printf "$(echo $2 | sed 's/../\\x&/g')"; }; t() { git hash-object -t tree -w --stdin --literally; }
 h() { n=$((n+60)); git update-ref refs/heads/main $(echo odd | GIT_AUTHOR_DATE="$n +0000" GIT_COMMITTER_DATE="$n +0000" git commit-tree $1 -p HEAD); }
 a=$(git rev-parse HEAD:a); b=$(printf 'foo\nfoo\n' | git hash-object -w --stdin)
 """
@@ -210,7 +210,7 @@ mk A 1700000500; mk B 1700000100 A; mk C 1700000900 B; mk D 1700000050 B; mk E 1
         ["-Sfoo -p --stat --raw --summary", "-Gfoo -p --no-prefix", "-Sfoo -p --no-renames -z", "-Sfoo -p --src-prefix= --no-renames"]),
     ("trees that are not in order", BASE + ODD_TREES + "h $( (e b $b; e a $a) | t); h $( (e a $b; e b $a) | t); h $( (e b $a; e a $b 100755) | t); h $( (e a $b; e b $b) | t); h $( (e b $b; e a $b) | t)", "r",
         ["-Sfoo -p --stat --raw --summary", "-Gfoo -p --numstat", "-Sfoo --name-status", "-Sfoo -p --pickaxe-all --raw --stat", "-Sfoo --no-renames --raw"]),
-    ("a .gitattributes that does not open", BASE + "cp -r ../r ../s; cp -r ../r ../u; ln -s nowhere .gitattributes; ln -s .gitattributes ../s/d/.gitattributes; ln -s nowhere ../u/.git/info/attributes; mkdir ../u/.gitattributes", ".",
+    ("a .gitattributes that does not open", BASE + "cp -r ../r ../s; cp -r ../r ../u; ln -s nowhere .gitattributes; ln -s .gitattributes ../s/d/.gitattributes; mkdir -p ../u/.git/info; ln -s nowhere ../u/.git/info/attributes; mkdir ../u/.gitattributes", ".",
         ["! -C %s log %s" % (d, how) for d in "rsu" for how in ("-Gfoo", "-Sfoo -p", "-Gfoo --stat -- d", "-Gfoo -n1")]),
     ("variables that few people know", BASE + "mkdir e; seq 6 > e/x; (seq 6; echo other) > e/y; git add .; c two; mkdir f; (sed 3,4d e/x; echo foo) > f/x; (cat e/x; echo more) > f/z; git rm -qr e; git add .; c moved", "r",
         [v + " ! log " + how for v in ("GIT_BASENAME_FACTOR=0", "GIT_BASENAME_FACTOR=100", "GIT_REF_STORAGE_FORMAT=files://$PWD/nowhere", "GIT_REF_STORAGE_FORMAT=reftable", "GIT_OBJECT_STORAGE_FORMAT=files://$PWD/nowhere", "GIT_ALLOC_LIMIT=1", "GIT_MMAP_LIMIT=1") for how in ("-S3 --name-status", "-Sfoo --stat", "-Gmore -n1")]),
