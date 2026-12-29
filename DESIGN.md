@@ -900,6 +900,12 @@ What the comparisons found is worth more than their number. The order in which a
 
 To run it again: `patches.py`, `history.py`, `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `cuts.py`, `config_fuzz.py`, `setups.py`, `folders.py`, `converters.py`, `few.py`, `alone.py`, `settling.py`, `damage.py`, `readers.py`, `locales.py`, `rules.py`, `shapes.py`, `ways.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
 
+### In a pager, compared
+
+A part of the questions of `compare.py`, `few.py`, `patches.py` and `history.py` has `GIT_PAGER_IN_USE` with some value, a `TERM` or none, settings from `color.*`, `log.decorate`, `log.date`, `core.whitespace` and `diff.wsErrorHighlight`, attributes for blanks, and formats that switch between colours (`tools/fuzz/pager.py`). `FUZZ_PAGER=0.9` makes that nearly all of them. @@ALL@@ comparisons with git 2.98, 2.56.1 and 2.46.0, @@COLOUR@@ of them with an answer in colour from here, had one difference, and that was older: `--stat` with two columns for the names, where git before 2.55 prints memory that is not its own.
+
+Eleven mistakes were planted, one at a time. Eight were found within 75 seconds of asking. For the other three the questions had to become sharper first: a format with colours that another option had replaced, one setting under both of its names, an attribute beside the setting whose place it takes.
+
 ### Why 2.3 million comparisons did not see a wrong answer
 
 The second version could miss a text that lies across the cut between two slices of a big record. The slices overlapped by two bytes, enough for a run of three, but a question asks *one* column for *all* runs of a text. 2,346,181 comparisons had passed. Three things hid it, and each had to go:
