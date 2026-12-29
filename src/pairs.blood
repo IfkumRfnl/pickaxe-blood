@@ -161,7 +161,7 @@ priv fn History.tree_or_none(h: History, c: u32) -> Option<[u8]> { if c == NONE 
 
 /// Works out the changed files of those of these commits where they are not known yet. Lists of
 /// `near` files or more are worth a patch.
-pub fn History.need_pairs(mut h: History, st: Store, commits: [u32], near: u64, workers: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+pub fn History.need_pairs(mut h: History, st: Store, commits: [u32], near: u64, workers: u64) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let todo: Vec<u32> = []
     for c in commits { if !h.has_pairs(c.to_u64()) { todo.push(c) } }
     if todo.len() == 0 { return }
@@ -182,6 +182,7 @@ pub fn History.need_pairs(mut h: History, st: Store, commits: [u32], near: u64, 
             while true {
                 let k = next.fetch_add(1, .Relaxed)
                 if k >= chunks { break }
+                st.is_heard()?
                 let part = Part { number: k, diffs: TreeDiffs.new(), long: [] }
                 for i in k * step..std.num.min((k + 1) * step, count) {
                     let c = todo[i]

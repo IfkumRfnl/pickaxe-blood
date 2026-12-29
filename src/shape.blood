@@ -163,7 +163,8 @@ pub fn Shape.option(mut s: Shape, a: str) -> bool {
     if a == "--no-ext-diff" { return true }
     if a.starts_with("--inter-hunk-context=") {
         let .Some(n) = few_digits(a[21..]) else { return false }
-        if a.len() == 21 { return false }
+        // With a zero in front it is octal for some versions.
+        if a.len() == 21 || (a.len() > 22 && a.byte(21) == '0') { return false }
         s.hunks.between = n
         return true
     }

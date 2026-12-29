@@ -98,6 +98,28 @@ A text with exactly four printable characters is asked for with two runs, and in
 
 It comes in chunks of 512 columns. Their rows are packed in groups of 4 KB, which takes a third of the space, and a search stops in a chunk as soon as no column is left.
 
+### What a search asks of the system
+
+On Linux it hardly matters, but on Windows to open a file, or to ask whether there is one, costs 5 to 20 times as much. So these calls were counted, `strace -f` from the start of `main`: opened (of these, not there) / asked about / directories listed / threads and processes started.
+
+| Search | Before | Now | git |
+|---|---|---|---|
+| bare, `-n1` | 28 (11) / 36 / 2 / 0 | 13 (3) / 12 / 4 / 0 | 25 (7) / 68 / 3 / 0 |
+| bare, `-n1 -p` | 58 (17) / 90 / 10 / 2 | 16 (6) / 12 / 6 / 0 | 28 (10) / 68 / 9 / 0 |
+| bare, `-n5 -p` | 89 (16) / 146 / 26 / 4 | 18 (6) / 12 / 7 / 0 | 28 (10) / 68 / 21 / 0 |
+| clone, `-n1` | 36 (10) / 39 / 2 / 0 | 20 (3) / 10 / 4 / 0 | 34 (12) / 55 / 3 / 0 |
+| clone, `-n1 -p` | 69 (20) / 81 / 19 / 2 | 26 (8) / 12 / 6 / 0 | 39 (16) / 55 / 18 / 0 |
+| linked worktree, `-n1` | 30 (9) / 38 / 2 / 0 | 16 (3) / 11 / 5 / 0 | 31 (11) / 93 / 3 / 0 |
+
+"Before" with `-p` has the git in it that used to print. The clone and the worktree have a `~/.gitconfig` with an include and a `.gitattributes`. What went:
+
+- **One listing instead of many questions.** Whether a git directory has `packed-refs`, `shallow`, `info`, `commondir` and so on is in the list of its names, which is read once.
+- **Nothing twice.** The current folder was resolved, HEAD was followed, and some files were asked about up to three times.
+- **How many cores there are** is a dear question on Linux: the runtime reads the files of the control groups, 0.27 ms. It is asked when helpers are wanted, and most small searches never want any.
+- **Attributes** are not looked up for `-S`, which has no use for them unless something is printed or converted.
+
+What is left: the first look at the current folder asks once for each part of its path, and every pack is opened, with its index. To map a pack only when an object of it is wanted would need a cell that is filled later, which safe Blood has not.
+
 ### Starting without a process
 
 Starting a process takes a millisecond on Linux and tens of them on Windows, so an ordinary search starts none.
@@ -306,7 +328,7 @@ For the newest few hits of a common word git looks at the newest commit, then at
 
 A test build whose helpers take a job and never come back still gives every answer, and beats git in every row of `few.mjs` with a common word: `-n5` takes it 21 ms on git's repository where git takes 50, and 54 ms on rust where git takes 107.
 
-**It looks before it asks.** To open the index and ask its filter about a text costs about as much as to settle a few small commits, and often those are enough. So the first 300 KB of unpacking are free, whatever the text is, and a search that ends there never opens the index. The same goes for the question whether the paths hold few files. Then somebody has to say how long to go on.
+**A few commits come before any question.** To ask the index how common a text is means to open its files and to read a piece of the filter: 0.13 to 0.55 ms here, about 2 ms on a Windows laptop. For that price the first commits can be settled, and often they are enough. So with `-n` up to 300 KB are unpacked first, in small repositories 100, whatever the text is. If the hits are there, the index is not even opened. If not, it is asked, and what was opened for that stays open. Where the first hit lies that near this gains 0.1 to 0.4 ms, and a rare text pays for it in vain: 0.1 ms of 5 on express, and nothing that can be measured where such a search takes 30 ms and more.
 
 **The look has a stake** (`src/stake.blood`), counted in bytes to unpack. The filter is asked how much of all records may hold the text; for a common one that is clear after a single piece of the filter, and a rare one drops out of each piece early. How far it is to the next hit is told by the ordinary texts alone: large files have blocks to themselves, and a repository full of models or pictures would make a word look rare that nearly every commit has. A rare text is left to the index after next to nothing. For a common one a fortieth of what the index would read may be spent in vain. Beyond that the look goes on as long as the last hit is expected before a third of what the other way costs, and with each hit the distance between them is known better. Where every commit changes a lot, the index has much to read for its first commits as well, so the look may take longer. Without an index the packs take the place of the records.
 
@@ -317,6 +339,8 @@ A look in vain costs a few milliseconds with an index, and more only when it was
 - It compares the next 400 commits, then as many as it has passed so far, and so on. A hit that is 2,000 commits away costs at most the comparison of 4,000. Before, the whole history was read as soon as the walk had come a little way, which is right for a search that wants all hits and wrong for `-n2`: in a clone without a commit-graph `-Sused -n2 -- read-cache.c` took 256 ms, as long as the whole history, and git 190. Now it takes 101.
 - Without a graph nobody knows which commit is 2,000 further back. But 512 places in the packs have been looked at anyway, to give each core a point to start from. The commits among them have dates, and each stands for so many others.
 - Counted in dates instead of commits, the stages were no use in projects that were busy years ago: twice as far back in time was all of express.
+- **The first stages read their commits from the pack in a row** (`src/neighbours.blood`). Without a graph a commit has to be unpacked before anybody knows its parents, one after the other, and git is no slower at that. But git writes the commits of a pack one behind the other in the order of a walk, and keeps beside it where each begins (`.rev`). So the next 300 are right behind this one, and all cores can unpack them at once. Beyond 1,000 the other way is better, as it follows first parents alone and most of a history with many merges is on branches that the walk never enters.
+- The same without `-n`, for `| head`, until 20 hits are out. Whoever still reads then wants them all, and the rest is compared in one go.
 - What has been met is judged before the next stage begins, and every now and then on the way.
 
 **`--reverse -n5`** looks at the newest five commits and shows them backwards, so it is a short look and nothing else. **`HEAD~1500`** goes along the commit-graph, as in git. Without one the commits on the way are read once. They used to be read again, because git counts them as read when its walk meets them, but a walk that starts from one commit never meets those that came after it.
@@ -332,57 +356,6 @@ A look in vain costs a few milliseconds with an index, and more only when it was
 - **On Windows only the next write can tell,** so there is one soon: the first lines are written one by one, and with an index the newest blocks come first.
 - **Without an index such a search takes a look, too,** and prints each hit as soon as it is certain, for an eightieth of what is to come if there are none, and up to a tenth if there are. What it finds out is not lost.
 - **With an index the first batch is there at once,** except where the tables take a tenth of a second to load, as in rust. There a common text gets a look for a part of that time, which costs the full list about 6%.
-
-### Printing patches
-
-With `-p`, `--stat`, `--name-only` and their like git used to do the printing: this program found the commits and gave them to a git of its own. That git is a second program to start, and unpacks and searches every file of each hit once more. So for the newest few hits of a very common word git alone was faster, by 1 to 3 ms on Linux and on an M2, 6 on an Intel Mac and 10 to 20 on Windows. Now they are printed here, and git is only asked for what is rare.
-
-What git does for each hit, with `-S word -p --stat`:
-
-| Step | git | Here |
-|---|---|---|
-| Find out which files of the commit are hits | unpacks both versions of every changed file and counts in both | The counts are known where the search has made them. Else only the lines between the common beginning and end are searched |
-| `--stat` | unpacks both versions again, splits both into lines, hashes every line, searches, slides the groups, walks over the lines to count them | One comparison serves the search with `-G`, `--stat` and the patch. Counting needs no sliding |
-| The patch | all of that again | Lines that both files begin or end with are never split or hashed. Only context, sliding and the text after `@@` look at them |
-| A new file | a comparison with nothing | A `+` in front of each line |
-| The next hit | when this one is printed | On another core, meanwhile |
-
-**A sheet** (`src/sheet.blood`) is the list of changed files of one commit on its own: names, modes, ids, and what the search knows about them. It is all that a core needs to print them, whichever way found the commit: the first look, the direct way or the index. **A painter** (`src/paint.blood`) pairs the files that moved, as git does before it filters, leaves out those that are no hits, and makes the pieces of the output: raw lines, numbers, rows of `--stat`, the summary, the patch. What it cannot do as git would, it says so for this commit alone, and git prints that one in between.
-
-- **In the first look** whoever settles a commit paints it as well, as its files are unpacked already. A commit with a lot in it is painted in parts by whoever is free, and the thread that answers does again what does not come back.
-- **For all hits of a history** the hits are painted on all cores, a window of them at a time, and printed in order.
-- **`src/hunks.blood`** is what git's xdiff does after the search: the sliding of groups with the indent heuristic, the merging of hunks, and the text after `@@` (`src/heads.blood`), with the patterns of `userdiff.c` for the languages that `.gitattributes` names.
-
-**What stays with git,** wholly: word diffs, `-W`, `--binary`, `--dirstat`, options that drop hits (`--author`, `--diff-filter`), colours, merges shown against several parents. For one commit alone: files that a program converts, submodules shown as logs, files of more than 1 GB, and what depends on a locale that is not known.
-
-### The text after the second `@@`
-
-It is the nearest line above a hunk that looks like the head of something, cut to 80 bytes (`src/heads.blood`). For a file without a language that is a line that begins with a letter, `_` or `$`. For the 28 languages of git's `userdiff.c`, and for `diff.NAME.xfuncname`, it is what a list of regular expressions says, the first that matches, and git shows their first group. git asks glibc for that line by line, which takes 0.07 to 1.7 µs for each, and most lines are no heads.
-
-- **A table answers most lines.** From the automaton of a rule follows with which bytes a head can begin, and which can come after its blanks. A closing brace, a comment or an indented `x = 1` is refused after a look at one or two bytes.
-- **The group is known from the pattern.** In nearly all patterns it begins after the blanks and ends with the match, so the table that finds the end of the match is all that runs. Only where a group is somewhere else is the way through the automaton followed as glibc does it: forwards, backwards to drop what leads nowhere, and forwards again with glibc's preferences (`src/regex_group.blood`).
-- **Exceptions wait.** A line of a pattern that begins with `!` and may match anywhere is only asked once another line has found a head.
-- **A rule is compiled when the first hunk of such a file is printed,** which takes about 0.1 ms.
-
-| ns per line | glibc | Here |
-|---|---|---|
-| cpp, the C files of git | 679 | 11 |
-| python | 255 | 20 |
-| rust | 606 | 25 |
-| java | 1,654 | 60 |
-| perl | 267 | 39 |
-| markdown | 67 | 10 |
-| no language | 5 | 3 |
-
-The patterns come from git's own history (`tools/heads.mjs`), with the releases that have them: bash and INI changed or came with 2.50, R with 2.51, Scheme with 2.55, Swift with 2.56. A git newer than the last one known here prints files with a language itself.
-
-What was found on the way, and is left to git:
-
-- **glibc's answer about a group can depend on the lines it was asked about before.** It keeps every set of nodes that it has seen, and finds some again without what they ask of the character on their left. So a pattern of the user's that has a group and a `\b`, `\<` or `^` in the middle is git's. The built-in ones have none.
-- **It never comes back** from some patterns that repeat a group with several ways to be empty: `(a?|b|)*` and the line "b" hang git. Here the walk gives up after twice as many steps as there are nodes, and git may hang.
-- **The locale** matters only for lines with characters beyond ASCII. With the name of a UTF-8 locale that may not be installed, both answers are worked out, and git is asked only if they differ. On macOS, and in a locale of another kind, such a line is git's if it could be a head at all. Ignoring case (Ada, CSS, Fortran, Fountain) is git's in Turkish, where `i` is not the small `I`.
-
-`tools/heads_fuzz` compares all this with git's own `userdiff.c`, `xdiff-interface.c` and `xemit.c`: every line of git, rust and express under every driver, lines made from the patterns, and random patterns in both syntaxes.
 
 **What counts as enough:**
 
@@ -412,7 +385,7 @@ What lost:
 - **To give hits to git while the search goes on.** On 4 cores the two get in each other's way: `-n20 -p` in a history of 1,300 large commits took 192 ms instead of 155.
 - **To choose the next batch by how far apart the hits are,** when the look has given up. It was a gain on average and up to 1.7x as slow for single words. With the batches at the same places as before, a look in vain can only cost what it did in vain.
 - **Waking the other cores at once.** `-n1` took 11 ms on git's repository instead of 6.5: they begin with files that nobody needs in the end, and those must be finished. Now one that unpacks a chain of versions stops between two of them, and the first commits are looked at alone.
-- **Asking the filter while the first commits are looked at.** It costs 0.2 ms for a common text and up to 2 ms for a rare one, and not to know the answer cost rare texts 6 to 70 ms.
+- **Not asking the filter at all** before the look is over. It costs 0.2 ms for a common text and up to 2 ms for a rare one, and not to know the answer cost rare texts 6 to 70 ms. For the first 100 to 300 KB it does not matter.
 - **Comparing far ahead of the walk.** For a search of all hits of a file that is worth it. Here it compared four times as many commits as the walk got to.
 - **Adding up hits only up to the first gap** when judging whether to go on. The hits behind it say as much about how frequent they are, and without them the look gave up one time in ten just before the end.
 
@@ -561,6 +534,77 @@ Repositories as people have them, `node bench/usual.mjs`. `cloned` is git's own,
 
 One row there is git's, by half a millisecond: five hits in a small folder, where an index is there to be asked first, which takes about as long as all that git has to do.
 
+### Printing patches
+
+With `-p`, `--stat`, `--name-only` and their like git used to do the printing: this program found the commits and gave them to a git of its own. That git is a second program to start, and unpacks and searches every file of each hit once more. So for the newest few hits of a very common word git alone was faster, by 1 to 3 ms on Linux and on an M2, 6 on an Intel Mac and 10 to 20 on Windows. Now they are printed here, and git is only asked for what is rare.
+
+What git does for each hit, with `-S word -p --stat`:
+
+| Step | git | Here |
+|---|---|---|
+| Find out which files of the commit are hits | unpacks both versions of every changed file and counts in both | The counts are known where the search has made them. Else only the lines between the common beginning and end are searched |
+| `--stat` | unpacks both versions again, splits both into lines, hashes every line, searches, slides the groups, walks over the lines to count them | One comparison serves the search with `-G`, `--stat` and the patch. Counting needs no sliding |
+| The patch | all of that again | Lines that both files begin or end with are never split or hashed. Only context, sliding and the text after `@@` look at them |
+| A new file | a comparison with nothing | A `+` in front of each line |
+| The next hit | when this one is printed | On another core, meanwhile |
+
+**A sheet** (`src/sheet.blood`) is the list of changed files of one commit on its own: names, modes, ids, and what the search knows about them. It is all that a core needs to print them, whichever way found the commit: the first look, the direct way or the index. **A painter** (`src/paint.blood`) pairs the files that moved, as git does before it filters, leaves out those that are no hits, and makes the pieces of the output: raw lines, numbers, rows of `--stat`, the summary, the patch. What it cannot do as git would, it says so for this commit alone, and git prints that one in between.
+
+- **In the first look** whoever settles a commit paints it as well, as its files are unpacked already. A commit with a lot in it is painted in parts by whoever is free, and the thread that answers does again what does not come back.
+- **For all hits of a history** the hits are painted on all cores, a window of them at a time, and printed in order.
+- **`src/hunks.blood`** is what git's xdiff does after the search: the sliding of groups with the indent heuristic, the merging of hunks, and the text after `@@` (`src/heads.blood`), with the patterns of `userdiff.c` for the languages that `.gitattributes` names.
+
+**The line diff leaves out what nobody sees:**
+
+- The common beginning and end are found by comparing bytes, and cut into lines only where a hunk, a group that slides or the search for the text after `@@` needs them. Line numbers count line breaks 32 bytes at a time.
+- **No search at all where only one answer is possible.** If the lines that both middles share are the same ones in the same order, exactly the others have changed. That settles about 65% of the real pairs that have something on both sides.
+- How often a line occurs elsewhere in the file is counted only where git could leave it out of the search for that.
+- Changed lines are kept as runs and not as a mark for each line, and two comparisons settle most runs that cannot slide. `--stat` does not slide at all, except for a histogram diff from git 2.54 on, where it can change the numbers.
+- `--patience` and `--histogram` (`src/patience.blood`, `src/histogram.blood`) work on numbered lines, with a list in place of recursion.
+
+The 4,000 newest changes of a file in each repository, compared and printed, on one core; for git its own `xdi_diff_outf` with an empty output:
+
+| | git | Here |
+|---|---|---|
+| git, 341 MB | 616 ms | 180 ms, 3.4x |
+| rust, 212 MB | 291 ms | 73 ms, 4.0x |
+| git, `--minimal` | 623 ms | 178 ms, 3.5x |
+| git, `--patience` | 698 ms | 329 ms, 2.1x |
+| git, `--histogram` | 669 ms | 312 ms, 2.1x |
+
+`-G` gains by it as well: its search for changed lines takes 172 ms instead of 215 for the first row.
+
+**What stays with git,** wholly: word diffs, `-W`, `--binary`, `--dirstat`, options that drop hits (`--author`, `--diff-filter`), colours, merges shown against several parents. For one commit alone: files that a program converts, submodules shown as logs, files of more than 1 GB, and what depends on a locale that is not known.
+
+### The text after the second `@@`
+
+It is the nearest line above a hunk that looks like the head of something, cut to 80 bytes (`src/heads.blood`). For a file without a language that is a line that begins with a letter, `_` or `$`. For the 28 languages of git's `userdiff.c`, and for `diff.NAME.xfuncname`, it is what a list of regular expressions says, the first that matches, and git shows their first group. git asks glibc for that line by line, which takes 0.07 to 1.7 µs for each, and most lines are no heads.
+
+- **A table answers most lines.** From the automaton of a rule follows with which bytes a head can begin, and which can come after its blanks. A closing brace, a comment or an indented `x = 1` is refused after a look at one or two bytes.
+- **The group is known from the pattern.** In nearly all patterns it begins after the blanks and ends with the match, so the table that finds the end of the match is all that runs. Only where a group is somewhere else is the way through the automaton followed as glibc does it: forwards, backwards to drop what leads nowhere, and forwards again with glibc's preferences (`src/regex_group.blood`).
+- **Exceptions wait.** A line of a pattern that begins with `!` and may match anywhere is only asked once another line has found a head.
+- **A rule is compiled when the first hunk of such a file is printed,** which takes about 0.1 ms.
+
+| ns per line | glibc | Here |
+|---|---|---|
+| cpp, the C files of git | 679 | 11 |
+| python | 255 | 20 |
+| rust | 606 | 25 |
+| java | 1,654 | 60 |
+| perl | 267 | 39 |
+| markdown | 67 | 10 |
+| no language | 5 | 3 |
+
+The patterns come from git's own history (`tools/heads.mjs`), with the releases that have them: bash and INI changed or came with 2.50, R with 2.51, Scheme with 2.55, Swift with 2.56. A git newer than the last one known here prints files with a language itself.
+
+What was found on the way, and is left to git:
+
+- **glibc's answer about a group can depend on the lines it was asked about before.** It keeps every set of nodes that it has seen, and finds some again without what they ask of the character on their left. So a pattern of the user's that has a group and a `\b`, `\<` or `^` in the middle is git's. The built-in ones have none.
+- **It never comes back** from some patterns that repeat a group with several ways to be empty: `(a?|b|)*` and the line "b" hang git. Here the walk gives up after twice as many steps as there are nodes, and git may hang.
+- **The locale** matters only for lines with characters beyond ASCII. With the name of a UTF-8 locale that may not be installed, both answers are worked out, and git is asked only if they differ. On macOS, and in a locale of another kind, such a line is git's if it could be a head at all. Ignoring case (Ada, CSS, Fortran, Fountain) is git's in Turkish, where `i` is not the small `I`.
+
+`tools/heads_fuzz` compares all this with git's own `userdiff.c`, `xdiff-interface.c` and `xemit.c`: every line of git, rust and express under every driver, lines made from the patterns, and random patterns in both syntaxes.
+
 ## How it was compared with git
 
 Everything below ran on the program before its move to Blood 0.0.25, 671,997 comparisons in all, nearly all of them with sizes drawn at random (see below). "Answered here" leaves out what was handed to git, where the only question is whether the hand-over is clean.
@@ -634,6 +678,7 @@ The switches found another fault at once, older than all of this: when the direc
 - **No pager and no colours of its own.** On a terminal the output is plain, as it is through a pipe.
 - **A repository that lacks objects.** git stops with an error as soon as it wants a missing one. The same goes for one that is damaged. Here the search goes on if nothing needs it, or if the index has seen it before, and may have printed more than git when it stops.
 - **Complaints about `.gitattributes`.** git warns on stderr about a line it does not like in any such file next to a changed file. Here only the files that could change the answer are read, and if one of those has such a line, git takes over.
+- **A `.gitattributes` that only git's index has.** Once git has met a commit that changes a submodule, it takes attributes from its index as well. If the file in the top folder is missing on the disk, git takes over; that one is missing in a folder further down is not noticed, because every search would have to read the whole index for that.
 - **A hand-over after some hits are printed** passes on what git says on stderr as text, so a byte there that is not UTF-8 is replaced.
 - **A reader that goes away before the search ends** (`| head -1`, on Linux). git finds out when it prints the next hit, and ends with a SIGPIPE, which a shell shows as 141, or with 0 when there is no other hit. Here the search stops as soon as it sees that nobody reads, so it does not know which of the two it would have been, and ends with 0. That shows in a script with `pipefail`. What was printed is the same.
 - **A commit in UTF-16 or UTF-32 with `%B`.** Its header has no end that git finds, so git prints memory that it never set. Such a commit is handed to git, but two runs of git need not agree about it either.

@@ -315,7 +315,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
             for b in loaded.index.ask(make_probe(q, st.sizes)?.texts())? { much += b.1.text.to_u64() }
             if much >= st.sizes.much {
                 let twin = store.twin()
-                let answer = try run_direct(true, q, question, style, place, st, names, from, mut twin, mut r, mut sink, mut known, mut shows)
+                let answer = try run_direct(much, q, question, style, place, st, names, from, mut twin, mut r, mut sink, mut known, mut shows)
                 twin.release()
                 if (move answer)? is .Some(code) { return code }
             }
@@ -1285,7 +1285,10 @@ pub fn Shower.new(
     let named = Oids.new()
     let labels: Vec<Label> = if want.refs { label_commits(st, refs, mut r, mut all, mut named)? } else { [] }
     let head_target = ""
-    if want.refs { if refs.lookup("HEAD")? is .Some(x) { head_target = x.target.clone() } }
+    if want.refs {
+        let _ = refs.resolve("HEAD")?
+        if refs.lookup("HEAD")? is .Some(x) { head_target = x.target.clone() }
+    }
     let abbrev = Abbrev.new(st, names, from, place.config.flag("core.multipackindex", true)?)?
     let least: Option<u64> = if q.abbrev is .Some(n) { .Some(n) } else { place.config.abbrev()? }
     let printer = Printer.new(place.now)

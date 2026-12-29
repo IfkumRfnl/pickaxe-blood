@@ -40,9 +40,10 @@ priv fn Apart.job(p: Apart, k: u64) -> Job {
 
 /// What a first look has found out about commits before it gave up: which are hits for certain, and which are none. And the
 /// files of those that it has printed, as whoever goes on has to say all of it once more.
-pub struct Known { ids: Oids, got: Vec<u8>, painted: Vec<([u8; 20], Painted)> }
+/// How many commits it has met under the path limits, and down to which date.
+pub struct Known { ids: Oids, got: Vec<u8>, painted: Vec<([u8; 20], Painted)>, met: u64, down_to: i64 }
 
-pub fn Known.new() -> Known { Known { ids: Oids.new(), got: [], painted: [] } }
+pub fn Known.new() -> Known { Known { ids: Oids.new(), got: [], painted: [], met: 0, down_to: 0 } }
 
 /// The files of a hit that was printed.
 pub fn Known.picture(k: Known, id: [u8]) -> Option<Painted> {
@@ -50,7 +51,7 @@ pub fn Known.picture(k: Known, id: [u8]) -> Option<Painted> {
     .None
 }
 
-/// Keeps the pictures alone.
+/// Forgets the verdicts.
 pub fn Known.forget(mut k: Known) { k.ids = Oids.new(); k.got.clear() }
 
 pub fn Known.note(mut k: Known, id: [u8], got: u8) { if k.ids.add(id, 0).1 { k.got.push(got) } }
@@ -495,7 +496,8 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let shower: Option<Shower> = .None
     // Without a limit the reader may still want no more than a few: `| head`.
     let endless = q.max_count < 0
-    let wanted: u64 = if endless { ENDLESS } else { q.max_count.to_u64() }
+    // Under path limits it takes longer until the index has an answer.
+    let wanted: u64 = if !endless { q.max_count.to_u64() } else if question.limits.is_empty() { ENDLESS } else { ENDLESS / 4 }
     let limit: u64 = if endless || q.reverse { std.u64.MAX / 4 } else { wanted }
     if q.reverse { l.first = q.max_count }
     watch.lap("start")
@@ -548,6 +550,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     // writes nothing.
     if store.home.is_empty() || goes_on { for i in 0..l.queue.len() { let s = l.front.state[i]; if s == MISS || s == HIT { known.note(l.commits.id(l.queue[i].to_u64()), s) } } }
     if shower is .Some(s) { known.painted = s.past.clone() }
+    if l.walk.out.len() > 0 { known.met = l.walk.out.len(); known.down_to = l.commits.date(l.walk.out[l.walk.out.len() - 1].to_u64()) }
     // Those hits that are certain can be shown while the others are looked for.
     if l.hits.len() > 0 && !l.broken { shows.begin(st.sizes) }
     watch.lap("nothing yet")

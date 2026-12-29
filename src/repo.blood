@@ -285,8 +285,11 @@ pub fn Refs.lookup(rs: Refs, name: str) -> Option<Ref> needs { std.sys.Fs } fail
 pub fn Refs.resolve(rs: Refs, name: str) -> Option<[u8; 20]> needs { std.sys.Fs } fails { Handoff } {
     if name == "HEAD" { if rs.tip is .Some(t) { return t } }
     let at = name.clone()
-    for _ in 0u64..6 {
+    // As many as git takes.
+    for _ in 0u64..5 {
         let .Some(r) = rs.lookup(at)? else { return .None }
+        // Then git names the branch at the end of the way, and counts the steps in another way.
+        if name == "HEAD" && at != "HEAD" && !r.target.is_empty() { fail Handoff { why: "HEAD leads to another symbolic ref" } }
         if r.target.is_empty() { return .Some(r.oid) }
         at = r.target.clone()
     }
@@ -328,7 +331,7 @@ pub fn Refs.all(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
         if out.len() > 0 && out[out.len() - 1].name == r.name { continue }
         let oid = r.oid
         if !r.target.is_empty() {
-            let .Some(o) = rs.resolve(r.target)? else { continue }
+            let .Some(o) = rs.resolve(r.name)? else { continue }
             oid = o
         }
         out.push(Ref { name: r.name.clone(), oid, target: r.target.clone() })

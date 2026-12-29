@@ -16,6 +16,8 @@ const INDEX_IS_THERE: Budget = Budget { files: 64, commits: 4_000, compared: 150
 const FEW_CHANGES: Budget = Budget { files: 512, commits: 32, compared: 20_000, bytes: 1_000_000_000 }
 /// With one that would have to be made first, for later searches to profit from.
 const INDEX_TO_MAKE: Budget = Budget { files: 512, commits: 16_000, compared: 600_000, bytes: 4_000_000_000 }
+/// How many commits say something about how many there are.
+const MET: u64 = 10
 /// When there may be none.
 const NO_INDEX: Budget = Budget { files: 512, commits: 24_000, compared: 1_000_000, bytes: std.u64.MAX }
 
@@ -60,12 +62,13 @@ pub fn Budget.of(way: str, again: bool, mut store: IndexFiles) -> Option<Budget>
 }
 
 /// Answers the question, or `.None` when that is for the index to do. Then `sink` is ready to be
-/// told the whole answer from its beginning. `again`: the index has been asked, and has a lot to read.
-pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut store: IndexFiles, mut r: Reader, mut sink: Sink, mut known: Known, mut shows: Shows) -> Option<u8>
+/// told the whole answer from its beginning. `much`: the index has been asked, and has so many bytes to read.
+pub fn run_direct(much: u64, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut store: IndexFiles, mut r: Reader, mut sink: Sink, mut known: Known, mut shows: Shows) -> Option<u8>
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     // For tests: `direct` forces this way, `index` forbids it. `far` compares everything ahead at once,
     // and `short` gives up early on.
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
+    let again = much > 0
     let possible = way != "index" && !question.limits.is_empty() && !q.full_diff && question.bases_of.len() == 0 && question.tip_flags.len() > 0
 
     let maps = Vec.new_linear<std.ReadMap>()
@@ -88,7 +91,11 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
                 if !g.dates_are_sound() { fail Handoff { why: GRAPH_DAMAGED } }
             }
             let budget = if possible { Budget.of(way, again, mut store) } else { Option<Budget>.None }
-            if possible { answer = search_directly(q, question, style, place, st, names, from, mut store, graph, budget, mut r, mut sink, known, move looked, mut shows)? }
+            // So many for each hit that is wanted.
+            if again && q.max_count > 1 && way != "short" {
+                if budget is .Some(b) { budget = .Some(Budget { files: b.files, commits: b.commits * std.num.min(q.max_count.to_u64(), 16), compared: b.compared, bytes: b.bytes }) }
+            }
+            if possible { answer = search_directly(q, question, style, place, st, names, from, mut store, graph, budget, if way == "short" { 0 } else { much }, mut r, mut sink, known, move looked, mut shows)? }
         }
         .Ok(answer)
     } catch { e => .Err(e) }
@@ -122,13 +129,18 @@ pub fn LazyCommits.take_tips(mut commits: LazyCommits, question: Question) -> (V
     (tips, read)
 }
 
-priv fn search_directly(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut store: IndexFiles, graph: [GraphLayer], budget: Option<Budget>, mut r: Reader, mut sink: Sink, known: Known, move looked: Looked, mut shows: Shows) -> Option<u8>
+priv fn search_directly(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut store: IndexFiles, graph: [GraphLayer], budget: Option<Budget>, much: u64, mut r: Reader, mut sink: Sink, known: Known, move looked: Looked, mut shows: Shows) -> Option<u8>
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let workers = std.tasks.Tasks.width()
     let watch = Stopwatch.start()
+    let budget = budget
+    let much = much
     let o = question.walk
     let far = (std.sys.Env.var("PICKAXE_WAY") ?? "") == "far"
-    let most: u64 = if budget is .Some(b) { b.commits } else { std.u64.MAX }
+    // The newest hits first, as soon as they are known, unless the end of the list has to be known too.
+    let at_once = q.git_does.is_empty() && !q.reverse
+    // In stages a walk does not look far ahead, and is asked at the end of each.
+    let most: u64 = if budget is .Some(b) { if much > 0 && at_once { std.u64.MAX } else { b.commits } } else { std.u64.MAX }
     let shower: Option<Shower> = .None
     let used: u64 = 0
     let needed: u64 = 0
@@ -144,6 +156,12 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         commits.take_up(move kept)
     } else if sink.sent > 0 { sink.start_over() }
     if far { commits.steps = st.sizes.steps }
+    // The first look may have seen already how close to each other they are.
+    if much > 0 && q.max_count < 0 && known.met >= MET {
+        if !commits.is_worth_it(known.met, known.down_to, much) { return .None }
+        budget = .Some(INDEX_TO_MAKE)
+        much = 0
+    }
     let (tips, read) = commits.take_tips(question)?
 
     // How much there is to look at in the first few tips, and how large those files are.
@@ -176,8 +194,6 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let hits: Vec<u32> = []
     let early = begun is .Some(_)
     let walk = if move begun is .Some(w) { w } else { let w = Walk.start(commits, tips, read, o); commits.begin(w, o); w }
-    // The newest hits first, as soon as they are known, unless the end of the list has to be known too.
-    let at_once = q.git_does.is_empty() && !q.reverse
     commits.stages = at_once
     if at_once && graph.len() == 0 { for k in 0..names.len() { commits.packs.push("${st.dirs[from[k]]}/pack/${names[k]}") } }
     let size: u64 = if !at_once { std.u64.MAX } else if early { std.num.min(st.sizes.first, 16) } else if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64(), 1, st.sizes.first) } else if budget is .Some(b) { std.num.min(st.sizes.first, b.commits / 2) } else { st.sizes.first }
@@ -197,7 +213,14 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             if c != NONE { commits.prepare(mut walk, o, c.to_u64(), .None)? }
             if commits.too_many { return .None }
             more = walk.step(commits, o)
-            if budget is .Some(b) { if walk.out.len() > b.commits || commits.compared > b.compared { return .None } }
+            if budget is .Some(b) {
+                if walk.out.len() > b.commits || commits.compared > b.compared {
+                    // Now it is known how close to each other they are.
+                    if much == 0 || c == NONE || !commits.is_worth_it(walk.out.len(), commits.date(c.to_u64()), much) { return .None }
+                    budget = .Some(INDEX_TO_MAKE)
+                    much = 0
+                }
+            }
             if !more { break }
         }
         before += walked

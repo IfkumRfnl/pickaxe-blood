@@ -127,6 +127,9 @@ pub fn GraphLayer.date(g: GraphLayer, i: u64) -> i64 {
     ((std.bytes.load_u32_be(g.data, at + 28) & 3).to_i64() << 32) | std.bytes.load_u32_be(g.data, at + 32).to_i64()
 }
 
+/// Whether a commit has more than one parent.
+pub fn GraphLayer.is_merge(g: GraphLayer, i: u64) -> bool { std.bytes.load_u32_be(g.data, g.commits + i * 36 + 24) != GRAPH_NO_PARENT }
+
 /// Appends where in the whole graph the parents of a commit are. `total` counts the commits of all
 /// layers.
 pub fn GraphLayer.parents(g: GraphLayer, i: u64, total: u64, mut out: Vec<u32>) fails { Handoff } {
