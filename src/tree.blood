@@ -49,6 +49,8 @@ priv fn tree_entry(d: [u8], at: u64) -> TreeEntry fails { Handoff } {
     }
     let nul = std.bytes.find_byte(d, i, n, 0)
     if nul + 21 > n || nul < i + 2 { fail Handoff { why: "a tree is damaged" } }
+    // Such a name counts as equal to a folder in git, which then goes on in the wrong place, or stops.
+    if std.bytes.find_byte(d, i + 2, nul, '/') < nul { fail Handoff { why: "a name in a tree has a slash in it" } }
     let kind = mode & 0o170000
     let m = if kind == 0o100000 { if (mode & 0o100) != 0 { MODE_EXEC } else { MODE_FILE } }
         else if kind == 0o040000 { MODE_DIR }

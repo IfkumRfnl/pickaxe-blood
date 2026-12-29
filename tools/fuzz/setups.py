@@ -217,6 +217,8 @@ mk A 1700000500; mk B 1700000100 A; mk C 1700000900 B; mk D 1700000050 B; mk E 1
         ["-Sfoo -p --stat --raw --summary", "-Gfoo -p --no-prefix", "-Sfoo -p --no-renames -z", "-Sfoo -p --src-prefix= --no-renames"]),
     ("trees that are not in order", BASE + ODD_TREES + "h $( (e b $b; e a $a) | t); h $( (e a $b; e b $a) | t); h $( (e b $a; e a $b 100755) | t); h $( (e a $b; e b $b) | t); h $( (e b $b; e a $b) | t)", "r",
         ["-Sfoo -p --stat --raw --summary", "-Gfoo -p --numstat", "-Sfoo --name-status", "-Sfoo -p --pickaxe-all --raw --stat", "-Sfoo --no-renames --raw"]),
+    ("names with a slash inside", BASE + ODD_TREES + "f=$(e x $a | t); g=$(e x $b | t); h $(e p/q $a | t); h $(e p $f 40000 | t); h $( (e p $g 40000; e p/q $b) | t); h $(e p/q $f 40000 | t); h $(e p/q $g 40000 | t)", "r",
+        ["-Sfoo --raw", "-Gfoo -p --stat -n2", "-Sfoo --oneline", "-Sfoo --raw -- p"]),
     ("a .gitattributes that does not open", BASE + "cp -r ../r ../s; cp -r ../r ../u; ln -s nowhere .gitattributes; ln -s .gitattributes ../s/d/.gitattributes; mkdir -p ../u/.git/info; ln -s nowhere ../u/.git/info/attributes; mkdir ../u/.gitattributes", ".",
         ["! -C %s log %s" % (d, how) for d in "rsu" for how in ("-Gfoo", "-Sfoo -p", "-Gfoo --stat -- d", "-Gfoo -n1")]),
     ("variables that few people know", BASE + "mkdir e; seq 6 > e/x; (seq 6; echo other) > e/y; git add .; c two; mkdir f; (sed 3,4d e/x; echo foo) > f/x; (cat e/x; echo more) > f/z; git rm -qr e; git add .; c moved", "r",
