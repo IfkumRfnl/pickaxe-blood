@@ -39,9 +39,9 @@ priv fn histogram_mark(mut h: HistogramScratch, mut s: XdiffScratch) -> bool {
         h.count.push(0)
         h.first.push(0)
     }
-    while h.next.len() < s.a_ids.len() { h.next.push(0) }
+    while h.next.len() < s.a_lines { h.next.push(0) }
     h.stretches.clear()
-    h.stretches.push(Stretch { a_from: 0, a_to: s.a_ids.len().to_u32(), b_from: 0, b_to: s.b_ids.len().to_u32() })
+    h.stretches.push(Stretch { a_from: 0, a_to: s.a_lines.to_u32(), b_from: 0, b_to: s.b_lines.to_u32() })
     while h.stretches.len() > 0 {
         let x = h.stretches[h.stretches.len() - 1]
         h.stretches.truncate(h.stretches.len() - 1)
