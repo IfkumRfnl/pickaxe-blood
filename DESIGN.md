@@ -569,6 +569,22 @@ Everything below ran on the program before its move to Blood 0.0.25, 671,997 com
 
 The program for Blood 0.0.25 had another 469,000 comparisons of the same kinds on Linux, in which every fuzzer that runs there took part, without a wrong answer. Longer runs on a second machine did find two, which the versions before gave as well: a branch with a letter beyond ASCII in its name was taken for a path when a file has that name, and a commit-graph that lacks its table of large dates was not noticed as damaged. Both are put right, with tests. Its parts were compared on their own once more: 42 million pairs of pattern and text, 42,000 line diffs and 8,900 sets of renames, with no difference either. Before all that, the second and third version had 2.3 and 1.2 million comparisons.
 
+The search that begins at the newest commits has had 4.2 million comparisons of its own, on Linux, over five states of its code. The last of them, the one that was measured, had 1,080,000 without a wrong answer:
+
+| What | Comparisons |
+|---|---|
+| Generated repositories: few hits, all kinds of questions, converters, saved working trees, missing objects | 302,674 |
+| Commits whose files come, go and move, with the same number of hits on both sides | 78,480 |
+| The walk, in three ways | 189,900 |
+| Histories unlike the others, in six ways, and with an index that lacks the newest commits | 155,435 |
+| Attacks on the index | 51,498 |
+| Objects that are gone or damaged | 22,260 |
+| Real repositories | 39,802 |
+| Helpers that never come back, helpers that are always late, and a pipe that says nothing | 190,686 |
+| The rest, among them the last round before the measurement | about 49,000 |
+
+Before that, the fuzzers and reading the code again found seven mistakes in it, all put right with tests: paths written without `--` that were not passed on to the git that prints, a limit in time at old merges, attributes that cannot be read, complaints that were lost when nothing is found, and the three that are described below. Searches that seemed to stand still for some seconds turned out to be the machine: it happened to git as often.
+
 The generated repositories have merges, octopuses, renames, copies, mode changes, binary and empty files, odd names and encodings, submodules, symbolic links, equal and backwards dates, loose and packed objects, every kind of commit-graph with and without changed-path filters, saved working trees with every trap for a patch that we could think of, files large enough to be cut, and attributes, mailmaps and settings at random. Every size that decides which way the program takes has a switch, see below.
 
 Two wrong answers were found on the way and put right, both with a test. With `-n` the search ended at enough hits, though `--author`, `--grep` or `--diff-filter` made git leave some of them out: `-n1 --author=...` could print nothing. The usual questions show that mistake about once in 4,700 comparisons, and those of `compare.py --few-hits`, where nearly every one has a limit, once in 3,400. And git's `%B` prints what is left over from earlier commits when one has no message at all. Once something was printed, git was asked about that commit alone, without the ones before it.
