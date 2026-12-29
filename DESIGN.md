@@ -118,6 +118,8 @@ On Linux it hardly matters, but on Windows to open a file, or to ask whether the
 - **How many cores there are** is a dear question on Linux: the runtime reads the files of the control groups, 0.27 ms. It is asked when helpers are wanted, and most small searches never want any.
 - **Attributes** are not looked up for `-S`, which has no use for them unless something is printed or converted.
 
+Five questions have come since these were counted, for every search, and they are not in the table: whether something else is called HEAD, a branch or a tag (four), as git says so each time, and whether the mailmap is a link.
+
 What is left: the first look at the current folder asks once for each part of its path, and every pack is opened, with its index. To map a pack only when an object of it is wanted would need a cell that is filled later, which safe Blood has not.
 
 ### Starting without a process
