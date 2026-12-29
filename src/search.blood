@@ -1238,14 +1238,23 @@ priv fn load_mailmap(place: Place, st: Store, refs: Refs, mut r: Reader) -> Mail
 }
 
 /// How wide a table may be: what COLUMNS says, or 80, as nothing here looks at a terminal.
-priv fn columns_wanted() -> i64 needs { std.sys.Env } {
-    let v = env_or_empty("COLUMNS")
+priv fn columns_wanted() -> i64 needs { std.sys.Env } fails { Handoff } {
+    match try std.sys.Env.var_strict("COLUMNS") { .Ok(v) => read_columns(v ?? "")?, .Err(_) => fail Handoff { why: "COLUMNS is not UTF-8" } }
+}
+
+/// `atoi`, with 80 for all that is not above 0. What does not fit into its 32 bits depends on the system.
+priv fn read_columns(v: str) -> i64 fails { Handoff } {
     let i: u64 = 0
     while i < v.len() && (v.byte(i) == ' ' || (v.byte(i) >= 9 && v.byte(i) <= 13)) { i += 1 }
-    if i < v.len() && v.byte(i) == '+' { i += 1 }
+    let below = i < v.len() && v.byte(i) == '-'
+    if i < v.len() && (below || v.byte(i) == '+') { i += 1 }
     let n: i64 = 0
-    while i < v.len() && v.byte(i) >= '0' && v.byte(i) <= '9' && n < 100_000_000 { n = n * 10 + (v.byte(i) - '0').to_i64(); i += 1 }
-    if n > 0 { n } else { 80 }
+    while i < v.len() && v.byte(i) >= '0' && v.byte(i) <= '9' {
+        n = n * 10 + (v.byte(i) - '0').to_i64()
+        if n > 2_147_483_647 { fail Handoff { why: "COLUMNS is very large" } }
+        i += 1
+    }
+    if n > 0 && !below { n } else { 80 }
 }
 
 /// Prints commits.
@@ -1292,7 +1301,7 @@ pub fn Shower.new(
     let abbrev = Abbrev.new(st, names, from, place.config.flag("core.multipackindex", true)?)?
     let least: Option<u64> = if q.abbrev is .Some(n) { .Some(n) } else { place.config.abbrev()? }
     let printer = Printer.new(place.now)
-    Shower { format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, shown: 0, press: .None, packs: names.to_vec(), homes: from.to_vec(), columns: columns_wanted(), past: [] }
+    Shower { format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, shown: 0, press: .None, packs: names.to_vec(), homes: from.to_vec(), columns: if q.shape.stat { columns_wanted()? } else { 80 }, past: [] }
 }
 
 /// What a search knows about the hits that it wants printed: their files are in the history under these limits, with what was

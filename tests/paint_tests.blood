@@ -76,6 +76,11 @@ test "options for what is shown count in their order" {
     for a in ["--word-diff", "-W", "--binary", "--dirstat", "-U-1", "--stat=80,x", "-Mx", "--diff-algorithm=best"] { assert forms([a.clone()])? == "left to git" }
 }
 
+test "COLUMNS is read as atoi reads it" {
+    for x in [("", 80i64), ("100", 100), (" \t+90", 90), ("090", 90), ("70x", 70), ("x", 80), ("0", 80), ("-5", 80), ("2147483647", 2_147_483_647)] { assert read_columns(x.0)? == x.1 }
+    for v in ["2147483648", "4294967376", "-4294967256", "99999999999999999999"] { assert (try read_columns(v)) is .Err(_) }
+}
+
 test "-M: how alike two files have to be" {
     for x in [("", 0u64), ("5", 30_000), ("50%", 30_000), ("05", 3_000), ("90%", 54_000), ("100%", 60_000), (".5", 30_000), ("12.5%", 0)] {
         let s = plain_shape()?
