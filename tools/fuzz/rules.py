@@ -122,6 +122,8 @@ def build(rng, root, git):
         f = rng.choice(there)
         if f and rng.random() < 0.3:
             shutil.rmtree(here(f))
+        elif os.path.isdir(here(f + b".gitattributes")) and not os.path.islink(here(f + b".gitattributes")):
+            shutil.rmtree(here(f + b".gitattributes"))
         else:
             os.unlink(here(f + b".gitattributes"))
         return True

@@ -42,14 +42,14 @@ def query():
 def one(x):
     R,a,extra=x; e=dict(os.environ,LC_ALL="C",**extra)
     name=lambda b: re.sub(rb"[^\s']*git-blob-\w+",b"TEMP",b)
-    g=subprocess.run([GIT,"-C",R,"log",*a],capture_output=True,env=e,timeout=120); p=subprocess.run([PK,"-C",R,"log",*a],capture_output=True,env=e,timeout=120)
+    ask=lambda prog,**more: subprocess.run([prog,"-C",R,"log",*a],capture_output=True,env={**e,**more},timeout=120)
+    # What the program hands to git is compared as well, but it does not count: there git is compared with git.
+    g,p=ask(GIT),ask(PK,PICKAXE_NO_GIT="1"); alone=p.returncode!=125
+    if not alone: early=p.stdout; p=ask(PK)
+    if not alone and early: print("DIFFERENT","printed before it was handed to git",a,extra,flush=True); return ["DIFFERENT"]
     same=(g.returncode,g.stdout,name(g.stderr))==(p.returncode,p.stdout,name(p.stderr))
     if not same: print("DIFFERENT",a,extra,(g.returncode,g.stdout[-200:],g.stderr[-200:]),(p.returncode,p.stdout[-200:],p.stderr[-200:]),flush=True)
-    who=[]
-    if rng.random()<.25:   # that costs a third run, so not every time
-        alone=subprocess.run([PK,"-C",R,"log",*a],capture_output=True,env=dict(e,PICKAXE_NO_GIT="1"),timeout=120).returncode!=125
-        who=["of some, by "+("pickaxe" if alone else "git")]+(["of some, fails by pickaxe"] if g.returncode and alone else [])
-    return ["same" if same else "DIFFERENT","git fails" if g.returncode else "git is fine",*who]
+    return ["DIFFERENT" if not same else "same" if alone else "handed to git",*(["git fails" if g.returncode else "git is fine"] if alone else [])]
 repos=[build(n,l) for n,l in enumerate([.05,.15,.5,0])]; C=Counter(); todo=[]
 for k in range(int(sys.argv[2])):
     e={"PICKAXE_CACHE_DIR":os.path.join(T,"cache%d"%rng.randrange(6))}
