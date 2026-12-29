@@ -39,8 +39,10 @@ static void put_line(struct buf *b, uint32_t alphabet, int style)
 	case 0: n = snprintf(t, sizeof t, "%c\n", 'a' + v % 26); break;
 	case 1: n = snprintf(t, sizeof t, "    line number %u of this\n", v); break;
 	case 2: n = snprintf(t, sizeof t, "%u\r\n", v); break;
-	case 3: /* same length and same end, so that only the start tells them apart */
-		n = snprintf(t, sizeof t, "%08u-------------------- common ending\n", v); break;
+	case 3: /* same length and same end, so that only the start tells them apart, or only a part in between */
+		if (v % 3) n = snprintf(t, sizeof t, "%08u-------------------- common ending\n", v);
+		else n = snprintf(t, sizeof t, "the same start of the line %08u and %60s the same end\n", v, "");
+		break;
 	case 4: /* binary and very short lines */
 		for (n = 0; n < (int)(v % 11); n++) t[n] = (char)((v * 7 + n) % 3);
 		t[n++] = '\n';

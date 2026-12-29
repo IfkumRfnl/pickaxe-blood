@@ -56,6 +56,9 @@ pub struct XdiffScratch {
     /// The table that finds classes by the hash of their text; the first `size` slots of the list.
     priv slots: Vec<u32>
     priv size: u64
+    /// Hash lines whole, because too many `clashes`, equal hashes for different lines, were met without that.
+    priv thorough: bool
+    priv clashes: u64
     priv classes: Vec<XdiffClass>
     priv seen: Vec<u64>
     priv a_action: Vec<u8>
@@ -105,6 +108,8 @@ priv const XDIFF_SEEN_WORDS: u64 = 256
 priv const XDIFF_DISCARD: u8 = 0
 priv const XDIFF_KEEP: u8 = 1
 priv const XDIFF_INVESTIGATE: u8 = 2
+/// So many clashes, and one more for each 256 lines, are quicker than hashing all lines whole.
+priv const XDIFF_MOST_CLASHES: u64 = 64
 priv const XDIFF_KPDIS_RUN: u64 = 4
 priv const XDIFF_MAX_EQLIMIT: u64 = 1024
 priv const XDIFF_SIMSCAN_WINDOW: u64 = 100
@@ -128,6 +133,8 @@ pub fn XdiffScratch.new() -> XdiffScratch {
         b_ids: []
         slots: []
         size: 0
+        thorough: false
+        clashes: 0
         classes: []
         seen: []
         a_action: []
@@ -422,6 +429,14 @@ priv fn xdiff_turn(mut s: XdiffScratch) {
 priv fn xdiff_common_suffix(a: [u8], b: [u8]) -> u64 {
     let most = std.num.min(a.len(), b.len())
     let n: u64 = 0
+    while n + 128 <= most {
+        let p = a.len() - n - 128
+        let q = b.len() - n - 128
+        let same = (std.simd.u8x32.load(a, p) == std.simd.u8x32.load(b, q)) & (std.simd.u8x32.load(a, p + 32) == std.simd.u8x32.load(b, q + 32))
+            & (std.simd.u8x32.load(a, p + 64) == std.simd.u8x32.load(b, q + 64)) & (std.simd.u8x32.load(a, p + 96) == std.simd.u8x32.load(b, q + 96))
+        if !same.all() { break }
+        n += 128
+    }
     while n + 32 <= most {
         let x = std.simd.u8x32.load(a, a.len() - n - 32)
         let y = std.simd.u8x32.load(b, b.len() - n - 32)
@@ -453,15 +468,18 @@ priv fn xdiff_common_tail_lines(a: [u8], b: [u8]) -> u64 {
 @inline
 priv fn xdiff_room(mut v: Vec<u32>, n: u64) { if v.len() < n { xdiff_grow(mut v, n) } }
 
+/// Asks for twice the room but writes to little more than is needed: memory that nobody touches costs nothing.
 @inline(never)
 priv fn xdiff_grow(mut v: Vec<u32>, n: u64) {
-    v.reserve(n * 2 - v.len())
-    while v.len() < n * 2 { v.push(0) }
+    if v.cap() < n { v.reserve(n * 2 - v.len()) }
+    let enough = std.num.min(n + n / 8 + 64, v.cap())
+    while v.len() < enough { v.push(0) }
 }
 
 /// Finds where the lines of `d[from..to]` start. After the last one `to` is entered. Returns how many there are.
 @overflow(wrap)
 priv fn xdiff_split_lines(d: [u8], from: u64, to: u64, mut starts: Vec<u32>) -> u64 {
+    if starts.cap() < (to - from) / 24 { starts.reserve((to - from) / 24 - starts.len()) }
     xdiff_room(mut starts, 80)
     starts[0] = from.to_u32()
     if from == to { return 0 }
@@ -501,9 +519,40 @@ priv fn xdiff_put_breaks(breaks: u64, at: u32, mut out: [u32]) {
     }
 }
 
-/// A hash of `d[at..at + len]`. Lines are compared after a match, so any good hash gives git's classes.
+/// A hash of the line `d[at..at + len]`. Lines are compared after a match, so any good hash gives git's classes. This
+/// one looks at four words spread over the line, which are all of it up to 32 bytes, and has nothing to guess for
+/// the processor. When too many lines differ only between those words, `thorough` hashes them whole.
 @inline @overflow(wrap)
-priv fn xdiff_hash(d: [u8], at: u64, len: u64) -> u64 {
+priv fn xdiff_hash(d: [u8], at: u64, len: u64, thorough: bool) -> u64 {
+    let end = at + len
+    if thorough { return xdiff_hash_whole(d, at, len) }
+    if end < 8 {
+        let w = xdiff_short(d, at, len)
+        return xdiff_hash_words(len, w, w, w, w)
+    }
+    // A short line is the end of the eight bytes that it ends.
+    let short = len < 8
+    let cut = if short { 64 - 8 * len } else { 0 }
+    let from = if short { end - 8 } else { at }
+    let most = if short { 0 } else { len - 8 }
+    let step = (most + 2) / 3
+    let w0 = std.bytes.load_u64_le(d, from) >> cut
+    let w1 = std.bytes.load_u64_le(d, from + std.num.min(step, most)) >> cut
+    let w2 = std.bytes.load_u64_le(d, from + std.num.min(step * 2, most)) >> cut
+    let w3 = std.bytes.load_u64_le(d, end - 8) >> cut
+    xdiff_hash_words(len, w0, w1, w2, w3)
+}
+
+@inline @overflow(wrap)
+priv fn xdiff_hash_words(len: u64, w0: u64, w1: u64, w2: u64, w3: u64) -> u64 {
+    xdiff_fold(w0 ^ len ^ 0xa0761d6478bd642f, w1 ^ 0xe7037ed1a0b428db) ^ xdiff_fold(w2 ^ 0x8ebc6af09c88c6e3, w3 ^ 0x589965cc75374cc3)
+}
+
+@inline @overflow(wrap)
+priv fn xdiff_fold(x: u64, y: u64) -> u64 { (x * y) ^ std.u64.mul_hi(x, y) }
+
+@inline(never) @overflow(wrap)
+priv fn xdiff_hash_whole(d: [u8], at: u64, len: u64) -> u64 {
     let h: u64 = len * 0x9e3779b97f4a7c15
     let i = at
     let end = at + len
@@ -548,19 +597,30 @@ priv fn xdiff_text(a: [u8], b: [u8], c: XdiffClass) -> [u8] {
 
 /// Gives every record of both middles its class, and finds the records of `b[from..to]` while at it. False when the
 /// middles have no line in common.
-@overflow(wrap)
 priv fn xdiff_classify(a: [u8], b: [u8], from: u64, to: u64, mut s: XdiffScratch) -> bool {
+    s.thorough = false
+    if xdiff_classify_with(a, b, from, to, mut s) is .Some(shared) { return shared }
+    s.thorough = true
+    xdiff_classify_with(a, b, from, to, mut s) ?? false
+}
+
+/// The same, or nothing when the quick hash is not good enough for these files.
+@overflow(wrap)
+priv fn xdiff_classify_with(a: [u8], b: [u8], from: u64, to: u64, mut s: XdiffScratch) -> Option<bool> {
+    let most_clashes = if s.thorough { std.u64.MAX } else { XDIFF_MOST_CLASHES + s.a_lines / 256 }
+    s.clashes = 0
     // An upper bound for the lines of b would cost a pass over it, so the table grows when it has to.
     s.size = 16
     while s.size < s.a_lines * 4 { s.size *= 2 }
     xdiff_clear_slots(mut s)
     s.classes.clear()
+    s.classes.reserve(s.a_lines + s.a_lines / 4)
     xdiff_room(mut s.a_ids, s.a_lines)
     for i in 0..s.a_lines {
         let at = s.a_starts[i].to_u64()
         let len = s.a_starts[i + 1].to_u64() - at
-        let h = xdiff_hash(a, at, len)
-        let slot = xdiff_find(a, b, s.slots[0..s.size], s.classes, h, a[at..at + len])
+        let h = xdiff_hash(a, at, len, s.thorough)
+        let slot = xdiff_find(a, b, s.slots[0..s.size], s.classes, h, a[at..at + len], mut s.clashes)
         let id = s.slots[slot]
         if id == 0 {
             s.classes.push(XdiffClass { hash: h, at: at.to_u32(), len: len.to_u32(), record: i.to_u32(), a_count: 1, b_count: 0, common: 0 })
@@ -570,10 +630,12 @@ priv fn xdiff_classify(a: [u8], b: [u8], from: u64, to: u64, mut s: XdiffScratch
             s.classes[(id - 1).to_u64()].a_count += 1
         }
         s.a_ids[i] = id - 1
+        if s.clashes > most_clashes { return .None }
     }
     let known = s.classes.len()
     let shared = false
-    xdiff_room(mut s.b_starts, 2)
+    xdiff_room(mut s.b_ids, s.a_lines + 1)
+    xdiff_room(mut s.b_starts, s.a_lines + 2)
     s.b_starts[0] = from.to_u32()
     s.b_lines = 0
     let at = from
@@ -584,8 +646,8 @@ priv fn xdiff_classify(a: [u8], b: [u8], from: u64, to: u64, mut s: XdiffScratch
         let end = std.bytes.find_byte(b, at, to, '\n')
         if end < to { end += 1 }
         let len = end - at
-        let h = xdiff_hash(b, at, len)
-        let slot = xdiff_find(a, b, s.slots[0..s.size], s.classes, h, b[at..end])
+        let h = xdiff_hash(b, at, len, s.thorough)
+        let slot = xdiff_find(a, b, s.slots[0..s.size], s.classes, h, b[at..end], mut s.clashes)
         let id = s.slots[slot]
         if id == 0 {
             s.classes.push(XdiffClass {
@@ -608,6 +670,7 @@ priv fn xdiff_classify(a: [u8], b: [u8], from: u64, to: u64, mut s: XdiffScratch
         s.b_lines += 1
         s.b_starts[s.b_lines] = end.to_u32()
         at = end
+        if s.clashes > most_clashes { return .None }
         if (id - 1).to_u64() < known {
             shared = true
             next = xdiff_partner(s, id - 1, next) + 1
@@ -626,7 +689,7 @@ priv fn xdiff_classify(a: [u8], b: [u8], from: u64, to: u64, mut s: XdiffScratch
             }
         }
     }
-    shared
+    .Some(shared)
 }
 
 priv fn xdiff_clear_slots(mut s: XdiffScratch) {
@@ -696,6 +759,7 @@ priv fn xdiff_find(
     classes: [XdiffClass]
     h: u64
     line: [u8]
+    mut clashes: u64
 ) -> u64 {
     let mask = slots.len() - 1
     let slot = h & mask
@@ -703,7 +767,10 @@ priv fn xdiff_find(
         let id = slots[slot]
         if id == 0 { return slot }
         let c = classes[(id - 1).to_u64()]
-        if c.hash == h && std.bytes.eq(xdiff_text(a, b, c), line) { return slot }
+        if c.hash == h {
+            if std.bytes.eq(xdiff_text(a, b, c), line) { return slot }
+            clashes += 1
+        }
         slot = (slot + 1) & mask
     }
 }
@@ -715,9 +782,10 @@ priv fn xdiff_count_common(a: [u8], b: [u8], middle: XdiffMiddle, lonely: bool, 
     if middle.from == 0 && middle.a_to == a.len() { return 0 }
     // Most of these lines are not in the middle at all. A look at their last bytes settles that.
     s.seen.clear()
-    for _ in 0..XDIFF_SEEN_WORDS { s.seen.push(0) }
-    let wanted = false
-    for c in s.classes {
+    let few = middle.from + (a.len() - middle.a_to) < s.classes.len() * 16
+    for _ in 0..XDIFF_SEEN_WORDS { s.seen.push(if few { std.u64.MAX } else { 0 }) }
+    let wanted = few
+    for c in s.classes[0..if few { 0 } else { s.classes.len() }] {
         if !xdiff_is_wanted(c, lonely, others) { continue }
         let at = (c.at & 0x7fffffff).to_u64()
         let bits = if c.at & XDIFF_IN_B != 0 {
@@ -777,7 +845,7 @@ priv fn xdiff_may_know(seen: [u64], bits: u64) -> bool { seen[bits >> 6] >> (bit
 
 @inline(never) @overflow(wrap)
 priv fn xdiff_count_line(a: [u8], b: [u8], start: u64, end: u64, lonely: bool, others: bool, mut s: XdiffScratch) {
-    let slot = xdiff_find(a, b, s.slots[0..s.size], s.classes, xdiff_hash(a, start, end - start), a[start..end])
+    let slot = xdiff_find(a, b, s.slots[0..s.size], s.classes, xdiff_hash(a, start, end - start, s.thorough), a[start..end], mut s.clashes)
     if s.slots[slot] == 0 { return }
     let id = (s.slots[slot] - 1).to_u64()
     if xdiff_is_wanted(s.classes[id], lonely, others) { s.classes[id].common += 1 }
@@ -861,9 +929,11 @@ priv fn xdiff_noise(action: [u8], i: u64) -> bool {
 priv fn xdiff_compare(mut s: XdiffScratch, a_base: u64, b_base: u64, minimal: bool) {
     let n1 = s.a_keeps.to_i64()
     let n2 = s.b_keeps.to_i64()
-    // The diagonal vectors are only needed when the ends do not settle everything, so they grow below.
-    let diagonals = n1 + n2 + 3
-    let max_cost = std.num.max(xdiff_bogosqrt(diagonals.to_u64()).to_i64(), XDIFF_MAX_COST_MIN)
+    let max_cost = std.num.max(xdiff_bogosqrt((n1 + n2 + 3).to_u64()).to_i64(), XDIFF_MAX_COST_MIN)
+    while s.forward.len().to_i64() < max_cost * 2 + 5 {
+        s.forward.push(0)
+        s.backward.push(0)
+    }
     s.boxes.clear()
     s.boxes.push(XdiffBox { off1: 0, lim1: n1, off2: 0, lim2: n2, minimal })
     while s.boxes.len() > 0 {
@@ -885,11 +955,15 @@ priv fn xdiff_compare(mut s: XdiffScratch, a_base: u64, b_base: u64, minimal: bo
         } else if x.off2 == x.lim2 {
             for i in x.off1.to_u64()..x.lim1.to_u64() { s.a_action[a_base + s.a_kept[i].to_u64()] = 1 }
         } else {
-            while s.forward.len() < diagonals.to_u64() {
-                s.forward.push(0)
-                s.backward.push(0)
+            let cut = xdiff_split(s.a_line[0..s.a_keeps], s.b_line[0..s.b_keeps], x, max_cost, mut s.forward, mut s.backward)
+            while cut.i1 < 0 {
+                // Only `--minimal` gets that far.
+                for _ in 0..s.forward.len() {
+                    s.forward.push(0)
+                    s.backward.push(0)
+                }
+                cut = xdiff_split(s.a_line[0..s.a_keeps], s.b_line[0..s.b_keeps], x, max_cost, mut s.forward, mut s.backward)
             }
-            let cut = xdiff_split(s.a_line, s.b_line, x, n2 + 1, max_cost, mut s.forward, mut s.backward)
             s.boxes.push(XdiffBox {
                 off1: cut.i1
                 lim1: x.lim1
@@ -909,13 +983,13 @@ priv fn xdiff_compare(mut s: XdiffScratch, a_base: u64, b_base: u64, minimal: bo
 }
 
 /// git's `xdl_split`: where to cut the box in two. Myers' search from both corners at once, with git's two ways
-/// of giving up early. `mid` is where diagonal 0 sits in `kf` and `kb`.
+/// of giving up early. `kf` and `kb` hold how far each diagonal got, around the one each side starts on. Nothing gets
+/// further from there than the steps it takes, so they are small; when they are too small, `i1` is -1 in the answer.
 @overflow(wrap)
 priv fn xdiff_split(
     a: [u32]
     b: [u32]
     x: XdiffBox
-    mid: i64
     max_cost: i64
     mut kf: [i32]
     mut kb: [i32]
@@ -933,31 +1007,37 @@ priv fn xdiff_split(
     let fmax = fmid
     let bmin = bmid
     let bmax = bmid
-    kf[(mid + fmid).to_u64()] = off1.to_i32()
-    kb[(mid + bmid).to_u64()] = lim1.to_i32()
+    let room = (std.num.min(kf.len(), kb.len()).to_i64() - 1) / 2
+    let f_at = room - fmid
+    let b_at = room - bmid
+    kf[(f_at + fmid).to_u64()] = off1.to_i32()
+    kb[(b_at + bmid).to_u64()] = lim1.to_i32()
     // Cut to the box, so that one comparison serves as limit and bounds check.
     let a_box = a[0..lim1.to_u64()]
     let b_box = b[0..lim2.to_u64()]
     let ec: i64 = 0
     loop {
         ec += 1
+        if ec >= room { return XdiffSplit { i1: -1, i2: -1, minimal_low: false, minimal_high: false } }
         let got_snake = false
         if fmin > dmin {
             fmin -= 1
-            kf[(mid + fmin - 1).to_u64()] = -1
+            kf[(f_at + fmin - 1).to_u64()] = -1
         } else {
             fmin += 1
         }
         if fmax < dmax {
             fmax += 1
-            kf[(mid + fmax + 1).to_u64()] = -1
+            kf[(f_at + fmax + 1).to_u64()] = -1
         } else {
             fmax -= 1
         }
         let d = fmax
-        let above = kf[(mid + fmax + 1).to_u64()].to_i64()
+        let above = kf[(f_at + fmax + 1).to_u64()].to_i64()
+        // Which diagonals the other side has been on, if this is the side that can notice that they met.
+        let low = if odd { bmin } else { std.i64.MAX }
         while d >= fmin {
-            let at = (mid + d).to_u64()
+            let at = (f_at + d).to_u64()
             let below = kf[at - 1].to_i64()
             let from = if below >= above { below + 1 } else { above }
             above = below
@@ -971,27 +1051,28 @@ priv fn xdiff_split(
             let i2 = x2.to_i64()
             if i1 - from > XDIFF_SNAKE { got_snake = true }
             kf[at] = i1.to_i32()
-            if odd && bmin <= d && d <= bmax && kb[at].to_i64() <= i1 {
+            if low <= d && d <= bmax && kb[(b_at + d).to_u64()].to_i64() <= i1 {
                 return XdiffSplit { i1, i2, minimal_low: true, minimal_high: true }
             }
             d -= 2
         }
         if bmin > dmin {
             bmin -= 1
-            kb[(mid + bmin - 1).to_u64()] = XDIFF_FAR
+            kb[(b_at + bmin - 1).to_u64()] = XDIFF_FAR
         } else {
             bmin += 1
         }
         if bmax < dmax {
             bmax += 1
-            kb[(mid + bmax + 1).to_u64()] = XDIFF_FAR
+            kb[(b_at + bmax + 1).to_u64()] = XDIFF_FAR
         } else {
             bmax -= 1
         }
         d = bmax
-        above = kb[(mid + bmax + 1).to_u64()].to_i64()
+        above = kb[(b_at + bmax + 1).to_u64()].to_i64()
+        low = if odd { std.i64.MAX } else { fmin }
         while d >= bmin {
-            let at = (mid + d).to_u64()
+            let at = (b_at + d).to_u64()
             let below = kb[at - 1].to_i64()
             let i1 = if below < above { below } else { above - 1 }
             above = below
@@ -1003,7 +1084,7 @@ priv fn xdiff_split(
             }
             if from - i1 > XDIFF_SNAKE { got_snake = true }
             kb[at] = i1.to_i32()
-            if !odd && fmin <= d && d <= fmax && i1 <= kf[at].to_i64() {
+            if low <= d && d <= fmax && i1 <= kf[(f_at + d).to_u64()].to_i64() {
                 return XdiffSplit { i1, i2, minimal_low: true, minimal_high: true }
             }
             d -= 2
@@ -1017,7 +1098,7 @@ priv fn xdiff_split(
             d = fmax
             while d >= fmin {
                 let away = if d > fmid { d - fmid } else { fmid - d }
-                let i1 = kf[(mid + d).to_u64()].to_i64()
+                let i1 = kf[(f_at + d).to_u64()].to_i64()
                 let i2 = i1 - d
                 let v = i1 - off1 + (i2 - off2) - away
                 if (
@@ -1034,7 +1115,7 @@ priv fn xdiff_split(
             d = bmax
             while d >= bmin {
                 let away = if d > bmid { d - bmid } else { bmid - d }
-                let i1 = kb[(mid + d).to_u64()].to_i64()
+                let i1 = kb[(b_at + d).to_u64()].to_i64()
                 let i2 = i1 - d
                 let v = lim1 - i1 + (lim2 - i2) - away
                 if (
@@ -1055,7 +1136,7 @@ priv fn xdiff_split(
             let fbest1: i64 = -1
             d = fmax
             while d >= fmin {
-                let i1 = std.num.min(kf[(mid + d).to_u64()].to_i64(), lim1)
+                let i1 = std.num.min(kf[(f_at + d).to_u64()].to_i64(), lim1)
                 let i2 = i1 - d
                 if lim2 < i2 {
                     i1 = lim2 + d
@@ -1071,7 +1152,7 @@ priv fn xdiff_split(
             let bbest1 = XDIFF_FAR_WIDE
             d = bmax
             while d >= bmin {
-                let i1 = std.num.max(off1, kb[(mid + d).to_u64()].to_i64())
+                let i1 = std.num.max(off1, kb[(b_at + d).to_u64()].to_i64())
                 let i2 = i1 - d
                 if i2 < off2 {
                     i1 = off2 + d
