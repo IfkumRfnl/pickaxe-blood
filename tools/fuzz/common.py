@@ -74,7 +74,10 @@ SETTINGS = {
     "PICKAXE_AHEAD": _some("1", "4"),
     "PICKAXE_ROUNDS": _some("1", "4"),
     "PICKAXE_STEPS": _some("1", "20"),
-    "PICKAXE_SAMPLES": _some("1", "9"),
+    "PICKAXE_SAMPLES": _some("1", "9", "200"),
+    # Without a graph: from how many commits on a walk reads ahead in stages, and after how many what it has met is judged.
+    "PICKAXE_STAGE": _some("1", "3", "20"),
+    "PICKAXE_PAUSE": _some("1", "4", "20"),
     # The first look for a few hits: what one core unpacks before the others help, and how much one commit may have in it before
     # they share it. "newest" above lets it go on to the end, and with small numbers here it ends in the middle.
     "PICKAXE_LOOK": _some("1", "600", "3000", "20000"),

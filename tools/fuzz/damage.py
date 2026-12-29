@@ -41,35 +41,40 @@ def spoil(rng, objects, some=()):
         return commit
     files = sorted(os.path.join(objects, d, f) for d in os.listdir(objects) if len(d) == 2 for f in os.listdir(os.path.join(objects, d)))
     for path in rng.sample(files, min(len(files), rng.choice([1, 1, 2, 4, 12]))):
-        what = pick(rng, [(12, "gone"), (4, "cut"), (4, "changed"), (2, "empty"), (1, "zeros"), (1.5, "more behind it"), (1.5, "another size"), (1, "another kind"), (1, "no object"), (1, "cut within")])
-        if what == "gone":
-            os.remove(path)
-            continue
-        with open(path, "rb") as f:
-            d = f.read()
-        k = rng.randrange(len(d))
-        if what == "changed":
-            d = d[:k] + bytes([d[k] ^ rng.randrange(1, 256)]) + d[k + 1:]
-        elif what == "cut":
-            d = d[:k]
-        elif what == "empty":
-            d = b""
-        elif what == "zeros":   # what a crash leaves behind
-            d = bytes(len(d))
-        elif what == "more behind it":
-            d += rng.choice([b"\0", b"more", d])
-        else:   # it unpacks well, and what comes out is wrong
-            head, _, rest = zlib.decompress(d).partition(b"\0")
-            kind, _, size = head.partition(b" ")
-            if what == "another size":
-                size = rng.choice([b"%d" % (int(size) + 1), b"%d" % max(0, int(size) - 1), b"0", b"0" + size, b"99999999999999999999", b"-1", b""])
-            elif what == "another kind":
-                kind = rng.choice([b"blob", b"tree", b"commit", b"tag", b"blobs", b""])
-            elif what == "cut within":
-                rest = rest[:rng.randrange(len(rest) + 1)]
-            d = zlib.compress(rng.choice([b"", b"blob", rest]) if what == "no object" else kind + b" " + size + b"\0" + rest)
-        with open(path, "wb") as f:
-            f.write(d)
+        harm(rng, path)
+
+
+def harm(rng, path):
+    """Takes one object away, or leaves something else in its place."""
+    what = pick(rng, [(12, "gone"), (4, "cut"), (4, "changed"), (2, "empty"), (1, "zeros"), (1.5, "more behind it"), (1.5, "another size"), (1, "another kind"), (1, "no object"), (1, "cut within")])
+    if what == "gone":
+        os.remove(path)
+        return
+    with open(path, "rb") as f:
+        d = f.read()
+    k = rng.randrange(len(d))
+    if what == "changed":
+        d = d[:k] + bytes([d[k] ^ rng.randrange(1, 256)]) + d[k + 1:]
+    elif what == "cut":
+        d = d[:k]
+    elif what == "empty":
+        d = b""
+    elif what == "zeros":   # what a crash leaves behind
+        d = bytes(len(d))
+    elif what == "more behind it":
+        d += rng.choice([b"\0", b"more", d])
+    else:   # it unpacks well, and what comes out is wrong
+        head, _, rest = zlib.decompress(d).partition(b"\0")
+        kind, _, size = head.partition(b" ")
+        if what == "another size":
+            size = rng.choice([b"%d" % (int(size) + 1), b"%d" % max(0, int(size) - 1), b"0", b"0" + size, b"99999999999999999999", b"-1", b""])
+        elif what == "another kind":
+            kind = rng.choice([b"blob", b"tree", b"commit", b"tag", b"blobs", b""])
+        elif what == "cut within":
+            rest = rest[:rng.randrange(len(rest) + 1)]
+        d = zlib.compress(rng.choice([b"", b"blob", rest]) if what == "no object" else kind + b" " + size + b"\0" + rest)
+    with open(path, "wb") as f:
+        f.write(d)
 
 
 def is_right(want, got, before):
@@ -101,10 +106,18 @@ def main():
         work, whole = os.path.join(root, "r"), os.path.join(root, "whole")
         shutil.copytree(work, whole, symlinks=True)
         env, settings = base_env(git, repo.env), Settings(rng)
-        about = spoil(rng, os.path.join(work, ".git", "objects"), went(git, env, work))
+        on_the_way = None
+        if len(repo.commits) > 6 and rng.random() < 0.3:   # a commit of the first parents, which names like HEAD~9 go along
+            on_the_way = rng.randrange(1, len(repo.commits) - 1)
+            harm(rng, os.path.join(work, ".git", "objects", repo.commits[-1 - on_the_way][:2].decode(), repo.commits[-1 - on_the_way][2:].decode()))
+        about = spoil(rng, os.path.join(work, ".git", "objects"), went(git, env, work)) if on_the_way is None else None
         count["repositories"] += 1
         for i in range(30):
             args = [b"log"] + settling.question(rng, len(repo.commits)).args
+            if on_the_way is not None and rng.random() < 0.8:   # from HEAD past the commit that is damaged, or nearly to it
+                far = max(0, on_the_way + rng.choice([-2, -1, 0, 0, 1, 1, 2, 5]))
+                tip = rng.choice([b"HEAD~%d" % far, b"HEAD~%d" % far, b"HEAD~%d^" % far, b"HEAD~%d^2" % far, b"HEAD~%d^{commit}" % far])
+                args = [b"log"] + settling.question(rng, len(repo.commits)).args[:2] + rng.choice([[], [b"-n2"], [b"--reverse", b"-n3"], [b"-n1", b"-p"]]) + rng.choice([[tip], [tip], [tip, b"HEAD~%d" % (far + 3)], [tip, b"^HEAD~%d" % (far + 2)], [tip + b"..HEAD"], [b"HEAD~%d.." % (far + 2) + tip]])
             if about and rng.random() < 0.7:
                 args = args[:3] + [b"-n1", about]
             args[1:1] = prints.some(rng, o.prints, 0)
