@@ -497,6 +497,8 @@ priv fn Painter.paint_counts(mut p: Painter, s: Sheet, x: Row, binary: bool, com
     out.stats.add(from, if p.shape.stat { p.shape.version } else { std.u64.MAX }, binary, come, gone)?
 }
 
+priv fn after_slash(name: [u8]) -> [u8] { if name.len() > 0 && name[0] == '/' { name[1..] } else { name } }
+
 /// The patch of a pair. `half`: of a file that turns into something else only the old side, 1, or the new one, 2.
 priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8], b: [u8], how: u8, rule: u32, compared: bool, half: u8, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { NeedsGit } {
     let start = out.len()
@@ -506,10 +508,14 @@ priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8]
     let nobody: [u8; 20] = [0; 20]
     let old: [u8; 20] = if old_mode == 0 { nobody } else { x.old }
     let new: [u8; 20] = if new_mode == 0 { nobody } else { x.new }
+    // git leaves out a slash at the beginning, which only a broken tree has. What still begins with one it takes for no file.
+    let old_name = after_slash(s.old_name(x))
+    let new_name = after_slash(s.name(x))
+    if (p.shape.before.len() == 0 && starts_with_at(old_name, 0, b"/")) || (p.shape.after.len() == 0 && starts_with_at(new_name, 0, b"/")) { fail NeedsGit { why: "a name begins with slashes" } }
     out.push_str("diff --git ")
-    push_two_quoted(mut out, p.shape.before, s.old_name(x), high)
+    push_two_quoted(mut out, p.shape.before, old_name, high)
     out.push_byte(' ')
-    push_two_quoted(mut out, p.shape.after, s.name(x), high)
+    push_two_quoted(mut out, p.shape.after, new_name, high)
     out.push_byte('\n')
     // Without any of these lines there has to be something to say about the content.
     let must = true
@@ -546,11 +552,11 @@ priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8]
     let from = out.len()
     out.push_str(if how == AS_BYTES { "Binary files " } else { "--- " })
     let named = out.len()
-    if old_mode == 0 { out.push_str("/dev/null") } else { push_two_quoted(mut out, p.shape.before, s.old_name(x), high) }
+    if old_mode == 0 { out.push_str("/dev/null") } else { push_two_quoted(mut out, p.shape.before, old_name, high) }
     if how == AS_LINES && std.bytes.find_byte(out.view_of(), named, out.len(), ' ') < out.len() { out.push_byte('\t') }
     out.push_str(if how == AS_BYTES { " and " } else { "\n+++ " })
     named = out.len()
-    if new_mode == 0 { out.push_str("/dev/null") } else { push_two_quoted(mut out, p.shape.after, s.name(x), high) }
+    if new_mode == 0 { out.push_str("/dev/null") } else { push_two_quoted(mut out, p.shape.after, new_name, high) }
     if how == AS_LINES && std.bytes.find_byte(out.view_of(), named, out.len(), ' ') < out.len() { out.push_byte('\t') }
     if how == AS_BYTES { out.push_str(" differ\n"); return }
     out.push_byte('\n')

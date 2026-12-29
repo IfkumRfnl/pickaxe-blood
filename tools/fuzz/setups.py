@@ -13,6 +13,13 @@ echo foo > b; git add .; c 1; echo foo > d/b; git add .; c 2; echo foo > a; git 
 """
 MAILMAP = "echo 'Mapped <m@x> <a@example.com>' > .mailmap; git add .; c map; "
 
+# Trees that git itself does not write: `e NAME ID [MODE]` is an entry, `t` makes a tree of some, and `h TREE` a commit.
+ODD_TREES = r"""
+e() { printf "${3:-100644} $1\0"; printf "$(echo $2 | sed 's/../\x&/g')"; }; t() { git hash-object -t tree -w --stdin --literally; }
+h() { n=$((n+60)); git update-ref refs/heads/main $(echo odd | GIT_AUTHOR_DATE="$n +0000" GIT_COMMITTER_DATE="$n +0000" git commit-tree $1 -p HEAD); }
+a=$(git rev-parse HEAD:a); b=$(printf 'foo\nfoo\n' | git hash-object -w --stdin)
+"""
+
 
 def few(looks, numbers=(1, 2, 3, 9), more=" --oneline"):
     return [look + " -n%d" % n + more for look in looks for n in numbers]
@@ -199,6 +206,8 @@ mk A 1700000500; mk B 1700000100 A; mk C 1700000900 B; mk D 1700000050 B; mk E 1
     ("a merge with a patch", BASE + "git checkout -q -b side HEAD~2; echo foo >> d/b; git add .; c side; git checkout -q main; git merge -q side -m merged; echo foo >> d/b; git add .; c 6", "r",
         ["-Sfoo -p " + how for how in ("", "-m", "-c", "--cc", "--first-parent", "--first-parent --stat", "--diff-merges=off", "--diff-merges=on --raw", "-m --first-parent", "--no-merges --stat", "--remerge-diff")] + ["! -c log.diffMerges=first-parent log -Sfoo -p", "! -c log.diffMerges=combined log -Sfoo -m --stat"]),
     ("rules that lie only in git's index", BASE + "printf 'a -diff\\nd/b diff=python\\n' > .gitattributes; git add .; c rules; rm .gitattributes; echo foo >> a; (echo 'def one():'; seq 9; echo foo) >> d/b; git add a d; c more; sed -i 's/^foo$/foo foo/' d/b; git add d; c last", "r", ["-Sfoo -p", "-Gfoo -p", "-Sfoo --stat", "-Gfoo -n2 -p -a"]),
+    ("names that begin with a slash", BASE + ODD_TREES + "h $(e /x/y $a | t); h $(e /x/y $b | t); h $(e /x/y $b 100755 | t); h $(e /z $b 100755 | t); h $(e //z $b | t); h $(printf 'foo\\0' > ../n; e /z $(git hash-object -w ../n) | t)", "r",
+        ["-Sfoo -p --stat --raw --summary", "-Gfoo -p --no-prefix", "-Sfoo -p --no-renames -z", "-Sfoo -p --src-prefix= --no-renames"]),
     ("options of git itself, with patches", BASE, "r", ["! -c diff.context=0 log -Sfoo -p", "! -c diff.noprefix log -Sfoo -p", "! --attr-source=HEAD log -Sfoo -p", "! -c diff.context=x log -Sfoo -p", "! -c diff.context=x log -Sfoo", "! -C d log -Sfoo --stat", "! -c core.quotePath=x log -Sfoo --raw", "! -c diff.algorithm=nope log -Sfoo -n1 --name-only"]),
     ("variables that change a patch", BASE + "seq 30 > a; echo foo >> a; git add .; c 5; sed -i 's/^10$/foo/; s/^19$/foo/' a; git add .; c 6", "r",
         [v + " ! -Sfoo " + how for v in ("GIT_DIFF_OPTS=-u1", "GIT_DIFF_OPTS=--unified=0", "GIT_DIFF_OPTS=-U2", "GIT_DIFF_OPTS=x", "COLUMNS=20", "COLUMNS=0", "COLUMNS=x", "COLUMNS=30000", "LC_ALL=C", "LC_ALL=de_DE.ISO-8859-1") for how in ("-p", "--stat", "-U3 --stat=30", "-p --inter-hunk-context=5")]),
