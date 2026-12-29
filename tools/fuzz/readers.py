@@ -16,6 +16,8 @@ import sys
 import tempfile
 import time
 
+from common import middle
+
 
 def pair(kind):
     if kind == "pipe":
@@ -51,7 +53,7 @@ def main():
         args = ("log", rng.choice(["-S", "-G"]) + o.word) + rng.choice([("--oneline",), ("-n20", "--oneline"), ("-n5", "-p"), ("-n300", "-p"), ("-n300", "--stat", "-p"), ("-n2000", "--raw", "--format="), ()])
         if rng.random() < 0.5:   # a search for all hits that is limited to some folders begins to print while it goes on
             args += ("--", *rng.sample(folders, min(len(folders), rng.choice([1, 1, 2]))))
-        more = rng.choice([{}, {"PICKAXE_NO_INDEX": "1"}, {"PICKAXE_NO_INDEX": "1", **{n: str(rng.randint(1, 50)) for n in ("PICKAXE_STAGE", "PICKAXE_PAUSE", "PICKAXE_ROW")}}])
+        more = rng.choice([{}, {"PICKAXE_NO_INDEX": "1"}, {"PICKAXE_NO_INDEX": "1", **{n: str(rng.randint(1, 50)) for n in ("PICKAXE_STAGE", "PICKAXE_PAUSE", "PICKAXE_ROW")}}, middle(rng), middle(rng)])
         if args not in wants:
             wants[args] = subprocess.run([git, *args], cwd=o.repo, env=env, capture_output=True).stdout
         reader, writer = pair(kind)

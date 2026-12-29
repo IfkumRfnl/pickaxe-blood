@@ -5,7 +5,7 @@ import os, random, re, shutil, subprocess, sys, tempfile, time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import prints
-from common import plain_copy
+from common import middle, plain_copy
 PK,repo,limit,rng=os.path.abspath(sys.argv[1]),sys.argv[2],float(sys.argv[3]),random.Random(int(sys.argv[4])); GIT=shutil.which("git"); C=Counter()
 T=tempfile.mkdtemp(prefix="few-"); g=lambda *a: subprocess.run([GIT,"-C",repo,*a],capture_output=True).stdout.decode("utf8","replace")
 files=[f for f in g("-c","core.quotepath=off","ls-files").splitlines() if not f.startswith('"')]; words=[]
@@ -48,6 +48,6 @@ WAYS=[{},{},{},{"PICKAXE_BATCH":"1"},{"PICKAXE_BATCH":"5","PICKAXE_GLANCE":"1","
       {"PICKAXE_GLANCE":"60000","PICKAXE_LOOK":"1","PICKAXE_BET":"1"},{"PICKAXE_GLANCE":"400000","PICKAXE_LOOK":"1","PICKAXE_BET":"1","PICKAXE_NO_INDEX":"1"},
       {"PICKAXE_WAY":"newest"},{"PICKAXE_WAY":"newest","PICKAXE_LOOK":"1","PICKAXE_HEAVY":"20000"},
       {"PICKAXE_WAY":"newest","PICKAXE_LOOK":"1","PICKAXE_HEAVY":"20000","PICKAXE_PATIENCE":"1","BLOOD_THREADS":"9"}]
-todo=[(q(),rng.choice(WAYS),rng.choice([repo,PLAIN])) for _ in range(6000)]
+todo=[(q(),middle(rng) if rng.random()<.35 else rng.choice(WAYS),rng.choice([repo,PLAIN])) for _ in range(6000)]
 with ThreadPoolExecutor(3) as ex: list(ex.map(one,todo))
 print(dict(C)); shutil.rmtree(T,ignore_errors=True); sys.exit(1 if C["DIFFERENT"] else 0)

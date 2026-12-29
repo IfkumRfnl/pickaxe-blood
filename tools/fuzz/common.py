@@ -116,6 +116,14 @@ LARGE = {
 }
 
 
+def middle(rng):
+    """Sizes with which a search under paths begins with the look, goes on without the index and ends with it: small stages, and a
+    price at which the direct way gives up early, late or at any moment between. It takes an index that is there."""
+    out = {"PICKAXE_PRICE": rng.choice(["1", "1", "10", "50", "100", "300", "3000"]), "PICKAXE_STAGE": str(rng.choice([1, 3, 8, 20, 50])), "PICKAXE_PAUSE": str(rng.choice([1, 4, 20, 50])), "PICKAXE_ROW": str(rng.choice([1, 3, 20, 50]))}
+    out.update(rng.choice([{}, {"PICKAXE_GLANCE": "1", "PICKAXE_LOOK": "1", "PICKAXE_BET": "1"}, {"PICKAXE_GLANCE": "600", "PICKAXE_LOOK": "600", "PICKAXE_BET": "3000"}, {"PICKAXE_GLANCE": "20000", "PICKAXE_LOOK": "1", "PICKAXE_BET": "1"}]))
+    return out
+
+
 class Settings:
     """Draws the switches for one repository: half the time the same ones for all its questions, else new ones each time.
     large: it is a real one."""
