@@ -47,3 +47,55 @@ test "index: finds a name, stops behind it, does not guess" {
         assert index_may_list("none", both) == [false, false]
     }
 }
+
+/// The same names as version 4 has them: how much of the one before goes, and what comes in its place.
+priv fn short_index(names: [str], tail: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("DIRC")
+    b.push_u32_be(4)
+    b.push_u32_be(names.len().to_u32())
+    let last = ""
+    for n in names {
+        for _ in 0u64..60 { b.push_byte(7) }
+        b.push_u16_be(n.len().to_u16())
+        let same: u64 = 0
+        while same < n.len() && same < last.len() && n.byte(same) == last.byte(same) { same += 1 }
+        let cut = last.len() - same
+        // More than one byte of seven bits: each step but the last counts one less.
+        if cut >= 128 { b.push_byte((((cut >> 7) - 1) | 128).to_u8()) }
+        b.push_byte((cut & 127).to_u8())
+        b.push_str(n[same..])
+        b.push_byte(0)
+        last = n.clone()
+    }
+    b.push_bytes(tail)
+    for _ in 0u64..20 { b.push_byte(1) }
+    b.into_vec()
+}
+
+test "index: the folders whose attributes are staged" {
+    provide { std.sys.MemFs } {
+        let long = "a/${std.text.repeat("x", 300)}/b"
+        let names = [".gitattributes", "a/.gitattributes", long, "a/x.gitattributes", "b/c/.gitattributes", "b/c/.gitattributes2", "z"]
+        let rows = index_with(names, 2)
+        // What follows the entries there is no extension.
+        rows.truncate(rows.len() - 80)
+        std.sys.Fs.write("two", rows)?
+        std.sys.Fs.write("four", short_index(names, []))?
+        std.sys.Fs.write("tree", short_index(names, b"TREE\x00\x00\x00\x02ab"))?
+        std.sys.Fs.write("split", short_index(names, b"TREE\x00\x00\x00\x02ablink\x00\x00\x00\x00"))?
+        std.sys.Fs.write("sparse", short_index(names, b"sdir\x00\x00\x00\x00"))?
+        std.sys.Fs.write("cut", rows[0..rows.len() / 2].to_vec())?
+        let short = short_index(names, [])
+        std.sys.Fs.write("cut4", short[0..short.len() / 2].to_vec())?
+        for file in ["two", "four", "tree"] {
+            let got = index_rules(file) ?? []
+            assert got.len() == 3
+            assert got[0].len() == 0 && std.bytes.eq(got[1], b"a/") && std.bytes.eq(got[2], b"b/c/")
+        }
+        for file in ["split", "sparse", "cut"] { assert index_rules(file) is .None }
+        assert index_rules("none") is .Some(_)
+        assert index_may_list("four", [b".gitattributes", b".gitmodules", b"z"]) == [true, false, true]
+        assert index_may_list("cut4", [b".gitattributes", b"z"]) == [true, true]
+    }
+}

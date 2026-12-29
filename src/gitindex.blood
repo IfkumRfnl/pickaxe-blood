@@ -1,8 +1,61 @@
 /// A look into git's own index (the file with what `git add` has staged), only as far as needed.
 namespace pickaxe
 
+/// The folders whose .gitattributes the index lists, each with a slash at its end. `.None` when that cannot be told, and none
+/// when there is no index.
+pub fn index_rules(path: str) -> Option<Vec<Vec<u8>>> needs { std.sys.Fs } { staged(path, b".gitattributes", false) }
+
+/// The same for files of any name. `top`: only the first folder is of interest.
+priv fn staged(path: str, last: [u8], top: bool) -> Option<Vec<Vec<u8>>> needs { std.sys.Fs } {
+    let out: Vec<Vec<u8>> = []
+    let b = std.bytes.Bytes.new()
+    try { std.sys.Fs.read_into(path, mut b)? } catch { std.sys.IoError { kind, .. } => return if is_absent(kind) { .Some(move out) } else { .None } }
+    let d: [u8] = b.view_of()
+    if d.len() < 32 || !starts_with_at(d, 0, b"DIRC") { return .None }
+    let version = std.bytes.load_u32_be(d, 4)
+    if version < 2 || version > 4 { return .None }
+    // The checksum is not of interest.
+    let end = d.len() - 20
+    let at: u64 = 12
+    let name: Vec<u8> = []
+    for _ in 0..std.bytes.load_u32_be(d, 8).to_u64() {
+        if at + 63 > end { return .None }
+        let from = at + (if (d[at + 60] & 0x40) != 0 { 64 } else { 62 })
+        if version == 4 {
+            // Only what differs from the name before: how much of its end goes, and what comes in its place.
+            let cut: u64 = 0
+            let more = true
+            let first = true
+            while more {
+                if from >= end || cut > 1 << 40 { return .None }
+                if !first { cut += 1 }
+                cut = (cut << 7) | (d[from] & 127).to_u64()
+                more = d[from] >= 128
+                first = false
+                from += 1
+            }
+            if cut > name.len() { return .None }
+            name.truncate(name.len() - cut)
+        } else { name.clear() }
+        let nul = std.bytes.find_byte(d, from, end, 0)
+        if nul >= end { return .None }
+        name.push_bytes(d[from..nul])
+        // Up to eight zeros fill the entry up, but not in version 4.
+        at = if version == 4 { nul + 1 } else { at + (nul - at + 8) / 8 * 8 }
+        if top && std.bytes.cmp(name, last) is .Greater { return .Some(move out) }
+        let n = name.len() - std.num.min(last.len(), name.len())
+        if name.len() >= last.len() && std.bytes.eq(name[n..], last) && (n == 0 || name[n - 1] == '/') { out.push(name[0..n].to_vec()) }
+    }
+    // An index in two files, or one with whole folders instead of what is in them.
+    while at + 8 <= end {
+        if starts_with_at(d, at, b"link") || starts_with_at(d, at, b"sdir") { return .None }
+        at += 8 + std.bytes.load_u32_be(d, at + 4).to_u64()
+    }
+    .Some(move out)
+}
+
 /// Which of these files the index lists. They have to be sorted, like the names in the index, so nothing after the last one
-/// has to be read. Also true when it cannot be told; false when there is no index.
+/// has to be read. Also true when it cannot be told; false when there is no index. Version 4 shortens names, and is read as a whole.
 pub fn index_may_list(path: str, names: [[u8]]) -> Vec<bool> needs { std.sys.Fs } {
     let found: Vec<bool> = []
     let fd = try { std.sys.Fs.open(path, .Read)? } catch { std.sys.IoError { .. } => return Vec.filled(names.len(), path_exists(path)) }
@@ -15,7 +68,10 @@ pub fn index_may_list(path: str, names: [[u8]]) -> Vec<bool> needs { std.sys.Fs 
         if got == 0 { break }
         if !begun {
             if d.len() < 12 { continue }
-            // Version 4 shortens names.
+            if starts_with_at(d, 0, b"DIRC\x00\x00\x00\x04") {
+                std.sys.Fs.close_quiet(move fd)
+                return [match staged(path, n, true) { .Some(folders) => folders.any({ f => f.len() == 0 }), .None => true } for n in names]
+            }
             if !starts_with_at(d, 0, b"DIRC") || std.bytes.load_u32_be(d, 4) < 2 || std.bytes.load_u32_be(d, 4) > 3 { break }
             left = std.bytes.load_u32_be(d, 8).to_u64()
             begun = true

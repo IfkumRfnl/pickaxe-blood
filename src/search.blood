@@ -499,6 +499,9 @@ struct Finder {
     known: Known
     /// How much was unpacked to search the files.
     work: u64
+    /// Whether the rules in git's index have been asked about, and up to which file nothing is a submodule.
+    ruled: bool
+    unlinked: u64
 }
 
 /// `dir` is where the index is, or empty. `keeps`: write down what is found out, for the index.
@@ -515,7 +518,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
-        whole_records: Records.new(), keep: 0, pending: [], asked: [], last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0,
+        whole_records: Records.new(), keep: 0, pending: [], asked: [], last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, unlinked: 0,
         writer: Writer.new(dir, if keeps { part_file(dir) } else { "" }, sizes),
     }
 }
@@ -776,6 +779,7 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
     let batch: [u32] = if quiet { some.view_of() } else { all }
     index.rest(mut h, mut f.case.records, workers)?
     h.need_pairs(st, batch, f.near, workers)?
+    f.mind_rules(st, h, place.repo)?
     watch.lap("changed files")
     f.case.options.inside = covered(h, limits)?
     let these = h.with_bases(batch)
@@ -1078,14 +1082,11 @@ priv fn all_have_messages(h: History, st: Store, hits: [u32], raw_body: bool) ->
 /// cannot read.
 priv fn refuse_modules(place: Place, refs: Refs, st: Store, mut r: Reader) needs { std.sys.Fs } fails { Handoff } {
     if place.repo.work_tree.is_empty() { return }
-    let listed = index_may_list("${place.repo.git_dir}/index", [b".gitattributes", b".gitmodules"])
-    // As soon as git has met a submodule, it has its index at hand, and takes attributes from there that are nowhere else.
-    if listed[0] && !path_exists("${place.repo.work_tree}/.gitattributes") { fail Handoff { why: ".gitattributes is missing" } }
     let text: Vec<u8> = []
     if read_file("${place.repo.work_tree}/.gitmodules") is .Some(d) { text = d }
     else {
         // Then it is the one in the index that counts, or the one in HEAD.
-        if listed[1] { fail Handoff { why: ".gitmodules is missing" } }
+        if index_may_list("${place.repo.git_dir}/index", [b".gitmodules"])[0] { fail Handoff { why: ".gitmodules is missing" } }
         let .Some(oid) = refs.resolve("HEAD")? else { return }
         let slot = r.load_oid(st, oid)?
         let id: Vec<u8> = []
@@ -1096,6 +1097,24 @@ priv fn refuse_modules(place: Place, refs: Refs, st: Store, mut r: Reader) needs
         return
     }
     if !plain_modules(text) { fail Handoff { why: ".gitmodules is unusual" } }
+}
+
+/// As soon as git has met a submodule it has its index at hand, and takes attributes from there that are nowhere else: in a sparse
+/// checkout, or where somebody has deleted a file. Then it should do the talking.
+pub fn Finder.mind_rules(mut f: Finder, st: Store, h: History, repo: Repo) needs { std.sys.Fs } fails { Handoff } {
+    if f.ruled || repo.work_tree.is_empty() { return }
+    if !st.has_link() {
+        // What the index of this program knows was not met by anybody.
+        let from = std.num.min(f.unlinked, h.links.size())
+        f.unlinked = h.links.size()
+        if std.bytes.find_byte(h.links.d, from, h.links.size(), 1) == h.links.size() { return }
+    }
+    f.ruled = true
+    let .Some(list) = index_rules("${repo.git_dir}/index") else { fail Handoff { why: "what git has staged does not read" } }
+    for dir in list {
+        let folder = lossy(dir)
+        if folder.contains("\u{FFFD}") || !path_exists("${repo.work_tree}/$folder.gitattributes") { fail Handoff { why: "a .gitattributes is missing" } }
+    }
 }
 
 /// Whether every line is empty, a comment, a section or a simple setting that is not `ignore`, and git has nothing to say about it: a

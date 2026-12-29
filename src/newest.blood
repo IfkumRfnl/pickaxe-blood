@@ -652,6 +652,7 @@ priv fn Newest.found(_l: Newest, f: Finder, shower: Option<Shower>) -> u64 { if 
 priv fn Newest.deliver(
     mut l: Newest, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut finder: Finder, mut shower: Option<Shower>, mut shows: Shows, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
 ) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
+    finder.mind_rules(st, l.commits.files, place.repo)?
     let list: Vec<u32> = []
     let at: Vec<u64> = []
     let hard = false

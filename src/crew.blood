@@ -16,10 +16,14 @@ pub struct Signals {
     awaited: std.sync.Atomic<u64>
     /// Which round of comparisons ahead of the walk is going on. Those of earlier ones are not wanted any more.
     round: std.sync.Atomic<u64>
+    /// Somebody has come by a submodule.
+    linked: std.sync.Atomic<bool>
 }
 
-pub fn Signals.new() -> Signals { Signals { dismissed: std.sync.Atomic.new(false), awaited: std.sync.Atomic.new(0u64), round: std.sync.Atomic.new(0u64) } }
+pub fn Signals.new() -> Signals { Signals { dismissed: std.sync.Atomic.new(false), awaited: std.sync.Atomic.new(0u64), round: std.sync.Atomic.new(0u64), linked: std.sync.Atomic.new(false) } }
 
+pub fn Store.has_link(st: Store) -> bool { std.sync.Shared.with(st.signals) { s => s.linked.load(.SeqCst) } }
+pub fn Store.note_link(st: Store) { std.sync.Shared.with(st.signals) { s => s.linked.store(true, .SeqCst) } }
 pub fn Store.is_dismissed(st: Store) -> bool { std.sync.Shared.with(st.signals) { s => s.dismissed.load(.Relaxed) } }
 pub fn Store.awaits(st: Store, ticket: u64) -> bool { std.sync.Shared.with(st.signals) { s => s.awaited.load(.Relaxed) == ticket } }
 pub fn Store.await_ticket(st: Store, ticket: u64) { std.sync.Shared.with(st.signals) { s => s.awaited.store(ticket, .SeqCst) } }

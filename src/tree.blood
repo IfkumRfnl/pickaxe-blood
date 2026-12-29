@@ -217,6 +217,7 @@ priv fn walk_trees(
                 if (out.pairs.len() - first) / 3 >= cap { out.pairs.truncate(first); return false }
                 let was: u32 = if use_a { out.file(x, ea)? } else { 0 }
                 let is: u32 = if use_b { out.file(y, eb)? } else { 0 }
+                if (use_a && ea.mode == MODE_GITLINK) || (use_b && eb.mode == MODE_GITLINK) { st.note_link() }
                 let (p, _) = out.paths.add(w.path)
                 out.pairs.push(p)
                 out.pairs.push(was)
