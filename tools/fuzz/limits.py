@@ -23,6 +23,12 @@ p.add_argument("--few-hits", action="store_true", help="nearly every question ha
 p.add_argument("--prints", action="store_true", help="most questions print patches, --stat and the like, in all their forms")
 o = p.parse_args()
 program, git = os.path.abspath(o.program), os.path.abspath(o.git)
+if o.seed % 2:   # every other seed: the same history without a commit-graph and .rev files
+    import atexit, shutil
+    from common import base_env, find_git, new_scratch, plain_copy
+    scratch = new_scratch("plain-")
+    atexit.register(shutil.rmtree, scratch, True)
+    o.repo = plain_copy(find_git(git), os.path.abspath(o.repo), os.path.join(scratch, "r"))
 cache = os.path.abspath(o.cache) if o.cache else tempfile.mkdtemp(prefix="limits-")
 env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PICKAXE_", "LC_", "LANG"))}
 env.update(PATH=os.path.dirname(git) + ":" + env["PATH"], LC_ALL="C", TZ="UTC", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", PICKAXE_NO_GIT="1", PICKAXE_CACHE_DIR=cache)

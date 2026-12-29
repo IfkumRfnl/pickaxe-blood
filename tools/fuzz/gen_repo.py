@@ -205,7 +205,7 @@ class Store:
             f.write(body)
         with open(name + ".idx", "wb") as f:
             f.write(idx)
-        if idx_version == 2 and rng.random() < 0.7:   # git keeps one since 2.41, and goes without if there is none
+        if idx_version == 2 and rng.random() < 0.5:   # git keeps one since 2.41, and goes without if there is none
             with open(name + ".rev", "wb") as f:
                 f.write(self.reverse(rows, trailer, pick(rng, REVERSED) if rng.random() < odd_rev else "right", rng))
         return name

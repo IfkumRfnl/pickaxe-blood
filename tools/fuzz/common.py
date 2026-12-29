@@ -310,6 +310,30 @@ def _contents(fd):
     return b"".join(parts)
 
 
+def plain_copy(git, repo, where, env=None):
+    """The same history without what newer versions of git keep beside it: no commit-graph, no .rev files, no index over several
+    packs. It takes no time and no room, for the packs are links. Its working tree is empty."""
+    env = env or base_env(git)
+    ask = lambda *a: subprocess.run([git, "-C", repo, *a], env=env, capture_output=True, check=True).stdout
+    source = os.path.join(repo, os.fsdecode(ask("rev-parse", "--git-path", "objects").strip()))
+    top = os.path.join(where, ".git")
+    os.makedirs(os.path.join(top, "objects/pack"))
+    for d in ("objects/info", "refs/heads"):
+        os.makedirs(os.path.join(top, d))
+    for name in os.listdir(os.path.join(source, "pack")):
+        if name.endswith((".pack", ".idx")):
+            os.symlink(os.path.realpath(os.path.join(source, "pack", name)), os.path.join(top, "objects/pack", name))
+    for name in os.listdir(source):
+        if len(name) == 2:
+            os.symlink(os.path.realpath(os.path.join(source, name)), os.path.join(top, "objects", name))
+    head = ask("rev-parse", "--symbolic-full-name", "HEAD").strip()
+    for name, text in (("HEAD", b"ref: " + head if head != b"HEAD" else ask("rev-parse", "HEAD").strip()), ("config", b"[core]\n\trepositoryformatversion = 0\n\tbare = false"),
+                       ("packed-refs", b"# pack-refs with: sorted \n" + ask("for-each-ref", "--format=%(objectname) %(refname)").strip())):
+        with open(os.path.join(top, name), "wb") as f:
+            f.write(text + b"\n")
+    return where
+
+
 def files_below(d):
     """Everything below a directory as {path: content}; links as text, directories as None."""
     out, todo = {}, [d]

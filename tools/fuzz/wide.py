@@ -20,14 +20,35 @@ from compare import Asker, options, run_seeds, summary
 from gen_query import Query
 from graphs import write_graph
 
+HEAVY = float(os.environ.get("FUZZ_HEAVY", 0.08))     # how often a repository has a few large files that nearly every commit changes
 SIZES = [1, 1, 2, 5, 12, 40, 64, 65, 130, 300, 600]
 START = 1700000000
 
 
+def heavy(rng, s):
+    """Generated files of up to a megabyte, all in one folder and most of them different in each commit. What is asked for is rare
+    and far away, or nowhere. Returns the states."""
+    size, number, count = rng.choice([(1000000, 6, 25), (1000000, 10, 12), (300000, 10, 50), (100000, 10, 120)])
+    lines = [[b"%d %d some text of a generated file" % (k, i) for i in range(size // 40)] for k in range(number)]
+    ids, states = [None] * number, []
+    for i in range(count):
+        for k in range(number):
+            if ids[k] and rng.random() < 0.15:
+                continue
+            for _ in range(rng.choice([1, 1, 3])):
+                lines[k][rng.randrange(len(lines[k]))] = b"%d %d %s" % (k, i, pick(rng, [(20, b"changed"), (1, b"foo"), (5 if i < 4 else 0.05, b"rare"), (0.3, b"bar foo")]))
+            ids[k] = s.put(b"blob", b"\n".join(lines[k]) + b"\n")
+        states.append({**{b"gen/out/g%d" % k: (gen_repo.FILE, x) for k, x in enumerate(ids)}, b"src/f": (gen_repo.FILE, s.put(b"blob", b"%d\nfoo\n" % (i // 3)))})
+    return states
+
+
 def build(rng, root, git):
-    s, count = gen_repo.Store("sha1"), rng.choice([30, 120, 300, 800])
-    folders = [(b"d%d" % i if rng.random() < 0.6 else b"d%d/in/n%d" % (i % 3, i), rng.choice(SIZES)) for i in range(rng.randint(2, 7))]
-    paths = [b"%s/f%d" % (f, k) for f, n in folders for k in range(n)] + [b"top", b"other"]
+    s, count = gen_repo.Store("sha1"), rng.choice([30, 120, 300, 800] * 4 + [1500, 2600])
+    given = heavy(rng, s) if rng.random() < HEAVY else None
+    if given:
+        count = len(given)
+    folders = [(b"gen", 10), (b"gen/out", 10), (b"src", 1)] if given else [(b"d%d" % i if rng.random() < 0.6 else b"d%d/in/n%d" % (i % 3, i), rng.choice(SIZES)) for i in range(rng.randint(2, 7))]
+    paths = [b"gen/out/g%d" % k for k in range(10)] + [b"src/f"] if given else [b"%s/f%d" % (f, k) for f, n in folders for k in range(n)] + [b"top", b"other"]
     busy = [rng.choice(paths) for _ in range(rng.choice([2, 10, 60]))]    # files that change over and over
     dates = pick(rng, [(8, "usual"), (1, "equal"), (1, "leaps"), (2, "old branches")])
     text = lambda i: b"\n".join([b"%d" % i] + [pick(rng, [(10, b"foo"), (10, b"x"), (3, b"foo foo"), (0.15, b"bar"), (0.03, b"rare"), (6, b"}")]) for _ in range(rng.choice([1, 2, 4]))]) + b"\n"
@@ -40,12 +61,14 @@ def build(rng, root, git):
         elif i > 5 and rng.random() < 0.12:
             parents = [max(0, i - rng.choice([2, 3, 9]))]
         files = dict(states[parents[0]]) if parents else files
-        for p in [rng.choice(busy if rng.random() < 0.7 else paths) for _ in range(rng.choice([1, 1, 2, 5]))]:
+        if given:
+            files = given[i]
+        for p in [] if given else [rng.choice(busy if rng.random() < 0.7 else paths) for _ in range(rng.choice([1, 1, 2, 5]))]:
             if rng.random() < 0.08:
                 files.pop(p, None)
             else:
                 files[p] = (gen_repo.FILE, s.put(b"blob", text(i)))
-        if rng.random() < 0.02 and folders:   # a whole folder moves
+        if rng.random() < 0.02 and not given:   # a whole folder moves
             f, to = rng.choice(folders)[0], b"d%d/moved" % rng.randrange(5)
             for p in [p for p in files if p.startswith(f + b"/")]:
                 files[to + p[len(f):]] = files.pop(p)

@@ -16,6 +16,8 @@ def mix(s): return s.lower() if rng.random()<.5 else "".join(rng.choice([c.upper
 def run(p,args,cwd,**k): r=subprocess.run([p,*args],cwd=cwd,capture_output=True,env=dict(os.environ,PICKAXE_CACHE_DIR=os.path.join(T,"cache"),HOME=H,**k)); return r.returncode,r.stdout
 c=Counter(); D=["Src","Src/Deep Folder","Src/Deep Folder/ü","."]
 for k in range(int(sys.argv[2])):
+    # The second half with all in a pack that has no .rev file, as gits before 2.41 leave it.
+    if k==int(sys.argv[2])//2: g("-c","pack.writeReverseIndex=false","repack","-adq")
     config=rng.choice(CONFIGS); open(os.path.join(H,".gitconfig"),"w",encoding="utf8").write(config)
     d=rng.choice(D); d=rng.choice([d,mix(d)]); q=[rng.choice(["-Sword1","-Sfoo","-Gword[23]"]),"--format=%s %ad"]+rng.choice([[],["--","."],["--","a.txt"],["--","A.TXT"],["--",".."],["--","../top.txt"],["--",":/Src"],["--",":(icase)SRC/A.txt"],["--","c.txt","ü/d.txt"]])
     how=rng.choice(["-C","cwd","abs","abs"]); full=os.path.join(R,d) if rng.random()<.4 else os.path.join(T,mix("Repo"),d)

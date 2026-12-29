@@ -19,7 +19,7 @@ import sys
 import time
 
 import prints
-from common import Settings, base_env, find_git, new_scratch, quote_all, run
+from common import Settings, base_env, find_git, new_scratch, plain_copy, quote_all, run
 
 SHOWS = [["-p"], ["--stat"], ["--name-only"], ["--raw"], ["--shortstat"], ["-p", "-z"], ["--numstat"]]
 FORMATS = [["--oneline"], ["--oneline"], ["--format=%H"], [], ["--format=format:%h"], ["-z", "--format=%h %B"], ["--pretty=raw"]]
@@ -130,6 +130,8 @@ def main():
     o.git, o.program, o.repo, o.scratch = find_git(o.git), os.path.abspath(o.program), os.path.abspath(o.repo), new_scratch("ways-")
     env, total, wrong = base_env(o.git), collections.Counter(), 0
     try:
+        if o.seed % 2:   # every other seed: the same history without a commit-graph and .rev files
+            o.repo = plain_copy(o.git, o.repo, os.path.join(o.scratch, "plain"), env)
         for kind, tip in (("full", "HEAD"), ("stale", "HEAD~%d" % o.behind)):
             tip = run([o.git, "rev-parse", tip], env, o.repo).out.strip()   # in a bare repository HEAD is a file as well
             r = run([o.program, "-Sno such text", tip], {**env, "PICKAXE_CACHE_DIR": os.path.join(o.scratch, kind), "PICKAXE_WAY": "index", "PICKAXE_NO_GIT": "1"}, o.repo, 600)

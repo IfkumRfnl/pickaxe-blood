@@ -2,11 +2,12 @@
 """How a single commit is settled: files that come, go, move and change, many with the same number of hits, so that what one
 file says is often made up for by another.
 
-    settling.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N]
+    settling.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N] [--crowds]
 
 Sizes in src/settle.blood that have no switch are reached with real ones: files that are put off because they are large, and
 more files on both sides than are worth an early answer. --prints: with -p, --stat and the like, which need a verdict about every
-file. Saved differences: compare.py replay.
+file. --crowds: nearly always a small limit for renames (diff.renameLimit, -l), so that some commits have too many files for them. git
+then warns when it is done, with the limit that it would have taken, and that depends on where a search ends. Saved differences: compare.py replay.
 """
 import os
 import random
@@ -24,6 +25,7 @@ FOLDERS = [b"", b"a/", b"a/b/", b"a/b/c/", b"d/", b"d/e/", b"g/h/i/j/", b"a b/"]
 ENDS = [b".c", b".x", b".t", b".n", b""]
 RULES = [b"n[0-2]/** -diff", b"n[13-5]/** -diff\nn3/** diff", b"*.x -diff", b"*.t diff", b"*.n binary", b"a/** -diff", b"d/* diff", b"*.c !diff", b"/a/b/c/* diff", b"* -diff", b"[attr]own -diff\n*.c own", b"*.t diff=up", b"d/** diff=up", b"*.x diff=bin"]
 START = 1700000000
+CROWDS = False
 
 
 class Maker:
@@ -126,6 +128,11 @@ def content(mode, lines):
     return b"\n".join(lines) + (b"\n" if lines and len(lines) % 5 else b"")
 
 
+def small_limit(rng):
+    out = "[diff]\n\trenameLimit = %d\n" % rng.choice([1, 1, 2, 2, 3, 4, 5, 7, 10, 20]) if rng.random() < 0.85 else ""
+    return out + ("[merge]\n\trenameLimit = %d\n" % rng.randint(1, 20) if rng.random() < 0.15 else "")
+
+
 def build(rng, root, git, loose=False):
     s = gen_repo.Store("sha1")
     maker, count = Maker(rng, s), rng.randrange(4, 40)
@@ -141,8 +148,8 @@ def build(rng, root, git, loose=False):
     top = os.path.join(work, ".git")
     for d in ("objects/info", "objects/pack", "refs/heads"):
         os.makedirs(os.path.join(top, d))
-    config = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n" + rng.choice(["", "", "", "[diff]\n\trenameLimit = %d\n" % rng.choice([1, 3, 70]), "[diff]\n\trenames = false\n"]) + rng.choice(["", "[diff \"bin\"]\n\tbinary = true\n"])
-    if rng.random() < 0.15:
+    config = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n" + (small_limit(rng) if CROWDS else rng.choice(["", "", "", "[diff]\n\trenameLimit = %d\n" % rng.choice([1, 3, 70]), "[diff]\n\trenames = false\n"])) + rng.choice(["", "[diff \"bin\"]\n\tbinary = true\n"])
+    if rng.random() < (0.35 if CROWDS else 0.15):
         config += "[diff \"up\"]\n\ttextconv = tr a-z A-Z <\n"
     for name, text in (("HEAD", "ref: refs/heads/t%d\n" % (count - 1)), ("config", config),
                        ("packed-refs", "# pack-refs with: peeled fully-peeled sorted \n" + "".join(sorted(("%s refs/heads/t%d\n" % (c, i) for i, c in enumerate(commits)), key=lambda x: x[41:-1])))):
@@ -174,12 +181,18 @@ def question(rng, n):
     more = ["-n%d" % rng.choice([1, 1, 2, 3, 5, 9, 60])] if rng.random() < 0.9 else []
     for _ in range(rng.choice([0, 0, 0, 1, 2])):
         more += rng.choice([["-i"], ["--no-renames"], ["-a"], ["--first-parent"], ["--skip=%d" % rng.randrange(4)], ["--name-status"], ["-p"], ["--no-textconv"], ["--pickaxe-regex"] if look[1] == "S" else ["-i"], ["--diff-filter=" + rng.choice("AMDR")], ["--reverse"]])
+    if CROWDS:
+        more += rng.choice([[]] * 9 + [["-l%d" % rng.randint(1, 20)], ["-M"], ["--find-renames=%d" % rng.randint(20, 90)], ["--skip=%d" % rng.randint(1, 9)], ["--skip=%d" % rng.randint(1, 3)], ["--reverse"], ["--name-status"], ["--stat"], ["-p"], ["--raw", "-l0"]])
     tip = rng.choice([[], [], ["t%d" % rng.randrange(n)], ["--all"], [rng.choice(["HEAD", "t%d" % rng.randrange(n)]) + walks.steps(rng, n)]])
     limit = ["--"] + rng.choice([["a"], ["d", "a/b"], ["*.c"], [":!a"], ["many0", "many1"], ["n0", "n1", "a"], ["*.x", "*.t"]]) if rng.random() < 0.3 else []
     return Query([x.encode() for x in [look, "--format=%h %s"] + more + tip + limit])
 
 
 def main():
+    global CROWDS
+    if "--crowds" in sys.argv:
+        sys.argv.remove("--crowds")
+        CROWDS = True
     sys.argv.insert(1, "walks")
     if "--seed" in sys.argv:
         at = sys.argv.index("--seed")
