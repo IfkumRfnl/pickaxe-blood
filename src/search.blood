@@ -316,6 +316,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     if question.bases_of.len() > 0 && !question.limits.is_empty() { fail Handoff { why: "a symmetric range with path limits" } }
     let loaded = Loaded { index: Index.none(store.dir, st.sizes), history: History.new(), records: Records.new() }
     if files.len() > 0 {
+        st.is_still_heard()?
         let .Some(x) = Index.load(store.dir, st.sizes, store.names, files, workers) else { fail Handoff { why: INDEX_DAMAGED } }
         loaded = move x
         watch.lap("index")
