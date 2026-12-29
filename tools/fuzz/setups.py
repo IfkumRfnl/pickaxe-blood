@@ -134,6 +134,13 @@ mk A 1700000500; mk B 1700000100 A; mk C 1700000900 B; mk D 1700000050 B; mk E 1
         "%s -n%d %s %s" % (look, n, how, rest) for look in ("-Sfoo", "-Gfoo") for n in (1, 3, 9) for how in ("-p", "--stat", "--name-only") for rest in ("a", "d", "HEAD d b", "main -- a")]),
     ("the reader goes, and there is no other hit", BASE + "for i in $(seq 40); do echo x$i > x; git add .; c more$i; done", "r",
         ["-Sbar --oneline | head -1; echo ${PIPESTATUS[0]}", "PICKAXE_BATCH=1 ! -Sbar --oneline | head -1; echo ${PIPESTATUS[0]}"]),
+    ("starts far back, with a graph that has some of the commits", BASE + "for i in $(seq 60); do echo foo $i >> b; git add .; c m$i; if [ $((i%6)) = 0 ]; then git checkout -q -b s$i HEAD~4; for k in 1 2 3; do echo foo $k >> d/s$i; git add .; c s$i.$k; done; "
+        "git checkout -q main; git merge -q s$i -m merge$i; fi; if [ $i = 20 ]; then git commit-graph write --reachable --split; fi; if [ $i = 45 ]; then git commit-graph write --reachable --split=no-merge --changed-paths; fi; done", "r",
+        ["-Sfoo %s %s" % (how, tip) for how in ("-n1 --oneline", "-n3 --reverse --oneline", "-n2 -p --format=%s", "-n7 --stat --oneline", "-n5 --reverse --skip=2 -p --oneline", "--reverse -n40 --oneline")
+         for tip in ("HEAD~30", "HEAD~3^2~2", "HEAD~12^2~1^", "HEAD~70", "HEAD~9..HEAD~2", "HEAD~20^2~15", "s30~2 -- d", "HEAD~40 -- b", "HEAD~5 ^HEAD~5^2", "HEAD^3", "HEAD~999", "HEAD~25^{commit}~3", "main~8^2^2")]),
+    ("starts beyond what is broken", BASE + "for i in $(seq 20); do echo foo $i >> b; git add .; c m$i; done; git commit-graph write --reachable; for i in 21 22 23; do echo foo $i >> b; git add .; c m$i; done; "
+        "for k in HEAD~7 HEAD~15; do x=$(git rev-parse $k); rm -f .git/objects/$(echo $x | cut -c1-2)/$(echo $x | cut -c3-); done", "r",
+        ["-Sfoo %s %s" % (how, tip) for how in ("-n1 --oneline", "-n3 --reverse --oneline", "-n2 -p --format=%s", "--reverse -n30 --oneline", "--reverse -n2 --skip=1 --stat --oneline") for tip in ("HEAD~2", "HEAD~6", "HEAD~7", "HEAD~8", "HEAD~9", "HEAD~16", "HEAD~5..HEAD~1")]),
     # -- what is printed of the files ---------------------------------------------------------------------------
     ("attributes that change what is printed", BASE + "printf '*.py diff=python\\n*.dat -diff\\n*.nul diff\\n*.own diff=own\\n*.bin binary\\n[attr]made -diff\\nmade.txt made\\nodd.py !diff\\n' > .gitattributes; git config diff.own.xfuncname '^(part .*)$'; "
         "body() { echo \"$1\"; for i in 1 2 3 4 5 6 7 8 9; do echo \"    line $i $2\"; done; }; w() { for f in x.py odd.py x.own; do (body 'class Foo:' $1; body '  def foo(self):' $1; body 'part one' $1; body 'word' $1; echo \"foo $1\") > $f; done; "
