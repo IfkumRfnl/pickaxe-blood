@@ -143,7 +143,7 @@ def history_seed(o, seed, deadline):
     os.makedirs(root)
     try:
         both = Cached(o, root, o.repo, o.line, False)
-        both.cache = os.path.join(o.scratch, "cache")   # one for all: it takes a while to make
+        both.cache = o.index or os.path.join(o.scratch, "cache")   # one for all: it takes a while to make
         switches = Settings(random.Random("settings%d" % seed), o.set, large=True)
         tally["repositories"] += 1
         if o.cover is not None:   # part number `seed`
@@ -173,6 +173,7 @@ def main():
     p.add_argument("--repo")
     p.add_argument("--window", type=int, default=400)
     p.add_argument("--cache", metavar="DIR", help="where git's answers are kept")
+    p.add_argument("--index", metavar="DIR", type=os.path.abspath, help="where the program's index is kept from one run to the next; a large repository needs that")
     p.add_argument("--cover", metavar="OPTIONS", help="these options for the whole history, part by part")
     p.add_argument("--from", dest="first", type=int, default=0, metavar="N", help="with --cover: begin with this part")
     p.add_argument("--to", type=int, metavar="N", help="with --cover: and end before this one")

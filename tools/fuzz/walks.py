@@ -22,7 +22,7 @@ PATHS = [b"a/x", b"a/y", b"b/x", b"b/d/z", b"c", b"a2/x", b"b/d2/\xc3\xa9", b"\x
 LIMITS = [["a"], ["a"], ["b"], ["a/x"], ["a/x"], ["c"], ["a/x", "c"], ["b/d"], ["b/d/z"], ["b/d/"], ["a2"], ["a/"], ["b", "a/x"],
           ["*x"], ["b/*"], ["a*"], [":!a"], ["b", ":!b/d"], ["none"], ["a/x/none"], ["c/"], [":(icase)A"], [":(literal)a"], [":(glob)*/x"], ["b/d2"], ["."],
           [b"\xe9"], [b"b/d2/\xc3\xa9"]]
-GRAPHS = ["none", "none", "", "bloom", "bloom", "bloom", "split", "split-bloom", "split-bloom", "part", "part"]
+GRAPHS = ["none", "none", "none", "none", "none", "", "bloom", "bloom", "bloom", "split", "split-bloom", "split-bloom", "part", "part"]
 START = 1700000000
 
 
@@ -33,6 +33,9 @@ def build(rng, root, git):
     if long:
         count = rng.randrange(200, 700)
     skew = rng.choice([0, 3, 20, 200])
+    # Without a graph a walk reads ahead by dates, so dates are what can lead it astray.
+    dates = pick(rng, [(12, "usual"), (1, "equal"), (1, "zero"), (1, "backwards"), (2, "leaps"), (3, "old branches"), (1, "some are zero")])
+    old = START - 5000
     paths = PATHS if rng.random() < 0.7 else PATHS[:5]
     # Few values, so that sides agree often and merges are simplified.
     blobs = {(p, v): s.put(b"blob", p + b" %d\n" % v) for p in paths for v in range(3)}
@@ -41,7 +44,7 @@ def build(rng, root, git):
         k = 0 if i == 0 or rng.random() < 0.04 else rng.choice([1, 1, 1, 2, 2, 3])
         parents = []
         while len(parents) < min(k, i):
-            q = i - 1 if long and not parents else rng.choice([i - 1, max(0, i - rng.randrange(1, 12)), rng.randrange(i)])
+            q = i - 1 if long and not parents else rng.randrange(i) if dates == "old branches" and rng.random() < 0.3 else rng.choice([i - 1, max(0, i - rng.randrange(1, 12)), rng.randrange(i)])
             if q not in parents:
                 parents.append(q)
         files = dict(rng.choice([states[q] for q in parents])) if parents else {}
@@ -52,6 +55,17 @@ def build(rng, root, git):
                 files[p] = (gen_repo.FILE, blobs[p, rng.randrange(3)])
         states.append(files)
         when = START + i * rng.choice([0, 1, 1]) + (rng.randrange(-skew, skew + 1) if skew else 0)
+        if dates == "equal":
+            when = START
+        elif dates == "zero" or dates == "some are zero" and rng.random() < 0.2:
+            when = 0
+        elif dates == "backwards":
+            when = START - i * 7
+        elif dates == "leaps":
+            when = START + i * 100000 * rng.choice([1, 1, 1, -1]) + rng.choice([0, 0, 10 ** 8])
+        elif dates == "old branches" and parents and parents[0] != i - 1:   # long ago, and merged later
+            old += rng.randrange(3)
+            when = old
         latest = max(latest, when)
         who = b"C <c@example.com> %d +0000\n" % when
         commits.append(s.put(b"commit", b"tree " + s.tree(files).encode() + b"\n" + b"".join(b"parent " + commits[q].encode() + b"\n" for q in parents)
@@ -64,11 +78,21 @@ def build(rng, root, git):
                        ("packed-refs", "# pack-refs with: peeled fully-peeled sorted \n" + "".join(refs))):
         with open(os.path.join(top, name), "w") as f:
             f.write(text)
-    s.write_pack(os.path.join(top, "objects"), list(s.objects), rng, "none")
+    objects, storage = list(s.objects), rng.choice(["one pack", "one pack", "packs", "packs and loose", "loose"])
+    if storage != "one pack":   # the newest ones loose, as in a repository that is worked in; or here and there
+        parts = rng.randint(2, 5) if storage != "loose" else 0
+        if rng.random() < 0.3:
+            rng.shuffle(objects)
+        size = len(objects) // (parts + 1) + 1 if storage == "packs and loose" else len(objects) // max(1, parts) + 1
+        for k in range(parts):
+            s.write_pack(os.path.join(top, "objects"), objects[k * size:(k + 1) * size], rng, "none")
+        s.write_loose(os.path.join(top, "objects"), objects[parts * size:])
+    else:
+        s.write_pack(os.path.join(top, "objects"), objects, rng, "none")
     repo = gen_repo.Repo()
     repo.root, repo.cwd, repo.commits, repo.env = root, "r", [c.encode() for c in commits], {"LC_ALL": "C"}
     kind = rng.choice(GRAPHS)
-    repo.features = ["graph " + (kind or "plain")]
+    repo.features = ["graph " + (kind or "plain"), "dates " + dates, storage]
     if kind != "none":
         repo.features += write_graph(git, base_env(git), top, top, rng, commits, kind)
     return repo
@@ -85,7 +109,7 @@ def steps(rng, n):
 def question(rng, n):
     back = 0.3 if rng.random() < 0.5 else 0
     ref = lambda: ("t%d" % rng.choice([n - 1, rng.randrange(n), max(0, n - 1 - rng.randrange(8))]) if rng.random() < 0.98 else "HEAD") + (steps(rng, n) if rng.random() < back else "")
-    since = lambda: START + rng.randrange(n)
+    since = lambda: rng.choice([START + rng.randrange(n), START + rng.randrange(n), START - 5000 + rng.randrange(40), START + rng.randrange(n) * 100000, 1])
     revs = rng.choice([[ref()], [ref()], [ref(), "--not", ref()], [ref(), "^" + ref()], [ref() + ".." + ref()], [ref() + ".." + ref()], [ref(), ref(), "--not", ref(), ref()], ["--all"],
                        ["--all"], ["--all", "--not", ref()], [ref() + ("..." if rng.random() < 0.4 else "..") + ref()], [ref(), "--since=%d" % since()], [ref(), "--until=%d" % since()], ["--all", "--since=%d" % since()],
                        [ref() + ".." + ref(), "--since=%d" % since()], [ref(), ref(), ref()]])

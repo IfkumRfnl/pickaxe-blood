@@ -1114,6 +1114,14 @@ class Builder:
         elif not self.plain and rng.random() < 0.01:
             head = b"ref: refs/heads/unborn\n"
             facts.features.append("unborn")
+        elif rng.random() < 0.05:   # a branch that is only another name for one, and so on. git follows five
+            links = rng.choice([1, 1, 2, 4, 5, 6])
+            for i in range(links):
+                with open(os.path.join(gitdir, "refs/heads/link%d" % i), "wb") as f:
+                    f.write(b"ref: refs/heads/link%d\n" % (i + 1) if i < links - 1 else rng.choice([head, head, b"ref: refs/heads/nothing\n"]))
+            head = b"ref: refs/heads/link0\n"
+            facts.branches += [b"link%d" % i for i in range(links)]
+            facts.features.append("%d links to HEAD" % links)
         with open(os.path.join(gitdir, "HEAD"), "wb") as f:
             f.write(head)
         self.write_refs(gitdir, refs, pick(rng, [(4, "loose"), (4, "packed"), (3, "both")]))

@@ -11,6 +11,7 @@ import random
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -56,6 +57,7 @@ def ready(o, mode):
         sys.exit("--set knows " + ", ".join(SETTINGS))
     if o.seeds == "0:1000000000" and not o.time:
         o.time = 60
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))   # so that the repositories go when somebody ends this
     return o
 
 
