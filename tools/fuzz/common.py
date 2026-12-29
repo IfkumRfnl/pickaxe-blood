@@ -91,6 +91,9 @@ SETTINGS = {
     "PICKAXE_SPARE": _some("1", "500"),
     "PICKAXE_CELLS": _some("1", "400"),
     "PICKAXE_PRINT": _some("1", "200"),
+    # What is printed of the files: how much one core unpacks for a hit, or a part of one, before another core is worth it. With
+    # little every hit is painted by many. PICKAXE_LOOK has a say in that as well. More sizes for the printing go here.
+    "PICKAXE_CANVAS": _some("1", "300", "5000", "100000"),
 }
 
 

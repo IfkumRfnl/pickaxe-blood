@@ -423,6 +423,16 @@ pub fn Reader.weigh(mut r: Reader, st: Store, oid: [u8]) -> u64 needs { std.sys.
     0
 }
 
+/// What it takes to load an object and look through all of it: something also for one that is there already.
+pub fn Reader.heft(mut r: Reader, st: Store, oid: [u8]) -> u64 needs { std.sys.Fs } {
+    let a = std.bytes.load_u64_le(oid, 0)
+    let last = r.lately[a & (LATELY - 1)]
+    let there = if last.loc != 0 && last.a == a && last.b == std.bytes.load_u64_le(oid, 8) && last.c == std.bytes.load_u32_le(oid, 16) { r.find(last.loc, 0) }
+        else { r.find(LOOSE | (std.bytes.load_u64_be(oid, 0) >> 16), std.bytes.load_u64_be(oid, 8)) }
+    if there != NONE.to_u64() { return 2048 + r.data[there].len() / 4 }
+    r.weigh(st, oid)
+}
+
 /// A loose object that an earlier `load_loose_file` already brought in.
 priv fn Reader.load_loose(mut r: Reader, _st: Store, oid: [u8]) -> u64 fails { Handoff } {
     let slot = r.find(LOOSE | (std.bytes.load_u64_be(oid, 0) >> 16), std.bytes.load_u64_be(oid, 8))

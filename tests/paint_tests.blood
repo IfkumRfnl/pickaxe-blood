@@ -1,0 +1,85 @@
+namespace pickaxe
+
+priv fn quoted(name: [u8], high: bool) -> str { let b = std.bytes.Bytes.new(); push_quoted(mut b, name, high); lossy(b) }
+priv fn renamed(a: str, b: str) -> str { let out = std.bytes.Bytes.new(); push_renamed(mut out, a, b, true); lossy(out) }
+
+test "names are quoted as git quotes them" {
+    assert quoted("src/main.c", true) == "src/main.c"
+    assert quoted("a b", true) == "a b"
+    assert quoted("a\"b\\c", true) == "\"a\\\"b\\\\c\""
+    assert quoted("t\tn\nx\u{1}\u{7f}", true) == "\"t\\tn\\nx\\001\\177\""
+    assert quoted("\u{e4}", true) == "\"\\303\\244\""
+    assert quoted("\u{e4}", false) == "\u{e4}"
+    let two = std.bytes.Bytes.new()
+    push_two_quoted(mut two, b"a/", b"x\ty", true)
+    assert lossy(two) == "\"a/x\\ty\""
+}
+
+test "a file that moved: what both names share stands outside of the braces" {
+    assert renamed("a/b/c", "a/x/c") == "a/{b => x}/c"
+    assert renamed("a/c", "a/b/c") == "a/{ => b}/c"
+    assert renamed("a/b/c", "a/c") == "a/{b => }/c"
+    assert renamed("one", "two") == "one => two"
+    assert renamed("x/one", "x/two") == "x/{one => two}"
+    assert renamed("x/one", "y/one") == "{x => y}/one"
+    assert renamed("a/a/a", "a/a/a/a") == "a/a/{ => a}/a"
+    assert renamed("a\tb", "c") == "\"a\\tb\" => c"
+}
+
+/// The table for these files: name, binary, lines that came and went.
+priv fn table(files: [(str, bool, u64, u64)], o: Shape, columns: i64) -> str fails { NeedsGit } {
+    let s = Stats.new()
+    for f in files { let from = s.text.len(); s.text.push_str(f.0); s.add(from, o.version, f.1, f.2, f.3)? }
+    let out = std.bytes.Bytes.new()
+    s.print(o, columns, mut out)?
+    lossy(out)
+}
+
+priv fn plain_shape() -> Shape fails { Handoff } { let c = Config.parse(b""); c.version = 2_098; Shape.new(c)? }
+
+test "--stat: widths, the graph and the last line" {
+    let o = plain_shape()?
+    assert table([("a", false, 1, 0)], o, 80)? == " a | 1 +\n 1 file changed, 1 insertion(+)\n"
+    assert table([("a", false, 0, 0)], o, 80)? == " a | 0\n 1 file changed, 0 insertions(+), 0 deletions(-)\n"
+    assert table([("a", false, 2, 1), ("long/name", true, 20, 7)], o, 80)? == " a         |   3 ++-\n long/name | Bin 7 -> 20 bytes\n 2 files changed, 2 insertions(+), 1 deletion(-)\n"
+    assert table([("dir/file", false, 300, 100)], o, 30)? == " dir/file | 400 +++++++++----\n 1 file changed, 300 insertions(+), 100 deletions(-)\n"
+    assert table([("first/second/third.c", false, 1, 1)], o, 25)?.starts_with(" .../")
+    o.count = 1
+    assert table([("a", false, 1, 0), ("b", false, 1, 0)], o, 80)? == " a | 1 +\n ...\n 2 files changed, 2 insertions(+)\n"
+    // An older git cuts names that are not ASCII in another way.
+    o.version = 2_050
+    let failed = false
+    let _ = table([("\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}\u{e4}", false, 90, 0)], o, 20) catch { NeedsGit { .. } => { failed = true; "" } }
+    assert failed
+}
+
+/// What these options show, as letters, or what is wrong with them.
+priv fn forms(options: [str]) -> str fails { Handoff } {
+    let s = plain_shape()?
+    for a in options { if !s.option(a) { return "left to git" } }
+    s.settle() catch { Handoff { .. } => return "refused" }
+    let out = ""
+    for x in [(s.raw, "r"), (s.names, "n"), (s.states, "t"), (s.numbers, "m"), (s.stat, "s"), (s.short, "h"), (s.summary, "y"), (s.patch, "p")] { if x.0 { out.push(x.1) } }
+    out
+}
+
+test "options for what is shown count in their order" {
+    assert forms(["-p", "--stat"])? == "sp"
+    assert forms(["-p", "-s"])? == ""
+    assert forms(["-p", "-s", "--raw"])? == "r"
+    assert forms(["-p", "--stat", "--name-only"])? == "n"
+    assert forms(["--name-only", "--name-status"])? == "refused"
+    assert forms(["-s", "--name-only"])? == "refused"
+    assert forms(["--name-only", "-s"])? == ""
+    assert forms(["-U5"])? == "p"
+    assert forms(["--patch-with-raw", "--summary"])? == "ryp"
+    for a in ["--word-diff", "-W", "--binary", "--dirstat", "-U-1", "--stat=80,x", "-Mx", "--diff-algorithm=best"] { assert forms([a.clone()])? == "left to git" }
+}
+
+test "-M: how alike two files have to be" {
+    for x in [("", 0u64), ("5", 30_000), ("50%", 30_000), ("05", 3_000), ("90%", 54_000), ("100%", 60_000), (".5", 30_000), ("12.5%", 0)] {
+        let s = plain_shape()?
+        let _ = s.option("-M${x.0}")
+        if x.0 != "12.5%" { assert s.alike == x.1 }
+    }
+}

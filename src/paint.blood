@@ -1,0 +1,559 @@
+/// Paints the changed files of a hit: everything that git shows of them, from raw lines to the patch.
+///
+/// git goes through the files of a commit three times: it unpacks both versions of each to find out which ones are hits, again for
+/// `--stat` and again for the patch, and compares them every time. Here each file is unpacked and compared once, and only if the
+/// search does not know already that it is no hit.
+///
+/// What cannot be painted exactly as git would is left to git, for this commit alone: `Painted.why` says so.
+namespace pickaxe
+
+/// What a commit, or some of its files, came to. The parts are printed in this order, those of several `Painted` one behind the other.
+pub struct Painted {
+    /// Why git has to show this commit, or empty.
+    why: str
+    /// How many files are shown.
+    files: u64
+    /// `--raw` or names, and `--numstat`.
+    raw: std.bytes.Bytes
+    numbers: std.bytes.Bytes
+    stats: Stats
+    summary: std.bytes.Bytes
+    patch: std.bytes.Bytes
+}
+
+pub fn Painted.new() -> Painted {
+    Painted { why: "", files: 0, raw: std.bytes.Bytes.new(), numbers: std.bytes.Bytes.new(), stats: Stats.new(), summary: std.bytes.Bytes.new(), patch: std.bytes.Bytes.new() }
+}
+
+/// Takes over what comes behind it.
+pub fn Painted.join(mut p: Painted, move o: Painted) {
+    if p.why.is_empty() { p.why = o.why.clone() }
+    if p.files == 0 && p.why.is_empty() { p = move o; return }
+    p.files += o.files
+    p.raw.push_bytes(o.raw)
+    p.numbers.push_bytes(o.numbers)
+    p.stats.join(o.stats)
+    p.summary.push_bytes(o.summary)
+    p.patch.push_bytes(o.patch)
+}
+
+/// Appends all that is shown, in git's order. `table`: `--stat`, laid out.
+pub fn Painted.print(p: Painted, s: Shape, table: [u8], mut out: std.bytes.Bytes) {
+    out.push_bytes(p.raw)
+    out.push_bytes(p.numbers)
+    out.push_bytes(table)
+    if s.short { p.stats.print_sum(mut out) }
+    out.push_bytes(p.summary)
+    if s.patch {
+        if s.raw || s.counts() || !p.summary.is_empty() { out.push_byte(if s.nul { 0 } else { '\n' }) }
+        out.push_bytes(p.patch)
+    }
+}
+
+/// What one core needs to paint.
+pub struct Painter {
+    shape: Shape
+    /// What is looked for, and by which rules a file is a hit.
+    probe: Probe
+    options: JudgeOptions
+    scratch: Vec<RegexScratch>
+    attrs: Option<Attributes>
+    rename: RenameScratch
+    hunker: Hunker
+    heads: Heads
+    /// Made when the first id is shortened: the packs' names, the folder that each is in, and whether a multi-pack-index counts.
+    abbrev: Option<Abbrev>
+    packs: Vec<str>
+    homes: Vec<u64>
+    midx: bool
+    /// `core.abbrev`, and what `--abbrev` says, as in `Query.abbrev`.
+    usual: Option<u64>
+    least: Option<u64>
+    /// Unfinished last lines with their line break, and the lines that differ.
+    line: Vec<u8>
+    lines: Vec<XdiffLine>
+}
+
+/// `packs` and `homes`: the names of the packs, and the object folder that each is in.
+pub fn Painter.new(q: Query, place: Place, packs: [str], homes: [u64]) -> Painter needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Handoff } {
+    let case = Finder.new(q, place, Records.new(), 0, Sizes.usual(), "", false)?.case
+    let scratch: Vec<RegexScratch> = []
+    match case.probe { .Lines { re } | .Matches { re } | .WholeMatches { re } => scratch.push(re.scratch()), _ => {} }
+    let options = case.options.clone()
+    options.attrs = .None
+    options.inside = []
+    Painter {
+        shape: q.shape.clone(), probe: case.probe.clone(), options, scratch,
+        attrs: (try Attributes.open(place.dir, place.repo, place.config, q.textconv)).ok(), rename: RenameScratch.new(), hunker: Hunker.new(), heads: Heads.new(place.config, q.shape.version.to_u32(), locale()),
+        abbrev: .None, packs: packs.to_vec(), homes: homes.to_vec(), midx: place.config.flag("core.multipackindex", true)?, usual: place.config.abbrev()?, least: q.abbrev, line: [], lines: [],
+    }
+}
+
+/// Another one for another core.
+pub fn Painter.like(p: Painter) -> Painter {
+    let scratch: Vec<RegexScratch> = []
+    match p.probe { .Lines { re } | .Matches { re } | .WholeMatches { re } => scratch.push(re.scratch()), _ => {} }
+    Painter {
+        shape: p.shape.clone(), probe: p.probe.clone(), options: p.options.clone(), scratch, attrs: p.attrs.clone(), rename: RenameScratch.new(), hunker: Hunker.new(), heads: p.heads.like(),
+        abbrev: p.abbrev.clone(), packs: p.packs.clone(), homes: p.homes.clone(), midx: p.midx, usual: p.usual, least: p.least, line: [], lines: [],
+    }
+}
+
+/// How the files at a path are treated, and the driver that its attribute names.
+priv fn Painter.about(mut p: Painter, path: [u8], mode: u32) -> About needs { std.sys.Fs } fails { NeedsGit } {
+    if !is_regular(mode) { return About { kind: AS_AUTO, driver: "" } }
+    let .Some(a) = std.mem.replace(mut p.attrs, .None) else { fail NeedsGit { why: "the attributes are not known" } }
+    let found = a.about(path) catch { Handoff { why } => fail NeedsGit { why } }
+    p.attrs = .Some(move a)
+    found
+}
+
+/// Pairs the files that moved. Those that came take the place of the pair, and those that went are left out.
+pub fn Painter.pair_up(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) needs { std.sys.Fs } fails { NeedsGit } {
+    if s.paired { return }
+    s.paired = true
+    if !p.options.git_renames || s.came == 0 || s.went == 0 { return }
+    let gone: Vec<RenameFile> = []
+    let come: Vec<RenameFile> = []
+    let gone_at: Vec<u64> = []
+    let come_at: Vec<u64> = []
+    for i in 0..s.rows.len() {
+        let x = s.rows[i]
+        if x.state != 'A' && x.state != 'D' { continue }
+        let new = x.state == 'A'
+        let mode = if new { x.new_mode } else { x.old_mode }
+        let kind = p.about(s.name(x), mode)?.kind
+        let f = RenameFile { path_from: x.from, path_to: x.to, mode, oid: if new { x.new } else { x.old }, text: if kind == AS_TEXT { .Text } else if kind == AS_BINARY { .Binary } else { .Auto } }
+        if new { come.push(f); come_at.push(i) } else { gone.push(f); gone_at.push(i) }
+    }
+    let matches: Vec<RenameMatch> = []
+    let found = try rename_detect(mut p.rename, s.names, gone, come, RenameOptions { min_score: p.options.alike, limit: p.options.rename_limit }, mut matches) { f, want, mut out => read_for_rename(mut r, st, f, want, mut out)? }
+    if found is .Err(e) { fail NeedsGit { why: e.why.clone() } }
+    let used: Vec<bool> = Vec.filled(gone.len(), false)
+    for n in 0..come.len() {
+        if matches[n].from == RENAME_NONE { continue }
+        let from = matches[n].from.to_u64()
+        used[from] = true
+        let x = s.rows[come_at[n]]
+        let was = s.rows[gone_at[from]]
+        x.was_from = was.from
+        x.was_to = was.to
+        x.old_mode = was.old_mode
+        x.old = was.old
+        x.old_value = was.old_value
+        x.state = 'R'
+        x.score = matches[n].score
+        // Each has said that it knows all about the side where it had no file.
+        x.known = (x.known & (NEW_COUNTED | NEW_BINARY)) | (was.known & (OLD_COUNTED | OLD_BINARY)) | ((x.known | was.known) & HOPELESS)
+        s.rows[come_at[n]] = x
+    }
+    let kept: Vec<Row> = Vec.with_capacity(s.rows.len())
+    let n: u64 = 0
+    for i in 0..s.rows.len() {
+        if n < gone_at.len() && gone_at[n] == i { n += 1; if used[n - 1] { continue } }
+        kept.push(s.rows[i])
+    }
+    s.rows = move kept
+}
+
+/// Where a file's text is: in a slot of the reader, or, for a submodule and for no file at all, in `own`.
+@derive(Copy)
+struct Loaded1 { slot: u64, there: bool }
+
+/// Loads a version. `HALTED` when nobody wants it any more.
+priv fn load_version(mut r: Reader, st: Store, mode: u32, oid: [u8], mut own: Vec<u8>) -> Loaded1 needs { std.sys.Fs } fails { NeedsGit } {
+    own.clear()
+    if mode == 0 { return Loaded1 { slot: 0, there: false } }
+    if mode == 0o160000 {
+        own.push_bytes(module_line(oid))
+        return Loaded1 { slot: 0, there: false }
+    }
+    let slot = r.load_oid(st, oid) catch { Handoff { why } => fail NeedsGit { why } }
+    if r.kinds[slot] != KIND_BLOB { fail NeedsGit { why: "a file is no file" } }
+    Loaded1 { slot, there: true }
+}
+
+/// Which lines around the middle two versions share, in bytes: whole lines at the beginning and at the end.
+priv fn common_lines(a: [u8], b: [u8]) -> (u64, u64) {
+    let same = std.bytes.common_prefix_len(a, b)
+    let head: u64 = 0
+    if std.bytes.rfind_byte(a[0..same], '\n') is .Some(at) { head = at + 1 }
+    (head, xdiff_common_tail_lines(a[head..], b[head..]))
+}
+
+/// Whether a line of `d` matches: nothing, or that nobody but git can tell. `ends`: `d` goes up to the end of the file, where a line may
+/// be unfinished, and git looks at it with a line break.
+priv fn Painter.has_match(mut p: Painter, re: Regex, d: [u8], ends: bool) -> RegexVerdict {
+    let to = d.len()
+    if ends && to > 0 && d[to - 1] != '\n' {
+        let from: u64 = 0
+        if std.bytes.rfind_byte(d, '\n') is .Some(at) { from = at + 1 }
+        p.line.clear()
+        p.line.push_bytes(d[from..])
+        p.line.push('\n')
+        let v = re.matches(mut p.scratch[0], p.line)
+        if v != .No { return v }
+        to = from
+    }
+    if to == 0 { return .No }
+    re.next_line(mut p.scratch[0], d[0..to], 0).verdict
+}
+
+/// Whether two versions make a hit. `true` in `compared`: `hunker` has the lines that differ, as the patch wants them.
+priv fn Painter.is_hit(mut p: Painter, a: [u8], b: [u8], mut compared: bool) -> bool fails { NeedsGit } {
+    let unsure = NeedsGit { why: "a line that depends on the locale" }
+    let probe = std.mem.replace(mut p.probe, .WholeText { needle: Needle.new(b"x", false) })
+    let answer: Result<bool, NeedsGit> = try {
+        match probe {
+            .Text { needle } => {
+                let (head, tail) = common_lines(a, b)
+                .Ok(needle.count(a[head..a.len() - tail]) != needle.count(b[head..b.len() - tail]))
+            },
+            .WholeText { needle } => .Ok(needle.count(a) != needle.count(b)),
+            .Matches { re } | .WholeMatches { re } => {
+                let x = re.count(mut p.scratch[0], a, 0)
+                let y = re.count(mut p.scratch[0], b, 0)
+                if !x.sure || !y.sure { fail unsure }
+                .Ok(x.count != y.count)
+            },
+            .Lines { re } => {
+                let (head, tail) = common_lines(a, b)
+                let x = p.has_match(re, a[head..a.len() - tail], tail == 0)
+                let y = p.has_match(re, b[head..b.len() - tail], tail == 0)
+                if x == .No && y == .No { return_no() } else {
+                    // Any line that differs shows up as changed when there is nothing on the other side.
+                    if a.len() == 0 || b.len() == 0 { if x == .Unsure || y == .Unsure { fail unsure }; .Ok(true) }
+                    else {
+                        let o = p.shape.hunks
+                        o.algorithm = .Myers
+                        p.hunker.compare(a, b, o)?
+                        compared = p.shape.hunks.algorithm == .Myers
+                        .Ok(p.changed_matches(re, a, b)?)
+                    }
+                }
+            },
+        }
+    } catch { e => .Err(e) }
+    p.probe = move probe
+    (move answer)?
+}
+
+priv fn return_no() -> Result<bool, NeedsGit> { .Ok(false) }
+
+/// Whether one of the lines that differ matches.
+priv fn Painter.changed_matches(mut p: Painter, re: Regex, a: [u8], b: [u8]) -> bool fails { NeedsGit } {
+    for side in 0u64..2 {
+        let d: [u8] = if side == 0 { a } else { b }
+        p.lines.clear()
+        if side == 0 { p.hunker.gone_lines(d, mut p.lines) } else { p.hunker.come_lines(d, mut p.lines) }
+        for i in 0..p.lines.len() {
+            let l = p.lines[i]
+            let v = p.has_match(re, d[l.from.to_u64()..l.to.to_u64()], l.to.to_u64() == d.len())
+            if v == .Yes { return true }
+            if v == .Unsure { fail NeedsGit { why: "a line that depends on the locale" } }
+        }
+    }
+    false
+}
+
+/// The length of a short id.
+priv fn Painter.shorten(mut p: Painter, st: Store, oid: [u8], least: Option<u64>) -> u64 needs { std.sys.Fs } fails { NeedsGit } {
+    let .Some(x) = std.mem.replace(mut p.abbrev, .None) else {
+        let made = Abbrev.new(st, p.packs, p.homes, p.midx) catch { Handoff { why } => fail NeedsGit { why } }
+        let n = made.length(st, oid, least)
+        p.abbrev = .Some(move made)
+        return n
+    }
+    let n = x.length(st, oid, least)
+    p.abbrev = .Some(move x)
+    n
+}
+
+/// Paints the files from number `from` up to `to`. The sheet has been paired.
+pub fn Painter.paint(mut p: Painter, mut r: Reader, st: Store, s: Sheet, from: u64, to: u64) -> Painted needs { std.sys.Fs } {
+    let out = Painted.new()
+    let done = try {
+        for i in from..to { p.paint_row(mut r, st, s, s.rows[i], mut out)?; r.tidy() }
+        ""
+    } catch { NeedsGit { why } => why.clone() }
+    if !done.is_empty() { out = Painted.new(); out.why = move done }
+    out
+}
+
+priv fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x: Row, mut out: Painted) needs { std.sys.Fs } fails { NeedsGit } {
+    let old_about = p.about(s.old_name(x), x.old_mode)?
+    let new_about = if x.state == 'R' || x.old_mode == 0 { p.about(s.name(x), x.new_mode)? } else if is_regular(x.new_mode) == is_regular(x.old_mode) { old_about.clone() } else { p.about(s.name(x), x.new_mode)? }
+    if old_about.kind == AS_CONVERTED || new_about.kind == AS_CONVERTED { fail NeedsGit { why: "a file that is converted" } }
+    let same = std.bytes.eq(x.old, x.new)
+    // Whether git takes a side for binary: known, or to be found out.
+    let old_binary = old_about.kind == AS_BINARY || (old_about.kind == AS_AUTO && (x.known & OLD_BINARY) != 0)
+    let new_binary = new_about.kind == AS_BINARY || (new_about.kind == AS_AUTO && (x.known & NEW_BINARY) != 0)
+    let passes = p.options.lines && !p.options.as_text
+    let a_own: Vec<u8> = []
+    let b_own: Vec<u8> = []
+    let a_at = Loaded1 { slot: 0, there: false }
+    let b_at = a_at
+    let loaded = false
+    let compared = false
+    if !p.shape.all {
+        if same || (passes && (old_binary || new_binary)) { return }
+        if (x.known & HOPELESS) != 0 { fail NeedsGit { why: "a text that depends on the locale" } }
+        let settled = false
+        if (x.known & (OLD_COUNTED | NEW_COUNTED)) == (OLD_COUNTED | NEW_COUNTED) {
+            if x.old_value != x.new_value { settled = true } else if x.old_value == 0 || !p.options.lines { return }
+        }
+        if !settled {
+            a_at = load_version(mut r, st, x.old_mode, x.old, mut a_own)?
+            b_at = load_version(mut r, st, x.new_mode, x.new, mut b_own)?
+            loaded = true
+            let a: [u8] = if a_at.there { r.data[a_at.slot].view_of() } else { a_own.view_of() }
+            let b: [u8] = if b_at.there { r.data[b_at.slot].view_of() } else { b_own.view_of() }
+            if passes && ((old_about.kind == AS_AUTO && is_binary(a)) || (new_about.kind == AS_AUTO && is_binary(b))) { return }
+            if a.len() > XDIFF_MAX_SIZE || b.len() > XDIFF_MAX_SIZE { fail NeedsGit { why: "a very large file" } }
+            if !p.is_hit(a, b, mut compared)? { return }
+        }
+    }
+    out.files += 1
+    p.paint_names(st, s, x, mut out)?
+    if !p.shape.compares() { return }
+    if p.shape.modules && (x.old_mode == 0o160000 || x.new_mode == 0o160000) && p.shape.patch { fail NeedsGit { why: "a submodule is shown in another way" } }
+
+    // Files that are known to be binary need not be unpacked to say that they differ.
+    let binary = old_binary || new_binary
+    if !loaded && (!binary || x.state == 'T' || (p.shape.patch && p.options.as_text)) {
+        a_at = load_version(mut r, st, x.old_mode, x.old, mut a_own)?
+        b_at = load_version(mut r, st, x.new_mode, x.new, mut b_own)?
+        loaded = true
+    }
+    // Else only their sizes are wanted: they are printed, and a new one that is empty differs from nothing in nothing.
+    let a_size = if loaded { 0 } else { size_there(mut r, st, x.old_mode, x.old)? }
+    let b_size = if loaded { 0 } else { size_there(mut r, st, x.new_mode, x.new)? }
+    let none: [u8] = []
+    let a: [u8] = if a_at.there { r.data[a_at.slot].view_of() } else { a_own.view_of() }
+    let b: [u8] = if b_at.there { r.data[b_at.slot].view_of() } else { b_own.view_of() }
+    if loaded {
+        a_size = a.len()
+        b_size = b.len()
+        old_binary = old_about.kind == AS_BINARY || (old_about.kind == AS_AUTO && is_binary(a))
+        new_binary = new_about.kind == AS_BINARY || (new_about.kind == AS_AUTO && is_binary(b))
+        binary = old_binary || new_binary
+        if a.len() > XDIFF_MAX_SIZE || b.len() > XDIFF_MAX_SIZE { fail NeedsGit { why: "a very large file" } }
+    }
+    if p.shape.counts() {
+        let (come, gone) = (0u64, 0u64)
+        if binary { if !same { come = b_size; gone = a_size } }
+        else if !same {
+            if !compared { p.hunker.compare(a, b, p.shape.hunks)?; compared = true }
+            come = p.hunker.come()
+            gone = p.hunker.gone()
+        }
+        p.paint_counts(s, x, binary, come, gone, mut out)?
+    }
+    if !p.shape.patch { return }
+    let rule = p.heads.rule(old_about.driver)
+    if rule == 0 { rule = p.heads.rule(new_about.driver) }
+    let text = p.options.as_text
+    if x.state == 'T' {
+        // A file that turns into a link is shown as gone, and the link as new.
+        p.paint_patch(st, s, x, a, none, if text || !old_binary { AS_LINES } else if a.len() > 0 { AS_BYTES } else { AS_EMPTY }, rule, false, 1, mut out.patch)?
+        p.paint_patch(st, s, x, none, b, if text || !new_binary { AS_LINES } else if b.len() > 0 { AS_BYTES } else { AS_EMPTY }, rule, false, 2, mut out.patch)?
+        return
+    }
+    let how = if text || !binary { AS_LINES } else if same || a_size + b_size == 0 { AS_EMPTY } else { AS_BYTES }
+    p.paint_patch(st, s, x, a, b, how, rule, compared, 0, mut out.patch)?
+}
+
+/// How the content of a pair is shown: line by line, as binary files that differ, or not at all since it does not.
+const AS_LINES: u8 = 0
+const AS_BYTES: u8 = 1
+const AS_EMPTY: u8 = 2
+
+/// How long a version is, without unpacking a large one.
+priv fn size_there(mut r: Reader, st: Store, mode: u32, oid: [u8]) -> u64 needs { std.sys.Fs } fails { NeedsGit } {
+    if mode == 0 { return 0 }
+    if mode == 0o160000 { return 59 }
+    r.size_of(st, oid) catch { Handoff { why } => fail NeedsGit { why } }
+}
+
+/// What a submodule looks like in a diff.
+priv fn module_line(oid: [u8]) -> std.bytes.Bytes {
+    let text = std.bytes.Bytes.with_capacity(64)
+    text.push_str("Subproject commit ")
+    push_hex(mut text, oid, 40)
+    text.push_byte('\n')
+    text
+}
+
+/// Reads for the rename detection.
+priv fn read_for_rename(mut r: Reader, st: Store, f: RenameFile, want: RenameWant, mut out: Vec<u8>) -> u64 needs { std.sys.Fs } fails { Handoff } {
+    if f.mode == 0o160000 {
+        if want == .Content { out.push_bytes(module_line(f.oid)) }
+        return 59
+    }
+    if want == .Size { return r.size_of(st, f.oid)? }
+    let slot = r.load_oid(st, f.oid)?
+    out.push_bytes(r.data[slot])
+    let n = r.data[slot].len()
+    r.tidy()
+    n
+}
+
+priv fn push_mode(mut out: std.bytes.Bytes, mode: u32) {
+    // Six octal digits.
+    for k in 0u32..6 { out.push_byte('0' + ((mode >> (15 - k * 3)) & 7).to_u8()) }
+}
+
+/// The lines that need no content: `--raw`, the names and `--summary`.
+priv fn Painter.paint_names(mut p: Painter, st: Store, s: Sheet, x: Row, mut out: Painted) needs { std.sys.Fs } fails { NeedsGit } {
+    let name = s.name(x)
+    let (high, nul) = (p.shape.high, p.shape.nul)
+    let gap: u8 = if nul { 0 } else { '\t' }
+    let end: u8 = if nul { 0 } else { '\n' }
+    if p.shape.raw || p.shape.states {
+        if p.shape.raw {
+            out.raw.push_byte(':')
+            push_mode(mut out.raw, x.old_mode)
+            out.raw.push_byte(' ')
+            push_mode(mut out.raw, x.new_mode)
+            out.raw.push_byte(' ')
+            let least = if p.least is .Some(n) { p.least } else { p.usual }
+            for oid in [x.old, x.new] {
+                let n = p.shorten(st, oid, least)?
+                push_hex(mut out.raw, oid, n)
+                out.raw.push_byte(' ')
+            }
+        }
+        out.raw.push_byte(x.state)
+        if x.state == 'R' {
+            let n = x.score.to_u64() * 100 / RENAME_MAX_SCORE
+            if n < 100 { out.raw.push_byte('0') }
+            if n < 10 { out.raw.push_byte('0') }
+            out.raw.push_u64(n)
+        }
+        out.raw.push_byte(gap)
+        if x.state == 'R' {
+            if nul { out.raw.push_bytes(s.old_name(x)) } else { push_quoted(mut out.raw, s.old_name(x), high) }
+            out.raw.push_byte(gap)
+        }
+    }
+    if p.shape.raw || p.shape.states || p.shape.names {
+        if nul { out.raw.push_bytes(name) } else { push_quoted(mut out.raw, name, high) }
+        out.raw.push_byte(end)
+    }
+    if !p.shape.summary { return }
+    if x.state == 'A' || x.state == 'D' {
+        out.summary.push_str(if x.state == 'A' { " create mode " } else { " delete mode " })
+        push_mode(mut out.summary, if x.state == 'A' { x.new_mode } else { x.old_mode })
+        out.summary.push_byte(' ')
+        push_quoted(mut out.summary, name, high)
+        out.summary.push_byte('\n')
+        return
+    }
+    if x.state == 'R' {
+        out.summary.push_str(" rename ")
+        push_renamed(mut out.summary, s.old_name(x), name, high)
+        out.summary.push_str(" (")
+        out.summary.push_u64(x.score.to_u64() * 100 / RENAME_MAX_SCORE)
+        out.summary.push_str("%)\n")
+    }
+    if x.old_mode == x.new_mode { return }
+    out.summary.push_str(" mode change ")
+    push_mode(mut out.summary, x.old_mode)
+    out.summary.push_str(" => ")
+    push_mode(mut out.summary, x.new_mode)
+    if x.state != 'R' { out.summary.push_byte(' '); push_quoted(mut out.summary, name, high) }
+    out.summary.push_byte('\n')
+}
+
+/// What `--compact-summary` adds to a name.
+priv fn note_about(x: Row) -> str {
+    let link: u32 = 0o120000
+    if x.state == 'A' { return if x.new_mode == link { "new +l" } else if x.new_mode == 0o100755 { "new +x" } else { "new" } }
+    if x.state == 'D' { return "gone" }
+    if x.old_mode == link && x.new_mode != link { "mode -l" } else if x.old_mode != link && x.new_mode == link { "mode +l" }
+    else if x.old_mode == 0o100644 && x.new_mode == 0o100755 { "mode +x" } else if x.old_mode == 0o100755 && x.new_mode == 0o100644 { "mode -x" } else { "" }
+}
+
+/// `--numstat`, and the row of `--stat`.
+priv fn Painter.paint_counts(mut p: Painter, s: Sheet, x: Row, binary: bool, come: u64, gone: u64, mut out: Painted) fails { NeedsGit } {
+    let (high, nul) = (p.shape.high, p.shape.nul)
+    let from = out.stats.text.len()
+    if x.state == 'R' { push_renamed(mut out.stats.text, s.old_name(x), s.name(x), high) } else { push_quoted(mut out.stats.text, s.name(x), high) }
+    let note = if p.shape.notes { note_about(x) } else { "" }
+    if !note.is_empty() { out.stats.text.push_str(" ("); out.stats.text.push_str(note); out.stats.text.push_byte(')') }
+    if p.shape.numbers {
+        if binary { out.numbers.push_str("-\t-\t") } else { out.numbers.push_u64(come); out.numbers.push_byte('\t'); out.numbers.push_u64(gone); out.numbers.push_byte('\t') }
+        if nul {
+            if x.state == 'R' { out.numbers.push_byte(0); out.numbers.push_bytes(s.old_name(x)); out.numbers.push_byte(0) }
+            out.numbers.push_bytes(s.name(x))
+            out.numbers.push_byte(0)
+        } else {
+            if x.state == 'R' { out.numbers.push_bytes(out.stats.text.view_of()[from..]) } else { push_quoted(mut out.numbers, s.name(x), high) }
+            out.numbers.push_byte('\n')
+        }
+    }
+    out.stats.add(from, if p.shape.stat { p.shape.version } else { std.u64.MAX }, binary, come, gone)?
+}
+
+/// The patch of a pair. `half`: of a file that turns into something else only the old side, 1, or the new one, 2.
+priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8], b: [u8], how: u8, rule: u32, compared: bool, half: u8, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { NeedsGit } {
+    let start = out.len()
+    let high = p.shape.high
+    let old_mode: u32 = if half == 2 { 0 } else { x.old_mode }
+    let new_mode: u32 = if half == 1 { 0 } else { x.new_mode }
+    let nobody: [u8; 20] = [0; 20]
+    let old: [u8; 20] = if old_mode == 0 { nobody } else { x.old }
+    let new: [u8; 20] = if new_mode == 0 { nobody } else { x.new }
+    out.push_str("diff --git ")
+    push_two_quoted(mut out, p.shape.before, s.old_name(x), high)
+    out.push_byte(' ')
+    push_two_quoted(mut out, p.shape.after, s.name(x), high)
+    out.push_byte('\n')
+    // Without any of these lines there has to be something to say about the content.
+    let must = true
+    if old_mode == 0 { out.push_str("new file mode "); push_mode(mut out, new_mode); out.push_byte('\n') }
+    else if new_mode == 0 { out.push_str("deleted file mode "); push_mode(mut out, old_mode); out.push_byte('\n') }
+    else if old_mode != new_mode {
+        out.push_str("old mode ")
+        push_mode(mut out, old_mode)
+        out.push_str("\nnew mode ")
+        push_mode(mut out, new_mode)
+        out.push_byte('\n')
+    } else { must = x.state == 'R' }
+    if x.state == 'R' {
+        out.push_str("similarity index ")
+        out.push_u64(x.score.to_u64() * 100 / RENAME_MAX_SCORE)
+        out.push_str("%\nrename from ")
+        push_quoted(mut out, s.old_name(x), high)
+        out.push_str("\nrename to ")
+        push_quoted(mut out, s.name(x), high)
+        out.push_byte('\n')
+    }
+    if !std.bytes.eq(old, new) {
+        out.push_str("index ")
+        // `--no-abbrev` is not meant for this line.
+        let least = if p.least is .Some(n) { if n > 0 { p.least } else { p.usual } } else { p.usual }
+        push_hex(mut out, old, if p.shape.full_index { 40 } else { p.shorten(st, old, least)? })
+        out.push_str("..")
+        push_hex(mut out, new, if p.shape.full_index { 40 } else { p.shorten(st, new, least)? })
+        if old_mode == new_mode { out.push_byte(' '); push_mode(mut out, old_mode) }
+        out.push_byte('\n')
+    }
+    let content = how == AS_BYTES || (how == AS_LINES && !std.bytes.eq(old, new) && a.len() + b.len() > 0)
+    if !content { if !must { out.truncate(start) }; return }
+    let from = out.len()
+    out.push_str(if how == AS_BYTES { "Binary files " } else { "--- " })
+    let named = out.len()
+    if old_mode == 0 { out.push_str("/dev/null") } else { push_two_quoted(mut out, p.shape.before, s.old_name(x), high) }
+    if how == AS_LINES && std.bytes.find_byte(out.view_of(), named, out.len(), ' ') < out.len() { out.push_byte('\t') }
+    out.push_str(if how == AS_BYTES { " and " } else { "\n+++ " })
+    named = out.len()
+    if new_mode == 0 { out.push_str("/dev/null") } else { push_two_quoted(mut out, p.shape.after, s.name(x), high) }
+    if how == AS_LINES && std.bytes.find_byte(out.view_of(), named, out.len(), ' ') < out.len() { out.push_byte('\t') }
+    if how == AS_BYTES { out.push_str(" differ\n"); return }
+    out.push_byte('\n')
+    let body = out.len()
+    if !compared { p.hunker.compare(a, b, p.shape.hunks)? }
+    p.hunker.print(a, b, p.shape.hunks, mut p.heads, rule, mut out)?
+    if out.len() == body { out.truncate(if must { from } else { start }) }
+}

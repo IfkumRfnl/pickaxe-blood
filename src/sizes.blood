@@ -70,6 +70,8 @@ pub struct Sizes {
     vast: u64
     /// How much there has to be in some hits for git to show them on its own, while others are shown by another one.
     shown: u64
+    /// How much one core unpacks to paint a hit, or a part of one, before another core is worth it.
+    canvas: u64
     /// What a reader keeps unpacked, or 0 for what is usual where it is used.
     memory: u64
     /// Buffers larger than this are given back.
@@ -90,7 +92,7 @@ pub fn Sizes.usual() -> Sizes {
         look: 1_500_000, glance: 300_000, heavy: 8_000_000, bet: 4_000_000, patience: 2_000_000, vast: 1_000_000_000,
         // To start a process takes much longer on Windows.
         shown: if std.os.target() is .Windows { 8_000_000 } else { 1_500_000 },
-        memory: 0, spare: 8_000_000, cells: 1 << 18, print: 32_768,
+        canvas: 1_000_000, memory: 0, spare: 8_000_000, cells: 1 << 18, print: 32_768,
     }
 }
 
@@ -113,7 +115,7 @@ pub fn Sizes.read() -> Sizes needs { std.sys.Env } {
         single: setting("PICKAXE_SINGLE", u.single), every: setting("PICKAXE_EVERY", u.every), alone: setting("PICKAXE_ALONE", u.alone),
         ahead: setting("PICKAXE_AHEAD", u.ahead), rounds: setting("PICKAXE_ROUNDS", u.rounds), steps: setting("PICKAXE_STEPS", u.steps), samples: setting("PICKAXE_SAMPLES", u.samples),
         look: setting("PICKAXE_LOOK", u.look), glance: setting("PICKAXE_GLANCE", u.glance), heavy: setting("PICKAXE_HEAVY", u.heavy), bet: setting("PICKAXE_BET", u.bet), patience: setting("PICKAXE_PATIENCE", u.patience), shown: setting("PICKAXE_SHOWN", u.shown), vast: setting("PICKAXE_VAST", u.vast),
-        memory: setting("PICKAXE_MEMORY", u.memory), spare: setting("PICKAXE_SPARE", u.spare), cells: setting("PICKAXE_CELLS", u.cells), print: setting("PICKAXE_PRINT", u.print),
+        canvas: setting("PICKAXE_CANVAS", u.canvas), memory: setting("PICKAXE_MEMORY", u.memory), spare: setting("PICKAXE_SPARE", u.spare), cells: setting("PICKAXE_CELLS", u.cells), print: setting("PICKAXE_PRINT", u.print),
     }
     // The one that is meant for users.
     let mb = setting("PICKAXE_CACHE_MB", 0)

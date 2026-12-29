@@ -1,0 +1,126 @@
+/// Paints the hits of a search on all cores, many at a time, and hands them out in order.
+///
+/// A window of hits is painted, then printed, then the next and larger one. A commit with a lot in it is painted in parts,
+/// so that nobody waits long at the end of a window.
+namespace pickaxe
+
+/// One core's painter, what it keeps unpacked, and what it has done: which commit, which part of it.
+struct Easel { painter: Painter, reader: Reader, done: Vec<(u64, u64, Painted)>, sheets: Vec<(u64, Sheet)> }
+
+pub struct Press { easels: Vec<Easel> }
+
+pub fn Press.new(move first: Painter) -> Press { Press { easels: [Easel { painter: move first, reader: Reader.new(0), done: [], sheets: [] }] } }
+
+/// Which files of which sheet one core paints at a time.
+@derive(Copy)
+struct Piece { sheet: u64, from: u64, to: u64 }
+
+/// Roughly how much has to be unpacked to paint a file.
+priv fn weight_of(mut r: Reader, st: Store, s: Shape, lines: bool, x: Row) -> u64 needs { std.sys.Fs } {
+    let known = (x.known & (OLD_COUNTED | NEW_COUNTED)) == (OLD_COUNTED | NEW_COUNTED)
+    // One that is no hit is only passed over.
+    if !s.all && known && x.old_value == x.new_value && (x.old_value == 0 || !lines) { return 0 }
+    if known && !s.compares() { return 0 }
+    let sum: u64 = 0
+    if is_regular(x.old_mode) { sum += r.heft(st, x.old) }
+    if is_regular(x.new_mode) { sum += r.heft(st, x.new) }
+    sum
+}
+
+/// Paints these commits, and answers one `Painted` for each. `r` is what this core has unpacked so far.
+pub fn Press.paint(mut p: Press, st: Store, mut sheets: Vec<Sheet>, mut r: Reader) -> Vec<Painted> needs { std.sys.Fs, std.tasks.Tasks } {
+    let s = p.easels[0].painter.shape.clone()
+    let lines = p.easels[0].painter.options.lines
+    let weights: Vec<u64> = []
+    let all: u64 = 0
+    for x in sheets {
+        let sum: u64 = 1024
+        for row in x.rows { sum += 64 + weight_of(mut r, st, s, lines, row) }
+        weights.push(sum)
+        all += sum
+    }
+    r.tidy()
+    let out: Vec<Painted> = []
+    let workers = std.num.min(std.tasks.Tasks.width(), all / st.sizes.canvas + 1)
+    if workers == 1 {
+        for i in 0..sheets.len() { out.push(p.easels[0].painter.paint_whole(mut r, st, mut sheets[i])) }
+        return out
+    }
+    let budget = st.sizes.share(workers)
+    while p.easels.len() < workers { let more = p.easels[0].painter.like(); p.easels.push(Easel { painter: move more, reader: Reader.new(budget), done: [], sheets: [] }) }
+    if p.easels[0].reader.budget == 0 { p.easels[0].reader = Reader.new(budget) }
+
+    // Files that moved are paired first in what is to be divided.
+    let pairs: Vec<u64> = []
+    for i in 0..sheets.len() { if weights[i] > st.sizes.canvas && sheets[i].came > 0 && sheets[i].went > 0 { pairs.push(i) } }
+    if pairs.len() > 0 {
+        let next = std.sync.Atomic.new(0u64)
+        std.tasks.par_for_chunks_mut(mut p.easels[0..std.num.min(workers, pairs.len())], 1) { _, mut one =>
+            while true {
+                let k = next.fetch_add(1, .Relaxed)
+                if k >= pairs.len() || st.halt.load(.Relaxed) { break }
+                let mine = sheets[pairs[k]].clone()
+                if (try one[0].painter.pair_up(mut one[0].reader, st, mut mine)) is .Ok(_) { one[0].sheets.push((pairs[k], move mine)) }
+            }
+        }
+        for k in 0..p.easels.len() { for x in move std.mem.take(mut p.easels[k].sheets) { let (i, sheet) = move x; sheets[i] = move sheet } }
+    }
+    let pieces: Vec<Piece> = []
+    for i in 0..sheets.len() {
+        let x = sheets[i]
+        if weights[i] <= st.sizes.canvas || (!x.paired && x.came > 0 && x.went > 0) || x.rows.len() < 2 { pieces.push(Piece { sheet: i, from: 0, to: x.rows.len() }); continue }
+        let from: u64 = 0
+        let sum: u64 = 0
+        for k in 0..x.rows.len() {
+            sum += 64 + weight_of(mut r, st, s, lines, x.rows[k])
+            if sum >= st.sizes.canvas || k + 1 == x.rows.len() { pieces.push(Piece { sheet: i, from, to: k + 1 }); from = k + 1; sum = 0 }
+        }
+    }
+    let next = std.sync.Atomic.new(0u64)
+    std.tasks.par_for_chunks_mut(mut p.easels[0..std.num.min(workers, std.num.max(pieces.len(), 1))], 1) { _, mut one =>
+        while true {
+            let k = next.fetch_add(1, .Relaxed)
+            if k >= pieces.len() || st.halt.load(.Relaxed) { break }
+            let c = pieces[k]
+            let whole = c.from == 0 && c.to == sheets[c.sheet].rows.len()
+            let got = if whole && !sheets[c.sheet].paired {
+                let mine = sheets[c.sheet].clone()
+                one[0].painter.paint_whole(mut one[0].reader, st, mut mine)
+            } else { one[0].painter.paint(mut one[0].reader, st, sheets[c.sheet], c.from, c.to) }
+            one[0].done.push((k, c.sheet, move got))
+        }
+    }
+    let parts: Vec<Option<Painted>> = []
+    for _ in 0..pieces.len() { parts.push(.None) }
+    for k in 0..p.easels.len() { for x in move std.mem.take(mut p.easels[k].done) { let (at, _, got) = move x; parts[at] = .Some(move got) } }
+    for _ in 0..sheets.len() { out.push(Painted.new()) }
+    for k in 0..pieces.len() {
+        match std.mem.replace(mut parts[k], .None) {
+            .Some(got) => out[pieces[k].sheet].join(move got),
+            .None => { out[pieces[k].sheet].why = HALTED },
+        }
+    }
+    out
+}
+
+/// Paints a commit from its files as the trees list them.
+pub fn Painter.paint_whole(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) -> Painted needs { std.sys.Fs } {
+    if (try p.pair_up(mut r, st, mut s)) is .Err(e) { let out = Painted.new(); out.why = e.why.clone(); return out }
+    p.paint(mut r, st, s, 0, s.rows.len())
+}
+
+/// The changed files of a commit from its trees, 20 bytes each: its own and that of its parent, if it has one.
+pub fn sheet_of_trees(mut r: Reader, st: Store, trees: [u8], limits: PathSpec) -> Sheet needs { std.sys.Fs } fails { Handoff } {
+    let d = TreeDiffs.new()
+    let w = TreeWalker.new()
+    diff_trees(mut r, st, mut w, if trees.len() > 20 { .Some(trees[20..40]) } else { .None }, trees[0..20], limits, mut d)?
+    let s = Sheet.new()
+    let none: [u8; 20] = [0; 20]
+    for i in 0..d.pairs.len() / 3 {
+        let (old, new) = (d.pairs[i * 3 + 1], d.pairs[i * 3 + 2])
+        s.add(d.paths.at(d.pairs[i * 3].to_u64()), git_mode(old), if old == 0 { none[0..] } else { d.blobs.id((old & BLOB_MASK).to_u64()) },
+            git_mode(new), if new == 0 { none[0..] } else { d.blobs.id((new & BLOB_MASK).to_u64()) })
+    }
+    r.tidy()
+    s
+}

@@ -871,7 +871,8 @@ pub fn Printer.new(now: i64) -> Printer {
 }
 
 /// Appends the whole header of a commit, with what git puts between it and the one before.
-/// `diff` says that a diff follows (`--name-only`, `-p`, but not just `-s`): git then adds a line.
+/// `diff` says that a diff follows (`--name-only`, `-p`, but not just `-s`): git then adds a line, with three
+/// `dashes` in it when both `--stat` and a patch are shown.
 /// The caller appends the diff itself. On `NeedsGit` neither `out` nor the printer has changed.
 /// Takes in what git printed for one commit on its own.
 pub fn Printer.add_foreign(mut p: Printer, f: Format, text: [u8], mut out: std.bytes.Bytes) {
@@ -880,7 +881,7 @@ pub fn Printer.add_foreign(mut p: Printer, f: Format, text: [u8], mut out: std.b
     out.push_bytes(text)
 }
 
-pub fn Printer.commit(mut p: Printer, f: Format, c: Commit, people: Mailmap, diff: bool, mut out: std.bytes.Bytes)
+pub fn Printer.commit(mut p: Printer, f: Format, c: Commit, people: Mailmap, diff: bool, dashes: bool, mut out: std.bytes.Bytes)
     needs { std.sys.Clock } fails { NeedsGit }
 {
     let start = out.len()
@@ -893,7 +894,7 @@ pub fn Printer.commit(mut p: Printer, f: Format, c: Commit, people: Mailmap, dif
     p.shown = true
     if f.blank { return }
     if f.terminator { out.push_byte(f.end) }
-    if diff && !(f.kind is .Oneline) { out.push_byte('\n') }
+    if diff && !(f.kind is .Oneline) { out.push_str(if dashes { "---\n" } else { "\n" }) }
 }
 
 /// The object as git's C strings see it: up to the first NUL.

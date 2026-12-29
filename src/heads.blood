@@ -1,0 +1,19 @@
+/// Stand-in with git's default rule only, until the real one is merged.
+namespace pickaxe
+
+pub struct Heads { nothing: u8 }
+pub fn Heads.new(_config: Config, _version: u32, _where: Locale) -> Heads { Heads { nothing: 0 } }
+pub fn Heads.like(_h: Heads) -> Heads { Heads { nothing: 0 } }
+pub fn Heads.rule(mut h: Heads, _driver: str) -> u32 { h.nothing = 0; 0 }
+
+/// Where in `line` the text after the second `@@` is.
+pub fn Heads.find(mut h: Heads, rule: u32, line: [u8]) -> Option<(u64, u64)> fails { NeedsGit } {
+    if rule != 0 { fail NeedsGit { why: "only the default rule so far" } }
+    h.nothing = 0
+    if line.len() == 0 { return .None }
+    let c = line[0]
+    if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c == '_' || c == '$') { return .None }
+    let to = std.num.min(line.len(), 80)
+    while line[to - 1] == ' ' || line[to - 1] == '\t' || line[to - 1] == '\n' || line[to - 1] == '\r' { to -= 1 }
+    .Some((0, to))
+}

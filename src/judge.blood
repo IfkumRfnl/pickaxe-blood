@@ -13,6 +13,10 @@ pub struct JudgeOptions {
     /// Git looks for renames when it shows the commits, whether or not we do.
     git_renames: bool
     rename_limit: i64
+    /// How alike files have to be to be paired, out of 60000, or 0 for the usual half.
+    alike: u64
+    /// Git shows no context, and then cuts off the common end of two versions before it compares them.
+    trims: bool
     /// No commit without `CROWD` can exceed this limit. See `Sizes.crowd`.
     crowd: u64
     /// Which paths count, by path number.
@@ -231,7 +235,7 @@ priv fn Judge.pair(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u6
     if k.options.loose { return .AskGit }
     let .Lines { re } = k.probe else { return .No }
     if settled.lookup((old.to_u64() << 32) | new.to_u64()) is .Some(v) { return v }
-    j.diff_lines(h, st, re, old, new)?
+    j.diff_lines(h, st, re, k.options.trims, old, new)?
 }
 
 /// A pair of which a program converts at least one side: git searches what the program makes of it.
@@ -266,7 +270,7 @@ priv fn Judge.converted_pair(mut j: Judge, h: History, st: Store, k: Case, old: 
                 if k.options.loose { return .AskGit }
                 let ta = std.mem.take(mut texts[0])
                 let tb = std.mem.take(mut texts[1])
-                return j.compare_lines(re, mut ta, mut tb)
+                return j.compare_lines(re, k.options.trims, mut ta, mut tb)
             },
         }
     }
@@ -359,24 +363,24 @@ pub fn Case.find_silent(mut k: Case, h: History, wanted: [FileAt]) {
 }
 
 /// Both versions have the same matching lines. One that moved still counts.
-priv fn Judge.diff_lines(mut j: Judge, h: History, st: Store, re: Regex, old: u32, new: u32) -> Verdict needs { std.sys.Fs } fails { Handoff } {
+priv fn Judge.diff_lines(mut j: Judge, h: History, st: Store, re: Regex, trims: bool, old: u32, new: u32) -> Verdict needs { std.sys.Fs } fails { Handoff } {
     let ta: Vec<u8> = []
     let tb: Vec<u8> = []
     load_file(mut j.reader, h, st, old, mut ta)?
     load_file(mut j.reader, h, st, new, mut tb)?
     j.reader.tidy()
-    j.compare_lines(re, mut ta, mut tb)
+    j.compare_lines(re, trims, mut ta, mut tb)
 }
 
 /// Whether a line that git's diff calls changed matches.
-pub fn Judge.compare_lines(mut j: Judge, re: Regex, mut ta: Vec<u8>, mut tb: Vec<u8>) -> Verdict {
+pub fn Judge.compare_lines(mut j: Judge, re: Regex, trims: bool, mut ta: Vec<u8>, mut tb: Vec<u8>) -> Verdict {
     // Git takes its diff giving up for a hit.
     if ta.len() > XDIFF_MAX_SIZE || tb.len() > XDIFF_MAX_SIZE { return .Yes }
     j.old.clear()
     j.new.clear()
     let la = ta.len()
     let lb = tb.len()
-    xdiff_changed(ta, tb, false, mut j.diff, mut j.old, mut j.new)
+    xdiff_changed(ta, tb, trims, mut j.diff, mut j.old, mut j.new)
     // The regular expression sees an unfinished last line with a line break.
     if la > 0 && ta[la - 1] != '\n' { ta.push('\n') }
     if lb > 0 && tb[lb - 1] != '\n' { tb.push('\n') }
@@ -452,7 +456,7 @@ priv fn Judge.moved(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u
     if pairing {
         let r = Reader.new(0)
         std.mem.swap(mut r, mut j.reader)
-        let needed = try rename_detect(mut j.rename, j.names, j.gone, j.come, RenameOptions { limit: o.rename_limit }, mut j.matches) { f, want, mut out =>
+        let needed = try rename_detect(mut j.rename, j.names, j.gone, j.come, RenameOptions { min_score: o.alike, limit: o.rename_limit }, mut j.matches) { f, want, mut out =>
             if f.mode == 0o160000 {
                 let text = std.bytes.Bytes.new()
                 text.push_str("Subproject commit ")
@@ -533,7 +537,7 @@ priv fn settle_pairs(h: History, st: Store, k: Case, commits: [(u64, Tally)], wo
                 if g >= chunks { break }
                 for i in g * step..std.num.min((g + 1) * step, todo.len()) {
                     let (_, old, new) = todo[i]
-                    done.push(((old.to_u64() << 32) | new.to_u64(), j.diff_lines(h, st, re, old, new)?))
+                    done.push(((old.to_u64() << 32) | new.to_u64(), j.diff_lines(h, st, re, k.options.trims, old, new)?))
                 }
             }
             .Ok(move done)

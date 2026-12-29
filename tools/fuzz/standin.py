@@ -5,6 +5,7 @@ standin.py BUG [-C DIR] [log] ARGS...      BUG is a name from the table below, o
 """
 import hashlib
 import os
+import re
 import subprocess
 import sys
 import time
@@ -32,6 +33,71 @@ BUGS = {
     "big-file": "loses the last hit when large files are to be read again and an index is used",
     "prefix": "takes a folder for all whose names begin like it",
 }
+PRINTS = {   # one wrong place in the middle of what `-p`, `--stat` and the like say
+    "slide": "a group of changed lines one line higher than git has it",
+    "hunks": "two hunks where git joins them",
+    "digit": "an abbreviated name with a digit less",
+    "graph": "one + less in a line of --stat",
+    "column": "the numbers of --stat one column to the right",
+    "no-newline": "nothing about a missing newline",
+    "behind": "one byte less behind the @@",
+    "likeness": "one percent less of similarity",
+    "mode": "the new mode of a file as that of any other",
+    "plural": "1 insertions",
+    "tab": "no tab behind a name with a blank",
+    "separator": "no line between the numbers and the patch",
+    "all-files": "every file of a hit, not only those that match",
+    "limit": "the default of diff.renameLimit, whatever is set",
+}
+
+
+def spoil(bug, out):
+    """out with one mistake, as near to the middle as there is a place for it."""
+    def one(pattern, change, flags=re.M):
+        places = [m for m in re.finditer(pattern, out, flags) if change(m) is not None]
+        if not places:
+            return out
+        m = min(places, key=lambda m: abs(m.start() - len(out) // 2))
+        return out[:m.start()] + change(m) + out[m.end():]
+    if bug == "digit":
+        return one(rb"^index [0-9a-f]+\.\.[0-9a-f]{5,}", lambda m: m[0][:-1])
+    if bug == "graph":
+        return one(rb"^ .* \| +\d+ \++", lambda m: m[0][:-1])
+    if bug == "column":
+        return one(rb"^ .* \| +\d+ [+-]+$", lambda m: m[0].replace(b" |", b"  |"))
+    if bug == "no-newline":
+        return one(rb"^\\ No newline at end of file\n", lambda m: b"")
+    if bug == "behind":
+        return one(rb"^@@ .* @@ .{80}$", lambda m: m[0][:-1])
+    if bug == "likeness":
+        return one(rb"^similarity index [1-9]\d%", lambda m: b"similarity index %d%%" % (int(m[0][17:-1]) - 1))
+    if bug == "mode":
+        return one(rb"^new file mode 100755", lambda m: b"new file mode 100644")
+    if bug == "plural":
+        return one(rb"1 insertion\(", lambda m: b"1 insertions(")
+    if bug == "tab":
+        return one(rb"^(---|\+\+\+) .*\t$", lambda m: m[0][:-1])
+    if bug == "separator":
+        return one(rb"(?<=\n)\n(?=diff --git)", lambda m: b"")
+    if bug == "slide":   # the line before the group is also its last one
+        return one(rb"^ (.*)\n((?:\+.*\n)*)\+(.*)\n(?=[ @d])", lambda m: b"+" + m[1] + b"\n" + m[2] + b" " + m[3] + b"\n" if m[1] == m[3] else None)
+    if bug == "hunks":
+        def split(m):
+            lines = m[0].split(b"\n")
+            head = re.match(rb"@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)", lines[0])
+            kinds = b"".join(x[:1] for x in lines[1:-1])
+            at = re.search(rb"[+-] {6}[+-]", kinds)
+            if not at or b"\\" in kinds:
+                return None
+            cut = at.start() + 4
+            old, new, out = int(head[1]), int(head[2]), []
+            for part in (lines[1:1 + cut], lines[1 + cut:-1]):
+                a, b = (sum(1 for x in part if x[:1] in (b" ", c)) for c in (b"-", b"+"))
+                out += [b"@@ -%d,%d +%d,%d @@%s" % (old, a, new, b, head[3])] + part
+                old, new = old + a, new + b
+            return b"\n".join(out) + b"\n"
+        return one(rb"^@@ .*\n(?:[-+ \\].*\n)+", split)
+    return out
 
 
 def git(args, **kw):
@@ -98,13 +164,18 @@ def cached(bug, args):
 
 def main():
     bug, args = sys.argv[1], [os.fsencode(a) for a in sys.argv[2:]]
-    if bug not in BUGS:
+    if bug not in BUGS and bug not in PRINTS:
         sys.exit("no such bug: " + bug)
     if args[:1] == [b"-C"]:
         os.chdir(args[1])
         args = args[2:]
     if args[:1] == [b"log"]:
         args = args[1:]
+    if bug in PRINTS:
+        at = args.index(b"--") if b"--" in args else len(args)
+        more = {"all-files": [b"--pickaxe-all"], "limit": [b"-l1000"]}.get(bug, [])
+        r = git([b"log"] + args[:at] + more + args[at:])
+        emit((r.returncode, spoil(bug, r.stdout), r.stderr))
     if b"--stat" in args and bug != "partial":
         hand_over("option --stat")
     if bug in ("stale", "stale-objects", "trusting", "torn", "needs-cache") and not os.environ.get("PICKAXE_NO_INDEX"):

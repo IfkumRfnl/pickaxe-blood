@@ -1,0 +1,80 @@
+/// File names as git writes them: with quotes and backslashes when there is something odd in them.
+namespace pickaxe
+
+/// What stands behind the backslash for this byte: a letter, 1 for three octal digits, or 0 when it needs none.
+/// `high`: bytes beyond ASCII count as odd (`core.quotePath`).
+@inline
+priv fn quote_mark(c: u8, high: bool) -> u8 {
+    if c >= 0x20 {
+        if c == '"' || c == '\\' { return c }
+        return if c == 0x7f || (c >= 0x80 && high) { 1 } else { 0 }
+    }
+    let letters: [u8; 7] = b"abtnvfr"
+    if c >= 7 && c <= 13 { letters[(c - 7).to_u64()] } else { 1 }
+}
+
+pub fn is_quoted(name: [u8], high: bool) -> bool {
+    for c in name { if quote_mark(c, high) != 0 { return true } }
+    false
+}
+
+/// The name without the quotes around it.
+priv fn push_marked(mut out: std.bytes.Bytes, name: [u8], high: bool) {
+    let from: u64 = 0
+    for i in 0..name.len() {
+        let m = quote_mark(name[i], high)
+        if m == 0 { continue }
+        out.push_bytes(name[from..i])
+        from = i + 1
+        out.push_byte('\\')
+        if m != 1 { out.push_byte(m); continue }
+        out.push_byte('0' + (name[i] >> 6))
+        out.push_byte('0' + ((name[i] >> 3) & 7))
+        out.push_byte('0' + (name[i] & 7))
+    }
+    out.push_bytes(name[from..])
+}
+
+/// git's `quote_c_style`: as it is, or in quotes.
+pub fn push_quoted(mut out: std.bytes.Bytes, name: [u8], high: bool) { push_two_quoted(mut out, b"", name, high) }
+
+/// git's `quote_two`: a prefix and a name, together in quotes when one of them needs it.
+pub fn push_two_quoted(mut out: std.bytes.Bytes, prefix: [u8], name: [u8], high: bool) {
+    if !is_quoted(prefix, high) && !is_quoted(name, high) {
+        out.push_bytes(prefix)
+        out.push_bytes(name)
+        return
+    }
+    out.push_byte('"')
+    push_marked(mut out, prefix, high)
+    push_marked(mut out, name, high)
+    out.push_byte('"')
+}
+
+/// What a file was called and is called now, git's `pprint_rename`: `dir/{old => new}/name`.
+pub fn push_renamed(mut out: std.bytes.Bytes, a: [u8], b: [u8], high: bool) {
+    if is_quoted(a, high) || is_quoted(b, high) {
+        push_quoted(mut out, a, high)
+        out.push_str(" => ")
+        push_quoted(mut out, b, high)
+        return
+    }
+    // The folders that both begin with, and those that both end with. The slash between the two may count for both.
+    let head: u64 = 0
+    let i: u64 = 0
+    while i < a.len() && i < b.len() && a[i] == b[i] { i += 1; if a[i - 1] == '/' { head = i } }
+    let tail: u64 = 0
+    let floor = if head > 0 { head - 1 } else { 0 }
+    let n: u64 = 1
+    while floor + n <= a.len() && floor + n <= b.len() && a[a.len() - n] == b[b.len() - n] {
+        if a[a.len() - n] == '/' { tail = n }
+        n += 1
+    }
+    let old = if a.len() > head + tail { a.len() - head - tail } else { 0 }
+    let new = if b.len() > head + tail { b.len() - head - tail } else { 0 }
+    if head + tail > 0 { out.push_bytes(a[0..head]); out.push_byte('{') }
+    out.push_bytes(a[head..head + old])
+    out.push_str(" => ")
+    out.push_bytes(b[head..head + new])
+    if head + tail > 0 { out.push_byte('}'); out.push_bytes(a[a.len() - tail..]) }
+}

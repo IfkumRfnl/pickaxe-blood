@@ -5,7 +5,8 @@ file says is often made up for by another.
     settling.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N]
 
 Sizes in src/settle.blood that have no switch are reached with real ones: files that are put off because they are large, and
-more files on both sides than are worth an early answer. Saved differences: compare.py replay.
+more files on both sides than are worth an early answer. --prints: with -p, --stat and the like, which need a verdict about every
+file. Saved differences: compare.py replay.
 """
 import os
 import random

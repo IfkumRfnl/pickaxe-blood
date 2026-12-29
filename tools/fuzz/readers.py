@@ -47,7 +47,7 @@ def main():
     rng, count, end, wants, bad = random.Random(1), collections.Counter(), time.time() + o.time, {}, 0
     while time.time() < end:
         kind, how = rng.choice(["pipe", "socket", "tcp"]), rng.choice(["all", "half closed", "gone", "gone", "gone after a while"])
-        args = ("log", rng.choice(["-S", "-G"]) + o.word) + rng.choice([("--oneline",), ("-n20", "--oneline"), ("-n5", "-p"), ()])
+        args = ("log", rng.choice(["-S", "-G"]) + o.word) + rng.choice([("--oneline",), ("-n20", "--oneline"), ("-n5", "-p"), ("-n300", "-p"), ("-n300", "--stat", "-p"), ("-n2000", "--raw", "--format="), ()])
         more = rng.choice([{}, {"PICKAXE_NO_INDEX": "1"}])
         if args not in wants:
             wants[args] = subprocess.run([git, *args], cwd=o.repo, env=env, capture_output=True).stdout

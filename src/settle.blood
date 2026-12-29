@@ -13,6 +13,8 @@ pub const HIT: u8 = 2
 pub const HARD: u8 = 3
 /// There is too much in it for one core, or for the budget.
 pub const HEAVY: u8 = 4
+/// A hit whose files are still to be painted, as there is too much in them to do that on the way.
+pub const UNSEEN: u8 = 5
 
 /// A file on one side is a sure hit if nothing on the other side could make up for it. With more files
 /// than this there it is not worth finding out early.
@@ -55,6 +57,11 @@ pub struct Looker {
     parted: u64
     /// Somebody wants to know how much there is in a hit.
     weighs: bool
+    /// Paints the files of a hit when they are shown here. What that has unpacked does not count as looking.
+    painter: Option<Painter>
+    painting: u64
+    /// `diffs` no longer has the whole list of the commit at hand.
+    opened: bool
 }
 
 /// What was counted in a file that came or went, for whoever puts the parts together.
@@ -79,7 +86,7 @@ pub fn Looker.new(case: Case, converts: bool, sizes: Sizes) -> Looker {
     judge.reader.budget = sizes.reader(24_000_000)
     Looker {
         h: History.new(), case: move own, judge: move judge, walker: TreeWalker.new(), diffs: TreeDiffs.new(), lines: LineDiff.new(sizes.window), block: Block { text: [], entries: [] }, scratch,
-        counted: [], converts, changed: [], came: [], went: [], folders: [], empty: Oids.new(), passed: 0, order: [], late: [], pairing: false, early: false, few: [], values: [], ready: false, plain: true, parted: 0, weighs: false,
+        counted: [], converts, changed: [], came: [], went: [], folders: [], empty: Oids.new(), passed: 0, order: [], late: [], pairing: false, early: false, few: [], values: [], ready: false, plain: true, parted: 0, weighs: false, painter: .None, painting: 0, opened: false,
     }
 }
 
@@ -94,6 +101,7 @@ priv fn Looker.open(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], lis
     if list is .Some(d) {
         w.diffs.pairs.clear()
         w.folders.clear()
+        w.opened = false
         for i in 0..d.pairs.len() / 3 {
             w.diffs.pairs.push(w.h.paths.add(d.paths.at(d.pairs[i * 3].to_u64())).0)
             for side in 1u64..3 { w.diffs.pairs.push(w.h.take_file(d, d.pairs[i * 3 + side])) }
@@ -113,6 +121,7 @@ priv fn Looker.open(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], lis
     std.mem.swap(mut w.diffs.blobs, mut w.h.blobs)
     std.mem.swap(mut w.diffs.links, mut w.h.links.d)
     if compared is .Err(e) { fail e }
+    w.opened = false
     w.judge.reader.tidy()
     w.folders = std.mem.take(mut w.diffs.folders)
     if w.folders.len() > 0 && w.case.options.git_renames {
@@ -280,7 +289,7 @@ priv fn Looker.pair_of_lines(mut w: Looker, st: Store, path: u32, old: u32, new:
     if !hit {
         // The same lines on both sides. One that moved still counts.
         let .Lines { re } = w.case.probe else { return HARD }
-        let v = w.judge.compare_lines(re, mut a, mut b)
+        let v = w.judge.compare_lines(re, w.case.options.trims, mut a, mut b)
         if v == .AskGit { return HARD }
         hit = v == .Yes
     }
@@ -374,6 +383,7 @@ priv fn Looker.look_inside(mut w: Looker, st: Store, limits: PathSpec, f: Folder
     if w.judge.reader.is_stopped(st) { return OPEN }
     if w.judge.reader.work > limit { return HEAVY }
     let passed = w.passed
+    w.opened = true
     std.mem.swap(mut w.diffs.paths, mut w.h.paths)
     std.mem.swap(mut w.diffs.blobs, mut w.h.blobs)
     std.mem.swap(mut w.diffs.links, mut w.h.links.d)
@@ -488,6 +498,40 @@ pub fn Looker.settle(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], li
     }
 }
 
+/// The files of the commit that was just settled, with what has been counted in them, once files that moved are paired.
+pub fn Looker.sheet(mut w: Looker, st: Store, limits: PathSpec, trees: [u8]) -> Sheet needs { std.sys.Fs } fails { Handoff } {
+    if w.folders.len() > 0 || w.opened { let _ = w.open(st, limits, trees, .None, true)? }
+    let list: Vec<u8> = Vec.with_capacity(w.diffs.pairs.len() * 4)
+    for x in w.diffs.pairs { list.push_u32_le(x) }
+    let s = Sheet.of(w.h, list, w.case.options.inside, w.case.counts, w.case.records, w.counted)
+    let .Some(p) = std.mem.replace(mut w.painter, .None) else { return s }
+    let paired = try p.pair_up(mut w.judge.reader, st, mut s)
+    w.painter = .Some(move p)
+    if paired is .Err(e) { fail Handoff { why: e.why.clone() } }
+    w.judge.reader.tidy()
+    s
+}
+
+/// Paints the hit that was just settled, unless there is more in it than `room`.
+pub fn Looker.paint(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], room: u64) -> Option<Painted> needs { std.sys.Fs } {
+    if w.painter is .None { return .None }
+    let before = w.judge.reader.work
+    let made = try w.sheet(st, limits, trees)
+    let out: Option<Painted> = .None
+    match move made {
+        .Ok(s) => {
+            let .Some(p) = std.mem.replace(mut w.painter, .None) else { return .None }
+            let sum: u64 = 0
+            for x in s.rows { sum += 64 + weight_of(mut w.judge.reader, st, p.shape, p.options.lines, x) }
+            if sum <= room { out = .Some(p.paint(mut w.judge.reader, st, s, 0, s.rows.len())) }
+            w.painter = .Some(move p)
+        },
+        .Err(e) => { let x = Painted.new(); x.why = e.why.clone(); out = .Some(move x) },
+    }
+    w.painting += w.judge.reader.work - before
+    out
+}
+
 /// Takes a commit with a lot in it apart, for several cores. No more is given out than `room` bytes to unpack.
 pub fn Looker.take_apart(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], list: Option<TreeDiffs>, at: u64, room: u64) -> Parts needs { std.sys.Fs } {
     let p = Parts { answer: OPEN, list: [], weight: 0, whole: true }
@@ -573,5 +617,6 @@ pub fn Looker.like(w: Looker, sizes: Sizes) -> Looker {
     }
     let other = Looker.new(case, w.converts, sizes)
     other.weighs = w.weighs
+    if w.painter is .Some(p) { other.painter = .Some(p.like()) }
     other
 }
