@@ -85,6 +85,28 @@ priv fn LazyCommits.so_far(c: LazyCommits, before: u64, searched: u64) -> SoFar 
     SoFar { spent: before + c.work() * 20 / (16 + c.scouts.len()) + searched, searched, compared: c.compared, read: c.size(), slow: c.total == 0 }
 }
 
+/// The first of these commits with so much to search in it that all before it should be done with first, and how much that is, or
+/// `.None`. What is known of a commit is not searched again. A file that is in no pack has to be opened for that, which takes
+/// about as long as to search a small one, so no more than `few` of those are.
+priv fn heavy_one(mut r: Reader, st: Store, h: History, list: [u32], known: Known, much: u64, mut few: u64) -> Option<(u64, u64)> needs { std.sys.Fs } {
+    for i in 0..list.len() {
+        if known.of(h.commits.id(i)) != OPEN { continue }
+        let files = h.list_of(i)
+        let sum: u64 = 0
+        for k in 0..files.len() / 12 {
+            for side in 1u64..3 {
+                let file = nth(files, k * 3 + side)
+                if file == 0 || (file >> BLOB_BITS) == MODE_GITLINK { continue }
+                let id = h.blobs.id((file & BLOB_MASK).to_u64())
+                if st.locate(id) == 0 { if few == 0 { continue }; few -= 1 }
+                sum += r.weigh(st, id)
+            }
+        }
+        if sum >= much { return .Some((i, sum)) }
+    }
+    .None
+}
+
 /// The files under the limits in one tree, or `.None` when there are many, or many directories to
 /// look into for them.
 priv fn few_files(mut r: Reader, st: Store, tree: [u8], limits: PathSpec, few: u64) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handoff } {
@@ -286,7 +308,8 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let more = true
     let any = false
     let before: u64 = 0
-    while more {
+    let loose: u64 = 16
+    while more || used < walk.out.len() {
         st.is_heard()?
         // Without a limit the reader may still want no more than a few. Whoever has got more than that wants them all, and where
         // they are not among the newest commits they are rare. What is left is compared in one go then, as long as it is not
@@ -320,7 +343,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             }
         }
         let walked: u64 = 0
-        while walk.out.len() - used < size {
+        while more && walk.out.len() - used < size {
             let c = walk.upcoming()
             if leaving && c != NONE && !commits.is_compared(c.to_u64()) { break }
             // Whoever wants a few hits wants to know now and then whether they are there already. Whoever may want them all, less often.
@@ -346,6 +369,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         // --skip counts from the front, and with --reverse so does -n. Merges have no diff of their
         // own, except with --first-parent.
         let list: Vec<u32> = []
+        let places: Vec<u64> = []
         let counted: i64 = 0
         while used < walk.out.len() {
             let c = walk.out[used]
@@ -353,15 +377,29 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             if (used - 1).to_i64() < q.skip { continue }
             if q.reverse && q.max_count >= 0 && counted >= q.max_count { continue }
             counted += 1
-            if o.first_parent || commits.parent_count(c.to_u64()) < 2 { list.push(c) }
+            if o.first_parent || commits.parent_count(c.to_u64()) < 2 { list.push(c); places.push(used - 1) }
         }
         if q.max_count == 0 && q.git_does.is_empty() { return .Some(0) }
         if list.len() == 0 { continue }
         if q.reverse { list.reverse() }
         any = true
         commits.show_only(list, true)?
-        if budget is .Some(b) { if bytes > 0 && commits.files.blobs.len() > b.bytes / bytes { return .None } }
         watch.lap("walk")
+        // The last hit that is wanted may stand before a file that takes longer to search than all so far. And once it is the
+        // turn of that one, the index may know that the text is not in it.
+        if at_once {
+            if heavy_one(mut r, st, commits.files, list, finder.known, std.num.max(st.sizes.heavy, finder.work), mut loose) is .Some((n, weight)) {
+                if n == 0 && scale is .Some(x) { if weight > x.there { known.weighed = true; return .None } }
+                let end = std.num.max(n, 1)
+                if end < list.len() {
+                    used = places[end]
+                    list.truncate(end)
+                    commits.show_only(list, true)?
+                }
+            }
+            watch.lap("large files")
+        }
+        if budget is .Some(b) { if bytes > 0 && commits.files.blobs.len() > b.bytes / bytes { return .None } }
         let batch = [i.to_u32() for i in 0..list.len()]
         if finder.show_some(mut commits.files, mut index, st, q, place, question.limits, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)? { break }
     }
