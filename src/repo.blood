@@ -161,8 +161,9 @@ pub fn Repo.find(start: str) -> Repo needs { std.sys.Fs, std.sys.Env } fails { H
         let .Ok(name) = try e.key.to_str() else { continue }
         if !name.starts_with("GIT_") && name != "HOME" && name != "XDG_CONFIG_HOME" { continue }
         let .Ok(v) = try e.value.to_str() else { fail Handoff { why: "$name is not UTF-8" } }
-        // What git says about its own work is about that of the git that is asked for.
-        if name.starts_with("GIT_TRACE_") && v != "" && v != "0" && lower_text(v) != "false" { fail Handoff { why: "$name is set" } }
+        // What git says about its own work is about that of the git that is asked for. What it says about a bare repository
+        // `git config` says as well, and that one is asked for the settings then.
+        if name.starts_with("GIT_TRACE_") && name != "GIT_TRACE_BARE" && v != "" && v != "0" && lower_text(v) != "false" { fail Handoff { why: "$name is set" } }
     }
     let dir = start.clone()
     while dir.len() > 1 && dir.ends_with("/") { dir = dir[0..dir.len() - 1].clone() }
