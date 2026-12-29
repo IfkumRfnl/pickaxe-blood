@@ -45,7 +45,7 @@ Revisions, ranges, `--all`, paths, dates, formats and the rest of `git log` work
 
 ## Let `git log` use it
 
-git does not let anyone replace `git log`, but your shell does. With this in `~/.bashrc` or `~/.zshrc`, `git log -S` and `git log -G` are answered by `pickaxe` and every other command by git, for you and for coding agents whose shell loads that file. In a terminal the hits come through your pager, without colours:
+git does not let anyone replace `git log`, but your shell does. With this in `~/.bashrc` or `~/.zshrc`, `git log -S` and `git log -G` are answered by `pickaxe` and every other command by git, for you and for coding agents whose shell loads that file. In a terminal the hits come through your pager, in colour and with the names of branches as from git, and what goes to a pipe or a file stays plain:
 
 ```sh
 # `git log -S` and `git log -G` are answered by pickaxe, everything else by git.
@@ -61,7 +61,11 @@ git() {
                 --) break ;;
                 -S*|-G*)
                     if [ -z "$pager" ]; then command pickaxe "$@"
-                    else (set -o pipefail; COLUMNS=$COLUMNS command pickaxe "$@" | LESS=${LESS-FRX} sh -c "$(command git var GIT_PAGER)"); fi
+                    else (
+                        set -o pipefail
+                        width=${COLUMNS:-$(stty size 2>/dev/null </dev/tty | cut -d' ' -f2)}
+                        GIT_PAGER_IN_USE=1 COLUMNS=$width command pickaxe "$@" | LESS=${LESS-FRX} sh -c "$(command git var GIT_PAGER)"
+                    ); fi
                     return ;;
             esac
         fi
