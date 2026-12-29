@@ -169,7 +169,11 @@ pub fn main() -> u8 {
         let sink = Sink.new()
         let args = std.os.args()
         let first = try search(args, false, mut sink)
-        if first is .Err(e) { if (e.why == INDEX_DAMAGED || e.why == OBJECT_MISSING) && !sink.started { first = try search(args, true, mut sink) } }
+        if first is .Err(e) { if (e.why == INDEX_DAMAGED || e.why == OBJECT_MISSING) && !sink.started {
+            // What git has shown of the first hits may wait there to be printed.
+            sink.start_over()
+            first = try search(args, true, mut sink)
+        } }
         // Whoever was reading has had enough.
         if first is .Err(e) { if e.why == HALTED { return sink.failed } }
         try { match first { .Ok(code) => code, .Err(e) => fail e } } catch {
