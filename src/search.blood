@@ -126,16 +126,7 @@ pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio } {
         std.sys.IoError { kind, .. } => {
             s.closed = true
             // Git puts /dev/null in the place of a stdout that is closed.
-            if !is_gone(kind) {
-                s.failed = 128
-                let why = match kind {
-                    .Other { code: 28 } => "No space left on device",
-                    .Other { code } => "error $code",
-                    _ => "$kind",
-                }
-                s.speak()
-                std.sys.Stdio.eprintln("fatal: write failure on 'stdout': $why")
-            }
+            if !is_gone(kind) { s.failed = 128; s.speak(); std.sys.Stdio.eprintln(write_failure(kind)) }
         },
     }
     s.out.clear()
@@ -153,6 +144,17 @@ pub fn is_gone(kind: std.sys.IoKind) -> bool {
         .Windows => code == 109 || code == 232 || code == 233 || (code >= 10_052 && code <= 10_054) || code == 10_057 || code == 10_058,
         _ => code == 104 || code == 107,
     }
+}
+
+/// What git says when a write failed for another reason than that.
+pub fn write_failure(kind: std.sys.IoKind) -> str {
+    let why = match kind {
+        .Other { code: 27 } => "File too large",
+        .Other { code: 28 } => "No space left on device",
+        .Other { code } => "error $code",
+        _ => "$kind",
+    }
+    "fatal: write failure on 'stdout': $why"
 }
 
 /// The same answer will be given again from its beginning: what is out already is left out.

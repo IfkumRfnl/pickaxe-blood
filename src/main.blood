@@ -59,6 +59,9 @@ priv fn run_git_from(args: [str], sent: u64, sum: u64) -> u8 needs { std.sys.Pro
         let its: u64 = 0
         let out = std.bytes.Bytes.new()
         let same = true
+        // Nobody reads any more, or there is no room for more.
+        let gone = false
+        let failure = ""
         while (child.read_stdout_some(mut out) ?? 0) > 0 {
             let skip = std.num.min(sent - seen, out.len())
             its = add_to_sum(its, out.view_of()[0..skip])
@@ -67,7 +70,8 @@ priv fn run_git_from(args: [str], sent: u64, sum: u64) -> u8 needs { std.sys.Pro
                 if its != sum { same = false; break }
                 let rest = std.bytes.Bytes.new()
                 rest.push_bytes(out.view_of()[skip..])
-                if (try std.sys.Stdio.write_out(rest)) is .Err(_) { break }
+                try { std.sys.Stdio.write_out(rest)? } catch { std.sys.IoError { kind, .. } => { gone = true; if !is_gone(kind) { failure = write_failure(kind) } } }
+                if gone { break }
             }
             out.clear()
         }
@@ -78,6 +82,8 @@ priv fn run_git_from(args: [str], sent: u64, sum: u64) -> u8 needs { std.sys.Pro
         }
         let end = std.sys.IoChild.close(move child)?
         std.sys.Stdio.write_err_bytes(end.stderr) ?? ()
+        // Git may be done with all of it by now, and content.
+        if !failure.is_empty() { std.sys.Stdio.eprintln(failure); return 128 }
         match end.status { .Code { code } => code, .Signal { number } => 128 + number, .Unknown => 128 }
     } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("pickaxe: git does not run"); 127 } }
 }
