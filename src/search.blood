@@ -613,7 +613,7 @@ pub fn Finder.show_some(
         return q.has_enough(f.sure)
     }
     let none: Vec<Option<Painted>> = []
-    let done = show_batch(mut shower, q, place, st, h, found, Facts { limits, case: .Some(f.case), known: .Some(f.known) }, mut none, mut r, mut sink)?
+    let done = show_batch(mut shower, q, place, st, h, found, Facts { limits, case: .Some(f.case), known: .Some(f.known), keeps: false }, mut none, mut r, mut sink)?
     sink.flush()
     if found.len() > 0 { st.talking.store(true, .Relaxed) }
     if !trouble.is_empty() && !done && !sink.closed {
@@ -1214,6 +1214,8 @@ struct Shower {
     packs: Vec<str>
     homes: Vec<u64>
     columns: i64
+    /// What was printed of the files of each hit, as long as that may be wanted once more.
+    past: Vec<([u8; 20], Painted)>
 }
 
 pub fn Shower.new(
@@ -1234,12 +1236,13 @@ pub fn Shower.new(
     let abbrev = Abbrev.new(st, names, from, place.config.flag("core.multipackindex", true)?)?
     let least: Option<u64> = if q.abbrev is .Some(n) { .Some(n) } else { place.config.abbrev()? }
     let printer = Printer.new(place.now)
-    Shower { format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, shown: 0, press: .None, packs: names.to_vec(), homes: from.to_vec(), columns: columns_wanted() }
+    Shower { format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, shown: 0, press: .None, packs: names.to_vec(), homes: from.to_vec(), columns: columns_wanted(), past: [] }
 }
 
 /// What a search knows about the hits that it wants printed: their files are in the history under these limits, with what was
-/// counted in them. `known` has the hits of a first look, about whose files this search knows nothing.
-pub struct Facts { limits: view PathSpec, case: Option<view Case>, known: Option<view Known> }
+/// counted in them. `known` has the hits of a first look, about whose files this search knows nothing. `keeps`: what is printed may
+/// be wanted once more.
+pub struct Facts { limits: view PathSpec, case: Option<view Case>, known: Option<view Known>, keeps: bool }
 
 /// Prints hits; true once there have been as many as asked for. `painted` may have the files of the first of them ready.
 pub fn show_batch(mut shower: Option<Shower>, q: Query, place: Place, st: Store, h: History, hits: [u32], facts: Facts, mut painted: Vec<Option<Painted>>, mut r: Reader, mut sink: Sink) -> bool
@@ -1286,6 +1289,7 @@ priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h:
             ready.push(Painted.new())
             let there: Option<Painted> = if to < painted.len() { std.mem.replace(mut painted[to], .None) } else { .None }
             to += 1
+            if there is .None { if facts.known is .Some(k) { there = k.picture(h.commits.id(c)) } }
             if there is .Some(p) { ready[ready.len() - 1] = move p; continue }
             let sheet = Sheet.new()
             let counted = h.has_pairs(c)
@@ -1314,6 +1318,7 @@ priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h:
         }
         st.is_heard()?
         let done = s.show(q, place, st, h, hits[at..to], ready, mut r, mut sink)?
+        if facts.keeps && !done && s.past.len() < 64 { for k in 0..ready.len() { if ready[k].patch.len() < 1_000_000 { s.past.push((own_oid(h.commits.id(hits[at + k].to_u64())), ready[k].clone())) } } }
         if done { return true }
         sink.flush()
         if sink.closed { return true }

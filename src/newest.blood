@@ -38,10 +38,17 @@ priv fn Apart.job(p: Apart, k: u64) -> Job {
     Job { ticket: p.first + k, at: p.at, trees: if paints { [] } else { p.trees.clone() }, room: 0, part: k, files: if paints { [] } else { p.list[k].clone() }, sheet: if paints { .Some(p.sheets[k].clone()) } else { .None } }
 }
 
-/// What a first look has found out about commits before it gave up: which are hits for certain, and which are none.
-pub struct Known { ids: Oids, got: Vec<u8> }
+/// What a first look has found out about commits before it gave up: which are hits for certain, and which are none. And the
+/// files of those that it has printed, as whoever goes on has to say all of it once more.
+pub struct Known { ids: Oids, got: Vec<u8>, painted: Vec<([u8; 20], Painted)> }
 
-pub fn Known.new() -> Known { Known { ids: Oids.new(), got: [] } }
+pub fn Known.new() -> Known { Known { ids: Oids.new(), got: [], painted: [] } }
+
+/// The files of a hit that was printed.
+pub fn Known.picture(k: Known, id: [u8]) -> Option<Painted> {
+    for i in 0..k.painted.len() { if std.bytes.eq(k.painted[i].0, id) { return .Some(k.painted[i].1.clone()) } }
+    .None
+}
 
 pub fn Known.note(mut k: Known, id: [u8], got: u8) { if k.ids.add(id, 0).1 { k.got.push(got) } }
 
@@ -503,6 +510,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     }
     // With an index the search that follows writes down what it finds out, so it looks at everything itself.
     if store.home.is_empty() { for i in 0..l.queue.len() { let s = l.front.state[i]; if s == MISS || s == HIT { known.note(l.commits.id(l.queue[i].to_u64()), s) } } }
+    if shower is .Some(s) { known.painted = s.past.clone() }
     // Those hits that are certain can be shown while the others are looked for.
     if l.hits.len() > 0 && !l.broken { shows.begin(st.sizes) }
     watch.lap("nothing yet")
@@ -597,7 +605,7 @@ priv fn Newest.deliver(
         let painted: Vec<Option<Painted>> = []
         for i in at { painted.push(if i < l.shown.len() { std.mem.replace(mut l.shown[i], .None) } else { .None }) }
         l.commits.show_only(list, false)?
-        over = show_batch(mut shower, q, place, st, l.commits.files, batch, Facts { limits: question.limits, case: .None, known: .None }, mut painted, mut r, mut sink)?
+        over = show_batch(mut shower, q, place, st, l.commits.files, batch, Facts { limits: question.limits, case: .None, known: .None, keeps: true }, mut painted, mut r, mut sink)?
         sink.flush()
         st.talking.store(true, .Relaxed)
         if sink.closed { over = true }
