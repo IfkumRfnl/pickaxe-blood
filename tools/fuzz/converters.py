@@ -36,16 +36,18 @@ def build(n, locked, noisy):
     def write(f,t,x=False):
         if t is None: g("update-index","--add","--cacheinfo","160000,%s,%s"%(rng.choice([first,g("rev-parse","HEAD")]),f)); return
         if isinstance(t,str): os.symlink(t,at(f)); return
-        body="\n".join(t)+("\n" if t and not (len(t)%7==0) else ""); open(at(f),"w",newline="").write(body.replace("NUL","\0")); os.chmod(at(f),0o755 if x else 0o644)
-    modes={}
+        # Whether git takes a file for a text decides if CR and LF are like LF, when it looks for where a file came from.
+        body="\n".join(t)+("\n" if t and not (len(t)%7==0) else ""); open(at(f),"w",newline="").write(body.replace("NUL","\0").replace("\n","\r\n" if ends.get(f) else "\n")); os.chmod(at(f),0o755 if x else 0o644)
+    modes={}; ends={}
     for k in range(rng.choice([12,25,40])):
         # Several files at once, so that a hit in one meets a failure in another, and files that move, go or turn into something else.
         for f in rng.sample(NAMES+[f for f in files if f not in NAMES],rng.choice([1,1,2,3,5])):
             t=files.get(f); new=f not in files; what=rng.random(); drop(f)
+            if new: ends[f]=rng.random()<.2
             if new or not isinstance(t,list): t=["line %d of %s"%(n,f) for n in range(rng.choice([0,3,8,8,30]))] if new or rng.random()<.6 else t
             elif what<.1: del files[f]; continue
             elif what<.27:
-                to=rng.choice(["sub/",""])+"moved%d."%k+(f.split(".")[-1] if rng.random()<.6 else rng.choice([*DRIVERS,"txt"])); del files[f]; f=to
+                to=rng.choice(["sub/",""])+"moved%d."%k+(f.split(".")[-1] if rng.random()<.6 else rng.choice([*DRIVERS,"txt"])); del files[f]; ends[to]=ends.get(f,False)!=(rng.random()<.4); f=to
                 if rng.random()<.4: files[f]=t; write(f,t,modes.get(f)); continue
             elif what<.33: t=rng.choice([None,"foo/nowhere","bar needle"])
             elif what<.45:
@@ -107,7 +109,7 @@ C=Counter(); left=o.count; n=0
 while left>0 and C["DIFFERENT"]<20:
     # A few repositories at a time, each with its own mixture, and an index that knows little, much or nothing.
     todo=[]; repos=[]
-    for locked,noisy in rng.sample([(0,0),(0,0),(.02,0),(.05,0),(.2,0),(.5,0),(.1,.05)],2): repos.append(build(n,locked,noisy)); n+=1
+    for locked,noisy in rng.sample([(0,0),(0,0),(.02,0),(.05,0),(.2,0),(.5,0),(.1,.05),(.03,.1)],2): repos.append(build(n,locked,noisy)); n+=1
     for k in range(min(left,240)):
         ways=[]
         for w in range(rng.choice([4,6,8])):
