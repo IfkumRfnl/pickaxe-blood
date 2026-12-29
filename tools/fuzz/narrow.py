@@ -18,7 +18,7 @@ from collections import Counter
 
 import gen_repo
 import prints
-from common import SETTINGS, base_env, files_below, find_git, new_scratch, put_files, quote_all, run
+from common import SETTINGS, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run
 from compare import difference, first_difference, same_family
 
 now, numbers = time.time, itertools.count()
@@ -137,8 +137,18 @@ class Both:
             env["PATH"] = os.path.join(self.root, "bin") + os.pathsep + env["PATH"]
         return env
 
-    def program(self, q, index, switches, no_git):
-        return run(self.o.program + ["log"] + q.args, self.program_env(q, index, switches, no_git), self.top, self.o.timeout * 2)
+    def program(self, q, index, switches, no_git, rewriter=None, ahead=0):
+        """rewriter: switches for another one that starts so many seconds ahead, looks for something else, and may well write the index anew while
+        this one has it open."""
+        env, other = self.program_env(q, index, switches, no_git), None
+        if rewriter is not None and index:
+            other = subprocess.Popen(self.o.program + ["log", "-Sno such text", "--all", "--format=%h"], env={**env, **rewriter, "PICKAXE_WAY": "index"}, cwd=self.top, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(ahead)
+        try:
+            return run(self.o.program + ["log"] + q.args, env, self.top, self.o.timeout * 2)
+        finally:
+            if other:
+                other.wait()
 
     def said(self, *args):
         return subprocess.run([self.o.git, "-C", self.top, *args], env=self.env, stdin=subprocess.DEVNULL, capture_output=True).stdout
@@ -181,7 +191,10 @@ def compare(both, q, index, more, tally, reports, label, size, want=None):
     for no_git in (True, False):
         if index:
             both.remember()
-        got = both.program(q, index, more, no_git)
+        dice = random.Random("rewriter " + label)
+        rewriter = {**Settings(dice).draw(), "PICKAXE_AGE": "1"} if index and dice.random() < 0.15 else None
+        got = both.program(q, index, more, no_git, rewriter, dice.choice([0, 0.002, 0.01, 0.03]))
+        tally["index rewritten meanwhile"] += rewriter is not None
         calls = both.called()
         kind = difference(want, got, o.stderr)
         if kind and not both.git(q).same(want):   # names of temporary files, or a clock
@@ -552,6 +565,7 @@ def summary(o, t):
     print("  answered by the program itself %d (%.1f%%), handed to git %d (%.1f%%); %d comparisons in all" % (t["native"], 100 * t["native"] / n, t["handed"], 100 * t["handed"] / n, t["compared"]))
     if o.watch_git:
         print("  of those it answered itself %d with the help of a git" % t["with a git"])
+    print("  while another one wrote the index anew: %d" % t["index rewritten meanwhile"])
     print("  git printed something in %d, failed in %d, was too slow in %d, did not agree with itself in %d" % (t["with output"], t["git failed"], t["git too slow"], t["undecided"]))
     alike = Counter()
     for k, c in t.items():

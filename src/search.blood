@@ -204,6 +204,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     let watch = Stopwatch.start()
     let repo = place.repo
     let refs = Refs.open(repo)?
+    if !repo.work_tree.is_empty() { refs.follow_head()? }
     refuse_modules(place, refs, st, mut r)?
 
     // Names to commits, and bare words to paths.

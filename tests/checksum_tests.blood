@@ -1,0 +1,18 @@
+/// Every index on every disk depends on these numbers. They never change.
+namespace pickaxe
+
+test "a checksum is the same for ever" {
+    assert checksum("", 0) == 9453038937549525072
+    assert checksum("abc", 0) == 5716280943428598282
+    assert checksum("abc", 12345) == 16794823783071483351
+    assert checksum("12345678", 0) == 18405026439031119817
+    assert checksum("12345678", 7) == 17483877464777801368
+    assert checksum("123456789", 0) == 16954580678741140653
+    assert checksum("the quick brown fox jumps over the lazy dog", 0) == 9765735014206852704
+    assert checksum("the quick brown fox jumps over the lazy dog", 7) == 14212877491125484923
+    let long: Vec<u8> = []
+    for _ in 0..5 { for b in 0..256 { long.push(b.to_u8()) } }
+    long.push('x')
+    assert checksum(long, 0) == 7815600656666559931
+    assert checksum(long, 7) == 18093402085253418336
+}

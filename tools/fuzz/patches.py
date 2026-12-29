@@ -62,7 +62,7 @@ class Pairs:
     """Draws files and changes them."""
 
     def __init__(self, rng, small):
-        self.rng, self.small, self.serial = rng, small, 0
+        self.rng, self.small, self.serial, self.large = rng, small, 0, False
         self.kinds = [(10, "few"), (8, "blank"), (12, "blocks"), (9, "numbers"), (16, "language"), (4, "words"), (4, "cr"), (4, "nul"), (1.5, "empty"), (2.5, "long"), (0.6 if small else 1.5, "many"), (3, "bytes"), (2.5, "patch")]
         if rng.random() < 0.5:   # a repository that is mostly about one thing
             self.kinds.append((60, rng.choice(["few", "blank", "blocks", "numbers", "language", "cr", "nul", "bytes"])))
@@ -146,9 +146,15 @@ class Pairs:
         if kind == "empty":
             return File(FILE, [], True, kind)
         if kind == "many":   # a small number of different lines makes git's search give up early, many different ones do not
-            n = rng.randint(1000, 4000) if rng.random() < 0.9 else rng.randint(4000, 25000)
-            few = rng.choice([2, 40, 100000])
-            lines = [b"%d" % rng.randrange(few) for _ in range(n)]
+            n = rng.randint(1000, 4000) if rng.random() < (0.3 if self.large else 0.9) else rng.randint(4000, 40000 if self.large else 25000)
+            few = rng.choice([2, 40, 100000, 0])
+            if few:
+                lines = [b"%d" % rng.randrange(few) for _ in range(n)]
+            elif rng.random() < 0.5:   # no line twice
+                lines = [b"line %d" % i for i in range(n)]
+            else:   # one text over and over
+                part = self.lines("blocks", rng.randint(3, 60))
+                lines = (part * (n // len(part) + 1))[:n]
         else:
             lines = self.lines("few" if kind == "nul" else kind, n)
         if kind == "nul":
@@ -175,8 +181,8 @@ class Pairs:
         """The next version of a file."""
         rng, lines, ended = self.rng, list(f.lines), f.ended
         many = len(lines) > 1000
-        if f.kind == "many" and rng.random() < 0.5:
-            return f.but(lines=self.torn(lines))
+        if many and rng.random() < 0.6:
+            return f.but(lines=self.torn(lines) if rng.random() < 0.3 else self.touched(lines))
         for _ in range(pick(rng, [(5, 1), (3, 2), (2, rng.randint(3, 6)), (0.6 if not many else 4, rng.randint(7, 40))])):
             n = len(lines)
             a = rng.randrange(n + 1)
@@ -258,6 +264,23 @@ class Pairs:
             out += [rng.choice(lines) if few or rng.random() < 0.7 else b"new%d" % rng.randrange(99) for _ in range(rng.choice([0, 1, 1, 2, 3]))]
         return out
 
+    def touched(self, lines):
+        """A few places far from each other, in each of them two or three changes with one to three lines between."""
+        rng, out, at = self.rng, [], 0
+        places = sorted(rng.randrange(len(lines)) for _ in range(rng.choice([1, 2, 2, 3, 5, 12])))
+        for place in places + [rng.choice([0, len(lines) - 1])] * (rng.random() < 0.2):
+            for _ in range(rng.choice([1, 2, 2, 2, 3])):
+                if place < at:
+                    place = at
+                out += lines[at:place]
+                gone = pick(rng, [(5, 1), (3, 0), (2, 2), (1, 3), (0.5, rng.randint(4, 300))])
+                near = lines[max(0, place - 4):place + 5] or [b""]
+                new = pick(rng, [(5, 1), (3, 0), (2, 2), (1, 3), (0.5, rng.randint(4, 300))]) if gone else rng.choice([1, 1, 2, 3, 30])
+                out += [rng.choice(near) if rng.random() < 0.5 else rng.choice([b"", b"}", b"new", b"new %d" % rng.randrange(9), rng.choice(lines)]) for _ in range(new)]
+                at = place + gone
+                place = at + rng.choice([1, 1, 2, 3, 3, 4, 6, 7, 8])
+        return out + lines[at:]
+
     def like(self, f):
         return "few" if f.kind in ("nul", "empty") else "numbers" if f.kind == "many" else f.kind
 
@@ -274,8 +297,11 @@ class Pairs:
 class History:
     """Commits that change a few files each: `steps` has for each the files that differ, {path: (before, after)}."""
 
-    def __init__(self, rng, count):
+    def __init__(self, rng, count, large=False):
         self.rng, self.pairs = rng, Pairs(rng, count > 1200)
+        if large:   # little but files of thousands of lines
+            self.pairs.large = True
+            self.pairs.kinds = [(8, "many"), (1, "blocks"), (1, "few")]
         self.steps, self.parents = [], []
         self.files = {}
         most = rng.choice([4, 12, 40, 150])
@@ -393,8 +419,9 @@ class History:
 
 def build(o, rng, root):
     """The repository, and what is in it."""
-    count = o.commits or pick(rng, [(3, rng.randint(100, 400)), (3, rng.randint(400, 1200)), (1, rng.randint(1200, 3000))])
-    h = History(rng, count)
+    large = rng.random() < (1 if o.large else 0.12)
+    count = o.commits or (rng.randint(40, 150) if large else pick(rng, [(3, rng.randint(100, 400)), (3, rng.randint(400, 1200)), (1, rng.randint(1200, 3000))]))
+    h = History(rng, count, large)
     h.sizes = {}
     env = base_env(o.git)
     top = os.path.join(root, "r")
@@ -507,6 +534,7 @@ def main():
     narrow.options(p)
     p.add_argument("--seed", type=int, help="the first of the seeds")
     p.add_argument("--commits", type=int)
+    p.add_argument("--large", action="store_true", help="only repositories with files of thousands of lines")
     p.add_argument("--replay", metavar="FOLDER")
     o = narrow.ready(p.parse_args(), "patches")
     if o.replay:

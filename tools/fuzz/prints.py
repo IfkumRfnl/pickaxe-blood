@@ -124,7 +124,7 @@ SETTINGS = [
 REFUSED = [("diff.context", "-1"), ("diff.context", "x"), ("diff.interHunkContext", "-2"), ("diff.algorithm", "nope"), ("diff.renames", "maybe"), ("diff.statNameWidth", "x"), ("diff.noprefix", "2x"), ("diff.wsErrorHighlight", "x"),
            ("diff.submodule", "x"), ("core.abbrev", "2"), ("core.abbrev", "x"), ("diff.colorMoved", "x"), ("diff.indentHeuristic", "x"), ("core.bigFileThreshold", "x"), ("diff.suppressBlankEmpty", "x"), ("diff.statGraphWidth", "3x")]
 VARIABLES = [(1.2, "COLUMNS", ["1", "10", "30", "60", "100", "132", "200", "1000", "0", "-5", "x", ""]), (0.6, "GIT_DIFF_OPTS", ["-u0", "-u1", "--unified=5", "-U5", "--unified=0", "nonsense", ""]),
-             (0.3, "GIT_EXTERNAL_DIFF", ["/bin/true", "echo", "/nowhere/program", ""]), (1.5, "LC_ALL", ["C", "en_US.UTF-8", "de_DE.ISO-8859-1", "POSIX", ""]), (0.1, "GIT_PAGER_IN_USE", ["true"]), (0.3, "TERM", ["dumb", "xterm"])]
+             (0.5, "GIT_EXTERNAL_DIFF", ["/bin/true", "echo", "/nowhere/program", ""]), (1.5, "LC_ALL", ["C", "en_US.UTF-8", "de_DE.ISO-8859-1", "POSIX", ""]), (0.1, "GIT_PAGER_IN_USE", ["true"]), (0.3, "TERM", ["dumb", "xterm"])]
 
 
 def settings(rng, usual=0.45):
