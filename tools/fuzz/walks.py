@@ -79,20 +79,33 @@ def build(rng, root, git):
         with open(os.path.join(top, name), "w") as f:
             f.write(text)
     objects, storage = list(s.objects), rng.choice(["one pack", "one pack", "packs", "packs and loose", "loose"])
-    if storage != "one pack":   # the newest ones loose, as in a repository that is worked in; or here and there
-        parts = rng.randint(2, 5) if storage != "loose" else 0
+    delta = rng.choice(["none", "none", "ofs", "ref", "mix"])
+    if rng.random() < 0.6:   # as git writes them: the commits first and the newest of them in front, then trees, then files
+        kinds = {b"commit": 0, b"tree": 1, b"blob": 2}
+        objects = sorted(reversed(objects), key=lambda x: kinds[s.objects[x][0]])
+        if storage != "one pack" and rng.random() < 0.5:   # packs with nothing but commits, and with none
+            storage = "commits apart"
+            only = [x for x in objects if s.objects[x][0] == b"commit"]
+            size = rng.choice([1, 3, 20, len(only)])
+            for k in range(0, len(only), size) if len(only) // size < 40 else [0]:
+                s.write_pack(os.path.join(top, "objects"), only[k:k + size if len(only) // size < 40 else None], rng, delta, odd_rev=0.25)
+            objects = objects[len(only):]
+    if storage == "commits apart":
+        s.write_pack(os.path.join(top, "objects"), objects, rng, "none", odd_rev=0.25)
+    elif storage != "one pack":   # the newest ones loose, as in a repository that is worked in; or here and there
+        parts = rng.choice([2, 3, 5, 12]) if storage != "loose" else 0
         if rng.random() < 0.3:
             rng.shuffle(objects)
         size = len(objects) // (parts + 1) + 1 if storage == "packs and loose" else len(objects) // max(1, parts) + 1
         for k in range(parts):
-            s.write_pack(os.path.join(top, "objects"), objects[k * size:(k + 1) * size], rng, "none")
+            s.write_pack(os.path.join(top, "objects"), objects[k * size:(k + 1) * size], rng, delta, odd_rev=0.25)
         s.write_loose(os.path.join(top, "objects"), objects[parts * size:])
     else:
-        s.write_pack(os.path.join(top, "objects"), objects, rng, "none")
+        s.write_pack(os.path.join(top, "objects"), objects, rng, delta, odd_rev=0.25)
     repo = gen_repo.Repo()
     repo.root, repo.cwd, repo.commits, repo.env = root, "r", [c.encode() for c in commits], {"LC_ALL": "C"}
     kind = rng.choice(GRAPHS)
-    repo.features = ["graph " + (kind or "plain"), "dates " + dates, storage]
+    repo.features = ["graph " + (kind or "plain"), "dates " + dates, storage, "delta-" + delta]
     if kind != "none":
         repo.features += write_graph(git, base_env(git), top, top, rng, commits, kind)
     return repo

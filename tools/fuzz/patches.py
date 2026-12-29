@@ -509,7 +509,7 @@ def question(o, rng, h, rules):
             groups.append([b"--full-diff"])
     text, extra = rules
     items = prints.settings(rng, 0.8 if o.native else 0.45)
-    return prints.Question(groups, revs, paths, extra + items, text, prints.variables(rng))
+    return prints.Question(groups, revs, paths, extra + items, text, prints.variables(rng), pick(rng, [(8, "work tree"), (1, "git's index"), (1, "info folder")]))
 
 
 def patch_seed(o, seed, deadline):

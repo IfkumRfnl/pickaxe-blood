@@ -74,6 +74,15 @@ class Cached(narrow.Both):
         super().__init__(*a)
         self.state = [self.o.state, open(self.o.git, "rb").read(200000).hex()[:64], self.said("version").decode()]
 
+    def remember(self):
+        """An index that is kept on the disk is too large to be held in memory as well."""
+        if not self.o.index:
+            super().remember()
+
+    def put_back(self):
+        if not self.o.index:
+            super().put_back()
+
     def place(self, what, q):
         d = q.save()
         d["settings"] = [x for x in d["settings"] if x[0] != "core.attributesFile"]

@@ -157,7 +157,7 @@ def build(rng, root, git, loose=False):
         with open(os.path.join(work, "a", ".gitattributes"), "wb") as f:
             f.write(rng.choice(RULES[2:8]) + b"\n")
     if not loose and rng.random() < 0.8:
-        s.write_pack(os.path.join(top, "objects"), list(s.objects), rng, rng.choice(["none", "ofs", "ref", "mix"]))
+        s.write_pack(os.path.join(top, "objects"), list(s.objects), rng, rng.choice(["none", "ofs", "ref", "mix"]), odd_rev=0.2)
     else:
         s.write_loose(os.path.join(top, "objects"), list(s.objects))
     repo = gen_repo.Repo()

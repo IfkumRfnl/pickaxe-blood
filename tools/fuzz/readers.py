@@ -45,10 +45,13 @@ def main():
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PICKAXE_"))}
     env.update(PATH=os.path.dirname(git) + os.pathsep + env["PATH"], GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, LC_ALL="C", TZ="UTC", PICKAXE_NO_GIT="1", PICKAXE_CACHE_DIR=tempfile.mkdtemp(prefix="readers-"))
     rng, count, end, wants, bad = random.Random(1), collections.Counter(), time.time() + o.time, {}, 0
+    folders = [x for x in subprocess.run([git, "-c", "core.quotePath=false", "ls-tree", "--name-only", "HEAD"], cwd=o.repo, env=env, capture_output=True).stdout.decode("utf-8", "surrogateescape").split("\n") if x]
     while time.time() < end:
         kind, how = rng.choice(["pipe", "socket", "tcp"]), rng.choice(["all", "half closed", "gone", "gone", "gone after a while"])
         args = ("log", rng.choice(["-S", "-G"]) + o.word) + rng.choice([("--oneline",), ("-n20", "--oneline"), ("-n5", "-p"), ("-n300", "-p"), ("-n300", "--stat", "-p"), ("-n2000", "--raw", "--format="), ()])
-        more = rng.choice([{}, {"PICKAXE_NO_INDEX": "1"}])
+        if rng.random() < 0.5:   # a search for all hits that is limited to some folders begins to print while it goes on
+            args += ("--", *rng.sample(folders, min(len(folders), rng.choice([1, 1, 2]))))
+        more = rng.choice([{}, {"PICKAXE_NO_INDEX": "1"}, {"PICKAXE_NO_INDEX": "1", **{n: str(rng.randint(1, 50)) for n in ("PICKAXE_STAGE", "PICKAXE_PAUSE", "PICKAXE_ROW")}}])
         if args not in wants:
             wants[args] = subprocess.run([git, *args], cwd=o.repo, env=env, capture_output=True).stdout
         reader, writer = pair(kind)
