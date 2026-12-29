@@ -41,12 +41,15 @@ pub struct Job {
     /// Which part of the commit it is, and its files; or all of it, `NO_PART`.
     part: u64
     files: Vec<u32>
+    /// Files of a hit that are to be painted, instead.
+    sheet: Option<Sheet>
 }
 
 pub const NO_PART: u64 = 0xFFFF_FFFF_FFFF_FFFF
 
 /// What came of a job, and what it took. `heft`: how much git has to unpack to show it, if it is a hit.
-pub struct Note { at: u64, part: u64, got: u8, work: u64, heft: u64, counts: Vec<Counted> }
+/// `painted`: the files of a hit, as they are shown.
+pub struct Note { at: u64, part: u64, got: u8, work: u64, heft: u64, counts: Vec<Counted>, painted: Option<Painted> }
 
 /// Trees to compare ahead of a walk under path limits: which round and which piece of it.
 pub struct Errand { round: u64, piece: u64, tasks: Vec<Task>, first: u32, trees: Vec<u8> }
@@ -117,7 +120,7 @@ pub fn Crew.take(c: Crew) -> Option<Job> { std.sync.Shared.with(c.jobs) { x => x
 pub fn Crew.send_out(c: Crew, move e: Errand) { let _ = c.errand_door.send(move e) }
 
 /// Wakes a helper up to look for errands.
-pub fn Crew.nudge(c: Crew) { c.offer(Job { ticket: 0, at: 0, trees: [], room: 0, part: NO_PART, files: [] }) }
+pub fn Crew.nudge(c: Crew) { c.offer(Job { ticket: 0, at: 0, trees: [], room: 0, part: NO_PART, files: [], sheet: .None }) }
 
 /// One more helper. False when there is no thread to be had.
 pub fn Crew.hire(c: Crew, st: Store, limits: PathSpec, move looker: Looker) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Threads } {
@@ -197,8 +200,17 @@ priv fn Kit.work(mut k: Kit, mut maps: Vec<std.ReadMap>) needs { std.sys.Fs } fa
 /// Does a job.
 pub fn Looker.do_job(mut w: Looker, st: Store, limits: PathSpec, j: Job) -> Note needs { std.sys.Fs } {
     let before = w.judge.reader.work
+    if j.sheet is .Some(s) {
+        let .Some(p) = std.mem.replace(mut w.painter, .None) else { return Note { at: j.at, part: j.part, got: OPEN, work: 0, heft: 0, counts: [], painted: .None } }
+        let got = p.paint(mut w.judge.reader, st, s, 0, s.rows.len())
+        w.painter = .Some(move p)
+        w.painting += w.judge.reader.work - before
+        return Note { at: j.at, part: j.part, got: if w.judge.reader.is_stopped(st) { OPEN } else { HIT }, work: 1024, heft: 0, counts: [], painted: .Some(move got) }
+    }
     let counts: Vec<Counted> = []
     let got = if j.part == NO_PART { w.settle(st, limits, j.trees, j.room) } else { w.do_part(st, limits, j.trees, j.at, j.files, mut counts) }
+    let work = w.judge.reader.work - before + 1024
+    let painted: Option<Painted> = if got == HIT && j.part == NO_PART { w.paint(st, limits, j.trees, st.sizes.look) } else { .None }
     // A commit costs something even if it is small.
-    Note { at: j.at, part: j.part, got, work: w.judge.reader.work - before + 1024, heft: if got == HIT && w.weighs { w.heft(st) } else { 0 }, counts: move counts }
+    Note { at: j.at, part: j.part, got: if painted is .Some(_) && w.judge.reader.is_stopped(st) { OPEN } else { got }, work, heft: if got == HIT && w.weighs { w.heft(st) } else { 0 }, counts: move counts, painted: move painted }
 }

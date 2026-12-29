@@ -83,6 +83,25 @@ pub fn Sheet.of(h: History, list: [u8], inside: [u8], counts: Counts, records: R
     s
 }
 
+/// Some of the files on a sheet of their own.
+pub fn Sheet.part(s: Sheet, from: u64, to: u64) -> Sheet {
+    let p = Sheet { names: [], rows: [], paired: true, came: 0, went: 0 }
+    for i in from..to {
+        let r = s.rows[i]
+        let at = p.names.len().to_u32()
+        p.names.push_bytes(s.name(r))
+        let moved = r.was_from != r.from
+        let old = if moved { p.names.len().to_u32() } else { at }
+        if moved { p.names.push_bytes(s.old_name(r)) }
+        r.was_to = old + r.was_to - r.was_from
+        r.to = at + r.to - r.from
+        r.from = at
+        r.was_from = old
+        p.rows.push(r)
+    }
+    p
+}
+
 @inline
 pub fn Sheet.name(s: Sheet, r: Row) -> [u8] { s.names[r.from.to_u64()..r.to.to_u64()] }
 @inline
