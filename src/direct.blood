@@ -204,8 +204,21 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let before: u64 = 0
     while more {
         st.is_heard()?
-        // Without a limit the reader may still want no more than a few. Whoever has got more than that wants them all.
-        if q.max_count < 0 && commits.stages && shower is .Some(s) { if s.shown >= ENDLESS.to_i64() { commits.stages = false } }
+        // Without a limit the reader may still want no more than a few. Whoever has got more than that wants them all, and what
+        // is left is compared in one go, as long as it is not more than this way should do.
+        let content = if q.max_count < 0 && commits.stages && shower is .Some(s) { s.shown >= ENDLESS.to_i64() } else { false }
+        if content {
+            commits.stages = false
+            if budget is .Some(b) && !way_is_short {
+                let c = walk.upcoming()
+                if much > 0 && !extended && c != NONE {
+                    if !commits.is_worth_it(walk.out.len(), commits.date(c.to_u64()), much) { return .None }
+                    budget = .Some(INDEX_TO_MAKE)
+                    extended = true
+                    commits.most = INDEX_TO_MAKE.commits
+                } else { commits.most = if extended { b.commits } else { b.commits * 2 } }
+            }
+        }
         let walked: u64 = 0
         while walk.out.len() - used < size {
             let c = walk.upcoming()
