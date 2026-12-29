@@ -107,6 +107,8 @@ priv fn GitDir.open(d: str) -> Option<GitDir> needs { std.sys.Fs } fails { Hando
     let names = names_in(d)?
     if names.contains("commondir") {
         let .Some(c) = read_word("$d/commondir") else { fail Handoff { why: "a commondir does not open" } }
+        // Git stops there.
+        if c.is_empty() { fail Handoff { why: "a commondir is empty" } }
         let common = join(d, c)
         let shared = names_in(common)?
         if !shared.contains("objects") || !shared.contains("refs") { return .None }
