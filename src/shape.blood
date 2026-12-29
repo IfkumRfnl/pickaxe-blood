@@ -154,8 +154,9 @@ pub fn Shape.option(mut s: Shape, a: str) -> bool {
     if a == "--no-full-index" { s.full_index = false; return true }
     if a == "--no-prefix" { s.before = []; s.after = []; return true }
     if a == "--default-prefix" { s.before = b"a/"; s.after = b"b/"; return true }
-    if a.starts_with("--src-prefix=") { s.before = std.bytes.of_str(a[13..]); return true }
-    if a.starts_with("--dst-prefix=") { s.after = std.bytes.of_str(a[13..]); return true }
+    // git takes a file whose name begins with a `/` for `/dev/null`.
+    if a.starts_with("--src-prefix=") { s.before = std.bytes.of_str(a[13..]); return !a[13..].starts_with("/") }
+    if a.starts_with("--dst-prefix=") { s.after = std.bytes.of_str(a[13..]); return !a[13..].starts_with("/") }
     if a == "--indent-heuristic" { s.hunks.indent = true; return true }
     if a == "--no-indent-heuristic" { s.hunks.indent = false; return true }
     if a == "--pickaxe-all" { s.all = true; return true }

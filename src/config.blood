@@ -340,7 +340,27 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
     }
 }
 
+/// Whether git reads a number in another way than we do: with a zero in front it has the base 8.
+priv fn is_octal(v: str) -> bool { v.len() > 1 && v.byte(0) == '0' }
+
+/// Whether git has nothing to say about these rules for blanks. They do not matter here, but two of them exclude each
+/// other, and git stops at that.
+pub fn blanks_in_order(v: str) -> bool {
+    let tabs = false
+    let spaces = false
+    for part in v.replace(" ", ",").replace("\t", ",").split(",") {
+        let off = part.starts_with("-")
+        let name: str = if off { part[1..].clone() } else { part.clone() }
+        if name == "tab-in-indent" { tabs = tabs || !off }
+        else if name == "indent-with-non-tab" { spaces = spaces || !off }
+        else if name.starts_with("tabwidth=") { if !(name.len() == 10 && name.byte(9) >= '1' && name.byte(9) <= '9') { return false } }
+        else if part != "" && !["trailing-space", "space-before-tab", "blank-at-eol", "blank-at-eof", "cr-at-eol"].any({ x => x == name }) { return false }
+    }
+    !(tabs && spaces)
+}
+
 priv fn is_size(v: str) -> bool {
+    if is_octal(v) { return false }
     let n = v.len()
     if n > 0 && !(v.byte(n - 1) >= '0' && v.byte(n - 1) <= '9') { let c = lower_byte(v.byte(n - 1)); if c != 'k' && c != 'm' && c != 'g' { return false }; n -= 1 }
     if n == 0 || n > 9 { return false }
@@ -372,7 +392,8 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         else if k == "diff.submodule" { ok = v == "short" || v == "log" || v == "diff" }
         else if k == "diff.colormoved" { ok = v == "no" || v == "default" || v == "blocks" || v == "zebra" || v == "dimmed-zebra" || v == "plain" || v == "true" || v == "false" }
         else if k == "diff.renames" { ok = w == "copies" || w == "copy"; if !ok { let _ = read_flag(k, v)?; ok = true } }
-        else { ok = k == "diff.relative" || k == "diff.tool" || k == "diff.guitool" || k == "diff.external" || k == "diff.srcprefix" || k == "diff.dstprefix" }
+        else if k == "diff.srcprefix" || k == "diff.dstprefix" { ok = !v.starts_with("/") }
+        else { ok = k == "diff.relative" || k == "diff.tool" || k == "diff.guitool" || k == "diff.external" }
     } else if k.starts_with("log.") {
         for name in ["abbrevcommit", "showroot", "showsignature", "mailmap"] { if k == "log.$name" { let _ = read_flag(k, v)? } }
         ok = k == "log.date" || k == "log.decorate" || k == "log.abbrevcommit" || k == "log.showroot" || k == "log.showsignature" || k == "log.follow" || k == "log.mailmap"
@@ -387,6 +408,7 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         if k == "core.safecrlf" && w != "warn" { let _ = read_flag(k, v)? }
         if k == "core.compression" || k == "core.loosecompression" { ok = v == "-1" || (v.len() == 1 && v.byte(0) >= '0' && v.byte(0) <= '9') }
         if k == "core.commentchar" || k == "core.commentstring" { ok = !v.is_empty() && !v.contains("\n") }
+        if k == "core.whitespace" { ok = blanks_in_order(v) }
         if k == "core.checkstat" { ok = w == "default" || w == "minimal" }
         if k == "core.createobject" { ok = v == "rename" || v == "link" }
         if k == "core.maxtreedepth" || k == "core.lockfilepid" { ok = false }
@@ -416,7 +438,7 @@ priv fn read_abbrev(v: str) -> Option<u64> fails { Handoff } {
     if w == "auto" { return .None }
     if w == "no" || w == "false" || w == "off" { return .Some(0) }
     let n = std.num.parse_u64(v) ?? 0
-    if n < 4 || n > 40 { fail Handoff { why: "core.abbrev is unusual" } }
+    if n < 4 || n > 40 || is_octal(v) { fail Handoff { why: "core.abbrev is unusual" } }
     .Some(n)
 }
 

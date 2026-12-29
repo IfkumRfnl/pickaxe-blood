@@ -9,10 +9,10 @@ import { fileURLToPath } from "node:url";
 import { REPOS, prepare, searches } from "./repos.mjs";
 
 const data = path.join(path.dirname(fileURLToPath(import.meta.url)), ".data");
-const exe = path.join(data, "pickaxe");
+const exe = process.env.PICKAXE ?? path.join(data, "pickaxe");
 const git = path.resolve(process.env.GIT ?? "git");
 const env = {
-  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|PICKAXE_|LC_|LANG|TZ)/.test(k))),
+  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|PICKAXE|LC_|LANG|TZ)/.test(k))),
   GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", LC_ALL: "C", TZ: "UTC", PICKAXE_NO_GIT: "1",
   PATH: path.dirname(git) + path.delimiter + process.env.PATH,
 };
@@ -36,8 +36,9 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
   time(5, exe, all.absent, cwd, { PICKAXE_CACHE_DIR: cache });
   time(5, exe, all.file, cwd, { PICKAXE_CACHE_DIR: bare, PICKAXE_NO_INDEX: "1" });
   const word = all.common.find((a) => a.startsWith("-S")).slice(2);
-  for (const [name, args] of [["`-S`", all.common], ["`-G`", all.common.map((a) => (a.startsWith("-S") ? `-G${word}` : a))]]) {
-    for (const lines of [5, 20]) {
+  const wanted = [["`-S`", all.common], ["`-G`", all.common.map((a) => (a.startsWith("-S") ? `-G${word}` : a))], ["one file", all.file], ["small folder", all.small], ["large folder", all.folder]];
+  for (const [name, args] of wanted) {
+    for (const lines of args.includes("--") ? [5] : [5, 20]) {
       const modes = { git: [git, {}], none: [exe, { PICKAXE_NO_INDEX: "1", PICKAXE_CACHE_DIR: bare }], index: [exe, { PICKAXE_CACHE_DIR: cache }] };
       const times = { git: [], none: [], index: [] };
       let answer;

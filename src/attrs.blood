@@ -107,6 +107,7 @@ priv fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { 
                 let c = word[k]
                 if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { fail Handoff { why: bad } }
             }
+            if eq < word.len() && std.bytes.eq(word[from..eq], b"whitespace") && !blanks_in_order(lossy(word[eq + 1..])) { fail Handoff { why: bad } }
             rule.names.push(lossy(word[from..eq]))
             rule.values.push(if sign == '-' { UNSET.clone() } else if sign == '!' { UNSPECIFIED.clone() } else if eq == word.len() { SET.clone() } else { lossy(word[eq + 1..]) })
         }

@@ -41,7 +41,7 @@ A search of the whole history, one of a single file and one for the newest few h
 
 **Directly**, for a file or a small folder (`src/direct.blood`). This way never opens the index, and what it costs depends on the history of those paths, not on the size of the repository or of anything we keep.
 
-- Commits come from git's commit-graph, mapped, one by one as the walk gets to them. Without a graph they are read from the packs; as that is a chain, the cores follow it from some 500 places at once. With `-n` they do so in stages, each twice as far back as the one before, so that nobody reads 83,000 commits for a hit that is 13,000 away.
+- Commits come from git's commit-graph, mapped, one by one as the walk gets to them. Without a graph they are read from the packs; as that is a chain, the cores follow it from some 500 places at once. With `-n` they do so in stages, see below.
 - Whether a commit changes the paths is answered by the graph's changed-path filters where there are any, as in git, and else by the entries on the way to the path in both root trees, and nothing beside them. Trees are compared ahead of the walk along first parents, on all cores.
 - The versions found are described, counted and judged like all others.
 
@@ -126,7 +126,7 @@ Anything else runs `git log` with the same arguments, before a byte is printed. 
 There are two shades of this:
 
 - **All of it goes to git:** options that change the walk or draw it (`--graph`, `--follow`, `--topo-order`, `-L`), `--all-match` with several patterns, replace refs, grafts, shallow and partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, `A...B` with path limits, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
-- **Only the printing goes to git:** `-p`, `--stat`, `--name-only`, `--diff-filter`, `--author`, `--grep` and their like. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
+- **Only the printing goes to git:** `--word-diff`, `-W`, `--binary`, `--dirstat`, `--diff-filter`, `--author`, `--grep`, colours and their like. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
 
 ## What was measured
 
@@ -306,9 +306,20 @@ For the newest few hits of a common word git looks at the newest commit, then at
 
 A test build whose helpers take a job and never come back still gives every answer, and beats git in every row of `few.mjs` with a common word: `-n5` takes it 21 ms on git's repository where git takes 50, and 54 ms on rust where git takes 107.
 
-**The look has a stake** (`src/stake.blood`), counted in bytes to unpack. The filter is asked first how much of all records may hold the text; for a common one that is clear after a single piece of the filter, and a rare one drops out of each piece early. How far it is to the next hit is told by the ordinary texts alone: large files have blocks to themselves, and a repository full of models or pictures would make a word look rare that nearly every commit has. A rare text is left to the index after next to nothing. For a common one a fortieth of what the index would read may be spent in vain. Beyond that the look goes on as long as the last hit is expected before a third of what the other way costs, and with each hit the distance between them is known better. Where every commit changes a lot, the index has much to read for its first commits as well, so the look may take longer. Without an index the packs take the place of the records.
+**It looks before it asks.** To open the index and ask its filter about a text costs about as much as to settle a few small commits, and often those are enough. So the first 300 KB of unpacking are free, whatever the text is, and a search that ends there never opens the index. The same goes for the question whether the paths hold few files. Then somebody has to say how long to go on.
+
+**The look has a stake** (`src/stake.blood`), counted in bytes to unpack. The filter is asked how much of all records may hold the text; for a common one that is clear after a single piece of the filter, and a rare one drops out of each piece early. How far it is to the next hit is told by the ordinary texts alone: large files have blocks to themselves, and a repository full of models or pictures would make a word look rare that nearly every commit has. A rare text is left to the index after next to nothing. For a common one a fortieth of what the index would read may be spent in vain. Beyond that the look goes on as long as the last hit is expected before a third of what the other way costs, and with each hit the distance between them is known better. Where every commit changes a lot, the index has much to read for its first commits as well, so the look may take longer. Without an index the packs take the place of the records.
 
 A look in vain costs a few milliseconds with an index, and more only when it was close: with four of five hits near the top and the last one far away, 40 of 195 ms on git's repository. Without one it takes 1 to 5% of the search on average, and up to a quarter for single words, because the look unpacks versions one commit at a time that the other way needs once more to build on.
+
+**Under paths with few files the direct way goes on where the look ends,** with the same walk and the same commits, so a look in vain loses nothing there. It is the quicker one on a long way, as it compares trees on all cores in one go, and so the look leaves to it soon. What is new with `-n` is that the direct way goes in stages:
+
+- It compares the next 400 commits, then as many as it has passed so far, and so on. A hit that is 2,000 commits away costs at most the comparison of 4,000. Before, the whole history was read as soon as the walk had come a little way, which is right for a search that wants all hits and wrong for `-n2`: in a clone without a commit-graph `-Sused -n2 -- read-cache.c` took 256 ms, as long as the whole history, and git 190. Now it takes 101.
+- Without a graph nobody knows which commit is 2,000 further back. But 512 places in the packs have been looked at anyway, to give each core a point to start from. The commits among them have dates, and each stands for so many others.
+- Counted in dates instead of commits, the stages were no use in projects that were busy years ago: twice as far back in time was all of express.
+- What has been met is judged before the next stage begins, and every now and then on the way.
+
+**`--reverse -n5`** looks at the newest five commits and shows them backwards, so it is a short look and nothing else. **`HEAD~1500`** goes along the commit-graph, as in git. Without one the commits on the way are read once. They used to be read again, because git counts them as read when its walk meets them, but a walk that starts from one commit never meets those that came after it.
 
 **What it has found out is kept.** When the look gives up without an index, the search that goes on takes over which commits are hits and which are none, and looks at the others only. With an index it does not: that one writes down what it finds, and should not have holes.
 

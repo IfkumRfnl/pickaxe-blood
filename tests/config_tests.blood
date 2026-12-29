@@ -142,3 +142,9 @@ test "config: where the attributes are" {
         assert attribute_names("global\0core.attributesfile\n$odd\0", [("HOME", "/h")]) == "git"
     }
 }
+
+test "rules for blanks" {
+    for v in ["", "tab-in-indent", "-tab-in-indent,indent-with-non-tab", "trailing-space, cr-at-eol,tabwidth=4", "blank-at-eol,-blank-at-eof\tspace-before-tab"] { assert blanks_in_order(v) }
+    // Git takes a rule by its first letters as well.
+    for v in ["tab-in-indent,indent-with-non-tab", "indent-with-non-tab tab-in-indent", "tab", "i,tab-in-indent", "tabwidth=0", "tabwidth=99", "what"] { assert !blanks_in_order(v) }
+}

@@ -17,7 +17,7 @@ const exe = process.env.PICKAXE ?? path.join(data, "pickaxe");
 const git = path.resolve(process.env.GIT ?? "git");
 const rounds = Number(process.env.ROUNDS ?? 7);
 const env = {
-  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|PICKAXE_|LC_|LANG|TZ)/.test(k))),
+  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|PICKAXE|LC_|LANG|TZ)/.test(k))),
   GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", LC_ALL: "C", TZ: "UTC", PICKAXE_NO_GIT: "1",
   PATH: path.dirname(git) + path.delimiter + process.env.PATH,
 };
@@ -113,10 +113,14 @@ for (const [name, [repo, build]] of Object.entries(bases)) {
   const bare = path.join(data, "cache", "usual-bare");
   run(exe, ["log", "-1", "-Sx", "--", all.file.at(-1)], { cwd, env: { ...env, PICKAXE_CACHE_DIR: bare } });
   const word = all.common[1].slice(2);
-  const folder = all.folder.at(-1);
+  const paths = { file: all.file.at(-1), "small folder": all.small.at(-1), folder: all.folder.at(-1) };
   const wanted = [];
   for (const n of [1, 5, 20]) for (const look of ["-S", "-G"]) wanted.push([`\`${look}\`, \`-n${n}\``, ["log", `${look}${word}`, `-n${n}`, "--oneline"]]);
-  wanted.push([`\`-S\`, \`-n5\`, folder \`${folder}\``, ["log", `-S${word}`, "-n5", "--oneline", "--", folder]]);
+  for (const [what, at] of Object.entries(paths)) {
+    const label = `${what} \`${at}\``;
+    for (const n of [1, 5]) wanted.push([`\`-S\`, \`-n${n}\`, ${label}`, ["log", `-S${word}`, `-n${n}`, "--oneline", "--", at]]);
+    wanted.push([`\`-S\`, \`\\| head -5\`, ${label}`, ["log", `-S${word}`, "--oneline", "--", at], "| head -5"]);
+  }
   wanted.push(["`-S`, `-n5 -p`", ["log", `-S${word}`, "-n5", "-p"]]);
   if (name === "cloned") wanted.push(["`-S`, `-n5 --all`", ["log", `-S${word}`, "-n5", "--all", "--oneline"]]);
   wanted.push(["`-S`, `\\| head -5`", ["log", `-S${word}`, "--oneline"], "| head -5"]);

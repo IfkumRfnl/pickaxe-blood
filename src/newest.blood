@@ -503,7 +503,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     // To ask the index how common the text is takes about as long as to settle a few small commits, and often those are
     // enough. So they come first, whatever the text is.
     let asked = way == "newest" || q.reverse
-    let stake = if asked { Stake { base: std.u64.MAX / 4, most: 0, gap: 0 } } else { Stake { base: l.work() + st.sizes.glance, most: 0, gap: 0 } }
+    let stake = if asked { Stake { base: std.u64.MAX / 4, most: 0, gap: 0 } } else { Stake { base: l.work() + std.num.min(st.sizes.glance, 100_000 + st.packed() / 1000), most: 0, gap: 0 } }
     let narrow = false
     let over = false
     while true {

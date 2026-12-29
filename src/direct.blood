@@ -178,12 +178,15 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let walk = if move begun is .Some(w) { w } else { let w = Walk.start(commits, tips, read, o); commits.begin(w, o); w }
     // The newest hits first, as soon as they are known, unless the end of the list has to be known too.
     let at_once = q.git_does.is_empty() && !q.reverse
-    commits.stages = at_once && q.max_count >= 0
+    commits.stages = at_once
     let size: u64 = if !at_once { std.u64.MAX } else if early { std.num.min(st.sizes.first, 16) } else if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64(), 1, st.sizes.first) } else if budget is .Some(b) { std.num.min(st.sizes.first, b.commits / 2) } else { st.sizes.first }
     let more = true
     let any = false
     let before: u64 = 0
     while more {
+        st.is_heard()?
+        // Without a limit the reader may still want no more than a few. Whoever has got more than that wants them all.
+        if q.max_count < 0 && commits.stages && shower is .Some(s) { if s.shown >= ENDLESS.to_i64() { commits.stages = false } }
         let walked: u64 = 0
         while walk.out.len() - used < size {
             let c = walk.upcoming()
