@@ -76,15 +76,11 @@ priv fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { 
         let e = i
         while e < end && !attr_blank(text[e]) { e += 1 }
         let name = text[i..e]
-        if starts_with_at(name, 0, b"[attr]") {
+        // With a blank behind it, it is a pattern like any other.
+        if starts_with_at(name, 0, b"[attr]") && name.len() > 6 {
             if !macros { fail Handoff { why: bad } }
             rule.macro = true
-            i += 6
-            while i < end && attr_blank(text[i]) { i += 1 }
-            e = i
-            while e < end && !attr_blank(text[e]) { e += 1 }
-            if e == i { fail Handoff { why: bad } }
-            rule.text.push_bytes(text[i..e])
+            rule.text.push_bytes(name[6..])
         } else {
             if name[0] == '!' { fail Handoff { why: bad } }
             rule.text.push_bytes(name)
