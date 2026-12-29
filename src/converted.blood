@@ -36,7 +36,7 @@ priv fn key_of(oid: [u8], path: [u8], driver: str, config: Config) -> Vec<u8> {
     b.push_byte(0)
     b.push_bytes(path[from..])
     let key: Vec<u8> = oid.to_vec()
-    key.push_u64_le(std.hash.wyhash(b, 11))
+    key.push_u64_le(checksum(b, 11))
     key
 }
 
@@ -51,12 +51,12 @@ priv fn Converted.load(mut c: Converted, dir: str, most: u64) needs { std.sys.En
     if dir.is_empty() { return }
     let key = Git.find(cache_home() ?? "").key
     if key.is_empty() { return }
-    c.git = std.hash.wyhash(key, 13)
+    c.git = checksum(key, 13)
     let .Some(d) = read_file("$dir/converted") else { return }
     let n = d.len()
     if n < TEXTS_HEAD.len() + 24 || !starts_with_at(d, 0, TEXTS_HEAD) { return }
     let body = d[0..n - 8]
-    if std.hash.wyhash(body, 17) != std.bytes.load_u64_le(d, n - 8) || std.bytes.load_u64_le(d, TEXTS_HEAD.len()) != c.git { return }
+    if checksum(body, 17) != std.bytes.load_u64_le(d, n - 8) || std.bytes.load_u64_le(d, TEXTS_HEAD.len()) != c.git { return }
     let size = std.bytes.load_u64_le(d, TEXTS_HEAD.len() + 8)
     if size > most * 2 { return }
     let all: Vec<u8> = []
@@ -87,7 +87,7 @@ priv fn Converted.save(c: Converted, dir: str, most: u64) needs { std.sys.Fs } {
     out.push_u64_le(c.git)
     out.push_u64_le(all.len())
     out.push_bytes(std.compress.zstd.compress(all))
-    out.push_u64_le(std.hash.wyhash(out, 17))
+    out.push_u64_le(checksum(out, 17))
     // This may fail: what is not kept is asked of git again.
     std.sys.Fs.make_dir_all(dir) ?? ()
     place_file(dir, "converted", out) ?? ()
@@ -116,7 +116,7 @@ pub fn Converted.fetch(mut c: Converted, h: History, a: Attributes, place: Place
     if missing.len() == 0 { return true }
     // The size in git's answer is that of the file and not of its text, so a mark that no text can
     // know of tells where one ends.
-    let mark = hex64(std.hash.wyhash(input, std.perf.now_ns() ^ std.sys.Clock.wall().ns.to_u64()))
+    let mark = hex64(checksum(input, std.perf.now_ns() ^ std.sys.Clock.wall().ns.to_u64()))
     let said = try { run_and_read(place.dir, ["cat-file", "--batch=$mark", "--textconv", "-z"], input)? } catch { Handoff { .. } => return false }
     if !said.ok || !said.quiet { return false }
     let out: [u8] = said.out

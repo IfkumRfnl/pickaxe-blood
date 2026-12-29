@@ -168,7 +168,7 @@ pub fn make_chunk(columns: [Column], size: u64, mut scratch: std.compress.zstd.C
         let from = packed.len()
         pack(rows[g * group * width..(g + 1) * group * width], mut scratch, mut packed)
         out.push_u32_le(packed.len().to_u32())
-        sums.push_u32_le(std.hash.wyhash(packed[from..], g).to_u32())
+        sums.push_u32_le(checksum(packed[from..], g).to_u32())
     }
     out.push_bytes(sums)
     let kinds: Vec<u8> = Vec.filled(width, 0)
@@ -179,7 +179,7 @@ pub fn make_chunk(columns: [Column], size: u64, mut scratch: std.compress.zstd.C
     }
     out.push_bytes(kinds)
     out.push_u32_le(reach)
-    let sum = std.hash.wyhash(out, 9)
+    let sum = checksum(out, 9)
     out.push_bytes(packed)
     ChunkRef { from: 0, len: out.len().to_u32(), columns: columns.len().to_u16(), rows: group.to_u16(), sum }
 }
@@ -192,7 +192,7 @@ pub fn ChunkReader.new() -> ChunkReader { ChunkReader { scratch: std.compress.zs
 /// Whether the head of a chunk is as it was written.
 pub fn ChunkRef.is_sound(c: ChunkRef, d: [u8]) -> bool {
     let head = head_size(ROWS / std.num.max(c.rows.to_u64(), 1), c.columns.to_u64())
-    c.rows > 0 && c.columns > 0 && c.columns.to_u64() <= COLUMNS && d.len() == c.len.to_u64() && d.len() >= head && std.hash.wyhash(d[0..head], 9) == c.sum
+    c.rows > 0 && c.columns > 0 && c.columns.to_u64() <= COLUMNS && d.len() == c.len.to_u64() && d.len() >= head && checksum(d[0..head], 9) == c.sum
 }
 
 /// Per column of a sound chunk a bit: whether it is one of printable stretches.
@@ -213,7 +213,7 @@ priv fn ChunkReader.open(mut r: ChunkReader, c: ChunkRef, d: [u8], g: u64) -> bo
     let to = std.bytes.load_u32_le(d, g * 4).to_u64()
     if from > to || head + to > d.len() { return false }
     let packed = d[head + from..head + to]
-    if std.hash.wyhash(packed, g).to_u32() != std.bytes.load_u32_le(d, groups * 4 + g * 4) { return false }
+    if checksum(packed, g).to_u32() != std.bytes.load_u32_le(d, groups * 4 + g * 4) { return false }
     let size = c.rows.to_u64() * row_bytes(c.columns.to_u64())
     r.group = NONE.to_u64()
     r.rows.clear()

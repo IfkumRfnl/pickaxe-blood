@@ -174,7 +174,7 @@ pub fn Desk.write_text(d: Desk, mut p: Pen, k: Block, mut b: BlockRef) needs { s
     b.len = p.packed.len().to_u32()
     b.raw = p.payload.len().to_u32()
     b.text = k.text.len().to_u32()
-    b.sum = std.hash.wyhash(p.packed, 5)
+    b.sum = checksum(p.packed, 5)
     if p.payload.cap() > d.sizes.spare { p.payload = []; p.packed = [] }
 }
 
