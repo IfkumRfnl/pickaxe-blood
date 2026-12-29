@@ -346,7 +346,7 @@ What git does for each hit, with `-S word -p --stat`:
 
 ### The text after the second `@@`
 
-It is the nearest line above a hunk that looks like the head of something, cut to 80 bytes (`src/heads.blood`). For a file without a language that is a line that begins with a letter, `_` or `$`. For the 28 languages of git's `userdiff.c`, and for `diff.NAME.xfuncname`, it is what a list of regular expressions says, the first that matches, and git shows their first group. git asks glibc for that line by line, which takes 0.3 to 1.7 µs for each, and most lines are no heads.
+It is the nearest line above a hunk that looks like the head of something, cut to 80 bytes (`src/heads.blood`). For a file without a language that is a line that begins with a letter, `_` or `$`. For the 28 languages of git's `userdiff.c`, and for `diff.NAME.xfuncname`, it is what a list of regular expressions says, the first that matches, and git shows their first group. git asks glibc for that line by line, which takes 0.07 to 1.7 µs for each, and most lines are no heads.
 
 - **A table answers most lines.** From the automaton of a rule follows with which bytes a head can begin, and which can come after its blanks. A closing brace, a comment or an indented `x = 1` is refused after a look at one or two bytes.
 - **The group is known from the pattern.** In nearly all patterns it begins after the blanks and ends with the match, so the table that finds the end of the match is all that runs. Only where a group is somewhere else is the way through the automaton followed as glibc does it: forwards, backwards to drop what leads nowhere, and forwards again with glibc's preferences (`src/regex_group.blood`).
@@ -355,12 +355,13 @@ It is the nearest line above a hunk that looks like the head of something, cut t
 
 | ns per line | glibc | Here |
 |---|---|---|
-| cpp, the C files of git | 702 | 13 |
-| python | 257 | 19 |
-| rust | 769 | 26 |
-| java | 1,707 | 65 |
-| markdown | 68 | 11 |
-| no language | 5 | 4 |
+| cpp, the C files of git | 679 | 11 |
+| python | 255 | 20 |
+| rust | 606 | 25 |
+| java | 1,654 | 60 |
+| perl | 267 | 39 |
+| markdown | 67 | 10 |
+| no language | 5 | 3 |
 
 The patterns come from git's own history (`tools/heads.mjs`), with the releases that have them: bash and INI changed or came with 2.50, R with 2.51, Scheme with 2.55, Swift with 2.56. A git newer than the last one known here prints files with a language itself.
 
@@ -368,7 +369,7 @@ What was found on the way, and is left to git:
 
 - **glibc's answer about a group can depend on the lines it was asked about before.** It keeps every set of nodes that it has seen, and finds some again without what they ask of the character on their left. So a pattern of the user's that has a group and a `\b`, `\<` or `^` in the middle is git's. The built-in ones have none.
 - **It never comes back** from some patterns that repeat a group with several ways to be empty: `(a?|b|)*` and the line "b" hang git. Here the walk gives up after twice as many steps as there are nodes, and git may hang.
-- **The locale** matters only for lines with characters beyond ASCII. With the name of a UTF-8 locale that may not be installed, both answers are worked out, and git is asked only if they differ. On macOS, and in a locale of another kind, such a line is git's if it could be a head at all. Ignoring case (Ada, CSS, Fortran) is git's in Turkish, where `i` is not the small `I`.
+- **The locale** matters only for lines with characters beyond ASCII. With the name of a UTF-8 locale that may not be installed, both answers are worked out, and git is asked only if they differ. On macOS, and in a locale of another kind, such a line is git's if it could be a head at all. Ignoring case (Ada, CSS, Fortran, Fountain) is git's in Turkish, where `i` is not the small `I`.
 
 `tools/heads_fuzz` compares all this with git's own `userdiff.c`, `xdiff-interface.c` and `xemit.c`: every line of git, rust and express under every driver, lines made from the patterns, and random patterns in both syntaxes.
 
