@@ -87,10 +87,8 @@ pub fn head_locale() -> (HeadLocale, bool) needs { std.sys.Env } {
         .Utf8 => return (.Utf8, true),
         .Unknown => {}
     }
-    for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
-        if std.sys.Env.var(name) is .Some(v) { if !v.is_empty() { return head_locale_of(v) } }
-    }
-    (.Unknown, false)
+    let name = locale_name()
+    if name.is_empty() { (.Unknown, false) } else { head_locale_of(name) }
 }
 
 /// Reads a name like `en_US.UTF-8`. All locales of glibc for UTF-8 share one table of characters,
@@ -98,7 +96,7 @@ pub fn head_locale() -> (HeadLocale, bool) needs { std.sys.Env } {
 priv fn head_locale_of(name: str) -> (HeadLocale, bool) {
     let end = name.find("@") ?? name.len()
     let dot = name.find(".") ?? end
-    let turkish = ["tr", "az", "crh", "ku", "tt"].any({ l => name == l || name.starts_with("${l}_") || name.starts_with("${l}.") || name.starts_with("${l}@") })
+    let turkish = parts_i(name)
     // A name in the wrong form, or a path, may be anything.
     let known = dot < end && dot >= 1 && !name.contains("/") && is_utf8_name(name[dot + 1..end])
     (if known { .Either } else { .Unknown }, known && !turkish)

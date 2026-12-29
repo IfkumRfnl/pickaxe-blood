@@ -72,14 +72,6 @@ pub fn peel_to_commit(mut r: Reader, st: Store, oid: [u8]) -> Option<Vec<u8>> ne
     fail Handoff { why: "a tag has no end" }
 }
 
-/// The parents of a commit, 20 bytes each.
-priv fn parents_in(d: [u8]) -> Vec<u8> {
-    let out: Vec<u8> = []
-    let at: u64 = 46
-    while at + 48 < d.len() && starts_with_at(d, at, b"parent ") && push_unhex_oid(d, at + 7, mut out) { at += 48 }
-    out
-}
-
 /// Whether git could take a word for a revision that `resolve_commit` finds not simple. With an operator in it
 /// that is not worth finding out; `../` at the start is none.
 pub fn may_be_revision(refs: Refs, word: str) -> bool needs { std.sys.Fs } fails { Handoff } {
@@ -134,6 +126,7 @@ pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, graph: [GraphLayer],
         if oid.len() == 0 { fail Handoff { why: "there is no revision $base" } }
     }
     let i = cut
+    let links: Vec<u8> = []
     while true {
         let .Some(c) = peel_to_commit(mut r, st, oid)? else { fail Handoff { why: "$name is not a commit" } }
         oid = move c
@@ -152,11 +145,13 @@ pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, graph: [GraphLayer],
             left -= 1
             passed.push_bytes(oid)
             let slot = r.load_oid(st, oid)?
-            let ps = parents_in(r.data[slot])
+            // The tree and then the parents.
+            links.clear()
+            commit_links(r.data[slot], mut links)?
             r.tidy()
             let k: u64 = if op == '^' { n } else { 1 }
-            if ps.len() < k * 20 { fail Handoff { why: "there is no revision $name" } }
-            oid = ps[(k - 1) * 20..k * 20].to_vec()
+            if links.len() < (k + 1) * 20 { fail Handoff { why: "there is no revision $name" } }
+            oid = links[k * 20..(k + 1) * 20].to_vec()
         }
     }
     oid

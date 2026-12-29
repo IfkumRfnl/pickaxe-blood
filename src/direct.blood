@@ -182,15 +182,21 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let size: u64 = if !at_once { std.u64.MAX } else if early { std.num.min(st.sizes.first, 16) } else if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64(), 1, st.sizes.first) } else if budget is .Some(b) { std.num.min(st.sizes.first, b.commits / 2) } else { st.sizes.first }
     let more = true
     let any = false
+    let before: u64 = 0
     while more {
+        let walked: u64 = 0
         while walk.out.len() - used < size {
             let c = walk.upcoming()
+            // Whoever wants a few hits wants to know now and then whether they are there already.
+            if commits.stages && c != NONE && walk.out.len() > used && (walked >= std.num.max(before / 2, st.sizes.pause) || commits.ends_stage(walk, c.to_u64())) { break }
+            walked += 1
             if c != NONE { commits.prepare(mut walk, o, c.to_u64(), .None)? }
             if commits.too_many { return .None }
             more = walk.step(commits, o)
             if budget is .Some(b) { if walk.out.len() > b.commits || commits.compared > b.compared { return .None } }
             if !more { break }
         }
+        before += walked
         size *= if at_once { 4 } else { 1 }
         // --skip counts from the front, and with --reverse so does -n. Merges have no diff of their
         // own, except with --first-parent.

@@ -289,6 +289,9 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
         }
     }
     q.paths = move paths
+    // The way to a commit leads over those that come after it, and a walk that starts there alone meets none of them. What a
+    // graph says about them is still to be checked.
+    if graph.len() == 0 && tip_flags.len() == 1 && tip_flags[0] == 0 { passed.clear() }
     watch.lap("question")
     Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, bases_of: move bases_of, passed: move passed, limits: move limits, walk }
 }
@@ -886,6 +889,21 @@ priv fn locale() -> Locale needs { std.sys.Env } {
     .Bytes
 }
 
+/// Whether `i` and `I` are not the same letter in a locale of this name: those of glibc that take their upper case from
+/// Turkish, and those that say nothing about their language.
+pub fn parts_i(name: str) -> bool {
+    let low = lower_text(name)
+    let end: u64 = 0
+    while end < low.len() && low.byte(end) >= 'a' && low.byte(end) <= 'z' { end += 1 }
+    end == 0 || ["tr", "az", "crh", "ku", "tt"].any({ l => low[0..end] == l }) || low.starts_with("turk") || low.starts_with("azer")
+}
+
+/// The name of the locale that says what a character is, or nothing.
+priv fn locale_name() -> str needs { std.sys.Env } {
+    for name in ["LC_ALL", "LC_CTYPE", "LANG"] { if std.sys.Env.var(name) is .Some(v) { if !v.is_empty() { return v } } }
+    ""
+}
+
 /// macOS has regular expressions of its own, with more operators than glibc and other ideas of
 /// what is a mistake. True when a pattern uses only what both read the same way.
 pub fn plain_operators(p: [u8]) -> bool {
@@ -975,6 +993,10 @@ pub fn make_probe(q: Query, sizes: Sizes) -> Probe needs { std.sys.Env } fails {
     if mac && q.look != .Lines { fail Handoff { why: "--pickaxe-regex on macOS" } }
     if mac && !plain_operators(text) { fail Handoff { why: "a regular expression that macOS reads in its own way" } }
     let characters = locale()
+    if q.fold && characters == .Unknown {
+        let name = locale_name()
+        if !name.is_empty() && parts_i(name) { fail Handoff { why: "-i in a locale where i and I are two letters" } }
+    }
     let re = try { Regex.compile(text, q.fold, characters != .Bytes)? } catch { _ => fail Handoff { why: "the regular expression is not done here" } }
     re.most_cells = sizes.cells
     // A repeat after a character of several bytes is about all of them, or about the last alone.
