@@ -145,7 +145,7 @@ def difference(want, got, compare_stderr=True):
     # A git that dies of a signal while it runs for the program is reported the way shells do.
     if got.code != want.code and not (want.code < 0 and got.code == 128 - want.code):
         return "exit"
-    if want.err and not got.err and all(b".gitattributes:" in x for x in want.err.splitlines()):
+    if want.err and not got.err and all(b".gitattributes:" in x or b".gitattributes': " in x for x in want.err.splitlines()):
         # DESIGN.md, "Differences": only files that could matter to the answer are read, so only those are complained about.
         difference.lacking += 1
         return None
