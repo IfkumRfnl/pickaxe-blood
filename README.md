@@ -7,10 +7,10 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/bench-dark.svg">
-  <img src="assets/bench-light.svg" alt="Benchmark: the first search is 3.3x as fast as git log on express, 6.1x on git, 6.0x on rust and 45x on git with 3,000 snapshot refs; every later one 38x, 177x, 199x and 1,601x. The newest five hits come 1.6x to 45x as fast, and searches of one file or a small folder are 1.8x to 5.5x as fast, with an index or without" width="100%">
+  <img src="assets/bench-light.svg" alt="Benchmark: the first search is 2.9x as fast as git log on express, 5.3x on git, 5.9x on rust and 40x on git with 3,000 snapshot refs; every later one 38x, 163x, 208x and 1,541x. The newest five hits come 1.6x to 43x as fast, and searches of one file or a small folder are 1.6x to 5.4x as fast, with an index or without" width="100%">
 </picture>
 
-Six searches of the whole history per repository, two that stop after the newest five hits, then one of a single file and one of a small folder, all picked by a rule before anything was timed. git ran in its best shape: one pack, a commit-graph, a warm cache, a larger delta cache. Both may use every core; git's search uses one. The index takes 6 MB for express, 130 MB for git and 439 MB for rust, whose packs have 11 MB, 335 MB and 1229 MB.
+Six searches of the whole history per repository, two that stop after the newest five hits, then one of a single file and one of a small folder, all picked by a rule before anything was timed. git ran in its best shape: one pack, a commit-graph, a warm cache, a larger delta cache. Both may use every core; git's search uses one. The index takes 6 MB for express, 131 MB for git and 438 MB for rust, whose packs have 11 MB, 337 MB and 1226 MB.
 
 Every output was compared with git's, and had one differed, nothing would have been recorded. [Method](DESIGN.md#the-benchmark) and [raw numbers](bench/results.json), or run it yourself: `node bench/run.mjs`.
 
