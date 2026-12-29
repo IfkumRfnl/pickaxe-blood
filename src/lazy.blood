@@ -33,6 +33,8 @@ struct Scout {
     /// The tasks, and for the quick ones the number of the parent that is the same, or `end`.
     done: Vec<(u32, u32)>
     trouble: Option<Handoff>
+    /// How far a round of `read_neighbours` has got here: a place in its list, and the date of the last commit.
+    reached: (u64, i64)
 }
 
 pub struct LazyCommits {
@@ -82,6 +84,9 @@ pub struct LazyCommits {
     /// each is one.
     marks: Vec<(i64, [u8; 20])>
     every: u64
+    /// The files of the packs without their endings, and whether the commits of the next stage have been read.
+    packs: Vec<str>
+    ready: bool
     /// How many help the first look, and what they have unpacked for this.
     helpers: u64
     helped: u64
@@ -110,7 +115,7 @@ pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool
         st, limits, first_parent, layers: move layers, total, place: Vec.filled(total / PAGE + 1, []), others: Oids.new(), trees: [], other_place: [],
         from: [], dates: [], parent_at: [], parent_n: [], parents: [], state: [], later: Map.new(), filter,
         reader: Reader.new(st.sizes.reader(4_000_000)), scouts: [], ahead: 1, reach: st.sizes.ahead, rounds: 0, steps: 0, compared: 0, most, too_many: false,
-        surveyed: false, stages: false, gone: 0, horizon: std.i64.MAX, marks: [], every: 0, helpers: 0, helped: 0, errands: 0, oldest: -1, changed: Map.new(), files: History.new(),
+        surveyed: false, stages: false, gone: 0, horizon: std.i64.MAX, marks: [], every: 0, packs: [], ready: false, helpers: 0, helped: 0, errands: 0, oldest: -1, changed: Map.new(), files: History.new(),
     }
     s.hire(workers)
     s
@@ -125,7 +130,7 @@ pub fn LazyCommits.hire(mut s: LazyCommits, workers: u64) {
 }
 
 pub fn Scout.new(budget: u64) -> Scout {
-    Scout { reader: Reader.new(budget), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(), commits: [], same: [], tasks: [], done: [], trouble: .None }
+    Scout { reader: Reader.new(budget), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(), commits: [], same: [], tasks: [], done: [], trouble: .None, reached: (0, 0) }
 }
 
 /// Compares the trees of an errand.
@@ -297,7 +302,8 @@ priv fn LazyCommits.set_marks(mut s: LazyCommits) needs { std.sys.Fs } {
         while i < s.st.packs[k].count {
             let p = s.st.packs[k]
             let off = p.offset(i)
-            if off + 20 < p.data.len() && ((p.data[off] >> 4) & 7) == KIND_COMMIT {
+            // An entry that is damaged may name any place.
+            if off < p.data.len() && p.data.len() - off > 20 && ((p.data[off] >> 4) & 7) == KIND_COMMIT {
                 let oid = own_oid(p.idx[1032 + i * 20..1052 + i * 20])
                 let .Ok(slot) = try s.reader.load(s.st, ((k + 1) << 48) | off) else { i += every; continue }
                 raw.clear()
@@ -328,6 +334,11 @@ priv fn LazyCommits.read_far(mut s: LazyCommits, newest: i64, oldest: i64) needs
         }
     }
     s.scouts = move scouts
+    s.take_commits()
+}
+
+/// Takes in the commits that the scouts have read.
+pub fn LazyCommits.take_commits(mut s: LazyCommits) {
     for k in 0..s.scouts.len() {
         s.scouts[k].trouble = .None
         let d = std.mem.take(mut s.scouts[k].commits)
@@ -345,7 +356,8 @@ priv fn LazyCommits.read_far(mut s: LazyCommits, newest: i64, oldest: i64) needs
 /// same way the branches that the merges on it lead to, and so on. `starts` are the commits that wait
 /// for their turn, the next one first.
 priv fn LazyCommits.survey(mut s: LazyCommits, move starts: Vec<u32>, oldest: i64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
-    if s.total == 0 { s.read_far(s.date(starts[0].to_u64()), oldest) }
+    if s.total == 0 && !s.ready { s.read_far(s.date(starts[0].to_u64()), oldest) }
+    s.ready = false
     let line: Vec<u32> = []
     let first = true
     while starts.len() > 0 {
@@ -427,6 +439,14 @@ priv fn Scout.look_at(mut x: Scout, s: LazyCommits, c: u64) -> bool needs { std.
     if t.quick { x.done[x.done.len() - 1].1 > 0 } else { x.found.pairs.len() > before }
 }
 
+/// Keeps what is to be known about a commit: its id, date, tree and parents.
+pub fn Scout.note(mut x: Scout, oid: [u8], date: i64, raw: [u8]) {
+    x.commits.push_bytes(oid)
+    x.commits.push_u64_le(date.to_u64())
+    x.commits.push_u32_le((raw.len() / 20 - 1).to_u32())
+    x.commits.push_bytes(raw)
+}
+
 /// Reads a commit and its first parents, down to a date.
 priv fn Scout.follow(mut x: Scout, st: Store, from: [u8; 20], until: i64) needs { std.sys.Fs } fails { Handoff } {
     let oid = from
@@ -438,10 +458,7 @@ priv fn Scout.follow(mut x: Scout, st: Store, from: [u8; 20], until: i64) needs 
         raw.clear()
         let date = commit_links(x.reader.data[slot], mut raw)?
         if date <= until { return }
-        x.commits.push_bytes(oid)
-        x.commits.push_u64_le(date.to_u64())
-        x.commits.push_u32_le((raw.len() / 20 - 1).to_u32())
-        x.commits.push_bytes(raw)
+        x.note(oid, date, raw)
         if raw.len() < 40 { return }
         oid = own_oid(raw[20..40])
     }
@@ -566,12 +583,16 @@ pub fn LazyCommits.ends_stage(s: LazyCommits, w: Walk, c: u64) -> bool {
 }
 
 /// The date where the next stage ends, which begins at `c`: `oldest` if that is the last one.
-priv fn LazyCommits.next_stage(mut s: LazyCommits, c: u64, oldest: i64) -> i64 needs { std.sys.Fs } {
+priv fn LazyCommits.next_stage(mut s: LazyCommits, c: u64, oldest: i64) -> i64 needs { std.sys.Fs, std.tasks.Tasks } {
     s.gone = std.num.max(s.gone, s.steps)
     let more = s.gone
     s.gone += more
     let date = oldest
     if s.total == 0 {
+        if s.from[c] >= OTHER && more * 2 <= s.st.sizes.row {
+            let oid = own_oid(s.others.id((s.from[c] & ~OTHER).to_u64()))
+            if s.read_neighbours(oid, std.num.max(more * 2, 256)) is .Some(d) { if d < s.date(c) { s.ready = true; return std.num.max(d, oldest) } }
+        }
         if s.every == 0 { s.set_marks() }
         let from = s.marks.find_index({ m => m.0 < s.date(c) }) ?? s.marks.len()
         let to = from + std.num.max(more / s.every, 2)

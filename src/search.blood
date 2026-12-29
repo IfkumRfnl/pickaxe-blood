@@ -291,7 +291,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     q.paths = move paths
     // The way to a commit leads over those that come after it, and a walk that starts there alone meets none of them. What a
     // graph says about them is still to be checked.
-    if graph.len() == 0 && tip_flags.len() == 1 && tip_flags[0] == 0 { passed.clear() }
+    if !st.places.any({ d => d.graph || d.graphs }) && tip_flags.len() == 1 && tip_flags[0] == 0 { passed.clear() }
     watch.lap("question")
     Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, bases_of: move bases_of, passed: move passed, limits: move limits, walk }
 }

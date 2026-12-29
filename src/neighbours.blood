@@ -1,0 +1,104 @@
+/// Without a commit-graph a commit has to be unpacked before anybody knows its parents, one after the other. But git writes the
+/// commits of a pack in a row, and in the order of a walk. So whoever is at one of them and wants the next thousand finds them
+/// right behind it, and all cores can unpack them at once. Where each begins is in the `.rev` file that git keeps beside a pack.
+namespace pickaxe
+
+/// How many neighbours one core takes at a time.
+const NEIGHBOURS: u64 = 16
+
+/// The positions in the index of a pack of up to `many` objects that come after the one at `off`, in the order of the pack.
+/// None when there is no such file, or an odd one.
+priv fn neighbours_of(p: PackView, file: str, off: u64, many: u64) -> Vec<u32> needs { std.sys.Fs } {
+    let fd = try { std.sys.Fs.open(file, .Read)? } catch { std.sys.IoError { .. } => return [] }
+    let found = try { read_neighbours(p, fd, off, many)? } catch { std.sys.IoError { .. } => Vec<u32>.new() }
+    std.sys.Fs.close_quiet(move fd)
+    found
+}
+
+priv fn read_neighbours(p: PackView, fd: view std.os.Fd, off: u64, many: u64) -> Vec<u32> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let none: Vec<u32> = []
+    let head = std.bytes.Bytes.new()
+    // Its name, the version, SHA-1, and two sums at the end.
+    if std.sys.Fs.size(fd)? != 52 + p.count * 4 || std.sys.Fs.read_at(fd, 0, 12, mut head)? != 12 || !std.bytes.eq(head, b"RIDX\x00\x00\x00\x01\x00\x00\x00\x01") { return none }
+    let lo: u64 = 0
+    let hi = p.count
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let one = std.bytes.Bytes.new()
+        if std.sys.Fs.read_at(fd, 12 + mid * 4, 4, mut one)? != 4 { return none }
+        let i = std.bytes.load_u32_be(one, 0).to_u64()
+        if i >= p.count { return none }
+        if p.offset(i) <= off { lo = mid + 1 } else { hi = mid }
+    }
+    let n = std.num.min(many, p.count - lo)
+    let list = std.bytes.Bytes.new()
+    if n == 0 || std.sys.Fs.read_at(fd, 12 + lo * 4, n * 4, mut list)? != n * 4 { return none }
+    let out: Vec<u32> = Vec.with_capacity(n)
+    for k in 0..n {
+        let i = std.bytes.load_u32_be(list, k * 4)
+        if i.to_u64() >= p.count { return none }
+        out.push(i)
+    }
+    out
+}
+
+/// What lies at a place in the packs, whatever it is described against.
+priv fn Store.kind_at(st: Store, loc: u64) -> u8 {
+    let at = loc
+    for _ in 0u64..10_000 {
+        let .Ok(e) = try st.entry(at) else { return 0 }
+        if e.kind <= KIND_TAG { return e.kind }
+        if e.base == 0 { return 0 }
+        at = e.base
+    }
+    0
+}
+
+/// Reads those of these objects that are commits, and answers the date of the last one. What does not unpack is left out: it
+/// matters only when the walk gets there.
+priv fn Scout.read_all(mut x: Scout, st: Store, pack: u64, list: [u32]) -> Option<i64> {
+    let last: Option<i64> = .None
+    let p = st.packs[pack]
+    let raw: Vec<u8> = []
+    for n in list {
+        let i = n.to_u64()
+        let off = p.offset(i)
+        if off >= p.data.len() { continue }
+        let loc = ((pack + 1) << 48) | off
+        if st.kind_at(loc) != KIND_COMMIT { continue }
+        x.reader.tidy()
+        let .Ok(slot) = try x.reader.load(st, loc) else { continue }
+        raw.clear()
+        let .Ok(date) = try commit_links(x.reader.data[slot], mut raw) else { continue }
+        x.note(p.idx[1032 + i * 20..1052 + i * 20], date, raw)
+        last = .Some(date)
+    }
+    last
+}
+
+/// Reads up to `many` commits that lie behind `c` in its pack, and answers how far back they go: the date of the last one.
+/// `.None` when that does not work here.
+pub fn LazyCommits.read_neighbours(mut s: LazyCommits, oid: [u8; 20], many: u64) -> Option<i64> needs { std.sys.Fs, std.tasks.Tasks } {
+    let loc = s.st.locate(oid)
+    if loc == 0 || (loc >> 48) > s.packs.len() { return .None }
+    let pack = (loc >> 48) - 1
+    let list = neighbours_of(s.st.packs[pack], "${s.packs[pack]}.rev", loc & 0xFFFF_FFFF_FFFF, many)
+    if list.len() == 0 { return .None }
+    let next = std.sync.Atomic.new(0u64)
+    let scouts = std.mem.take(mut s.scouts)
+    std.tasks.par_for_chunks_mut(mut scouts[0..], 1) { _, mut one =>
+        one[0].reached = (0, 0)
+        while true {
+            let from = next.fetch_add(NEIGHBOURS, .Relaxed)
+            if from >= list.len() { break }
+            // Behind the commits there are trees.
+            let .Some(date) = one[0].read_all(s.st, pack, list[from..std.num.min(from + NEIGHBOURS, list.len())]) else { break }
+            one[0].reached = (from + 1, date)
+        }
+    }
+    s.scouts = move scouts
+    s.take_commits()
+    let far: (u64, i64) = (0, 0)
+    for x in s.scouts { if x.reached.0 > far.0 { far = x.reached } }
+    if far.0 == 0 { .None } else { .Some(far.1) }
+}
