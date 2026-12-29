@@ -15,7 +15,7 @@ import sys
 
 import gen_repo
 import walks
-from common import Settings, base_env, new_scratch, pick
+from common import Settings, base_env, middle, new_scratch, pick
 from compare import Asker, options, run_seeds, summary
 from gen_query import Query
 from graphs import write_graph
@@ -142,7 +142,7 @@ def wide_seed(o, seed, deadline):
             want = asker.git(query)
             if want.code or not want.out:
                 continue
-            asker.settings = {k: v for k, v in settings.next().items() if k != "PICKAXE_WAY"}
+            asker.settings = {**{k: v for k, v in settings.next().items() if k != "PICKAXE_WAY"}, **(middle(rng) if rng.random() < 0.5 else {})}
             tally["compared"] += 1
             tally["native"] += 1
             if report := early_reader(asker, query, want, rng, rng.choice([1, 2, 5, 10, 20, 40])):
@@ -163,7 +163,7 @@ def main():
     if "--queries" not in sys.argv:
         o.queries = 40
     o.time = o.time or 60
-    walks.build, walks.question, walks.WAYS = build, question, [None, None, "direct"]
+    walks.build, walks.question, walks.WAYS, walks.MIDDLE = build, question, [None, None, "direct"], 0.5
     o.job, o.scratch = wide_seed, new_scratch("wide-")
     try:
         return summary(o, run_seeds(o))

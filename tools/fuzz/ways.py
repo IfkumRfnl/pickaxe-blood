@@ -19,7 +19,7 @@ import sys
 import time
 
 import prints
-from common import Settings, base_env, find_git, new_scratch, plain_copy, quote_all, run
+from common import Settings, base_env, find_git, middle, new_scratch, plain_copy, quote_all, run
 
 SHOWS = [["-p"], ["--stat"], ["--name-only"], ["--raw"], ["--shortstat"], ["-p", "-z"], ["--numstat"]]
 FORMATS = [["--oneline"], ["--oneline"], ["--format=%H"], [], ["--format=format:%h"], ["-z", "--format=%h %B"], ["--pretty=raw"]]
@@ -81,6 +81,8 @@ def work(o, n, end, out):
             more.pop("PICKAXE_WAY", None)
             if way:
                 more["PICKAXE_WAY"] = way
+            elif rng.random() < 0.7:
+                more.update(middle(rng))
             if way == "newest" and rng.random() < 0.4:
                 more.update(PICKAXE_LOOK="1", PICKAXE_PATIENCE="1", PICKAXE_HEAVY=rng.choice(["3000", "100000", "1000000"]), BLOOD_THREADS=rng.choice(["2", "4", "9"]))
             if index:   # files in it are never changed, only replaced: links are as good as copies

@@ -14,7 +14,7 @@ import time
 
 import gen_repo
 import prints
-from common import Settings, base_env, new_scratch, pick
+from common import Settings, base_env, middle, new_scratch, pick
 from compare import Asker, Tally, check, options, run_seeds, save_failure, shrink, summary
 from gen_query import Query
 from graphs import write_graph
@@ -26,6 +26,7 @@ LIMITS = [["a"], ["a"], ["b"], ["a/x"], ["a/x"], ["c"], ["a/x", "c"], ["b/d"], [
 GRAPHS = ["none", "none", "none", "none", "none", "", "bloom", "bloom", "bloom", "split", "split-bloom", "split-bloom", "part", "part"]
 START = 1700000000
 WAYS = ["direct", "index", "newest"]    # wide.py asks in others
+MIDDLE = 0.1    # how often a search is to change its way while it goes on
 
 
 def build(rng, root, git):
@@ -158,8 +159,12 @@ def walk_seed(o, seed, deadline):
             query, want = question(rng, len(repo.commits)), None
             query.args[:0] = prints.some(rng, o.prints)
             for way in ([o.set["PICKAXE_WAY"]] if "PICKAXE_WAY" in o.set else WAYS):
-                index = rng.random() < 0.5
+                turn = random.Random("middle%d-%d" % (seed, i))
+                turn = middle(turn) if turn.random() < MIDDLE and way != "newest" and "PICKAXE_WAY" not in o.set else None
+                index = rng.random() < 0.5 or turn is not None
                 asker.settings = {**settings.next(), "PICKAXE_WAY": way} if way else {k: v for k, v in settings.next().items() if k != "PICKAXE_WAY"}
+                if turn:
+                    asker.settings = {**{k: v for k, v in asker.settings.items() if k != "PICKAXE_WAY"}, **turn}
                 if index:
                     asker.remember()
                 kind, want, got = check(asker, query, index, True, want)
