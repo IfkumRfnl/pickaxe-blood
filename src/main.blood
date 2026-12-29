@@ -15,9 +15,9 @@ priv fn git_words(words: Vec<std.bytes.Bytes>) -> Vec<std.bytes.Bytes> {
     let k = ours
     while k < words.len() {
         let w: [u8] = words[k]
-        if std.bytes.eq(w, b"-C") || std.bytes.eq(w, b"-c") || std.bytes.eq(w, b"--git-dir") || std.bytes.eq(w, b"--work-tree") || std.bytes.eq(w, b"--namespace") || std.bytes.eq(w, b"--config-env") { k += 2; continue }
+        if std.bytes.eq(w, b"-C") || std.bytes.eq(w, b"-c") || std.bytes.eq(w, b"--git-dir") || std.bytes.eq(w, b"--work-tree") || std.bytes.eq(w, b"--namespace") || std.bytes.eq(w, b"--config-env") || std.bytes.eq(w, b"--attr-source") { k += 2; continue }
         let plain = ["-p", "-P", "--paginate", "--no-pager", "--bare", "--no-replace-objects", "--no-lazy-fetch", "--no-optional-locks", "--no-advice",
-            "--literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs"].any { o => std.bytes.eq(w, o) }
+            "--literal-pathspecs", "--no-literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs"].any { o => std.bytes.eq(w, o) }
             || ["--git-dir=", "--work-tree=", "--namespace=", "--config-env=", "--exec-path=", "--attr-source="].any { o => starts_with_at(w, 0, o) }
         if !plain { break }
         k += 1
