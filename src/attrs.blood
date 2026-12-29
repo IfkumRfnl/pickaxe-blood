@@ -58,6 +58,13 @@ const GONE: u8 = 2
 
 priv fn attr_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
 
+/// Whether git takes this for the name of an attribute.
+priv fn is_attr_name(name: [u8]) -> bool {
+    if name.is_empty() || name[0] == '-' || starts_with_at(name, 0, b"builtin_") { return false }
+    for c in name { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { return false } }
+    true
+}
+
 /// Reads one file. Git complains about lines it does not like; then it should do the talking.
 priv fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { Handoff } {
     let bad = "a .gitattributes line is not understood"
@@ -78,7 +85,7 @@ priv fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { 
         let name = text[i..e]
         // With a blank behind it, it is a pattern like any other.
         if starts_with_at(name, 0, b"[attr]") && name.len() > 6 {
-            if !macros { fail Handoff { why: bad } }
+            if !macros || !is_attr_name(name[6..]) { fail Handoff { why: bad } }
             rule.macro = true
             rule.text.push_bytes(name[6..])
         } else {
@@ -100,11 +107,7 @@ priv fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { 
             let sign = word[0]
             let from: u64 = if sign == '-' || sign == '!' { 1 } else { 0 }
             let eq = std.bytes.find_byte(word, 0, word.len(), '=')
-            if eq == from || word.len() == from || word[from] == '-' { fail Handoff { why: bad } }
-            for k in from..eq {
-                let c = word[k]
-                if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { fail Handoff { why: bad } }
-            }
+            if eq < from || !is_attr_name(word[from..eq]) { fail Handoff { why: bad } }
             // A language without a name is none that anybody means.
             if eq + 1 == word.len() && std.bytes.eq(word[from..eq], b"diff") { fail Handoff { why: bad } }
             if eq < word.len() && std.bytes.eq(word[from..eq], b"whitespace") && !blanks_in_order(lossy(word[eq + 1..])) { fail Handoff { why: bad } }
