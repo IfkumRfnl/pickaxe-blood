@@ -264,7 +264,7 @@ priv fn Looker.pair_of_lines(mut w: Looker, st: Store, path: u32, old: u32, new:
     if !hit {
         // The same lines on both sides. One that moved still counts.
         let .Lines { re } = w.case.probe else { return HARD }
-        let v = w.judge.compare_lines(re, mut a, mut b)
+        let v = w.judge.compare_lines(re, w.case.options.trims, mut a, mut b)
         if v == .AskGit { return HARD }
         hit = v == .Yes
     }

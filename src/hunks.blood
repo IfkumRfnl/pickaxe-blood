@@ -1,0 +1,18 @@
+/// Stub.
+namespace pickaxe
+@derive(Copy, Eq) pub enum Algorithm { Myers, Minimal, Patience, Histogram }
+@derive(Copy) pub struct HunkOptions {
+    algorithm: Algorithm = .Myers
+    indent: bool = true
+    context: u64 = 3
+    between: u64 = 0
+    blank_empty: bool = false
+    version: u32
+}
+pub struct Hunker { diff: XdiffScratch, old: Vec<XdiffLine>, new: Vec<XdiffLine> }
+pub fn Hunker.new() -> Hunker { Hunker { diff: XdiffScratch.new(), old: [], new: [] } }
+pub fn Hunker.compare(mut h: Hunker, a: [u8], b: [u8], o: HunkOptions) { xdiff_changed(a, b, o.context == 0, mut h.diff, mut h.old, mut h.new) }
+pub fn Hunker.gone(h: Hunker) -> u64 { h.old.len() }
+pub fn Hunker.come(h: Hunker) -> u64 { h.new.len() }
+pub fn Hunker.changed(h: Hunker, new: bool, i: u64) -> XdiffLine { if new { h.new[i] } else { h.old[i] } }
+pub fn Hunker.print(mut h: Hunker, _a: [u8], _b: [u8], _o: HunkOptions, mut _heads: Heads, _rule: u32, mut _out: std.bytes.Bytes) fails { NeedsGit } { h.old.clear(); fail NeedsGit { why: "stub" } }

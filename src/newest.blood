@@ -327,7 +327,7 @@ priv fn Newest.work(l: Newest) -> u64 { l.commits.work() + l.steps * 256 + l.len
 priv fn may_look(q: Query, question: Question, way: str) -> bool {
     // git makes a list of all commits first when it goes backwards, and options that drop hits need git to
     // say when there are enough.
-    (way.is_empty() || way == "newest") && !q.reverse && !q.git_drops && (q.max_count > 0 || q.git_does.is_empty()) && question.bases_of.len() == 0 && question.tip_flags.len() > 0
+    (way.is_empty() || way == "newest") && !q.reverse && !q.git_drops && (q.max_count > 0 || q.git_does.is_empty()) && question.bases_of.len() == 0 && question.tip_flags.len() > 0 && !(q.full_diff && !question.limits.is_empty())
 }
 
 /// Answers a question from the newest commits, or `.None` when there are not enough hits among them.
@@ -521,8 +521,9 @@ priv fn Newest.deliver(
         finder.sure += list.len()
         over = q.has_enough(finder.sure)
     } else {
+        let painted: Vec<Option<Painted>> = []
         l.commits.show_only(list, false)?
-        over = show_batch(mut shower, q, place, st, l.commits.files, batch, mut r, mut sink)?
+        over = show_batch(mut shower, q, place, st, l.commits.files, batch, Facts { limits: question.limits, case: .None, known: .None }, mut painted, mut r, mut sink)?
         sink.flush()
         st.talking.store(true, .Relaxed)
         if sink.closed { over = true }

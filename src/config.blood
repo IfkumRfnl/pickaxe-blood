@@ -11,6 +11,8 @@ pub struct Config {
     local: bool
     /// The attribute files of the system and the user, when they are known without git.
     attributes: Option<Vec<str>>
+    /// git's version, 2098 for 2.98.
+    version: u64
 }
 
 /// The settings that count in a repository, or a `Handoff` if git does not trust it, is too old or
@@ -26,12 +28,15 @@ pub fn Config.open(dir: str, repo: Repo, home: str) -> Config
     if ours is .Some(s) {
         standing = Standing.of(repo, git, s.safe)
         if is_named_safe(s.safe, if repo.work_tree.is_empty() { repo.git_dir } else { repo.work_tree }) || standing.is_known(notes) {
-            return Config.parse(s.listing).with_attributes(git)
+            let c = Config.parse(s.listing)
+            c.version = git.version
+            return c.with_attributes(git)
         }
     }
     let said = ask_settings(dir)?
     check_version(said.version)?
     let c = Config.parse(said.listing)
+    c.version = version_number(said.version)
     if home.is_empty() || git.key.is_empty() { return c.with_attributes(git) }
     if !git.known {
         if ask_places(dir)? is .Some((config, attributes)) {
@@ -246,7 +251,7 @@ priv fn attribute_files(c: Config, system: str) -> Vec<str> needs { std.sys.Env,
 
 /// Reads what `git config --list -z --show-scope` prints.
 pub fn Config.parse(text: [u8]) -> Config {
-    let c = Config { keys: [], values: [], alone: [], local: false, attributes: .None }
+    let c = Config { keys: [], values: [], alone: [], local: false, attributes: .None, version: 0 }
     let at: u64 = 0
     while at < text.len() {
         let scope = std.bytes.find_byte(text, at, text.len(), 0)
@@ -359,7 +364,7 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         else { ok = k.ends_with(".textconv") || k.ends_with(".command") || k.ends_with(".xfuncname") || k.ends_with(".funcname") || k.ends_with(".wordregex") }
     } else if k.starts_with("diff.") {
         if k == "diff.noprefix" || k == "diff.mnemonicprefix" || k == "diff.indentheuristic" || k == "diff.trustexitcode" || k == "diff.autorefreshindex" || k == "diff.suppressblankempty" { let _ = read_flag(k, v)? }
-        else if k == "diff.context" || k == "diff.interhunkcontext" || k == "diff.statgraphwidth" || k == "diff.renamelimit" { ok = is_size(v) && v.len() < 9 }
+        else if k == "diff.context" || k == "diff.interhunkcontext" || k == "diff.statgraphwidth" || k == "diff.statnamewidth" || k == "diff.renamelimit" { ok = is_size(v) && v.len() < 9 }
         else if k == "diff.algorithm" { ok = w == "myers" || w == "default" || w == "minimal" || w == "patience" || w == "histogram" }
         else if k == "diff.submodule" { ok = v == "short" || v == "log" || v == "diff" }
         else if k == "diff.colormoved" { ok = v == "no" || v == "default" || v == "blocks" || v == "zebra" || v == "dimmed-zebra" || v == "plain" || v == "true" || v == "false" }
