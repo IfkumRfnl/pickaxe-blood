@@ -476,7 +476,7 @@ struct Finder {
     /// How many changed files make a long list, see `History.need_pairs`.
     near: u64
     /// For the last batch: commits with too many files for renames, and the limit they needed.
-    crowded: Vec<(u64, u64)>
+    crowded: Vec<(u32, u64)>
     /// For all batches: the largest of those limits, or 0.
     needed: u64
     /// Among the hits of the last batch those that git has to confirm, and how many so far need no such thing.
@@ -634,9 +634,7 @@ pub fn Finder.show_some(
             if at < judged.len() && judged[at] == batch[i] { found.push(batch[i]); at += 1 } else if known[i] == HIT { found.push(batch[i]); f.sure += 1 }
         }
     }
-    for m in f.crowded { f.needed = std.num.max(f.needed, m.1) }
-    if f.crowded.len() > 0 && (!q.git_does.is_empty() || (q.max_count >= 0 && !q.reverse && !f.exact)) { fail Handoff { why: "there are too many files to look for renames" } }
-    f.crowded.clear()
+    f.complain(q, batch, found, if shower is .Some(s) { q.max_count - s.shown } else { 0 })?
     let trouble = ""
     if f.doubtful.len() > 0 && q.git_does.is_empty() { found = git_filters(q, place, h, found, f.doubtful, mut trouble)?; watch.lap("asking git") }
     if shower is .None {
@@ -653,6 +651,22 @@ pub fn Finder.show_some(
         sink.failed = 128
     }
     done || sink.closed
+}
+
+/// Takes note of the limit that git would ask for. It looks for renames as far as the last hit that is wanted, and says
+/// nothing about too many files behind it. `left`: how many hits of this batch are wanted, when there is a limit.
+priv fn Finder.complain(mut f: Finder, q: Query, batch: [u32], found: [u32], left: i64) fails { Handoff } {
+    if f.crowded.len() == 0 { return }
+    let limited = q.max_count >= 0 && !q.reverse && !f.exact
+    if !q.git_does.is_empty() || (limited && (left <= 0 || f.doubtful.len() > 0)) { fail Handoff { why: "there are too many files to look for renames" } }
+    let behind: Set<u32> = Set.new()
+    if limited && found.len() >= left.to_u64() {
+        let at: u64 = 0
+        while at < batch.len() && batch[at] != found[left.to_u64() - 1] { at += 1 }
+        while at + 1 < batch.len() { at += 1; behind.insert(batch[at]) }
+    }
+    for m in f.crowded { if !behind.contains(m.0) { f.needed = std.num.max(f.needed, m.1) } }
+    f.crowded.clear()
 }
 
 /// Drops the hits beyond the last one that is wanted. When git may leave some out, they stay, and git counts.
@@ -788,7 +802,9 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
         f.case.find_silent(h, wanted)
         watch.lap("converted files")
     }
-    let verdicts = judge_all(h, st, f.case, batch, workers, mut f.crowded)?
+    let crowded: Vec<(u64, u64)> = []
+    let verdicts = judge_all(h, st, f.case, batch, workers, mut crowded)?
+    for m in crowded { f.crowded.push((batch[m.0], m.1)) }
     let hits: Vec<u32> = []
     for i in 0..batch.len() {
         if verdicts[i] != .No { hits.push(batch[i]) }
