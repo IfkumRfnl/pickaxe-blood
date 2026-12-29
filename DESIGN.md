@@ -895,10 +895,11 @@ Kept on purpose: git's `%h` lengthens with the number of objects, unreachable on
 
 ## Windows and macOS
 
-The fuzzing and the benchmark ran on Linux on x86-64. On a Windows laptop with git 2.56.1 the version before the one that prints patches gave the same answers as git in 3,811 comparisons on several repositories, and the current one in 3,550 more: random searches, 810 with texts at the cuts of large text and binary files, paths with backslashes and drive letters, a linked worktree, and eight searches at once that all write the index. An ordinary search starts no process there either. Two things cost more than on Linux:
+The fuzzing and the benchmark ran on Linux on x86-64. On a Windows laptop with git 2.56.1 the version before the one that prints patches gave the same answers as git in 3,811 comparisons on several repositories, and the current one in 3,550 more: random searches, 810 with texts at the cuts of large text and binary files, paths with backslashes and drive letters, a linked worktree, and eight searches at once that all write the index. An ordinary search starts no process there either. Three things cost more than on Linux:
 
 - Where a program converts some files, the attributes of all files are looked up, which opens a file per folder. With `--all` over 3,000 snapshots that takes 0.1 seconds.
 - If `%APPDATA%\Git` exists, git is asked for its settings every time.
+- A hit with a file that a program converts is given to git to be printed, and git runs that program once more. For a commit with one PDF `-n1 -p` takes 306 ms and git 265, and `-n20 --stat` 174 and 152.
 
 What macOS does in its own way, found by comparing there, and what follows from it:
 
@@ -913,7 +914,7 @@ And on Windows as well as on macOS:
 
 Apple's git reads settings from its own places, and is then asked for them every time.
 
-The version before the one that prints patches gave the same answers as git in 35,079 comparisons on an M2 with git 2.56.0 and in 15,125 on a Core i5-8279U with git 2.53.0, and the current one in 2,631 more on the latter: generated repositories, the setups above, a real repository, and every difference that earlier versions had there.
+The version before the one that prints patches gave the same answers as git in 35,079 comparisons on an M2 with git 2.56.0 and in 15,125 on a Core i5-8279U with git 2.53.0, and the current one in 65,302 and 2,631 more: generated repositories, the setups above, a real repository, and every difference that earlier versions had there.
 
 Times of both on the same private repository with 1,300 commits. "First" builds the index in the first row and has one in the others:
 
