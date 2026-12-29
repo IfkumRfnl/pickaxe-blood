@@ -1218,9 +1218,20 @@ priv fn label_commits(st: Store, refs: Refs, mut r: Reader, mut all: Vec<Ref>, m
     out
 }
 
+/// Leaves a mailmap that git complains about to git, which reads it even when no name is printed.
+priv fn refuse_odd_mailmap(q: Query, place: Place, refs: Refs) needs { std.sys.Fs } fails { Handoff } {
+    if place.config.get("mailmap.blob") is .Some(_) { fail Handoff { why: "mailmap.blob is set" } }
+    if place.repo.work_tree.is_empty() {
+        // There git asks for HEAD:.mailmap.
+        if q.revs.len() > 0 && place.config.flag("core.warnambiguousrefs", true)? { refs.refuse_second_head()? }
+        return
+    }
+    let link = try { std.sys.Fs.stat("${place.repo.work_tree}/.mailmap")?.kind is .Symlink } catch { std.sys.IoError { .. } => false }
+    if link { fail Handoff { why: "the mailmap is a link" } }
+}
+
 priv fn load_mailmap(place: Place, st: Store, refs: Refs, mut r: Reader) -> Mailmap needs { std.sys.Fs } fails { Handoff } {
     let m = Mailmap.new()
-    if place.config.get("mailmap.blob") is .Some(_) { fail Handoff { why: "mailmap.blob is set" } }
     if place.repo.work_tree.is_empty() {
         // There git reads HEAD:.mailmap.
         if place.config.get("mailmap.file") is .Some(_) { fail Handoff { why: "mailmap.file is set" } }
@@ -1237,9 +1248,7 @@ priv fn load_mailmap(place: Place, st: Store, refs: Refs, mut r: Reader) -> Mail
         return m
     }
     let path = "${place.repo.work_tree}/.mailmap"
-    if read_file(path) is .Some(d) {
-        let plain = try { std.sys.Fs.stat_os(std.path.OsPath.from_str(path))?.kind is .File } catch { std.sys.IoError { .. } => false }
-        if !plain { fail Handoff { why: "the mailmap is a link" } }
+    if read_if_there(path)? is .Some(d) {
         try { m.add(d)? } catch { Unsupported { what } => fail Handoff { why: "$what" } }
     }
     if place.config.get("mailmap.file") is .Some(_) { fail Handoff { why: "mailmap.file is set" } }
@@ -1297,6 +1306,7 @@ pub fn Shower.new(
     if !f.locale().is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), env_or_empty("LC_TIME"), env_or_empty("LANG"), env_or_empty("LANGUAGE")) {
         fail Handoff { why: "dates depend on the language" }
     }
+    if style.mailmap || f.uses_mailmap() { refuse_odd_mailmap(q, place, refs)? }
     let people = if f.uses_mailmap() { load_mailmap(place, st, refs, mut r)? } else { Mailmap.new() }
     let want = f.wants()
     let all: Vec<Ref> = []

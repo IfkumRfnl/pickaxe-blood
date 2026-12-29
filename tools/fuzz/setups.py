@@ -272,6 +272,10 @@ mk A 1700000500; mk B 1700000100 A; mk C 1700000900 B; mk D 1700000050 B; mk E 1
     ("a .git with names in capitals", BASE + "mkdir -p s/.git/Objects s/.git/Refs; echo 'ref: refs/heads/main' > s/.git/HEAD", "r/s", ["-Sfoo --all", "-Sfoo"]),
     ("a file called like a commit is described", BASE + "f=x-1-g$(git rev-parse --short HEAD); echo foo > $f; echo foo > y-gabcd; echo foo > z-gab; git add .; c 5; ln -s $f D", "r", ["-Sfoo $(readlink D)", "-Sfoo y-gabcd", "-Sfoo z-gab", "-Sfoo -- $(readlink D)"]),
     ("-C and a file", BASE + KNOWN, "r", ["-C a log -Sfoo", "-C d/.. log -Sfoo -n1", "-C nothing log -Sfoo"]),
+    ("a mailmap that is a link", BASE + "echo 'Mapped <a@example.com>' > m; ln -s m .mailmap", "r", ["-Sfoo", "-Sfoo --oneline", "-Sfoo --oneline --no-mailmap", "-Sfoo --no-mailmap --format=%aN"]),
+    ("a mailmap that is a link to nowhere", BASE + "ln -s m .mailmap", "r", ["-Sfoo", "-Sfoo --oneline", "-Sfoo --no-mailmap"]),
+    ("a mailmap that is no file", BASE + "git config mailmap.blob HEAD:d", "r", ["-Sfoo --oneline", "-Sfoo", "-Sfoo --oneline --no-mailmap"]),
+    ("another thing called HEAD, bare", BASE + "git branch x; git update-ref refs/tags/HEAD HEAD~1; cd ..; git clone -q --mirror r b", "b", ["-Sfoo --oneline", "-Sfoo --oneline x", "-Sfoo x", "-Sfoo --no-mailmap x"]),
     ("variables that lead elsewhere", BASE + "cp -r .git $'../g\\xff'; git reset -q --hard HEAD~1; git init -q ../b", "r",
         ["GIT_DIR=$'../g\\xff' ! -Sfoo", "GIT_REF_STORAGE_FORMAT=reftable ! -Sfoo", "GIT_REF_STORAGE_FORMAT=files ! -Sfoo", "GIT_OBJECT_STORAGE_FORMAT=files://$PWD/../b/.git/objects ! -Sfoo", "GIT_EXTERNAL_DIFF_TRUST_EXIT_CODE=x ! -Sfoo -p"]),
 ]
