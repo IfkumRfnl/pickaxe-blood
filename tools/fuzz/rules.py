@@ -46,7 +46,8 @@ def build(rng, root, git):
     s, count = gen_repo.Store("sha1"), rng.choice([4, 12, 30, 80])
     folders = sorted(set(rng.sample(FOLDERS, rng.randint(3, 8))) | {b""})
     paths = [f + b"f%d" % i + rng.choice(ENDS) for f in folders for i in range(rng.choice([1, 2, 5]))]
-    links, met = [b"mod", b"a/mod", b"d/sub/mod"], rng.choice([0, 1, 1, 2, 4])     # how many commits have to do with a submodule
+    # Most lie in folders that come with them: whoever knows from another file that the commit is a hit may never open those.
+    links, met = [b"mod", b"a/mod", b"d/sub/mod", b"aa/mod", b"m/n/o/mod", b"zz/mod", b"a/b/new/mod"], rng.choice([0, 1, 1, 2, 4])     # how many commits have to do with a submodule
     meetings = set(rng.sample(range(count), min(count, met)))
     files, commits = {}, []
     for f in folders:
@@ -73,6 +74,10 @@ def build(rng, root, git):
             p = rng.choice(links)
             if p in modules and rng.random() < 0.4:
                 modules = {k: v for k, v in modules.items() if k != p}
+            elif modules and rng.random() < 0.2:   # its folder goes to another place, with all that is in it
+                old = rng.choice(sorted(modules))
+                modules = {k: v for k, v in modules.items() if k != old}
+                modules[b"moved%d/in/mod" % i] = b"%040x" % rng.getrandbits(160)
             else:
                 modules = {**modules, p: b"%040x" % rng.getrandbits(160)}
         entries = {p: (gen_repo.FILE, s.put(b"blob", d)) for p, d in files.items()}
@@ -100,6 +105,12 @@ def build(rng, root, git):
     def g(*a, stdin=None):
         return subprocess.run([git, *a], cwd=work, env={**env, "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "advice.updateSparsePath", "GIT_CONFIG_VALUE_0": "false"}, input=stdin, capture_output=True).returncode == 0
     g("reset", "-q", "--hard")
+    if met and rng.random() < 0.4:   # what the disk lacks counts for most files
+        said.append("a rule for all")
+        with open(os.path.join(work, ".gitattributes"), "wb") as f:
+            f.write(rng.choice([b"*.txt -diff\n*.c -diff\n", b"*.py -diff\n*.c -diff\n", b"* -diff\n*.txt diff\n", b"*.bin diff\n*.txt -diff\n"]))
+        g("add", ".gitattributes")
+        os.unlink(os.path.join(work, ".gitattributes"))
     known = sorted({p[:i] for p in paths for i in range(len(p)) if p[i:i + 1] == b"/"})
     here = lambda p: os.path.join(os.fsencode(work), p)
 

@@ -140,6 +140,9 @@ def difference(want, got, compare_stderr=True):
         return None
     if b"blood trap: " in got.err:
         return "trap"
+    if want.code is not None and want.code < 0 and got.code in (want.code, 128 - want.code) and got.out.startswith(want.out):
+        difference.lacking += 1    # git died and what it had not written yet is lost. We had written it.
+        return None
     if got.out != want.out:
         return "stdout"
     # A git that dies of a signal while it runs for the program is reported the way shells do.
