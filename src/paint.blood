@@ -520,7 +520,6 @@ priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8]
     let blanks = blanks_for(said, o.blanks, o.version)
     // A link never has a line break at its end. Before 2.54 git found fault with that.
     if half != 1 && x.new_mode == 0o120000 && o.version >= 2_054 { blanks &= std.u32.MAX ^ INCOMPLETE_LINE }
-    out.reserve(plain.len() + plain.len() / 2)
     Tint { colours: o.colours, blanks, marks: o.marks, version: o.version }.push(plain, a, b, mut out)?
 }
 
