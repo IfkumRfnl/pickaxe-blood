@@ -55,7 +55,7 @@ WAYS=[{},{},{},{"PICKAXE_BATCH":"1"},{"PICKAXE_BATCH":"5","PICKAXE_GLANCE":"1","
       {"PICKAXE_WAY":"newest","PICKAXE_LOOK":"1","PICKAXE_HEAVY":"20000","PICKAXE_PATIENCE":"1","BLOOD_THREADS":"9"}]
 def asked():   # a part of them in a pager, with its settings
     a,e=q(),middle(rng) if rng.random()<.35 else rng.choice(WAYS); more,items=pager.some(rng)
-    if more or items: a=[os.fsdecode(x) for g in pager.options(rng) for x in g]+a
+    if more or items: k=a.index("--") if "--" in a else len(a); a[k:k]=[os.fsdecode(x) for g in pager.options(rng) for x in g]
     return a,{**e,**more,**prints.config_variables(items)},rng.choice([repo,PLAIN])
 todo=[asked() for _ in range(6000)]
 with ThreadPoolExecutor(3) as ex: list(ex.map(one,todo))

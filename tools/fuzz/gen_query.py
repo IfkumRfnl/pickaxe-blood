@@ -404,7 +404,10 @@ class Maker:
         own = random.Random(repr(args))
         variables, items = pager.some(own)
         if variables or items:
-            args = [a for g in pager.options(own) for a in g] + args
+            more = [a for g in pager.options(own) for a in g]
+            if any(a.startswith(b"--format=") for a in more):   # the last format counts
+                args = [a for a in args if a != b"--oneline" and not a.startswith((b"--format=", b"--pretty="))]
+            args = more + args
         return Query(args, cwd, rng.random() < 0.3, rng.random() < 0.7, {**variables, **prints.config_variables(items)})
 
 
