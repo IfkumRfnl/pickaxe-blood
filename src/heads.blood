@@ -100,7 +100,7 @@ priv fn head_locale_of(name: str) -> (HeadLocale, bool) {
     let dot = name.find(".") ?? end
     let turkish = ["tr", "az", "crh", "ku", "tt"].any({ l => name == l || name.starts_with("${l}_") || name.starts_with("${l}.") || name.starts_with("${l}@") })
     // A name in the wrong form, or a path, may be anything.
-    let known = dot < end && dot >= 2 && !name.contains("/") && is_utf8_name(name[dot + 1..end])
+    let known = dot < end && dot >= 1 && !name.contains("/") && is_utf8_name(name[dot + 1..end])
     (if known { .Either } else { .Unknown }, known && !turkish)
 }
 
