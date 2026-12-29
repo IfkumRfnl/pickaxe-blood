@@ -61,7 +61,7 @@ git() {
                 --) break ;;
                 -S*|-G*)
                     if [ -z "$pager" ]; then command pickaxe "$@"
-                    else (set -o pipefail; command pickaxe "$@" | LESS=${LESS-FRX} sh -c "$(command git var GIT_PAGER)"); fi
+                    else (set -o pipefail; COLUMNS=$COLUMNS command pickaxe "$@" | LESS=${LESS-FRX} sh -c "$(command git var GIT_PAGER)"); fi
                     return ;;
             esac
         fi
