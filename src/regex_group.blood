@@ -8,6 +8,7 @@
 namespace pickaxe
 
 /// Where the first group is in every match of a pattern.
+@derive(Copy)
 priv enum RxPlace {
     /// It is the whole match, or there is no group.
     Whole
@@ -142,13 +143,13 @@ priv fn rx_first_bytes(p: RxParser, id: u32, depth: u64) -> ([u64; 2], bool) {
     }
 }
 
-priv fn rx_walk_of(re: Regex, n: RxNfa, move place: RxPlace, sets: Vec<RxSet>, accepts: Vec<[u64; 4]>) -> RxWalk {
+priv fn rx_walk_of(re: Regex, n: RxNfa, place: RxPlace, sets: Vec<RxSet>, accepts: Vec<[u64; 4]>) -> RxWalk {
     let w = rx_no_walk()
     w.anchored = true
     for i in re.start_from..re.start_to {
         if re.nodes[re.closure[i].to_u64()].constraint & (RX_PREV_NEWLINE | RX_PREV_BEGBUF) == 0 { w.anchored = false }
     }
-    w.place = move place
+    w.place = place
     if !(w.place is .Walk) { return w }
     let count = n.kinds.len()
     let words = (count + 63) / 64
@@ -197,6 +198,7 @@ priv fn rx_put(mut rows: Vec<u64>, row: u64, id: u32) { rows[row + (id >> 6).to_
 priv fn rx_clear(mut rows: Vec<u64>, n: u64) {
     if rows.len() > n { rows.truncate(n) }
     for x in mut rows { x = 0 }
+    rows.reserve(n - rows.len())
     while rows.len() < n { rows.push(0) }
 }
 

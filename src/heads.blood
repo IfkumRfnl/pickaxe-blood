@@ -218,8 +218,9 @@ priv fn head_regex(text: [u8], fold: bool, utf8: bool, basic: bool) -> Regex fai
 pub fn Heads.find(mut h: Heads, rule: u32, line: [u8]) -> Option<(u64, u64)> fails { NeedsGit } {
     let at: u64 = 0
     let ask = HEAD_FIRST
+    let gate: view [u8; 256] = h.rules[rule.to_u64()].gate
     while at < line.len() {
-        let g = h.rules[rule.to_u64()].gate[line[at].to_u64()]
+        let g = gate[line[at].to_u64()]
         if g & ask == 0 { return .None }
         if g & HEAD_BLANK == 0 { break }
         ask = HEAD_AFTER
