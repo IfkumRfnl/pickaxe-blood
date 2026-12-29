@@ -33,7 +33,7 @@ const length = (x) => (Math.log(x) / Math.log(longest)) * (barEnd - barX);
 const panelHeight = headHeight + panels[0].rows.length * rowHeight + 26;
 const newestTop = 16 + panels.length * panelHeight;
 const scopesTop = newestTop + headHeight + newest.length * scopeHeight + 26;
-const H = scopesTop + headHeight + scopes.length * scopeHeight + 26 + 48;
+const H = scopesTop + headHeight + scopes.length * scopeHeight + 26 + 68;
 const time = (ns) => {
   const s = ns / 1e9;
   if (s >= 100) return `${Math.floor(Math.round(s) / 60)} min ${Math.round(s) % 60} s`;
@@ -90,8 +90,9 @@ for (const theme of ["dark", "light"]) {
   };
   group(newestTop, "The newest five hits", "-n5, which stops as soon as it has them", newest, (x) => Math.log(x) / Math.log(nearest));
   group(scopesTop, "One file, one small folder", "without any index, and with a large one beside it", scopes, (x) => x / widest);
-  body += text(left, H - 36, `Whole programs, all ${report.machine.cores} cores of an ${report.machine.cpu.replace(/\(R\)|\(TM\)/g, "")}. 1x is ${report.contenders[1].version.replace("version ", "")}.`, { size: 14, fill: c.muted });
-  body += text(left, H - 16, "The first two groups are geometric means over six searches and the third over two, on logarithmic scales; the last is one search each, on a linear one.", { size: 14, fill: c.muted });
+  body += text(left, H - 56, `Whole programs, all ${report.machine.cores} cores of an ${report.machine.cpu.replace(/\(R\)|\(TM\)/g, "")}. 1x is ${report.contenders[1].version.replace("version ", "")}.`, { size: 14, fill: c.muted });
+  body += text(left, H - 36, "Geometric means over six searches in the first two groups and over two in the third, on logarithmic scales.", { size: 14, fill: c.muted });
+  body += text(left, H - 16, "The last group is one search each, on a linear scale.", { size: 14, fill: c.muted });
   const span = (list) => `${factor(Math.min(...list.flatMap((s) => [s.without.speedup, s.given.speedup])))} to ${factor(Math.max(...list.flatMap((s) => [s.without.speedup, s.given.speedup])))}`;
   const words = panels.map((panel) => `${panel.name.toLowerCase()} ${panel.rows.map((w) => `${labels[w.name.replace(", later", ", first")].name} ${factor(w.speedup)}`).join(", ")}`).join("; ") + `; the newest five hits ${span(newest)}; one file or small folder ${span(scopes)}`;
   writeFileSync(path.join(here, "../assets", `bench-${theme}.svg`), svg(W, H, `pickaxe benchmark: ${words}`, body));
