@@ -8,7 +8,7 @@ print itself. The git that it finds then writes down when it is called. COUNT is
 import argparse, os, random, re, shutil, subprocess, sys, tempfile
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-import prints
+import pager, prints
 from common import base_env, find_git
 p=argparse.ArgumentParser(); p.add_argument("program"); p.add_argument("count",type=int); p.add_argument("seed",type=int,nargs="?",default=1); p.add_argument("way",nargs="?",default="")
 p.add_argument("--jobs",type=int,default=4); p.add_argument("--watch",type=float,default=.2); o=p.parse_args()
@@ -86,9 +86,9 @@ open(os.path.join(T,"git.c"),"w").write('#include <fcntl.h>\n#include <stdlib.h>
 CC=shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
 if CC: subprocess.run([CC,"-o",os.path.join(T,"bin/git"),os.path.join(T,"git.c")],check=True)
 def one(x):
-    R,a,ways,watch,number=x; out=[]
+    R,a,ways,watch,number,seen=x; out=[]
     name=lambda b: re.sub(rb"[^\s']*git-blob-\w+",b"TEMP",b)
-    ask=lambda prog,**more: subprocess.run([prog,"-C",R,"log",*a],capture_output=True,env={**ENV,**more},timeout=120)
+    ask=lambda prog,**more: subprocess.run([prog,"-C",R,"log",*a],capture_output=True,env={**ENV,**seen,**more},timeout=120)
     # What the program hands to git is compared as well, but it does not count: there git is compared with git.
     g=ask(GIT); want=(g.returncode,g.stdout,name(g.stderr))
     for n,e in enumerate(ways):
@@ -98,7 +98,7 @@ def one(x):
             if n: break
             q=ask(PK,**e)
         same=want==(q.returncode,q.stdout,name(q.stderr))
-        if not same: print("DIFFERENT",R,a,e,(g.returncode,g.stdout[-200:],g.stderr[-200:]),(q.returncode,q.stdout[-200:],q.stderr[-200:]),flush=True)
+        if not same: print("DIFFERENT",R,a,{**e,**seen},(g.returncode,g.stdout[-200:],g.stderr[-200:]),(q.returncode,q.stdout[-200:],q.stderr[-200:]),flush=True)
         out+=["DIFFERENT" if not same else "same" if alone else "handed to git",*(["git fails" if g.returncode else "git is fine"] if alone else [])]
     if alone and watch and CC:
         calls=os.path.join(T,"calls%d"%number); q=ask(PK,CALLS=calls,PATH=os.path.join(T,"bin")+":"+ENV["PATH"],**ways[0]); said=open(calls).read().split() if os.path.exists(calls) else []
@@ -123,7 +123,10 @@ while left>0 and C["DIFFERENT"]<20:
             if o.way: e["PICKAXE_WAY"]=o.way
             elif rng.random()<.4: e["PICKAXE_WAY"]=rng.choice(["index","direct","newest"])
             ways.append(e)
-        todo.append((rng.choice(repos),query(),ways,rng.random()<o.watch,left-k))
+        # A part of them in a pager: then the patches, which may be of converted files, are in colour.
+        a=query(); more,items=pager.some(rng)
+        if more or items: at=a.index("--") if "--" in a else len(a); a[at:at]=[os.fsdecode(x) for g in pager.options(rng) for x in g]
+        todo.append((rng.choice(repos),a,ways,rng.random()<o.watch,left-k,{**more,**prints.config_variables(items)}))
     left-=len(todo)
     with ThreadPoolExecutor(o.jobs) as ex:
         for r in ex.map(one,todo): C.update(r)
