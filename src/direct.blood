@@ -208,7 +208,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         // they are not among the newest commits they are rare. What is left is compared in one go then, as long as it is not
         // more than this way should do.
         let shown = if shower is .Some(s) { s.shown } else { 0 }
-        if q.max_count < 0 && commits.stages && (shown >= ENDLESS.to_i64() || (commits.total > 0 && before >= commits.total / 16)) {
+        if q.max_count < 0 && commits.stages && (shown >= ENDLESS.to_i64() || (commits.total > 0 && before >= std.num.max(commits.total / 16, 800))) {
             commits.stages = false
             if budget is .Some(b) && !way_is_short {
                 let c = walk.upcoming()
