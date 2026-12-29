@@ -8,6 +8,8 @@ PICKAXE_WAY=index, or with those named in --ways. --window N asks about at most 
 """
 import argparse, collections, os, random, subprocess, sys, tempfile, time
 
+import prints
+
 p = argparse.ArgumentParser()
 p.add_argument("--program", required=True)
 p.add_argument("--git", required=True)
@@ -18,6 +20,7 @@ p.add_argument("--ways", default="direct,default,index,small,short")
 p.add_argument("--cache")
 p.add_argument("--window", type=int, default=0)
 p.add_argument("--few-hits", action="store_true", help="nearly every question has -n, and more ways are tried in which the first look may go")
+p.add_argument("--prints", action="store_true", help="most questions print patches, --stat and the like, in all their forms")
 o = p.parse_args()
 program, git = os.path.abspath(o.program), os.path.abspath(o.git)
 cache = os.path.abspath(o.cache) if o.cache else tempfile.mkdtemp(prefix="limits-")
@@ -29,9 +32,11 @@ ways = {"direct": {"PICKAXE_WAY": "direct", "PICKAXE_NO_INDEX": "1"}, "far": {"P
         "newest": {"PICKAXE_WAY": "newest"}, "heavy": {"PICKAXE_WAY": "newest", "PICKAXE_LOOK": "1", "PICKAXE_HEAVY": "3000"},
         # A thread that never waits for its helpers, and more of them than there are cores.
         "impatient": {"PICKAXE_WAY": "newest", "PICKAXE_LOOK": "1", "PICKAXE_HEAVY": "3000", "PICKAXE_PATIENCE": "1", "BLOOD_THREADS": "9"},
-        "brief": {"PICKAXE_LOOK": "20000", "PICKAXE_BET": "1"}, "tiny": {"PICKAXE_NO_INDEX": "1", "PICKAXE_LOOK": "1", "PICKAXE_BET": "50000"}}
+        "brief": {"PICKAXE_GLANCE": "1", "PICKAXE_LOOK": "20000", "PICKAXE_BET": "1"}, "tiny": {"PICKAXE_NO_INDEX": "1", "PICKAXE_GLANCE": "1", "PICKAXE_LOOK": "1", "PICKAXE_BET": "50000"},
+        # A glance that ends before, at or behind the first hits, after which the direct way goes on.
+        "glance": {"PICKAXE_GLANCE": "30000", "PICKAXE_LOOK": "1", "PICKAXE_BET": "1"}}
 if o.few_hits and o.ways == p.get_default("ways"):
-    o.ways = "default,newest,heavy,impatient,brief,tiny"
+    o.ways = "default,newest,heavy,impatient,brief,tiny,glance"
 
 
 def ask(*args):
@@ -72,6 +77,8 @@ def path():
 
 
 def tip():
+    if rng.random() < 0.15:   # into what was merged long ago
+        return b"HEAD~%d^2~%d" % (rng.randrange(min(len(line), 2000)), rng.randrange(1, 16))
     return rng.choice([b"HEAD", rng.choice(line), rng.choice(commits), b"HEAD~%d" % rng.randrange(min(len(line) - 1, 3000)), rng.choice(refs)])
 
 
@@ -105,7 +112,7 @@ def question():
     if look[0].startswith(b"-G") and b"--pickaxe-regex" in more:
         more = [x for x in more if x != b"--pickaxe-regex"]
     shape = rng.choice([[b"--format=%h %ct %p"], [b"--oneline"], [], [b"--format=%H%d"], [b"--decorate=short"]])
-    return look + more + shape + revs + [b"--"] + paths
+    return look + prints.some(rng, o.prints) + more + shape + revs + [b"--"] + paths
 
 
 stop = time.time() + o.time

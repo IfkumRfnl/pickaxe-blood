@@ -1,0 +1,167 @@
+/// `--patience`: lines that both versions have exactly once hold the files together, and what is between them is
+/// searched the same way, down to where no such lines are left and the usual search takes over.
+///
+/// git's `xdiff/xpatience.c` on numbered lines. It fills a hash table for every stretch it looks into; here the
+/// classes that [[xdiff_classify_all]] gave to the lines are the table, and only the entries used are cleared.
+/// Stretches wait on a list and not on the stack. Their order does not matter, as each marks its own lines only.
+namespace pickaxe
+
+/// Lines `a_from..a_to` of one file and `b_from..b_to` of the other.
+@derive(Copy) pub struct Stretch {
+    pub a_from: u32
+    pub a_to: u32
+    pub b_from: u32
+    pub b_to: u32
+}
+
+/// A line that both files have once, and the pair before it in the longest row that ends with this one.
+@derive(Copy) priv struct PatiencePair {
+    a: u32
+    b: u32
+    before: u32
+}
+
+pub struct PatienceScratch {
+    /// By class: the line in this stretch plus one; 0 is none, `PATIENCE_MANY` more than one.
+    priv a_line: Vec<u32>
+    priv b_line: Vec<u32>
+    priv pairs: Vec<PatiencePair>
+    /// By length less one: the pair that ends the row of that length that ends first in b.
+    priv ends: Vec<u32>
+    /// The longest row, last pair first.
+    priv row: Vec<u32>
+    priv stretches: Vec<Stretch>
+}
+
+priv const PATIENCE_MANY: u32 = 0xffffffff
+
+pub fn PatienceScratch.new() -> PatienceScratch {
+    PatienceScratch { a_line: [], b_line: [], pairs: [], ends: [], row: [], stretches: [] }
+}
+
+/// Marks what differs, after [[xdiff_classify_all]].
+priv fn patience_mark(mut p: PatienceScratch, mut s: XdiffScratch) {
+    while p.a_line.len() < s.classes.len() {
+        p.a_line.push(0)
+        p.b_line.push(0)
+    }
+    p.stretches.clear()
+    p.stretches.push(Stretch { a_from: 0, a_to: s.a_lines.to_u32(), b_from: 0, b_to: s.b_lines.to_u32() })
+    while p.stretches.len() > 0 {
+        let x = p.stretches[p.stretches.len() - 1]
+        p.stretches.truncate(p.stretches.len() - 1)
+        if stretch_mark_simple(x, mut s) { continue }
+        if !p.find_pairs(x, s) {
+            stretch_mark_all(x, mut s)
+        } else if p.ends.len() == 0 {
+            xdiff_part(mut s, x.a_from.to_u64(), x.a_to.to_u64(), x.b_from.to_u64(), x.b_to.to_u64())
+        } else {
+            p.divide(x, s)
+        }
+    }
+}
+
+/// Every line of the stretch differs.
+priv fn stretch_mark_all(x: Stretch, mut s: XdiffScratch) {
+    for i in x.a_from.to_u64()..x.a_to.to_u64() { s.a_action[i] = 1 }
+    for i in x.b_from.to_u64()..x.b_to.to_u64() { s.b_action[i] = 1 }
+}
+
+/// Whether the stretch is empty in one file, which settles it.
+priv fn stretch_mark_simple(x: Stretch, mut s: XdiffScratch) -> bool {
+    if x.a_from < x.a_to && x.b_from < x.b_to { return false }
+    stretch_mark_all(x, mut s)
+    true
+}
+
+/// Finds the pairs of the stretch and the longest rows of them. False when the files have no line in common there.
+@overflow(wrap)
+priv fn PatienceScratch.find_pairs(mut p: PatienceScratch, x: Stretch, s: XdiffScratch) -> bool {
+    p.pairs.clear()
+    p.ends.clear()
+    for i in x.a_from..x.a_to {
+        let id = s.a_ids[i.to_u64()].to_u64()
+        p.a_line[id] = if p.a_line[id] == 0 { i + 1 } else { PATIENCE_MANY }
+    }
+    let shared = false
+    for i in x.b_from..x.b_to {
+        let id = s.b_ids[i.to_u64()].to_u64()
+        if p.a_line[id] == 0 { continue }
+        shared = true
+        p.b_line[id] = if p.b_line[id] == 0 { i + 1 } else { PATIENCE_MANY }
+    }
+    for i in x.a_from..x.a_to {
+        let id = s.a_ids[i.to_u64()].to_u64()
+        let b = p.b_line[id]
+        if p.a_line[id] == PATIENCE_MANY || b == 0 || b == PATIENCE_MANY { continue }
+        p.add_pair(i, b - 1)
+    }
+    for i in x.a_from..x.a_to {
+        let id = s.a_ids[i.to_u64()].to_u64()
+        p.a_line[id] = 0
+        p.b_line[id] = 0
+    }
+    shared
+}
+
+/// Puts a pair behind the longest row that ends before it in b too.
+@inline @overflow(wrap)
+priv fn PatienceScratch.add_pair(mut p: PatienceScratch, a: u32, b: u32) {
+    let rows = p.ends.len()
+    // How many rows end before b. Nearly always that is all of them.
+    let at = rows
+    if rows > 0 && p.pairs[p.ends[rows - 1].to_u64()].b > b {
+        let low: u64 = 0
+        at = rows - 1
+        while low < at {
+            let middle = (low + at) / 2
+            if p.pairs[p.ends[middle].to_u64()].b > b { at = middle } else { low = middle + 1 }
+        }
+    }
+    let me = p.pairs.len().to_u32()
+    p.pairs.push(PatiencePair { a, b, before: if at == 0 { NONE } else { p.ends[at - 1] } })
+    if at == rows { p.ends.push(me) } else { p.ends[at] = me }
+}
+
+/// Cuts the stretch at the pairs of the longest row, after growing them over the equal lines around them.
+@overflow(wrap)
+priv fn PatienceScratch.divide(mut p: PatienceScratch, x: Stretch, s: XdiffScratch) {
+    p.row.clear()
+    let last = p.ends[p.ends.len() - 1]
+    while last != NONE {
+        p.row.push(last)
+        last = p.pairs[last.to_u64()].before
+    }
+    let left = p.row.len()
+    let a = x.a_from.to_u64()
+    let b = x.b_from.to_u64()
+    loop {
+        let a_next = x.a_to.to_u64()
+        let b_next = x.b_to.to_u64()
+        if left > 0 {
+            let pair = p.pairs[p.row[left - 1].to_u64()]
+            a_next = pair.a.to_u64()
+            b_next = pair.b.to_u64()
+            while a_next > a && b_next > b && s.a_ids[a_next - 1] == s.b_ids[b_next - 1] {
+                a_next -= 1
+                b_next -= 1
+            }
+        }
+        while a < a_next && b < b_next && s.a_ids[a] == s.b_ids[b] {
+            a += 1
+            b += 1
+        }
+        if a < a_next || b < b_next {
+            p.stretches.push(Stretch { a_from: a.to_u32(), a_to: a_next.to_u32(), b_from: b.to_u32(), b_to: b_next.to_u32() })
+        }
+        if left == 0 { return }
+        let pair = p.pairs[p.row[left - 1].to_u64()]
+        left -= 1
+        while left > 0 && p.pairs[p.row[left - 1].to_u64()].a == pair.a + 1 && p.pairs[p.row[left - 1].to_u64()].b == pair.b + 1 {
+            pair = p.pairs[p.row[left - 1].to_u64()]
+            left -= 1
+        }
+        a = pair.a.to_u64() + 1
+        b = pair.b.to_u64() + 1
+    }
+}

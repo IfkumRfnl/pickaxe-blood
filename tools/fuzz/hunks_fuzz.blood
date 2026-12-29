@@ -1,0 +1,67 @@
+/// Prints the hunks of the cases `tools/hunks_ref.c` wrote, the way that program does.
+namespace pickaxe_fuzz.hunks
+
+/// `hunks VERSION CASES [ROUNDS]`: with ROUNDS, times the cases instead, over and over.
+pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, pickaxe.NeedsGit } {
+    let args = std.os.args()
+    let version = (std.num.parse_u64(args[0]) ?? 0).to_u32()
+    let d = std.sys.Fs.read(args[1])?
+    let rounds: u64 = if args.len() > 2 { std.num.parse_u64(args[2]) ?? 1 } else { 0 }
+    let h = pickaxe.Hunker.new()
+    let heads = pickaxe.Heads.new(pickaxe.Config.parse(b""), 2_098, .Bytes, true)
+    let gone: Vec<pickaxe.XdiffLine> = []
+    let come: Vec<pickaxe.XdiffLine> = []
+    let out = std.bytes.Bytes.new()
+    let bytes: u64 = 0
+    let printed: u64 = 0
+    let compared: u64 = 0
+    let begin = std.perf.now_ns()
+    for _ in 0..std.num.max(rounds, 1) {
+        let at: u64 = 0
+        while at < d.len() {
+            let flags = std.bytes.load_u32_le(d, at + 12)
+            let o = pickaxe.HunkOptions {
+                algorithm: match std.bytes.load_u32_le(d, at) { 0 => .Myers, 1 => .Minimal, 2 => .Patience, _ => .Histogram }
+                context: std.bytes.load_u32_le(d, at + 4).to_u64()
+                between: std.bytes.load_u32_le(d, at + 8).to_u64()
+                indent: flags & 1 != 0
+                blank_empty: flags & 2 != 0
+                version
+            }
+            let from = at + 24
+            let mid = from + std.bytes.load_u32_le(d, at + 16).to_u64()
+            let end = mid + std.bytes.load_u32_le(d, at + 20).to_u64()
+            at = end
+            if rounds > 0 {
+                out.clear()
+                let now = std.perf.now_ns()
+                h.compare(d[from..mid], d[mid..end], o)?
+                compared += std.perf.now_ns() - now
+                h.print(d[from..mid], d[mid..end], o, mut heads, 0, mut out)?
+                bytes += end - from
+                printed += out.len()
+                continue
+            }
+            h.compare(d[from..mid], d[mid..end], o)?
+            h.gone_lines(d[from..mid], mut gone)
+            h.come_lines(d[mid..end], mut come)
+            assert h.gone() == gone.len() && h.come() == come.len()
+            let head = out.len()
+            out.push_u32_le(h.gone().to_u32())
+            out.push_u32_le(h.come().to_u32())
+            out.push_u32_le(0)
+            h.print(d[from..mid], d[mid..end], o, mut heads, 0, mut out)?
+            out.put_u32_le(head + 8, (out.len() - head - 12).to_u32())
+            if out.len() > 1_000_000 {
+                std.sys.Stdio.write_out(out)?
+                out.clear()
+            }
+        }
+    }
+    let spent = std.perf.now_ns() - begin
+    if rounds > 0 {
+        std.sys.Stdio.eprintln("${spent / rounds / 1000} us per round, ${bytes * 1000 / spent} MB/s, ${compared * 100 / spent}% of it comparing, $printed bytes printed")
+    } else {
+        std.sys.Stdio.write_out(out)?
+    }
+}

@@ -37,6 +37,8 @@ pub struct Settings {
     safe: Vec<Option<str>>
     /// `safe.bareRepository` from the same places.
     bare: str
+    /// What the system says about the repository's own file.
+    own: Option<std.sys.Stat>
 }
 
 @inline
@@ -178,18 +180,26 @@ priv fn config_key(k: [u8]) -> Option<Vec<u8>> {
     .Some(out)
 }
 
-/// A file's bytes, `.None` when it is not there.
-priv fn read_config(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Unusual } {
+/// A file's bytes and what the system says about it, `.None` when it is not there. Opened once and asked after that: of a
+/// file that is no plain one nothing is read, for a pipe says everything only once.
+priv fn read_config(path: str) -> Option<(Vec<u8>, std.sys.Stat)> needs { std.sys.Fs } fails { Unusual } {
     if path.is_empty() || path == "/dev/null" { return .None }
-    let s = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } catch {
+    let fd = try { std.sys.Fs.open(path, .ReadNonBlock)? } catch {
         std.sys.IoError { kind, .. } => {
             if kind is .NotFound || kind is .NotDir { return .None }
             fail Unusual { what: "a configuration file does not open" }
         },
     }
-    if !(s.kind is .File) { fail Unusual { what: "a configuration file is no plain file" } }
-    let .Some(d) = read_file(path) else { fail Unusual { what: "a configuration file does not open" } }
-    .Some(d)
+    let b = std.bytes.Bytes.new()
+    let found: Option<std.sys.Stat> = try {
+        let s = std.sys.Fs.stat_fd(fd)?
+        // One byte more, to see that this is all.
+        let whole = s.kind is .File && s.len < 100_000_000 && std.sys.Fs.read_at(fd, 0, s.len + 1, mut b)? == s.len
+        if whole { .Some(s) } else { .None }
+    } catch { std.sys.IoError { .. } => .None }
+    std.sys.Fs.close_quiet(move fd)
+    let .Some(s) = found else { fail Unusual { what: "a configuration file is no plain file, or does not read" } }
+    .Some((b.into_vec(), s))
 }
 
 priv fn config_text(b: [u8]) -> str fails { Unusual } {
@@ -366,7 +376,7 @@ priv fn ConfigReader.take(mut r: ConfigReader, s: Setting, scope: str, file: str
 }
 
 priv fn ConfigReader.read(mut r: ConfigReader, path: str, scope: str, depth: u64) needs { std.sys.Fs } fails { Unusual } {
-    let .Some(d) = read_config(path)? else { return }
+    let .Some((d, _)) = read_config(path)? else { return }
     let .Some(all) = parse_config(d) else { fail Unusual { what: "a configuration file has a mistake" } }
     for s in all { r.take(s, scope, path, depth)? }
 }
@@ -434,9 +444,11 @@ priv fn own_words(all: [Setting]) -> OwnWords fails { Unusual } {
 pub fn read_settings(from: Sources) -> Settings needs { std.sys.Fs } fails { Unusual } {
     let path = "${from.common_dir}/config"
     let own: Vec<Setting> = []
-    if read_config(path)? is .Some(d) {
+    let file: Option<std.sys.Stat> = .None
+    if read_config(path)? is .Some((d, s)) {
         let .Some(all) = parse_config(d) else { fail Unusual { what: "a configuration file has a mistake" } }
         own = move all
+        file = .Some(s)
     }
     let words = own_words(own)?
     let r = ConfigReader {
@@ -445,7 +457,7 @@ pub fn read_settings(from: Sources) -> Settings needs { std.sys.Fs } fails { Unu
     let extra: Vec<Setting> = []
     let extra_path = "${from.git_dir}/config.worktree"
     if words.per_worktree {
-        if read_config(extra_path)? is .Some(d) {
+        if read_config(extra_path)? is .Some((d, _)) {
             let .Some(all) = parse_config(d) else { fail Unusual { what: "a configuration file has a mistake" } }
             extra = move all
         }
@@ -473,5 +485,5 @@ pub fn read_settings(from: Sources) -> Settings needs { std.sys.Fs } fails { Unu
         r.safe = alone.safe.clone()
         r.bare = alone.bare.clone()
     }
-    Settings { listing: move r.out, safe: move r.safe, bare: move r.bare }
+    Settings { listing: move r.out, safe: move r.safe, bare: move r.bare, own: file }
 }

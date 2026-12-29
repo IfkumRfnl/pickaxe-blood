@@ -71,13 +71,13 @@ priv fn Segment.section(s: Segment, k: u64) -> [u8] {
 priv fn Segment.sum(s: Segment, k: u64) -> u64 { s.number(98 + k * 24) }
 
 /// Whether a section is as it was written.
-priv fn Segment.is_sound(s: Segment, k: u64) -> bool { std.hash.wyhash(s.section(k), k) == s.sum(k) }
+priv fn Segment.is_sound(s: Segment, k: u64) -> bool { checksum(s.section(k), k) == s.sum(k) }
 
 /// Checks the footer; the sections are checked when they are used.
 priv fn Segment.open(data: [u8], id: u64, parent: u64) -> Option<Segment> {
     if data.len() < FOOTER { return .None }
     let foot = data[data.len() - FOOTER..]
-    if !starts_with_at(foot, 0, MAGIC) || std.hash.wyhash(foot[0..FOOTER - 8], 1) != id || std.bytes.load_u64_le(foot, FOOTER - 8) != id { return .None }
+    if !starts_with_at(foot, 0, MAGIC) || checksum(foot[0..FOOTER - 8], 1) != id || std.bytes.load_u64_le(foot, FOOTER - 8) != id { return .None }
     if std.bytes.load_u64_le(foot, 18) != data.len() || std.bytes.load_u64_le(foot, 26) != parent { return .None }
     for k in 0..SECTIONS {
         let from = std.bytes.load_u64_le(foot, 82 + k * 24)
@@ -138,23 +138,74 @@ priv fn unhex64(s: str) -> Option<u64> {
     .Some(x)
 }
 
-/// One index for all worktrees of a repository.
-pub fn index_dir(home: str, repo: Repo) -> str needs { std.sys.Fs } {
-    let real = try { std.sys.Fs.resolve(repo.common_dir)? } catch { std.sys.IoError { .. } => repo.common_dir.clone() }
-    "$home/${hex64(std.hash.wyhash(real, 7))}"
+/// The index of a repository on the disk. Many searches end without it, so nothing of it is touched before it is wanted,
+/// and what was opened to ask how common a text is stays open for the search.
+pub linear struct IndexFiles {
+    /// The folder of all indexes, or empty when there is to be none.
+    home: str
+    /// The folder of this one, once `find` was asked for it.
+    dir: str
+    common_dir: str
+    /// `common_dir` is spelled as the system spells it, without links.
+    real: bool
+    /// What the file `head` holds, once somebody wanted to know.
+    head: Option<Vec<u8>>
+    /// The files that it names, and their maps, once they are open.
+    opened: bool
+    names: Vec<str>
+    maps: Vec<std.ReadMap>
+}
+
+pub fn IndexFiles.new(home: str, repo: Repo) -> IndexFiles {
+    let real = repo.common_dir == repo.git_dir && repo.seen.any { x => x.0 == repo.git_dir && (x.1.kind is .Dir) }
+    IndexFiles { home: home.clone(), dir: "", common_dir: repo.common_dir.clone(), real, head: .None, opened: false, names: [], maps: Vec.new_linear<std.ReadMap>() }
+}
+
+/// Works out the folder: one for all worktrees of a repository.
+pub fn IndexFiles.find(mut s: IndexFiles) needs { std.sys.Fs } {
+    if s.home.is_empty() || !s.dir.is_empty() { return }
+    let real = if !s.real { try { std.sys.Fs.resolve(s.common_dir)? } catch { std.sys.IoError { .. } => s.common_dir.clone() } }
+        else if std.os.target() is .Windows { s.common_dir.replace("/", "\\") } else { s.common_dir.clone() }
+    s.dir = "${s.home}/${hex64(checksum(real, 7))}"
+}
+
+/// Whether there is an index.
+pub fn IndexFiles.is_there(mut s: IndexFiles) -> bool needs { std.sys.Fs } {
+    if s.home.is_empty() { return false }
+    s.find()
+    if s.head is .None { s.head = .Some(read_file("${s.dir}/head") ?? []) }
+    if s.head is .Some(d) { d.len() > 0 } else { false }
+}
+
+/// Maps its files.
+pub fn IndexFiles.open(mut s: IndexFiles, z: Sizes) needs { std.sys.Fs } {
+    if s.opened || !s.is_there() { return }
+    s.opened = true
+    let head = std.mem.replace(mut s.head, .None) ?? []
+    s.names = map_index(s.dir, head, z, mut s.maps)
+    s.head = .Some(move head)
+}
+
+/// The same index for somebody else, with nothing opened.
+pub fn IndexFiles.twin(s: IndexFiles) -> IndexFiles {
+    IndexFiles { home: s.home.clone(), dir: s.dir.clone(), common_dir: s.common_dir.clone(), real: s.real, head: s.head.clone(), opened: false, names: [], maps: Vec.new_linear<std.ReadMap>() }
+}
+
+pub fn IndexFiles.release(move s: IndexFiles) {
+    let IndexFiles { maps, .. } = move s
+    Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
 }
 
 /// `History.done` was worked out for one `Sizes.crowd`, and says nothing about another.
 priv fn head_line(z: Sizes) -> str { if z.crowd == Sizes.usual().crowd { HEAD.clone() } else { "$HEAD crowd ${z.crowd}" } }
 
-/// Maps the files that `head` names, in order; none at all when anything is off.
-pub fn map_index(dir: str, z: Sizes, mut maps: Vec<std.ReadMap>) -> Vec<str> needs { std.sys.Fs } {
+/// Maps the files that `head` names, in order; none at all when anything is off. `d` is what is in it.
+priv fn map_index(dir: str, d: [u8], z: Sizes, mut maps: Vec<std.ReadMap>) -> Vec<str> needs { std.sys.Fs } {
     let names: Vec<str> = []
-    let .Some(d) = read_file("$dir/head") else { return names }
     let end = d.len()
     if end < 18 || d[end - 1] != '\n' { return names }
     let body = d[0..end - 17]
-    if unhex64(lossy(d[end - 17..end - 1])) != .Some(std.hash.wyhash(body, 3)) { return names }
+    if unhex64(lossy(d[end - 17..end - 1])) != .Some(checksum(body, 3)) { return names }
     let first = true
     for line in lossy(body).lines() {
         if first { if line != head_line(z) { return names }; first = false; continue }
@@ -186,7 +237,7 @@ priv fn Index.fetch(x: Index, from: u64, to: u64, workers: u64) -> Option<Vec<Ve
             let all: Vec<u8> = []
             for i in 0..x.segments.len() {
                 let d = x.segments[i].section(k)
-                if std.hash.wyhash(d, k) != x.segments[i].sum(k) { return .None }
+                if checksum(d, k) != x.segments[i].sum(k) { return .None }
                 all.reserve(d.len() + d.len() / 16 + 256)
                 all.push_bytes(d)
             }
@@ -339,7 +390,7 @@ priv fn piece(d: [u8], from: u64, len: u32) -> [u8] { if from > d.len() || len.t
 priv fn BlockRef.load(b: BlockRef, d: [u8], blobs: u64, mut scratch: std.compress.zstd.DecompressScratch, mut k: Block) -> bool {
     let packed = piece(d, b.from, b.len)
     k.text.clear()
-    if packed.len() != b.len.to_u64() || std.hash.wyhash(packed, 5) != b.sum || b.text > b.raw { return false }
+    if packed.len() != b.len.to_u64() || checksum(packed, 5) != b.sum || b.text > b.raw { return false }
     let n = std.compress.zstd.decompress_with_scratch_into(packed, b.raw.to_u64(), mut scratch, mut k.text) ?? std.u64.MAX
     n == b.raw.to_u64() && k.unpack(b.text.to_u64(), blobs)
 }
@@ -486,7 +537,7 @@ struct Builder { table: Vec<u8>, ok: bool }
 priv fn Builder.add(mut b: Builder, d: Desk, k: u64, bytes: [u8]) needs { std.sys.Fs } {
     b.table.push_u64_le(d.write(bytes))
     b.table.push_u64_le(bytes.len())
-    b.table.push_u64_le(std.hash.wyhash(bytes, k))
+    b.table.push_u64_le(checksum(bytes, k))
 }
 
 /// Marks the commits of which every file has its record by now: for a patch, those of the list it
@@ -618,7 +669,7 @@ pub fn Index.save(mut x: Index, mut h: History, mut r: Records, mut w: Writer, k
         foot.push_u64_le(parent)
         for v in [m.commits, m.parents, m.pairs, m.paths, m.names, m.blobs] { foot.push_u64_le(v) }
         foot.push_bytes(b.table)
-        foot.push_u64_le(std.hash.wyhash(foot, 1))
+        foot.push_u64_le(checksum(foot, 1))
         let _ = desk.write(foot)
         .Ok(true)
     } }
@@ -688,7 +739,7 @@ priv fn Writer.shed(mut w: Writer, h: History, size: u64, wanted: u64) needs { s
 
 /// Puts a file in place under its final name in one step, or not at all.
 pub fn place_file(dir: str, name: str, data: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let part = "$dir/$name.${hex64(std.hash.wyhash(name, std.perf.now_ns()))}.part"
+    let part = "$dir/$name.${hex64(checksum(name, std.perf.now_ns()))}.part"
     let fd = std.sys.Fs.open(part, .CreateNew)?
     let wrote = try { std.sys.Fs.write_all(fd, data)?; true } catch { std.sys.IoError { .. } => false }
     std.sys.Fs.close_quiet(move fd)
@@ -697,13 +748,13 @@ pub fn place_file(dir: str, name: str, data: [u8]) needs { std.sys.Fs } fails { 
 }
 
 /// A name for the file that is being written.
-pub fn part_file(dir: str) -> str needs { std.sys.Clock } { "$dir/${hex64(std.hash.wyhash(dir, std.perf.now_ns() ^ std.sys.Clock.wall().ns.to_u64()))}.part" }
+pub fn part_file(dir: str) -> str needs { std.sys.Clock } { "$dir/${hex64(checksum(dir, std.perf.now_ns() ^ std.sys.Clock.wall().ns.to_u64()))}.part" }
 
 priv fn write_index(dir: str, z: Sizes, names: Vec<str>, file: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     std.sys.Fs.rename(file, "$dir/${names[names.len() - 1]}")?
     let head = "${head_line(z)}\n"
     for n in names { head.push(n); head.push("\n") }
-    let sum = hex64(std.hash.wyhash(head, 3))
+    let sum = hex64(checksum(head, 3))
     head.push(sum)
     head.push("\n")
     place_file(dir, "head", head)?

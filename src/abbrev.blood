@@ -7,6 +7,9 @@ pub struct Abbrev {
     /// The loose objects in directories already read, 20 bytes each, by first byte.
     seen: Vec<bool>
     loose: Vec<Vec<u8>>
+    /// How many of these have been asked for one by one, and which there are, once more than one was wanted.
+    asked: u64
+    there: Vec<bool>
 }
 
 /// A multi-pack-index counts its objects once, however many packs hold them.
@@ -44,14 +47,15 @@ priv fn midx_count(d: [u8], mut packs: Vec<str>) -> u64 fails { Handoff } {
 pub fn Abbrev.new(st: Store, names: [str], dirs_of: [u64], use_midx: bool) -> Abbrev needs { std.sys.Fs } fails { Handoff } {
     let count: u64 = 0
     let covered: Vec<bool> = Vec.filled(names.len(), false)
-    for k in 0..st.dirs.len() {
-        let dir = st.dirs[k]
+    for k in 0..st.places.len() {
+        let dir = st.places[k].path
         if !use_midx { continue }
-        if path_exists("$dir/pack/multi-pack-index.d") { fail Handoff { why: "the multi-pack-index has layers" } }
+        if st.places[k].midx_layers { fail Handoff { why: "the multi-pack-index has layers" } }
+        if !st.places[k].midx { continue }
         let packs: Vec<str> = []
         // It can be large, and only its beginning matters.
         let map = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str("$dir/pack/multi-pack-index"))? } catch {
-            std.sys.IoError { .. } => { if path_exists("$dir/pack/multi-pack-index") { fail Handoff { why: "the multi-pack-index does not open" } }; continue },
+            std.sys.IoError { .. } => fail Handoff { why: "the multi-pack-index does not open" },
         }
         let many = try midx_count(map.view_of(), mut packs)
         std.ReadMap.close(move map) ?? ()
@@ -63,7 +67,7 @@ pub fn Abbrev.new(st: Store, names: [str], dirs_of: [u64], use_midx: bool) -> Ab
     for i in 0..names.len() { if !covered[i] { count += st.packs[i].count } }
     let bits: u64 = 1
     while count > 1 { count /= 2; bits += 1 }
-    Abbrev { usual: std.num.max((bits + 1) / 2, 7), seen: Vec.filled(256, false), loose: Vec.filled(256, []) }
+    Abbrev { usual: std.num.max((bits + 1) / 2, 7), seen: Vec.filled(256, false), loose: Vec.filled(256, []), asked: 0, there: [] }
 }
 
 priv fn shared_digits(a: [u8], b: [u8]) -> u64 {
@@ -89,16 +93,15 @@ pub fn Abbrev.length(mut a: Abbrev, st: Store, oid: [u8], at_least: Option<u64>)
     let first = oid[0].to_u64()
     if !a.seen[first] {
         a.seen[first] = true
-        let two = std.bytes.Bytes.new()
-        push_hex(mut two, oid, 2)
-        let folder = lossy(two)
-        for dir in st.dirs {
-            let entries = try { std.sys.Fs.list("$dir/$folder")? } catch { std.sys.IoError { .. } => continue }
-            for e in entries {
-                if e.name.len() != 38 { continue }
-                let _ = push_unhex_oid("$folder${e.name}", 0, mut a.loose[first])
-            }
+        a.asked += 1
+        // One question tells for all of them. Often everything is packed, and there is nothing to list.
+        if a.asked == 2 {
+            a.there = Vec.filled(256, false)
+            for dir in st.dirs { for e in std.sys.Fs.list(dir) ?? [] {
+                if e.name.len() == 2 && is_hex(e.name) { a.there[(hex_digit(e.name.byte(0)) * 16 + hex_digit(e.name.byte(1))).to_u64()] = true }
+            } }
         }
+        if a.asked == 1 || a.there[first] { a.list(st, oid, first) }
     }
     let l: [u8] = a.loose[first]
     let i: u64 = 0
@@ -108,4 +111,16 @@ pub fn Abbrev.length(mut a: Abbrev, st: Store, oid: [u8], at_least: Option<u64>)
         i += 20
     }
     len
+}
+
+/// Lists the loose objects whose first byte is that of `oid`.
+priv fn Abbrev.list(mut a: Abbrev, st: Store, oid: [u8], first: u64) needs { std.sys.Fs } {
+    let two = std.bytes.Bytes.new()
+    push_hex(mut two, oid, 2)
+    let folder = lossy(two)
+    for dir in st.dirs {
+        for e in std.sys.Fs.list("$dir/$folder") ?? [] {
+            if e.name.len() == 38 { let _ = push_unhex_oid("$folder${e.name}", 0, mut a.loose[first]) }
+        }
+    }
 }

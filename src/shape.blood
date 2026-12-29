@@ -1,0 +1,211 @@
+/// What is shown of the files of a hit: `-p`, `--stat`, `--raw` and their like, from the options and the settings.
+///
+/// Options count in the order in which they are given, as in git: `-s` takes back what came before it, and what comes
+/// after it is shown again. What is not known here for certain is left to git, see `Query.git_does`.
+namespace pickaxe
+
+pub struct Shape {
+    /// `--raw`, `--name-only`, `--name-status`, `--numstat`, `--stat`, `--shortstat`, `--summary` and `-p`, in the order in which
+    /// they are printed; and `-s`.
+    raw: bool = false
+    names: bool = false
+    states: bool = false
+    numbers: bool = false
+    stat: bool = false
+    short: bool = false
+    summary: bool = false
+    patch: bool = false
+    silent: bool = false
+    /// `--compact-summary`: `--stat` says what is new, gone or has another mode.
+    notes: bool = false
+    /// `--stat=WIDTH,NAME,COUNT` and `--stat-graph-width`; -1 for what nobody has said.
+    width: i64 = -1
+    name_width: i64 = -1
+    graph_width: i64 = -1
+    count: u64 = 0
+    /// The settings that take the place of a -1.
+    usual_name_width: i64 = 0
+    usual_graph_width: i64 = 0
+    /// How versions are compared.
+    hunks: HunkOptions
+    /// Two ways to compare are named. Until 2.53 git mixed them.
+    named: u64 = 0
+    /// What stands in front of the old and the new name.
+    before: Vec<u8>
+    after: Vec<u8>
+    full_index: bool = false
+    /// `-z`: names as they are, with a NUL behind them.
+    nul: bool = false
+    /// `core.quotePath`.
+    high: bool = true
+    /// `--pickaxe-all`: all files of a commit in which one is a hit.
+    all: bool = false
+    /// `-M90%`: how alike two files have to be, out of 60000; 0 for the usual half.
+    alike: u64 = 0
+    /// `diff.submodule` asks for more than the two ids.
+    modules: bool = false
+    /// git's version, 2098 for 2.98.
+    version: u64 = 0
+}
+
+/// A size as git reads it from the settings, where `refuse_odd` has let it pass.
+priv fn size_value(v: str) -> u64 {
+    let n = v.len()
+    if n == 0 { return 0 }
+    let last = lower_byte(v.byte(n - 1))
+    let scale: u64 = if last == 'k' { 1024 } else if last == 'm' { 1_048_576 } else if last == 'g' { 1_073_741_824 } else { 1 }
+    (std.num.parse_u64(if scale == 1 { v } else { v[0..n - 1] }) ?? 0) * scale
+}
+
+priv fn algorithm_named(name: str) -> Option<Algorithm> {
+    let w = lower_text(name)
+    if w == "myers" || w == "default" { .Some(.Myers) } else if w == "minimal" { .Some(.Minimal) } else if w == "patience" { .Some(.Patience) }
+    else if w == "histogram" { .Some(.Histogram) } else { .None }
+}
+
+/// As the settings have it, before any option.
+pub fn Shape.new(c: Config) -> Shape fails { Handoff } {
+    let o = HunkOptions { version: c.version.to_u32() }
+    o.indent = c.flag("diff.indentheuristic", true)?
+    o.blank_empty = c.flag("diff.suppressblankempty", false)?
+    if c.get("diff.context") is .Some(v) { o.context = size_value(v) }
+    if c.get("diff.interhunkcontext") is .Some(v) { o.between = size_value(v) }
+    let s = Shape { hunks: o, before: b"a/", after: b"b/", version: c.version }
+    if c.get("diff.algorithm") is .Some(v) { if algorithm_named(v) is .Some(a) { s.hunks.algorithm = a; if a != .Myers { s.named = 1 } } }
+    if c.flag("diff.noprefix", false)? { s.before = []; s.after = [] }
+    else if !c.flag("diff.mnemonicprefix", false)? {
+        if c.text("diff.srcprefix") is .Some(v) { s.before = v }
+        if c.text("diff.dstprefix") is .Some(v) { s.after = v }
+    }
+    if c.get("diff.statnamewidth") is .Some(v) { s.usual_name_width = size_value(v).to_i64() }
+    if c.get("diff.statgraphwidth") is .Some(v) { s.usual_graph_width = size_value(v).to_i64() }
+    s.high = c.flag("core.quotepath", true)?
+    if c.get("diff.submodule") is .Some(v) { s.modules = v != "short" }
+    s
+}
+
+/// A number of up to seven digits; an empty text is 0, as for `strtoul`.
+priv fn few_digits(s: str) -> Option<u64> {
+    if s.len() > 7 { return .None }
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return .None } }
+    .Some(if s.is_empty() { 0 } else { std.num.parse_u64(s) ?? 0 })
+}
+
+/// git's `parse_rename_score`: `5`, `50%` and `.5` are all one half.
+priv fn alike_from(s: str) -> Option<u64> {
+    let number: u64 = 0
+    let scale: u64 = 1
+    let dot = false
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '.' && !dot { scale = 1; dot = true }
+        else if c == '%' { scale = if dot { scale * 100 } else { 100 }; if i + 1 < s.len() { return .None } }
+        else if c >= '0' && c <= '9' { if scale < 100_000 { scale *= 10; number = number * 10 + (c - '0').to_u64() } }
+        else { return .None }
+    }
+    .Some(if number >= scale { RENAME_MAX_SCORE } else { RENAME_MAX_SCORE * number / scale })
+}
+
+/// Takes in an option. False when it is none of these, or has a value that only git should judge.
+pub fn Shape.option(mut s: Shape, a: str) -> bool {
+    if a == "-s" || a == "--no-patch" {
+        s.show_nothing()
+        s.silent = true
+        return true
+    }
+    let shows = true
+    if a == "-p" || a == "-u" || a == "--patch" || a == "-U" || a == "--unified" { s.patch = true }
+    else if a == "--raw" { s.raw = true }
+    else if a == "--patch-with-raw" { s.raw = true; s.patch = true }
+    else if a == "--stat" { s.stat = true }
+    else if a == "--patch-with-stat" { s.stat = true; s.patch = true }
+    else if a == "--numstat" { s.numbers = true }
+    else if a == "--shortstat" { s.short = true }
+    else if a == "--summary" { s.summary = true }
+    else if a == "--compact-summary" { s.stat = true; s.notes = true }
+    else if a.starts_with("-U") || a.starts_with("--unified=") {
+        let .Some(n) = few_digits(a[if a.starts_with("-U") { 2u64 } else { 10 }..]) else { return false }
+        s.hunks.context = n
+        s.patch = true
+    } else if a.starts_with("--stat=") {
+        let value: str = a[7..].clone()
+        let parts = value.split(",")
+        if parts.len() > 3 { return false }
+        let numbers: Vec<u64> = []
+        for p in parts { let .Some(n) = few_digits(p) else { return false }; numbers.push(n) }
+        s.width = numbers[0].to_i64()
+        if numbers.len() > 1 { s.name_width = numbers[1].to_i64() }
+        if numbers.len() > 2 { s.count = numbers[2] }
+        s.stat = true
+    } else if a.starts_with("--stat-") {
+        let at = a.find("=") ?? a.len()
+        if at + 1 >= a.len() { return false }
+        let .Some(n) = few_digits(a[at + 1..]) else { return false }
+        let what: str = a[0..at]
+        if what == "--stat-width" { s.width = n.to_i64() } else if what == "--stat-name-width" { s.name_width = n.to_i64() }
+        else if what == "--stat-graph-width" { s.graph_width = n.to_i64() } else if what == "--stat-count" { s.count = n } else { return false }
+        s.stat = true
+    } else { shows = false }
+    if shows { s.silent = false; return true }
+    // These two stay beside a `-s`, and git refuses that.
+    if a == "--name-only" { s.names = true; return true }
+    if a == "--name-status" { s.states = true; return true }
+    if a == "--full-index" { s.full_index = true; return true }
+    if a == "--no-full-index" { s.full_index = false; return true }
+    if a == "--no-prefix" { s.before = []; s.after = []; return true }
+    if a == "--default-prefix" { s.before = b"a/"; s.after = b"b/"; return true }
+    if a.starts_with("--src-prefix=") { s.before = std.bytes.of_str(a[13..]); return true }
+    if a.starts_with("--dst-prefix=") { s.after = std.bytes.of_str(a[13..]); return true }
+    if a == "--indent-heuristic" { s.hunks.indent = true; return true }
+    if a == "--no-indent-heuristic" { s.hunks.indent = false; return true }
+    if a == "--pickaxe-all" { s.all = true; return true }
+    if a == "--no-ext-diff" { return true }
+    if a.starts_with("--inter-hunk-context=") {
+        let .Some(n) = few_digits(a[21..]) else { return false }
+        if a.len() == 21 { return false }
+        s.hunks.between = n
+        return true
+    }
+    if a == "--minimal" || a == "--patience" || a == "--histogram" || a.starts_with("--diff-algorithm=") {
+        let name: str = if a.starts_with("--diff-algorithm=") { a[17..].clone() } else { a[2..].clone() }
+        let .Some(x) = algorithm_named(name) else { return false }
+        s.hunks.algorithm = x
+        s.named += 1
+        return s.named < 2 || s.version >= 2_053
+    }
+    if a.starts_with("-M") || a == "--find-renames" || a.starts_with("--find-renames=") {
+        let value: str = if a.starts_with("-M") { a[2..].clone() } else if a.len() > 15 { a[15..].clone() } else { "" }
+        let .Some(n) = alike_from(value) else { return false }
+        s.alike = n
+        return true
+    }
+    false
+}
+
+priv fn Shape.show_nothing(mut s: Shape) {
+    s.raw = false
+    s.names = false
+    s.states = false
+    s.numbers = false
+    s.stat = false
+    s.short = false
+    s.summary = false
+    s.patch = false
+}
+
+/// After the last option: names alone take the place of everything else.
+pub fn Shape.settle(mut s: Shape) fails { Handoff } {
+    if s.names && s.states || s.silent && (s.names || s.states) { fail Handoff { why: "options for names that exclude each other" } }
+    if !s.names && !s.states { return }
+    let states = s.states
+    s.show_nothing()
+    s.states = states
+    s.names = !states
+}
+
+/// Whether anything is shown of the files at all.
+pub fn Shape.shows(s: Shape) -> bool { s.raw || s.names || s.states || s.numbers || s.stat || s.short || s.summary || s.patch }
+
+/// Whether the files have to be compared for it, line by line.
+pub fn Shape.compares(s: Shape) -> bool { s.patch || s.counts() }
+pub fn Shape.counts(s: Shape) -> bool { s.numbers || s.stat || s.short }

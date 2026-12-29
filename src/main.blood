@@ -128,24 +128,21 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
             abbrev_commit: config.flag("log.abbrevcommit", false)?, mailmap: config.flag("log.mailmap", true)?, own_formats: own,
         })?
     } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" }, Handoff { why } => fail Handoff { why } }
-    let q = Query.parse(args[i..], mut style)?
+    let q = Query.parse(args[i..], mut style, Shape.new(config)?)?
     watch.lap("settings")
     let place = Place { dir: full, repo: move repo, config: move config, now: std.sys.Clock.wall().ns / 1_000_000_000 }
 
     let dirs = object_dirs(place.repo)?
-    let store = IndexFiles { home, dir: "", names: [] }
-    let index_maps = Vec.new_linear<std.ReadMap>()
-    if !store.home.is_empty() {
-        store.dir = index_dir(store.home, place.repo)
-    }
+    let store = IndexFiles.new(home, place.repo)
     let sizes = Sizes.read()
     let maps = Vec.new_linear<std.ReadMap>()
     let names: Vec<str> = []
     let from: Vec<u64> = []
     let signals = std.sync.Shared.new(Signals.new())
-    let shows = Shows.new(std.tasks.Tasks.width())
+    // To ask how many cores there are takes a quarter of a millisecond on Linux, where a container may have a say in it.
+    let shows = Shows.new(if q.git_does.is_empty() { 1 } else { std.tasks.Tasks.width() })
     let answer: Result<u8, Handoff> = try {
-        open_packs(dirs, mut maps, mut names, mut from)?
+        open_packs(mut dirs, mut maps, mut names, mut from)?
         let packs: Vec<PackView> = []
         for k in 0..names.len() { packs.push(PackView.open(maps[k * 2].view_of(), maps[k * 2 + 1].view_of())?) }
         let st = Store.new(move packs, dirs, sizes, signals)
@@ -153,14 +150,15 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
         watch.lap("packs")
         let question = Question.read(mut q, place, st, mut r)?
         let known = Known.new()
-        if run_direct(false, q, question, style, place, st, names, from, store, mut r, mut sink, mut known, mut shows)? is .Some(code) { .Ok(code) } else {
-            if !store.home.is_empty() && !fresh_index { store.names = map_index(store.dir, sizes, mut index_maps) }
-            let files = [index_maps[k].view_of() for k in 0..store.names.len()]
+        if run_direct(false, q, question, style, place, st, names, from, mut store, mut r, mut sink, mut known, mut shows)? is .Some(code) { .Ok(code) } else {
+            store.find()
+            if !fresh_index { store.open(sizes) }
+            let files = [store.maps[k].view_of() for k in 0..(if fresh_index { 0 } else { store.names.len() })]
             .Ok(run_search(q, move question, style, place, st, names, from, store, files, mut r, mut sink, move known, mut shows)?)
         }
     } catch { e => .Err(e) }
     Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
-    Vec.drain_with(move index_maps) { move m => { std.ReadMap.close(move m) ?? () } }
+    store.release()
     std.sync.Shared.release(move signals)
     shows.release()
     match answer { .Ok(code) => code, .Err(e) => fail e }

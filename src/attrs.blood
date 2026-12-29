@@ -46,6 +46,9 @@ pub struct Attributes {
     textconv: bool
     /// Per path number: one more than the answer, 0 while it is not worked out.
     known: Vec<u8>
+    /// The files for all of the repository, which are read when the first path is asked about: most searches with -S ask
+    /// about none. Those of the system and the user, and last the one in the repository.
+    files_for_all: Vec<str>
 }
 
 const THERE: u8 = 1
@@ -137,7 +140,7 @@ pub fn Attributes.open(place_dir: str, repo: Repo, config: Config, textconv: boo
     if config.get("attr.tree") is .Some(_) { fail Handoff { why: "attr.tree is set" } }
     let a = Attributes {
         top: repo.work_tree.clone(), below: [], info: AttrFile { dir: [], rules: [] }, dirs: Names.new(), there: [], files: [], converts: [], binary: [],
-        fold: config.flag("core.ignorecase", false)?, textconv, known: [],
+        fold: config.flag("core.ignorecase", false)?, textconv, known: [], files_for_all: [],
     }
     a.below.push(AttrFile.parse(b"", b"[attr]binary -diff -merge -text", true)?)
     for i in 0..config.keys.len() {
@@ -159,14 +162,25 @@ pub fn Attributes.open(place_dir: str, repo: Repo, config: Config, textconv: boo
     }
     for path in files {
         if !path.is_empty() && !is_absolute(path) { fail Handoff { why: "core.attributesFile is a relative path" } }
-        if read_file(path) is .Some(d) { a.below.push(AttrFile.parse(b"", d, true)?) }
     }
-    if read_file("${repo.common_dir}/info/attributes") is .Some(d) { a.info = AttrFile.parse(b"", d, true)? }
+    a.files_for_all = move files
+    a.files_for_all.push(if repo.has("info") { "${repo.common_dir}/info/attributes" } else { "" })
     a
+}
+
+/// Reads the files that are about the whole repository, once.
+priv fn Attributes.get_ready(mut a: Attributes) needs { std.sys.Fs } fails { Handoff } {
+    let files = std.mem.take(mut a.files_for_all)
+    for i in 0..files.len() {
+        if files[i].is_empty() { continue }
+        let .Some(d) = read_file(files[i]) else { continue }
+        if i + 1 < files.len() { a.below.push(AttrFile.parse(b"", d, true)?) } else { a.info = AttrFile.parse(b"", d, true)? }
+    }
 }
 
 /// Reads the .gitattributes of a directory and those above it, once.
 priv fn Attributes.enter(mut a: Attributes, dir: [u8]) needs { std.sys.Fs } fails { Handoff } {
+    if a.files_for_all.len() > 0 { a.get_ready()? }
     if a.top.is_empty() { return }
     let (me, fresh) = a.dirs.add(dir)
     if !fresh { return }
@@ -220,6 +234,20 @@ pub fn Attributes.driver(a: Attributes, path: u32) -> str {
     if a.of(path) == AS_CONVERTED { a.converts[(a.known[path.to_u64()] - 1 - AS_CONVERTED).to_u64()].clone() } else { "" }
 }
 
+/// What the attribute says about a path: how its files are treated, and the name of the driver. That is `default` when nothing is
+/// said, and empty for `diff` and `-diff`, which have a driver without a name.
+pub struct About { kind: u8, driver: str }
+
+/// The same for a path without a number.
+pub fn Attributes.about(mut a: Attributes, path: [u8]) -> About needs { std.sys.Fs } fails { Handoff } {
+    let base = path.len()
+    while base > 0 && path[base - 1] != '/' { base -= 1 }
+    a.enter(path[0..base])?
+    let v = a.value_of(path, base)
+    let kind = std.num.min(a.kind_of(v), AS_CONVERTED)
+    About { kind, driver: if v == SET || v == UNSET { "" } else if v == UNSPECIFIED { "default" } else { move v } }
+}
+
 struct AttrFound { names: Vec<str>, values: Vec<str> }
 
 priv fn AttrFound.get(f: AttrFound, name: str) -> u64 {
@@ -258,7 +286,10 @@ priv fn Attributes.expand_from(a: Attributes, f: AttrFile, name: str, mut found:
     false
 }
 
-priv fn Attributes.look_up(a: Attributes, path: [u8], base: u64) -> u8 {
+priv fn Attributes.look_up(a: Attributes, path: [u8], base: u64) -> u8 { a.kind_of(a.value_of(path, base)) }
+
+/// The value of `diff` for a path whose last part begins at `base`.
+priv fn Attributes.value_of(a: Attributes, path: [u8], base: u64) -> str {
     let found = AttrFound { names: [], values: [] }
     a.apply(a.info, path, base, mut found)
     let up = base
@@ -271,8 +302,10 @@ priv fn Attributes.look_up(a: Attributes, path: [u8], base: u64) -> u8 {
     let k = a.below.len()
     while k > 0 { k -= 1; a.apply(a.below[k], path, base, mut found) }
     let at = found.get("diff")
-    if at == std.u64.MAX { return AS_AUTO }
-    let v = found.values[at]
+    if at == std.u64.MAX { UNSPECIFIED.clone() } else { found.values[at].clone() }
+}
+
+priv fn Attributes.kind_of(a: Attributes, v: str) -> u8 {
     if v == SET { return AS_TEXT }
     if v == UNSET { return AS_BINARY }
     if v == UNSPECIFIED { return AS_AUTO }

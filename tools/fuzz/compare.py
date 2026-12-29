@@ -11,6 +11,7 @@
 --variant V, --commits N  force one kind of repository (saves, long, commit-graph-bloom, ... see gen_repo.py) or size of history (fuzz)
 --set NAME=VALUE          pin one of the switches for tests that are drawn at random (common.py, SETTINGS); NAME= leaves it unset
 --few-hits                nearly every question has -n with 1 to 60, many with -G, -p, --stat, --skip, --reverse or -i
+--prints                  most questions print patches, --stat and the like, with all that changes how they look (prints.py)
 --save DIR                where differences go (default ./fuzz-failures)
 --keep-going N            stop after N differences (default 20)
 --no-shrink, --no-stderr  leave a difference as found; do not compare stderr of commands that succeed
@@ -137,6 +138,8 @@ def difference(want, got, compare_stderr=True):
         # The same, but later on the object was needed: git has said less by then, and the program stops with an error as well.
         difference.lacking += 1
         return None
+    if b"blood trap: " in got.err:
+        return "trap"
     if got.out != want.out:
         return "stdout"
     # A git that dies of a signal while it runs for the program is reported the way shells do.
@@ -318,7 +321,7 @@ def save_failure(o, asker, query, original, index, no_git, kind, want, got, labe
     detail = ""
     if kind == "stdout":
         detail = first_difference(want.out, got.out)
-    elif kind in ("exit", "stderr") or kind.startswith(("crash", "timeout")):
+    elif kind in ("exit", "stderr", "trap") or kind.startswith(("crash", "timeout")):
         detail = "exit %s and %s; stderr %r and %r" % (want.code, got.code, want.err[-200:], got.err[-200:])
     return "DIFFERENCE %s [%s] %s\n  %s\n  %s\n  again: bash %s/repro.sh   or: compare.py replay --program P %s" % (
         label, kind, ", ".join(asker.repo.features), line, detail, d, d)
@@ -329,7 +332,7 @@ class Tally(collections.Counter):
 
 
 def ask_all(o, asker, rng, tally, reports, label, deadline):
-    maker = gen_query.Maker(rng, asker.repo, o.few_hits)
+    maker = gen_query.Maker(rng, asker.repo, o.few_hits, o.prints)
     dice = random.Random("settings " + label)
     settings = Settings(dice, o.set, large=not asker.repo.root)
     answered = 0
@@ -395,7 +398,7 @@ def fuzz_seed(o, seed, deadline):
     root = os.path.join(o.scratch, "s%d" % seed)
     try:
         t = time.time()
-        repo = gen_repo.make(seed, root, o.git, commits=o.commits, variant=o.variant)
+        repo = gen_repo.make(seed, root, o.git, commits=o.commits, variant=o.variant, prints=o.prints)
         tally["seconds building"] += time.time() - t
         tally["repositories"] += 1
         ask_all(o, Asker(o, repo), random.Random("q%d" % seed), tally, reports, "seed%d" % seed, deadline)
@@ -463,7 +466,7 @@ def real_seed(o, seed, deadline):
 
 def worker(o, number, todo, done, deadline):
     signal.signal(signal.SIGINT, signal.SIG_IGN)
-    if o.mode != "real" and sys.platform != "darwin":   # macOS has no such limit; elsewhere a git or a program that eats all memory must not take the machine with it
+    if o.mode not in ("real", "history") and sys.platform != "darwin":   # macOS has no such limit; elsewhere a git or a program that eats all memory must not take the machine with it
         resource.setrlimit(resource.RLIMIT_AS, (4 << 30, resource.getrlimit(resource.RLIMIT_AS)[1]))
     job = {"fuzz": fuzz_seed, "real": real_seed}.get(o.mode) or o.job
     while True:
@@ -610,6 +613,7 @@ def options(doc=__doc__, modes=("fuzz", "real", "replay")):
     p.add_argument("--commits", type=int)
     p.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
     p.add_argument("--few-hits", action="store_true")
+    p.add_argument("--prints", action="store_true", help="most questions print patches, --stat and the like, in all their forms")
     p.add_argument("--other", help="index_attack: another build of the program, whose index takes the place of this one's and the other way round")
     p.add_argument("--repo")
     p.add_argument("--window", type=int, default=20)
