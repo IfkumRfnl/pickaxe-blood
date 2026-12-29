@@ -292,6 +292,8 @@ pub struct Refs {
 
 pub fn Refs.open(r: Repo) -> Refs needs { std.sys.Fs } fails { Handoff } {
     let packed = if r.has("packed-refs") { read_if_there("${r.common_dir}/packed-refs")? ?? [] } else { [] }
+    // Git stops at a file that was cut short, whatever it is looking for.
+    if packed.len() > 0 && packed[packed.len() - 1] != '\n' { fail Handoff { why: "packed-refs is damaged" } }
     if std.bytes.find(packed, 0, packed.len(), b" refs/replace/") < packed.len() { fail Handoff { why: "the repository has replacement refs" } }
     Refs { git_dir: r.git_dir.clone(), common_dir: r.common_dir.clone(), packed, head: .Some(r.head.clone()), tip: .None }
 }

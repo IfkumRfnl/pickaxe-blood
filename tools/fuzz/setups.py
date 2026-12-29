@@ -99,6 +99,7 @@ mk Z 1; mk X 5; mk R 60; mk Q 80 R; mk P2 90 Q; mk M 10 X P2; mk C 120 M; mk B 1
         ["-Sfoo refs/heads/naïve", "-Sfoo refs/heads/naïve~1", "-Sfoo naïve", "-Sfoo refs/heads/naïve --"]),
     ("odd refs", BASE + "git rev-parse HEAD > '.git/refs/heads/main 2'", "r", ["-Sfoo --all", "-Sfoo --branches", "-Sfoo --decorate"]),
     ("odd packed refs", BASE + "echo \"$(git rev-parse HEAD) refs/heads/zz a\" > .git/packed-refs", "r", ["-Sfoo --all", "-Sfoo --decorate"]),
+    ("packed refs that are cut short", BASE + "git tag t HEAD~1; git tag u HEAD~2; git pack-refs --all; truncate -s -3 .git/packed-refs", "r", ["-Sfoo --oneline", "-Sfoo t", "-Sfoo --all --decorate"]),
     ("options as values", BASE, "r", ["-S --decorate --oneline", "--oneline -S --decorate -- a", "-Sfoo --grep --decorate", "-S -h -Sfoo", "-n -1 -Sfoo", "-Sfoo --since -5"]),
     ("worktrees of one second", BASE + "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do git worktree add -q --detach ../w$i; (cd ../w$i; echo foo$i > w$i; git add .; GIT_COMMITTER_DATE='1700009999 +0000' git commit -qm w$i); done", "r",
         ["-Sfoo --all --oneline", "-Sfoo --all -n 3"]),
