@@ -55,9 +55,14 @@ pub fn Stake.of_all(w: Weight, look: u64) -> Stake {
     Stake { base, most: base * 7, gap: 0 }
 }
 
+/// For a search in a few files. The direct way goes on where the look ends, so nothing is lost with it, but on a long way it
+/// is the quicker one. `spent`: what the first commits have cost already.
+pub fn Stake.narrow(spent: u64, z: Sizes) -> Stake { Stake { base: spent + z.look, most: z.bet * 5, gap: z.bet } }
+
 /// What it may cost to look at the newest commits first: that depends on how much the index would have to
-/// read for this text, or, without one, on what is in the packs.
-pub fn Stake.ask(st: Store, store: IndexFiles, probe: Probe, all: bool) -> Stake needs { std.sys.Fs } {
+/// read for this text, or, without one, on what is in the packs. `all`: all hits are wanted. `limited`: only those under
+/// some paths, for which the index has to load all that it has about files.
+pub fn Stake.ask(st: Store, store: IndexFiles, probe: Probe, all: bool, limited: bool) -> Stake needs { std.sys.Fs } {
     let packs = st.packed()
     let maps = Vec.new_linear<std.ReadMap>()
     let names: Vec<str> = if store.home.is_empty() { [] } else { map_index(store.dir, st.sizes, mut maps) }
@@ -68,7 +73,7 @@ pub fn Stake.ask(st: Store, store: IndexFiles, probe: Probe, all: bool) -> Stake
     }
     Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
     match much {
-        .Some(w) => if all { Stake.of_all(w, st.sizes.look) } else { Stake.of(w, st.sizes.bet) },
-        .None => if all { Stake.small(st, !store.home.is_empty()) } else { Stake { base: packs / 16, most: packs / 2 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) } },
+        .Some(w) => if all && !limited { Stake.of_all(w, st.sizes.look) } else { Stake.of(w, st.sizes.bet) },
+        .None => if all { Stake.small(st, !store.home.is_empty() && !limited) } else { Stake { base: packs / 16, most: packs / 2 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) } },
     }
 }

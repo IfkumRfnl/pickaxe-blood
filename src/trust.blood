@@ -39,8 +39,8 @@ priv fn put(mut b: std.bytes.Bytes, s: str) { b.push_u64_le(s.len()); b.push_str
 
 pub fn Standing.none() -> Standing { Standing { id: "", times: [] } }
 
-/// Looks at what git would look at.
-pub fn Standing.of(repo: Repo, git: Git, safe: [Option<str>]) -> Standing needs { std.sys.Fs, std.sys.Env } {
+/// Looks at what git would look at. `own`: what the system says about the repository's `config`.
+pub fn Standing.of(repo: Repo, git: Git, safe: [Option<str>], own: Option<std.sys.Stat>) -> Standing needs { std.sys.Fs, std.sys.Env } {
     let b = std.bytes.Bytes.new()
     put(mut b, git.key)
     b.push_u64_le(if std.os.current_euid() is .Some(u) { u.to_u64() } else { std.u64.MAX })
@@ -56,7 +56,7 @@ pub fn Standing.of(repo: Repo, git: Git, safe: [Option<str>]) -> Standing needs 
     for i in 0..places.len() {
         let p = places[i]
         // Of `.git` git looks at the link, if it is one, and we also at where it leads.
-        let s = try { std.sys.Fs.stat(p)? } catch { std.sys.IoError { .. } => return Standing.none() }
+        let s = try { repo.look_at(p)? } catch { std.sys.IoError { .. } => return Standing.none() }
         put(mut b, p)
         put(mut b, "${s.dev} ${s.inode} ${s.inode_hi} ${s.mode}")
         times.push((s.changed.ns, s.changed.ns == s.modified.ns))
@@ -66,7 +66,7 @@ pub fn Standing.of(repo: Repo, git: Git, safe: [Option<str>]) -> Standing needs 
             times.push((t.changed.ns, t.changed.ns == t.modified.ns))
         }
     }
-    let c = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("${repo.common_dir}/config"))? } catch { std.sys.IoError { .. } => return Standing.none() }
+    let .Some(c) = own else { return Standing.none() }
     put(mut b, "${c.dev} ${c.inode} ${c.inode_hi} ${c.changed.ns}")
     Standing { id: "${hex64(std.hash.wyhash(b, 11))}${hex64(std.hash.wyhash(b, 12))}", times }
 }

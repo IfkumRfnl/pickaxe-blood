@@ -77,6 +77,7 @@ SETTINGS = {
     # The first look for a few hits: what one core unpacks before the others help, and how much one commit may have in it before
     # they share it. "newest" above lets it go on to the end, and with small numbers here it ends in the middle.
     "PICKAXE_LOOK": _some("1", "600", "3000", "20000"),
+    "PICKAXE_GLANCE": _some("1", "600", "3000", "20000", "100000"),
     "PICKAXE_HEAVY": _some("1", "1500", "10000"),
     # What it may always try. With little it gives up in the middle, and the other ways have to go on from there.
     "PICKAXE_BET": _some("1", "3000", "20000", "100000"),
