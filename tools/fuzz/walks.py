@@ -4,7 +4,7 @@
     walks.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N]
 
 `-G.` finds every commit that changes a line, so nothing that the walk gets wrong stays hidden. Each question is asked
-three times, with PICKAXE_WAY=direct, =index and =newest (--set PICKAXE_WAY=... pins it). Saved differences: compare.py replay.
+three times, with PICKAXE_WAY=direct, =index and =newest (--set PICKAXE_WAY=... pins it). --prints: with -p, --stat and the like. Saved differences: compare.py replay.
 """
 import os
 import random
@@ -12,6 +12,7 @@ import shutil
 import sys
 
 import gen_repo
+import prints
 from common import Settings, base_env, new_scratch
 from compare import Asker, Tally, check, options, run_seeds, save_failure, shrink, summary
 from gen_query import Query
@@ -99,6 +100,7 @@ def walk_seed(o, seed, deadline):
         settings = Settings(random.Random("settings%d" % seed), o.set)
         for i in range(o.queries):
             query, want = question(rng, len(repo.commits)), None
+            query.args[:0] = prints.some(rng, o.prints)
             for way in ([o.set["PICKAXE_WAY"]] if "PICKAXE_WAY" in o.set else ["direct", "index", "newest"]):
                 index = rng.random() < 0.5
                 asker.settings = {**settings.next(), "PICKAXE_WAY": way}

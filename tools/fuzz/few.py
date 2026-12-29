@@ -1,8 +1,10 @@
-"""few.py PICKAXE REPO SECONDS SEED : searches of a real repository that end after a few hits, through git and through pickaxe.
-Many have an option that makes git drop some of the hits, so that more of them have to be found."""
+"""few.py PICKAXE REPO SECONDS SEED [--prints] : searches of a real repository that end after a few hits, through git and through pickaxe.
+Many have an option that makes git drop some of the hits, so that more of them have to be found.
+--prints: nearly all of them print patches, --stat and the like, in all their forms."""
 import os, random, re, shutil, subprocess, sys, tempfile, time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+import prints
 PK,repo,limit,rng=os.path.abspath(sys.argv[1]),sys.argv[2],float(sys.argv[3]),random.Random(int(sys.argv[4])); GIT=shutil.which("git"); C=Counter()
 T=tempfile.mkdtemp(prefix="few-"); g=lambda *a: subprocess.run([GIT,"-C",repo,*a],capture_output=True).stdout.decode("utf8","replace")
 files=[f for f in g("-c","core.quotepath=off","ls-files").splitlines() if not f.startswith('"')]; words=[]
@@ -23,7 +25,7 @@ def q():
     a+=[rng.choice(["-n%d"%rng.choice([1,1,2,3,5,5,10,20,60]),"-%d"%rng.randint(1,9)])]
     a+=rng.choice([["--oneline"],["--oneline"],["--format=%H"],[],["--oneline","-p"],["--stat"],["--oneline","--name-only"]])
     a+=drops() if rng.random()<.45 else rng.choice([[],[],["--skip=%d"%rng.randint(1,40)],["--reverse"],["-i"],["--branches"],["--first-parent"]])
-    return a+rng.choice([[],[],[],["--",rng.choice(dirs)],["--",rng.choice(files)]])
+    return a+[os.fsdecode(x) for x in prints.some(rng,"--prints" in sys.argv)]+rng.choice([[],[],[],["--",rng.choice(dirs)],["--",rng.choice(files)]])
 def one(k):
     if time.time()>end: return
     a,e=k; e=dict(os.environ,PICKAXE_CACHE_DIR=T,**e)

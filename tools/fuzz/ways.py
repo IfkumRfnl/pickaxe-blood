@@ -18,6 +18,7 @@ import shutil
 import sys
 import time
 
+import prints
 from common import Settings, base_env, find_git, new_scratch, quote_all, run
 
 SHOWS = [["-p"], ["--stat"], ["--name-only"], ["--raw"], ["--shortstat"], ["-p", "-z"], ["--numstat"]]
@@ -42,7 +43,7 @@ def facts(git, env, repo, rng):
     return commits, files, words, lines or words
 
 
-def question(rng, commits, files, words, lines):
+def question(rng, commits, files, words, lines, often=False):
     w = rng.choice(words) if rng.random() < 0.8 else rng.choice(lines)
     e = re.sub(rb"([][.*^$\\+?{}()|])", rb"\\\1", w)
     look = rng.choice([[b"-S" + w]] * 4 + [[b"-S" + w[:4]], [b"-G" + e], [b"-G" + e], [b"-G" + e + b".*[0-9]"], [b"-G^" + e], [b"-S" + w, b"-i"], [b"-S" + e, b"--pickaxe-regex"]])
@@ -52,6 +53,8 @@ def question(rng, commits, files, words, lines):
         more.append("-n%d" % rng.choice([1, 1, 2, 3, 5, 5, 10, 20, 60]))
         if rng.random() < 0.3:
             more += rng.choice(SHOWS)
+    if often and few:
+        more += prints.some(rng, True, 0)
     if rng.random() < 0.25:
         more += rng.choice([["--no-renames"], ["--first-parent"], ["--skip=%d" % rng.randrange(40)], ["-a"], ["--reverse"], ["--no-merges"]])
     near, far = sorted(rng.sample(range(len(commits)), 2)) if rng.random() < 0.7 else (0, rng.randrange(1, 40))
@@ -70,8 +73,8 @@ def work(o, n, end, out):
     full, stale = os.path.join(o.scratch, "full"), os.path.join(o.scratch, "stale")
     settings = Settings(rng, large=True)
     while time.time() < end:
-        args, length = question(rng, *known)
-        shows, answers = any(a.encode() in args for s in SHOWS for a in s if a != "-z"), []
+        args, length = question(rng, *known, o.prints)
+        shows, answers = o.prints or any(a.encode() in args for s in SHOWS for a in s if a != "-z"), []
         for way in rng.sample(["newest", "direct", "index", "far", "short", None], 5):
             index = rng.choice([None, "full", "stale"])
             more = settings.next() if rng.random() < 0.5 else {}
@@ -122,6 +125,7 @@ def main():
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--behind", type=int, default=2000)
+    p.add_argument("--prints", action="store_true", help="most questions print patches, --stat and the like, in all their forms")
     o = p.parse_args()
     o.git, o.program, o.repo, o.scratch = find_git(o.git), os.path.abspath(o.program), os.path.abspath(o.repo), new_scratch("ways-")
     env, total, wrong = base_env(o.git), collections.Counter(), 0

@@ -8,6 +8,8 @@ PICKAXE_WAY=index, or with those named in --ways. --window N asks about at most 
 """
 import argparse, collections, os, random, subprocess, sys, tempfile, time
 
+import prints
+
 p = argparse.ArgumentParser()
 p.add_argument("--program", required=True)
 p.add_argument("--git", required=True)
@@ -18,6 +20,7 @@ p.add_argument("--ways", default="direct,default,index,small,short")
 p.add_argument("--cache")
 p.add_argument("--window", type=int, default=0)
 p.add_argument("--few-hits", action="store_true", help="nearly every question has -n, and more ways are tried in which the first look may go")
+p.add_argument("--prints", action="store_true", help="most questions print patches, --stat and the like, in all their forms")
 o = p.parse_args()
 program, git = os.path.abspath(o.program), os.path.abspath(o.git)
 cache = os.path.abspath(o.cache) if o.cache else tempfile.mkdtemp(prefix="limits-")
@@ -105,7 +108,7 @@ def question():
     if look[0].startswith(b"-G") and b"--pickaxe-regex" in more:
         more = [x for x in more if x != b"--pickaxe-regex"]
     shape = rng.choice([[b"--format=%h %ct %p"], [b"--oneline"], [], [b"--format=%H%d"], [b"--decorate=short"]])
-    return look + more + shape + revs + [b"--"] + paths
+    return look + prints.some(rng, o.prints) + more + shape + revs + [b"--"] + paths
 
 
 stop = time.time() + o.time

@@ -7,6 +7,7 @@ import random
 import re
 import sys
 
+import prints
 from common import pick, quote_all
 
 
@@ -46,8 +47,9 @@ SPECIAL = re.compile(rb"([*?\[\]\\])")
 
 
 class Maker:
-    def __init__(self, rng, repo, few_hits=False):
+    def __init__(self, rng, repo, few_hits=False, much=False):
         self.rng, self.repo = rng, repo
+        self.much = much            # nearly every question prints something of the files
         self.few_hits = few_hits    # nearly every question wants only so many hits
         self.saves = "saves" in repo.features
         self.limited = False
@@ -372,6 +374,8 @@ class Maker:
         count = pick(rng, [(30, 0), (52, 1), (14, 2), (4, 4)])   # seven of ten real searches name a path
         self.limited = count > 0
         groups = [self.needle(), self.format()] + (self.few_options() if self.few_hits and rng.random() < 0.9 else self.options())
+        if rng.random() < (0.85 if self.much else 0.1):
+            groups += prints.shown(rng, 0.04, 0.004)
         paths = [self.path(cwd) for _ in range(count)]
         if rng.random() < 0.025:
             groups.append([b"--follow"])

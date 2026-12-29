@@ -15,6 +15,7 @@ import shutil
 import sys
 import time
 
+import prints
 import settling
 from common import Settings, base_env, find_git, new_scratch, quote_all, run
 
@@ -68,6 +69,7 @@ def main():
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--time", type=float, default=60)
     p.add_argument("--save", default="fuzz-failures")
+    p.add_argument("--prints", action="store_true", help="most questions print patches, --stat and the like")
     o = p.parse_args()
     git, program, top, count = find_git(o.git), os.path.abspath(o.program), new_scratch("damage-"), collections.Counter()
     seed, end = o.seed, time.time() + o.time
@@ -83,6 +85,7 @@ def main():
             args = [b"log"] + settling.question(rng, len(repo.commits)).args
             if about and rng.random() < 0.7:
                 args = args[:3] + [b"-n1", about]
+            args[1:1] = prints.some(rng, o.prints, 0)
             want = run([git] + args, env, work)
             if want.code is None:
                 continue
