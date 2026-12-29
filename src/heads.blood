@@ -143,12 +143,11 @@ priv fn head_default() -> HeadRule {
     r
 }
 
-/// The number of the rule for the driver that the `diff` attribute of a file names; for a file
-/// without that attribute it is `default`. 0 is git's own rule, and right for a file whose attribute
-/// is only set or unset (`diff`, `-diff`).
+/// The number of the rule for the driver that the `diff` attribute of a file names. For a file
+/// without that attribute, and for a link, that is `default`. 0 is git's own rule, and right for a
+/// file whose attribute is only set or unset (`diff`, `-diff`).
 ///
-/// Where the old version of a file has rule 0, git takes that of the new one, which only differs when
-/// the file was renamed.
+/// git asks for the old version of the file first, and if that has rule 0, for the new one.
 ///
 /// `NeedsGit` when git stops because of the pattern, or when it is not done here.
 pub fn Heads.rule(mut h: Heads, driver: str) -> u32 fails { NeedsGit } {
@@ -218,8 +217,9 @@ priv fn head_regex(text: [u8], fold: bool, utf8: bool, basic: bool) -> Regex fai
 pub fn Heads.find(mut h: Heads, rule: u32, line: [u8]) -> Option<(u64, u64)> fails { NeedsGit } {
     let at: u64 = 0
     let ask = HEAD_FIRST
+    let gate: view [u8; 256] = h.rules[rule.to_u64()].gate
     while at < line.len() {
-        let g = h.rules[rule.to_u64()].gate[line[at].to_u64()]
+        let g = gate[line[at].to_u64()]
         if g & ask == 0 { return .None }
         if g & HEAD_BLANK == 0 { break }
         ask = HEAD_AFTER
