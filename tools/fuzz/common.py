@@ -5,6 +5,7 @@ import re
 import resource
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -140,6 +141,8 @@ def new_scratch(prefix="pickaxe-fuzz-"):
 
 def find_git(git):
     """Absolute path of the git to compare with."""
+    if os.name == "posix" and not stat.S_ISCHR(os.stat(os.devnull).st_mode):   # git would read as settings what others throw away
+        raise SystemExit("%s is a file and no device: somebody has written over it" % os.devnull)
     path = shutil.which(git)
     if not path:
         raise SystemExit("no such git: %s" % git)

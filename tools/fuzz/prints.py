@@ -54,7 +54,7 @@ MANNERS = [
     (0.08, lambda rng: [pick(rng, [(8, b"--abbrev=%d" % rng.randint(4, 40)), (2, b"--no-abbrev"), (1, b"--abbrev"), (0.5, b"--abbrev=%d" % rng.choice([0, 1, 3, 41, 99]))])]),
     (0.12, lambda rng: [rng.choice([b"-M", b"--find-renames", b"-M%d%%" % rng.randint(0, 100), b"-M%d" % rng.randint(1, 99), b"--find-renames=%d%%" % rng.randint(20, 100), b"-M100%", b"-M0.%d" % rng.randint(1, 99)])]),
     (0.09, lambda rng: [b"--no-renames"]), (0.08, lambda rng: [b"--pickaxe-all"]), (0.08, lambda rng: [rng.choice([b"-a", b"--text"])]),
-    (0.06, lambda rng: [b"-z"]), (0.02, lambda rng: [b"-l%d" % rng.choice([0, 1, 2, 5])]), (0.02, lambda rng: [b"--no-rename-empty"]),
+    (0.06, lambda rng: [b"-z"]), (0.01, lambda rng: [b"-l%d" % rng.choice([0, 1, 2, 5])]), (0.01, lambda rng: [b"--no-rename-empty"]),
     (0.02, lambda rng: [b"--no-textconv"]), (0.01, lambda rng: [b"--no-ext-diff"]), (0.01, lambda rng: [b"--no-color"]), (0.02, lambda rng: [b"--full-diff"]),
     (0.01, lambda rng: [b"-r"]), (0.01, lambda rng: [b"--root"]), (0.01, lambda rng: [b"--no-color-moved"]),
 ]
@@ -123,8 +123,8 @@ SETTINGS = [
 ]
 REFUSED = [("diff.context", "-1"), ("diff.context", "x"), ("diff.interHunkContext", "-2"), ("diff.algorithm", "nope"), ("diff.renames", "maybe"), ("diff.statNameWidth", "x"), ("diff.noprefix", "2x"), ("diff.wsErrorHighlight", "x"),
            ("diff.submodule", "x"), ("core.abbrev", "2"), ("core.abbrev", "x"), ("diff.colorMoved", "x"), ("diff.indentHeuristic", "x"), ("core.bigFileThreshold", "x"), ("diff.suppressBlankEmpty", "x"), ("diff.statGraphWidth", "3x")]
-VARIABLES = [(1.2, "COLUMNS", ["1", "10", "30", "60", "100", "132", "200", "1000", "0", "-5", "x", ""]), (1, "GIT_DIFF_OPTS", ["-u0", "-u1", "--unified=5", "-U5", "--unified=0", "nonsense", ""]),
-             (0.4, "GIT_EXTERNAL_DIFF", ["/bin/true", "echo", "/nowhere/program", ""]), (1.5, "LC_ALL", ["C", "en_US.UTF-8", "de_DE.ISO-8859-1", "POSIX", ""]), (0.3, "GIT_PAGER_IN_USE", ["true"]), (0.3, "TERM", ["dumb", "xterm"])]
+VARIABLES = [(1.2, "COLUMNS", ["1", "10", "30", "60", "100", "132", "200", "1000", "0", "-5", "x", ""]), (0.6, "GIT_DIFF_OPTS", ["-u0", "-u1", "--unified=5", "-U5", "--unified=0", "nonsense", ""]),
+             (0.3, "GIT_EXTERNAL_DIFF", ["/bin/true", "echo", "/nowhere/program", ""]), (1.5, "LC_ALL", ["C", "en_US.UTF-8", "de_DE.ISO-8859-1", "POSIX", ""]), (0.1, "GIT_PAGER_IN_USE", ["true"]), (0.3, "TERM", ["dumb", "xterm"])]
 
 
 def settings(rng, usual=0.45):

@@ -3,7 +3,7 @@
 compare each file that ever changed.
 
     history.py --program P --repo DIR [--git G] [--seeds A:B] [--time SECONDS] [--jobs N] [--window N] [--cache DIR]
-    history.py --program P --repo DIR --cover "-p -U1" [--from N]      each part of the history once, from the newest on
+    history.py --program P --repo DIR --cover="-p -U1" [--from N] [--to N]      each part of the history once, from the newest on
     history.py --program P --replay FOLDER
 
 Each question is about at most N commits (--window, default 400) of the first parents, and what was merged there. Without --cover the
@@ -175,6 +175,7 @@ def main():
     p.add_argument("--cache", metavar="DIR", help="where git's answers are kept")
     p.add_argument("--cover", metavar="OPTIONS", help="these options for the whole history, part by part")
     p.add_argument("--from", dest="first", type=int, default=0, metavar="N", help="with --cover: begin with this part")
+    p.add_argument("--to", type=int, metavar="N", help="with --cover: and end before this one")
     p.add_argument("--replay", metavar="FOLDER")
     o = narrow.ready(p.parse_args(), "history")
     if o.replay:
@@ -192,7 +193,7 @@ def main():
             sys.exit("there is no history in " + o.repo)
         if o.cover is not None:
             parts = (len(o.line) + o.window - 1) // o.window
-            o.seeds = "%d:%d" % (o.first, parts)
+            o.seeds = "%d:%d" % (o.first, min(parts, o.to or parts))
             print("history: %d commits of the first parents in %d parts" % (len(o.line), parts), flush=True)
         o.job = history_seed
         narrow.beside(o)
