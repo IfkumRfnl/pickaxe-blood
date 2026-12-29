@@ -15,14 +15,14 @@ p.add_argument("--jobs",type=int,default=4); p.add_argument("--watch",type=float
 PK=os.path.abspath(o.program); GIT=find_git("git"); T=tempfile.mkdtemp(prefix="conv-"); rng=random.Random(o.seed)
 WORDS=["foo","bar","return","needle","Zebra"]; NAMES=["a.txt","b.txt","sub/c.txt","x.doc","sub/y.doc","z z.doc","p.pdf","sub/q.pdf","n.num","r.raw","m.name","sub/m.name","s.odd","t.nil","\u00fc.pdf"]
 ENV=dict(base_env(GIT),GIT_AUTHOR_NAME="A",GIT_AUTHOR_EMAIL="a@example.com",GIT_COMMITTER_NAME="C",GIT_COMMITTER_EMAIL="c@example.com")
-# The first fails like a converter that cannot read a file with a password. Then: one whose texts git keeps, with a rule for what stands
+# The first fails like a converter that cannot read a file with a password, and has something to say about some others. Then: one whose texts git keeps, with a rule for what stands
 # behind the @@; one for files that are called binary; for files that are binary but called texts; one that looks at the name; one
 # whose text has a NUL and no end; and one that finds nothing.
-DRIVERS={"doc":[("textconv","f() { if grep -q LOCKED \"$1\"; then echo cannot read this >&2; return 1; fi; tr a-z A-Z <\"$1\"; }; f")],
+DRIVERS={"doc":[("textconv","f() { t=$(cat \"$1\"); case \"$t\" in *LOCKED*) echo \"cannot read $1\" >&2; return 1;; *NOISY*) echo hm >&2;; esac; tr a-z A-Z <\"$1\"; }; f")],
     "pdf":[("textconv","sed 's/^/pdf /' <"),("cachetextconv","true"),("xfuncname","^pdf (line [02468].*)$")], "num":[("textconv","grep -c '' <"),("binary","true")],
     "raw":[("textconv","tr '\\000a-z' '\\nA-Z' <"),("binary","false")], "name":[("textconv","f() { basename \"$1\"; cat \"$1\"; }; f"),("xfuncname","^(.*needle.*)$")],
     "odd":[("textconv","f() { printf 'foo\\000'; cat \"$1\"; printf 'needle\\nfoo'; }; f")], "nil":[("textconv","true")]}
-def build(n, locked):
+def build(n, locked, noisy):
     R=os.path.join(T,"r%d"%n); os.makedirs(os.path.join(R,"sub")); at=lambda f: os.path.join(R,f)
     def g(*a): return subprocess.run([GIT,"-C",R,*a],check=True,capture_output=True,env=ENV).stdout.decode().strip()
     g("init","-q"); open(at(".gitattributes"),"w",newline="\n").write("".join("*.%s diff=%s\n"%(d,d) for d in DRIVERS)+rng.choice(["","","sub/*.doc -diff\n","sub/*.pdf !diff\n","sub/*.txt diff=raw\n"]))
@@ -59,6 +59,7 @@ def build(n, locked):
                 if f.endswith(".doc"):
                     if "LOCKED" in t: t.remove("LOCKED")
                     elif rng.random()<locked: t.append("LOCKED")
+                    elif rng.random()<noisy: t.append("NOISY")
             write(f,t,modes.get(f))
         # A submodule is only in git's index, and `add -A` would take it out.
         g("add","-A","--",".",*[":!"+f for f in files if files[f] is None]); g("commit","-q","--allow-empty","-m","c%d"%k)
@@ -106,11 +107,11 @@ C=Counter(); left=o.count; n=0
 while left>0 and C["DIFFERENT"]<20:
     # A few repositories at a time, each with its own mixture, and an index that knows little, much or nothing.
     todo=[]; repos=[]
-    for locked in rng.sample([0,0,.02,.05,.2,.5],2): repos.append(build(n,locked)); n+=1
+    for locked,noisy in rng.sample([(0,0),(0,0),(.02,0),(.05,0),(.2,0),(.5,0),(.1,.05)],2): repos.append(build(n,locked,noisy)); n+=1
     for k in range(min(left,240)):
         ways=[]
-        for w in range(rng.choice([2,3,4])):
-            e={"PICKAXE_CACHE_DIR":os.path.join(T,"cache%d"%(n*10+rng.randrange(6)))} if rng.random()<.8 else {"PICKAXE_NO_INDEX":"1"}
+        for w in range(rng.choice([4,6,8])):
+            e={"PICKAXE_CACHE_DIR":os.path.join(T,"cache%d"%(n*10+rng.randrange(6)))} if rng.random()<.88 else {"PICKAXE_NO_INDEX":"1"}
             if rng.random()<.5: e["PICKAXE_BATCH"]=rng.choice(["1","3","10","100"])
             if rng.random()<.3: e["PICKAXE_CANVAS"]=rng.choice(["1","300","3000"])
             if rng.random()<.2: e.update(PICKAXE_LOOK="1",PICKAXE_HEAVY=rng.choice(["1","300","3000"]))
