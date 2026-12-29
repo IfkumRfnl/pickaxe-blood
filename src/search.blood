@@ -191,7 +191,7 @@ pub fn Question.read(mut q: Query, place: Place, st: Store, mut r: Reader) -> Qu
     // As in git, the way back goes along the graph.
     let maps = Vec.new_linear<std.ReadMap>()
     let whole = true
-    for name in graph_files(st.dirs) { match try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(name)) { .Ok(m) => maps.push_linear(move m), .Err(_) => { whole = false } } }
+    for name in graph_files(st.places) { match try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(name)) { .Ok(m) => maps.push_linear(move m), .Err(_) => { whole = false } } }
     let files = [maps[k].view_of() for k in 0..maps.len()]
     let layers: Vec<GraphLayer> = if whole { (try open_graph(files)).ok() ?? [] } else { [] }
     let answer = try Question.read_with(mut q, place, st, layers, mut r)
