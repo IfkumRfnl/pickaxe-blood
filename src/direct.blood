@@ -77,14 +77,19 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
             }
         }
         let files = [maps[k].view_of() for k in 0..maps.len()]
-        // Whichever way it is, git looks into the graph and may have something to say about it.
+        // Whichever way it is, git looks into the graph and may have something to say about it. Of the commits that the first
+        // look gets to it finds out by itself.
         let graph = open_graph(files)?
-        if !question.limits.is_empty() { for g in graph { if !g.filters_are_sound() { fail Handoff { why: "the filters of the commit-graph are damaged" } } } }
-        let answer: Option<u8> = if again { .None } else { look_first(q, question, style, place, st, names, from, store, graph.clone(), mut r, mut sink, mut known, mut shows)? }
-        if answer is .None {
-            for g in graph { if !g.dates_are_sound() { fail Handoff { why: GRAPH_DAMAGED } } }
-            if sink.sent > 0 { sink.start_over() }
-            if possible { answer = search_directly(q, question, style, place, st, names, from, store, move graph, budget, mut r, mut sink, known, mut shows)? }
+        // Under how many files the direct way is worth a try.
+        let few: u64 = if !possible { 0 } else if budget is .Some(b) { b.files } else { std.u64.MAX }
+        let looked = if again { Looked.Nothing } else { look_first(q, question, style, place, st, names, from, store, graph, few, mut r, mut sink, mut known, mut shows)? }
+        let answer: Option<u8> = .None
+        if looked is .Done { code } { answer = .Some(code) } else {
+            for g in graph {
+                if !question.limits.is_empty() && !g.filters_are_sound() { fail Handoff { why: FILTERS_DAMAGED } }
+                if !g.dates_are_sound() { fail Handoff { why: GRAPH_DAMAGED } }
+            }
+            if possible { answer = search_directly(q, question, style, place, st, names, from, store, graph, budget, mut r, mut sink, known, move looked, mut shows)? }
         }
         .Ok(answer)
     } catch { e => .Err(e) }
@@ -116,13 +121,27 @@ pub fn LazyCommits.take_tips(mut commits: LazyCommits, question: Question) -> (V
     (tips, read)
 }
 
-priv fn search_directly(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, move graph: Vec<GraphLayer>, budget: Option<Budget>, mut r: Reader, mut sink: Sink, known: Known, mut shows: Shows) -> Option<u8>
+priv fn search_directly(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, graph: [GraphLayer], budget: Option<Budget>, mut r: Reader, mut sink: Sink, known: Known, move looked: Looked, mut shows: Shows) -> Option<u8>
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let workers = std.tasks.Tasks.width()
     let watch = Stopwatch.start()
     let o = question.walk
     let far = (std.sys.Env.var("PICKAXE_WAY") ?? "") == "far"
-    let commits = LazyCommits.new(st, question.limits, o.first_parent, move graph, if budget is .Some(b) { b.commits } else { std.u64.MAX }, workers)
+    let most: u64 = if budget is .Some(b) { b.commits } else { std.u64.MAX }
+    let shower: Option<Shower> = .None
+    let used: u64 = 0
+    let needed: u64 = 0
+    let begun: Option<Walk> = .None
+    let commits = LazyCommits.new(st, question.limits, o.first_parent, graph.to_vec(), most, workers)
+    if move looked is .Begun { start: s } {
+        // The first look has come this far, and has printed what it found.
+        used = s.used
+        needed = s.needed
+        let Start { commits: kept, walk, shower: its, .. } = move s
+        shower = move its
+        begun = .Some(move walk)
+        commits.take_up(move kept)
+    } else if sink.sent > 0 { sink.start_over() }
     if far { commits.steps = st.sizes.steps }
     let (tips, read) = commits.take_tips(question)?
 
@@ -147,17 +166,17 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     }
 
     refuse_ways(q, place)?
-    let shower: Option<Shower> = if q.git_does.is_empty() { .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?) } else { .None }
+    if q.git_does.is_empty() && shower is .None { shower = .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?) }
     let finder = Finder.new(q, place, Records.new(), std.u64.MAX, st.sizes, if store.home.is_empty() { "" } else { store.dir }, false)?
     finder.known = known.clone()
+    finder.needed = needed
     let index = Index.none(store.dir, st.sizes)
     let hits: Vec<u32> = []
-    let walk = Walk.start(commits, tips, read, o)
-    commits.begin(walk, o)
+    let early = begun is .Some(_)
+    let walk = if move begun is .Some(w) { w } else { let w = Walk.start(commits, tips, read, o); commits.begin(w, o); w }
     // The newest hits first, as soon as they are known, unless the end of the list has to be known too.
     let at_once = q.git_does.is_empty() && !q.reverse
-    let size: u64 = if !at_once { std.u64.MAX } else if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64(), 1, st.sizes.first) } else if budget is .Some(b) { std.num.min(st.sizes.first, b.commits / 2) } else { st.sizes.first }
-    let used: u64 = 0
+    let size: u64 = if !at_once { std.u64.MAX } else if early { std.num.min(st.sizes.first, 16) } else if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64(), 1, st.sizes.first) } else if budget is .Some(b) { std.num.min(st.sizes.first, b.commits / 2) } else { st.sizes.first }
     let more = true
     let any = false
     while more {
@@ -194,7 +213,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     }
     watch.lap("done")
     if !any {
-        if q.git_does.is_empty() { return .Some(0) }
+        if q.git_does.is_empty() { finder.warn(sink); return .Some(sink.failed) }
         fail Handoff { why: "there is no commit to look at" }
     }
     finder.warn(sink)

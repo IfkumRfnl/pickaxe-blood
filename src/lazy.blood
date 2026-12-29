@@ -443,6 +443,70 @@ priv fn LazyCommits.may_change(s: LazyCommits, c: u64) -> bool {
     f.may_change(s.layers[k].filter(at - s.layers[k].first))
 }
 
+/// Whether git finds the filter of this commit where it should be.
+priv fn LazyCommits.filter_is_sound(s: LazyCommits, c: u64) -> bool {
+    if s.from[c] >= OTHER || s.filter is .None { return true }
+    let at = s.from[c].to_u64()
+    let k = s.layer(at)
+    s.layers[k].filter_is_sound(at - s.layers[k].first)
+}
+
+/// All that a walk has found out so far, on its own. See `LazyCommits` for what these are.
+pub struct Kept {
+    place: Vec<Vec<u32>>
+    others: Oids
+    trees: Vec<u8>
+    other_place: Vec<u32>
+    from: Vec<u32>
+    dates: Vec<i64>
+    parent_at: Vec<u32>
+    parent_n: Vec<u32>
+    parents: Vec<u32>
+    state: Vec<u8>
+    later: Map<u64, bool>
+    reader: Reader
+    scouts: Vec<Scout>
+    ahead: u64
+    rounds: u64
+    steps: u64
+    compared: u64
+    oldest: i64
+    changed: Map<u32, (u32, u32)>
+    files: History
+}
+
+pub fn LazyCommits.put_away(move s: LazyCommits) -> Kept {
+    let LazyCommits { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, oldest, changed, files, .. } = move s
+    Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, oldest, changed, files }
+}
+
+/// Goes on from there, with the same graph and limits.
+pub fn LazyCommits.take_up(mut s: LazyCommits, move k: Kept) {
+    let Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, oldest, changed, files } = move k
+    s.place = move place
+    s.others = move others
+    s.trees = move trees
+    s.other_place = move other_place
+    s.from = move from
+    s.dates = move dates
+    s.parent_at = move parent_at
+    s.parent_n = move parent_n
+    s.parents = move parents
+    s.state = move state
+    s.later = move later
+    s.reader = move reader
+    let workers = s.scouts.len()
+    s.scouts = move scouts
+    s.hire(workers)
+    s.ahead = ahead
+    s.rounds = rounds
+    s.steps = steps
+    s.compared = compared
+    s.oldest = oldest
+    s.changed = move changed
+    s.files = move files
+}
+
 /// To be called once, when the walk has started.
 pub fn LazyCommits.begin(mut s: LazyCommits, w: Walk, o: WalkOptions) {
     s.oldest = o.max_age
@@ -500,6 +564,7 @@ priv fn LazyCommits.look_ahead(mut s: LazyCommits, w: Walk, c: u64, crew: Option
         steps += 1
         let count = s.parent_count(at)
         if count > 0 { if (try s.read(s.parent(at, 0).to_u64())) is .Err(_) { break } }
+        if !s.filter_is_sound(at) { fail Handoff { why: FILTERS_DAMAGED } }
         if !s.may_change(at) || (count > 0 && std.bytes.eq(s.tree(at), s.tree(s.parent(at, 0).to_u64()))) { s.state[at] |= FIRST_SAME }
         else {
             tasks.push(Task { commit: at.to_u32(), at: (trees.len() / 20).to_u32(), first: 0, end: std.num.min(count, 1).to_u32(), quick: s.is_quick(at) })
@@ -694,6 +759,24 @@ priv fn LazyCommits.take_in(mut s: LazyCommits, d: TreeDiffs, done: [(u32, u32)]
         }
         before = to
     }
+}
+
+/// The files that a commit changes under the limits, if the walk had to find that out. Not so for a merge.
+pub fn LazyCommits.files_of(s: LazyCommits, c: u32) -> Option<TreeDiffs> {
+    let .Some((from, n)) = s.changed.get_cloned(c) else { return .None }
+    let d = TreeDiffs.new()
+    for i in from.to_u64()..(from + n).to_u64() {
+        d.pairs.push(d.paths.add(s.files.paths.at(s.files.pairs.at(i * 3).to_u64())).0)
+        for side in 1u64..3 {
+            let file = s.files.pairs.at(i * 3 + side)
+            if file == 0 { d.pairs.push(0); continue }
+            let b = (file & BLOB_MASK).to_u64()
+            let (id, fresh) = d.blobs.add(s.files.blobs.id(b), 0)
+            if fresh { d.links.push(s.files.links.byte(b)) }
+            d.pairs.push(id | (file & ~BLOB_MASK))
+        }
+    }
+    .Some(move d)
 }
 
 /// Makes sure that the files of these commits are known, for `show_only`.

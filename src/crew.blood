@@ -36,6 +36,8 @@ pub struct Job {
     /// The commit, by its place in the queue, and its trees.
     at: u64
     trees: Vec<u8>
+    /// The files that it changes, if the walk has found that out already.
+    list: Option<TreeDiffs>
     /// How much may be unpacked for it.
     room: u64
     /// Which part of the commit it is, and its files; or all of it, `NO_PART`.
@@ -117,7 +119,7 @@ pub fn Crew.take(c: Crew) -> Option<Job> { std.sync.Shared.with(c.jobs) { x => x
 pub fn Crew.send_out(c: Crew, move e: Errand) { let _ = c.errand_door.send(move e) }
 
 /// Wakes a helper up to look for errands.
-pub fn Crew.nudge(c: Crew) { c.offer(Job { ticket: 0, at: 0, trees: [], room: 0, part: NO_PART, files: [] }) }
+pub fn Crew.nudge(c: Crew) { c.offer(Job { ticket: 0, at: 0, trees: [], list: .None, room: 0, part: NO_PART, files: [] }) }
 
 /// One more helper. False when there is no thread to be had.
 pub fn Crew.hire(c: Crew, st: Store, limits: PathSpec, move looker: Looker) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Threads } {
@@ -198,7 +200,7 @@ priv fn Kit.work(mut k: Kit, mut maps: Vec<std.ReadMap>) needs { std.sys.Fs } fa
 pub fn Looker.do_job(mut w: Looker, st: Store, limits: PathSpec, j: Job) -> Note needs { std.sys.Fs } {
     let before = w.judge.reader.work
     let counts: Vec<Counted> = []
-    let got = if j.part == NO_PART { w.settle(st, limits, j.trees, j.room) } else { w.do_part(st, limits, j.trees, j.at, j.files, mut counts) }
+    let got = if j.part == NO_PART { w.settle(st, limits, j.trees, j.list, j.room) } else { w.do_part(st, limits, j.trees, j.list, j.at, j.files, mut counts) }
     // A commit costs something even if it is small.
     Note { at: j.at, part: j.part, got, work: w.judge.reader.work - before + 1024, heft: if got == HIT && w.weighs { w.heft(st) } else { 0 }, counts: move counts }
 }

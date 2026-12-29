@@ -5,6 +5,7 @@ namespace pickaxe
 const GRAPH_NO_PARENT: u32 = 0x7000_0000
 
 const GRAPH_DAMAGED: str = "the commit-graph is damaged"
+const FILTERS_DAMAGED: str = "the filters of the commit-graph are damaged"
 
 /// One layer of the graph. Positions count on from the layers below.
 pub struct GraphLayer {
@@ -172,6 +173,14 @@ pub fn GraphLayer.filters_are_sound(g: GraphLayer) -> bool {
         before = end
     }
     before.to_u64() <= g.filters_end - g.filters - 12
+}
+
+/// The same for the filter of one commit.
+pub fn GraphLayer.filter_is_sound(g: GraphLayer, i: u64) -> bool {
+    if g.filters == 0 { return true }
+    let from: u64 = if i == 0 { 0 } else { std.bytes.load_u32_be(g.data, g.filter_ends + (i - 1) * 4).to_u64() }
+    let to = std.bytes.load_u32_be(g.data, g.filter_ends + i * 4).to_u64()
+    from <= to && to <= g.filters_end - g.filters - 12
 }
 
 /// The filter of a commit: which paths differ from its first parent. Empty when there is none.
