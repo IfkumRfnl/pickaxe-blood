@@ -1,0 +1,40 @@
+/// When there are colours, and which. What they look like on a page is compared with git's by tools/fuzz.
+namespace pickaxe
+
+/// What the settings, `KEY=VALUE` each, and the environment come to.
+priv fn colours_of(settings: Vec<str>, env: [(str, str)]) -> Colours fails { Handoff } {
+    let c = Config { keys: [], values: [], alone: [], local: true, attributes: .None, version: 2_098 }
+    for s in settings { let at = s.find("=") ?? 0; c.keys.push(s[0..at].clone()); c.values.push(s[at + 1..].clone()); c.alone.push(false) }
+    let map = std.sys.EnvMap.from(env) ?? std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(map) } { Colours.read(c)? }
+}
+
+const PAGER: [(str, str); 2] = [("GIT_PAGER_IN_USE", "1"), ("TERM", "xterm")]
+
+test "colours are there for a pager that can show them" {
+    assert !colours_of([], [])?.are_on()
+    for v in ["1", "true", "YES", "on"] { let c = colours_of([], [("GIT_PAGER_IN_USE", v.clone()), ("TERM", "xterm")])?; assert c.pager && c.are_on() }
+    for v in ["0", "", "false", "No", "off"] { let c = colours_of([], [("GIT_PAGER_IN_USE", v.clone()), ("TERM", "xterm")])?; assert !c.pager && !c.are_on() }
+    // git reads any other number as well, and stops at the rest.
+    for v in ["2", "maybe", " 1"] { assert (try colours_of([], [("GIT_PAGER_IN_USE", v.clone()), ("TERM", "xterm")])) is .Err(_) }
+    let dumb = colours_of([], [("GIT_PAGER_IN_USE", "1"), ("TERM", "dumb")])?
+    assert dumb.pager && !dumb.are_on()
+    assert colours_of([], [("GIT_PAGER_IN_USE", "1")])?.are_on() == (std.os.target() is .Windows)
+}
+
+test "the settings say when" {
+    for s in ["color.ui=never", "color.ui=false", "color.diff=off", "diff.color=no", "color.pager=false", "pager.color=0"] { assert !colours_of([s.clone()], PAGER)?.are_on() }
+    for s in ["color.ui=always", "color.diff=Always", "diff.color=always"] { assert colours_of([s.clone()], [])?.are_on() }
+    assert colours_of(["color.diff=auto", "color.ui=never"], PAGER)?.are_on()
+    assert !colours_of(["color.diff=always", "diff.color=never"], PAGER)?.are_on()
+    // `always` does not ask whether a pager can show them.
+    assert colours_of(["color.pager=false", "color.ui=always"], [("GIT_PAGER_IN_USE", "1"), ("TERM", "dumb")])?.are_on()
+    assert !colours_of(["color.branch=always"], [])?.are_on()
+}
+
+test "the settings say which" {
+    let c = colours_of(["color.diff.commit=red bold", "diff.color.old=#ff0010", "color.diff.old=blue", "color.decorate.remotebranch=", "color.decorate.head=reset 200 brightred", "diff.color.textconv=cat", "color.diff.nothing=no colour"], [])?
+    assert c.commit == "\x1b[1;31m" && c.old == "\x1b[34m" && c.new == "\x1b[32m"
+    assert c.remote == "" && c.branch == "\x1b[1;32m" && c.head == "\x1b[;38;5;200;101m"
+    assert (try colours_of(["color.diff.commit=no colour"], [])) is .Err(_)
+}
