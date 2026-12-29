@@ -1,0 +1,133 @@
+/// The hunks of a patch. `tools/fuzz.sh` compares hundreds of thousands of pairs with git itself; what is expected
+/// here was printed by git 2.98.
+namespace pickaxe
+
+priv const HUNKS_NOW: HunkOptions = HunkOptions { version: 2098 }
+
+priv fn hunks_heads() -> Heads { Heads.new(Config.parse(b""), 2098, .Bytes) }
+
+priv fn hunks_show(a: str, b: str, o: HunkOptions) -> str {
+    let h = Hunker.new()
+    let out = std.bytes.Bytes.new()
+    try {
+        h.compare(a, b, o)?
+        h.print(a, b, o, mut hunks_heads(), 0, mut out)?
+    } catch {
+        NeedsGit { why } => return "git: $why",
+    }
+    lossy(out)
+}
+
+test "hunks: nothing for equal files, one sign per line for new and gone ones" {
+    assert hunks_show("a\nb\n", "a\nb\n", HUNKS_NOW) == ""
+    assert hunks_show("", "", HUNKS_NOW) == ""
+    assert hunks_show("", "a\n", HUNKS_NOW) == "@@ -0,0 +1 @@\n+a\n"
+    assert hunks_show("", "a\n\nb", HUNKS_NOW) == "@@ -0,0 +1,3 @@\n+a\n+\n+b\n\\ No newline at end of file\n"
+    assert hunks_show("a\nb\n", "", HUNKS_NOW) == "@@ -1,2 +0,0 @@\n-a\n-b\n"
+}
+
+test "hunks: counts and lines are there without printing" {
+    let h = Hunker.new()
+    let lines: Vec<XdiffLine> = []
+    h.compare("a\nb\nc\n", "a\nx\ny\nc\n", HUNKS_NOW)?
+    assert h.gone() == 1 && h.come() == 2
+    h.come_lines("a\nx\ny\nc\n", mut lines)
+    assert lines == [XdiffLine { from: 2, to: 4 }, XdiffLine { from: 4, to: 6 }]
+    h.compare("", "a\nb", HUNKS_NOW)?
+    assert h.gone() == 0 && h.come() == 2
+    h.come_lines("a\nb", mut lines)
+    assert lines == [XdiffLine { from: 0, to: 2 }, XdiffLine { from: 2, to: 3 }]
+    h.gone_lines("", mut lines)
+    assert lines.len() == 0
+}
+
+test "hunks: context, and hunks that touch" {
+    let a = "1\n2\n3\n4\n5\n6\n7\n8\n9\n"
+    let b = "1\nx\n3\n4\n5\n6\n7\ny\n9\n"
+    assert hunks_show(a, b, HunkOptions { context: 1, ..HUNKS_NOW }) == "@@ -1,3 +1,3 @@\n 1\n-2\n+x\n 3\n@@ -7,3 +7,3 @@\n 7\n-8\n+y\n 9\n"
+    assert hunks_show(a, b, HunkOptions { context: 0, ..HUNKS_NOW }) == "@@ -2 +2 @@\n-2\n+x\n@@ -8 +8 @@\n-8\n+y\n"
+    let whole = "@@ -1,9 +1,9 @@\n 1\n-2\n+x\n 3\n 4\n 5\n 6\n 7\n-8\n+y\n 9\n"
+    assert hunks_show(a, b, HUNKS_NOW) == whole
+    assert hunks_show(a, b, HunkOptions { context: 1, between: 3, ..HUNKS_NOW }) == whole
+    assert hunks_show(a, b, HunkOptions { context: 1, between: 2, ..HUNKS_NOW }) != whole
+    assert hunks_show(a, b, HunkOptions { context: std.u64.MAX, ..HUNKS_NOW }) == whole
+    assert hunks_show("a\nb\n", "a\nx\nb\n", HunkOptions { context: 0, ..HUNKS_NOW }) == "@@ -1,0 +2 @@ a\n+x\n"
+}
+
+test "hunks: a last line without its line break" {
+    assert hunks_show("a\nb", "a\nb\n", HUNKS_NOW) == "@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+b\n"
+    assert hunks_show("x\nb", "y\nb", HUNKS_NOW) == "@@ -1,2 +1,2 @@\n-x\n+y\n b\n\\ No newline at end of file\n"
+    assert hunks_show("x\r\n\n", "y\r\n\n", HunkOptions { blank_empty: true, ..HUNKS_NOW }) == "@@ -1,2 +1,2 @@\n-x\r\n+y\r\n\n"
+    assert hunks_show("x\n\r\n", "y\n\r\n", HunkOptions { blank_empty: true, ..HUNKS_NOW }) == "@@ -1,2 +1,2 @@\n-x\n+y\n \r\n"
+}
+
+test "hunks: a run slides to where the indent says, or down" {
+    let a = "/**\n * one\n */\nf1\n\n/**\n * two\n */\nf2\n"
+    let b = "/**\n * one\n */\nf1\n\n/**\n * new\n */\nf\n\n/**\n * two\n */\nf2\n"
+    assert hunks_show(a, b, HunkOptions { context: 1, ..HUNKS_NOW }) == "@@ -5,2 +5,7 @@ f1\n \n+/**\n+ * new\n+ */\n+f\n+\n /**\n"
+    assert hunks_show(a, b, HunkOptions { context: 1, indent: false, ..HUNKS_NOW }) == "@@ -6,2 +6,7 @@ f1\n /**\n+ * new\n+ */\n+f\n+\n+/**\n  * two\n"
+    // Out of the middle, into the lines that both files end with.
+    assert hunks_show("a\na\na\n", "a\na\na\na\n", HUNKS_NOW) == "@@ -1,3 +1,4 @@\n a\n a\n a\n+a\n"
+}
+
+test "hunks: the text behind the second @@" {
+    let body = "\n1\n2\n3\n4\n"
+    assert hunks_show("f(x)  \r$body", "f(x)  \r${body}5\n", HUNKS_NOW) == "@@ -3,3 +3,4 @@ f(x)\n 2\n 3\n 4\n+5\n"
+    assert hunks_show(" f$body", " f${body}5\n", HUNKS_NOW) == "@@ -3,3 +3,4 @@\n 2\n 3\n 4\n+5\n"
+    // It stays for the next hunk, which finds none of its own.
+    assert hunks_show("_f\n1\n2\n3\n4\n5\n", "_f\n1\nx\n2\n3\n4\ny\n5\n", HunkOptions { context: 0, ..HUNKS_NOW }) == "@@ -2,0 +3 @@ _f\n+x\n@@ -5,0 +7 @@ _f\n+y\n"
+    // Cut in the middle of a character, git leaves the character out.
+    let long = ""
+    for _ in 0..79 { long.push("a") }
+    assert hunks_show("${long}\u{e9}$body", "${long}\u{e9}${body}5\n", HUNKS_NOW) == "@@ -3,3 +3,4 @@ $long\n 2\n 3\n 4\n+5\n"
+}
+
+test "hunks: the other algorithms" {
+    let a = "a\nb\nc\nd\n"
+    let b = "c\nd\nx\na\nb\nx\n"
+    for algorithm in [Algorithm.Myers, Algorithm.Minimal, Algorithm.Patience, Algorithm.Histogram] {
+        let h = Hunker.new()
+        let o = HunkOptions { algorithm, ..HUNKS_NOW }
+        assert hunks_show(a, b, o) == "@@ -1,4 +1,6 @@\n-a\n-b\n c\n d\n+x\n+a\n+b\n+x\n"
+        h.compare(a, b, o)?
+        assert h.gone() == 2 && h.come() == 4
+        h.compare("a\n", "b\n", o)?
+        assert h.gone() == 1 && h.come() == 1
+        h.compare("a\n", "a\n", o)?
+        assert h.gone() == 0 && h.come() == 0
+    }
+}
+
+test "hunks: a pair that git's histogram fails on is git's" {
+    // 65 lines, far apart in a file of many different ones, that all fall in one place of a table of 128.
+    let a = std.bytes.Bytes.new()
+    let b = std.bytes.Bytes.new()
+    for k in 0u64..9000 { a.push_u64(k); a.push_byte('\n') }
+    // Only the lines between two that occur nowhere else are looked at together.
+    a.push_str("start\n")
+    b.push_str("start\n")
+    for high in 0u64..65 { a.push_u64(high * 128 + 127 - high); a.push_byte('\n'); b.push_u64(9000 + high); b.push_byte('\n') }
+    let h = Hunker.new()
+    let failed = try { h.compare(a, b, HunkOptions { algorithm: .Histogram, ..HUNKS_NOW })?; false } catch { NeedsGit { .. } => true }
+    assert failed
+    h.compare(a, b, HUNKS_NOW)?
+}
+
+test "hunks: nothing is allocated for a pair once the buffers have grown" {
+    let h = Hunker.new()
+    let heads = hunks_heads()
+    let out = std.bytes.Bytes.new()
+    let a = "one\ntwo\nthree\nfour\nfive\nsix\n\n\nx\n"
+    let b = "one\nthree\ntwo\nfour\nsix\nfive\nseven\n\n\n\nx\n"
+    let before: u64 = 0
+    for round in 0..2 {
+        out.clear()
+        for algorithm in [Algorithm.Myers, Algorithm.Minimal, Algorithm.Patience, Algorithm.Histogram] {
+            let o = HunkOptions { algorithm, ..HUNKS_NOW }
+            h.compare(a, b, o)?
+            h.print(a, b, o, mut heads, 0, mut out)?
+        }
+        if round == 0 { before = std.perf.heap_allocs() }
+    }
+    assert std.perf.heap_allocs() == before
+}
