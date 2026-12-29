@@ -577,6 +577,9 @@ priv fn LazyCommits.goes_far(s: LazyCommits, c: u64) -> bool {
     (s.ahead >= s.st.sizes.ahead || s.rounds >= s.st.sizes.rounds || s.steps >= s.st.sizes.steps || (s.stages && s.steps >= s.st.sizes.stage * (if s.total == 0 { 1 } else { 3 }))) && !s.surveyed && s.date(c) <= s.horizon
 }
 
+/// Whether it is known already which files a commit changes.
+pub fn LazyCommits.is_compared(s: LazyCommits, c: u64) -> bool { (s.state[c] & FIRST_KNOWN) != 0 }
+
 /// Whether the next step of a walk in stages begins one. So this is the time to look at what it has found.
 pub fn LazyCommits.ends_stage(s: LazyCommits, w: Walk, c: u64) -> bool {
     s.stages && (s.state[c] & (CHECKED | FIRST_KNOWN)) == CHECKED && !w.has(c, UNINTERESTING) && s.goes_far(c)
