@@ -129,7 +129,7 @@ Starting a process takes a millisecond on Linux and tens of them on Windows, so 
 - **Settings** are read from git's files (`src/configfile.blood`): all scopes, `include`, and `includeIf` with `gitdir:`, `gitdir/i:` and `onbranch:`. Anything unusual is asked from git, and so is a file with a mistake in it.
 - **What only git knows about itself**, its version and where it was built to look for the system's settings, is asked once and kept with the path, size and time of the git that was asked. The small `git.exe` in the `cmd` folder of Git for Windows is kept together with the real one behind it. A script is asked every time.
 - **Whether git trusts the repository** (`safe.directory`) is asked once per repository and remembered, see the differences below. At the same time git's list of settings is compared with ours. If they ever differ, that git is asked every time from then on.
-- **Files that a program converts** (`diff.*.textconv`) used to cost a run of git per search. Git for Windows has such a program for PDF and Word files, so this was the ordinary case there: 0.4 seconds each time. Now git is asked for the text of each version once, in one go, and it is kept beside the index (`src/converted.blood`). Whether a file is converted is asked once per path, each kept text is searched once, and only the commits that have such a file are looked at again.
+- **Files that a program converts** (`diff.*.textconv`) used to cost a run of git per search. Git for Windows has such a program for PDF and Word files, so this was the ordinary case there: 0.4 seconds each time. Now git is asked for the text of each version once, in one go, and it is kept beside the index (`src/converted.blood`). Whether a file is converted is asked once per path, each kept text is searched once, and only the commits that have such a file are looked at again. What is printed of these comes from the same texts, see below.
 
 A date limit such as `--since` still asks git, and so does printing with options that are git's (see below).
 
@@ -397,8 +397,9 @@ The slower ones are those where the direct way was given up shortly before it ha
 **What counts as enough:**
 
 - **When git prints the hits,** the search ends at enough hits that need no confirmation. An option that can make git leave out a hit (`--author`, `--grep`, `--diff-filter`, and every one that is not on the short list in `only_shows`) takes that shortcut away: a hit is then only enough once git has printed it.
-- **Only the doubtful commits go to git.** Doubtful is also a commit with a converted file that we have no text of, even when another file makes it a hit: git converts them all and stops if that fails.
-- **A converter that fails** does not end in a hand-over, which would do all the work twice and could keep nothing for the index. The commit that git stops at is found by halving. In a repository with 15,800 commits and one Word file with a password, a word that never occurs takes 0.7 s; git takes 3.6 s to get to that file.
+- **Only the doubtful commits go to git,** and only if they come before the last hit that is wanted. Doubtful is also a commit with a converted file that we have no text of, even when another file makes it a hit: git converts them all and stops if that fails.
+- **A converter that fails** does not end in a hand-over, which would do all the work twice and could keep nothing for the index. The texts of the files before that one are kept, and so are their commits judged and printed here. git is asked about those behind them, and mostly it is the first that it stops at. In a repository with 15,800 commits and one Word file with a password, a word that never occurs took 0.7 s; git takes 3.6 s to get to that file.
+- **A converter that has something to say** without failing, as some do about a PDF that is a little off, leaves the search to git: its words belong to the answer, once for each time that git runs it. To know that none of those before a failing one had anything to say, that one is converted once more, alone. Then it has to say all that was heard.
 - **What is out stays out.** When the look gives up after some hits, the other way begins from the start and leaves out what has been printed. So both have to print the same, and the time that `%ar` counts from is read once per run.
 
 The steps, `-S` with the common word and an index, milliseconds on one cloud machine, with other work going on now and then:
@@ -757,7 +758,28 @@ And with two or four other programs that keep a core busy (`BUSY=4`), the median
 
 With four of them git is level for `-S -n20` in express (23 to 27 ms against 22 to 28, apart from `-p`) and close behind for `-G -n20`. It loses the other rows.
 
-**What stays with git,** wholly: word diffs, `-W`, `--binary`, `--dirstat`, options that drop hits (`--author`, `--diff-filter`), patches in colour with `diff.colorMoved`, merges shown against several parents. For one commit alone: files that a program converts, submodules shown as logs, files of more than 1 GB, and what depends on a locale that is not known.
+**What stays with git,** wholly: word diffs, `-W`, `--binary`, `--dirstat`, options that drop hits (`--author`, `--diff-filter`), patches in colour with `diff.colorMoved`, merges shown against several parents, a converter that has something to say, `diff.NAME.algorithm`. For one commit alone: files whose converter fails, submodules shown as logs, files of more than 1 GB, and what depends on a locale that is not known.
+
+### Files that a program converts
+
+Whether such a file is a hit and what `-p` shows of it are about the text that the program makes. `--stat`, `--raw`, the names, `--summary`, the ids and modes in the patch and which files moved are about the file as it is stored, and git runs nothing for them. The search has the texts by then, so they are put on the sheet beside the file (`Sheet.take_texts`), and no program runs for the printing. git runs it twice for each version that `-p` shows, once to search and once to print, and again the next time.
+
+- **Such a text is never binary,** not even with a NUL in it, but the file may be, for `--stat` and for the search for renames. There `diff.NAME.binary` counts, and `diff.NAME.xfuncname` is about lines of the text.
+- **The same content can have two texts,** when a file moved to a name with another program, or one that goes by the name. Then a patch has lines under `similarity index 100%`. When only the mode has changed, it has none.
+- **A file that moved may be converted on one side only.** Then the other side is as it is stored, and if that is binary the patch says no more than that they differ.
+- **Links and submodules are not converted,** also at a path with such an attribute.
+- **git's own cache of texts** (`diff.NAME.cachetextconv`) is read and filled by the git that is asked for a text, and this program keeps its own beside it.
+
+A history like express with a PDF in its 25 newest commits, and a program that takes 35 ms for it, medians in milliseconds:
+
+| Search | git | Before | Now, the first time | Now, later |
+|---|---|---|---|---|
+| `-S -n1 -p` | 153 | 157 to 236 | 85 | 5.0 |
+| `-S -n1 --stat` | 78 | 83 to 162 | 85 | 4.8 |
+| `-S -n20 -p` | 2,998 | 3,017 to 3,813 | 812 | 16 |
+| `-S -n20 --stat` | 1,503 | 1,520 to 2,315 | 804 | 17 |
+
+"Before" is with the texts there and without them. Without an index the texts are forgotten at the end of the search, and every time is the first. One of these is git's, `-n1 --stat` the first time: git runs the program as often then, and here a second program has to start.
 
 ### In a pager
 
@@ -883,6 +905,8 @@ The crash had passed all fuzzers because they compare many files in one process,
 
 `rules.py` was written for the last of these changes and found a wrong answer nobody had seen before: a submodule that came in a new folder, together with a hit in another file, was not noticed, as the first look does not open such a folder without need. Then rules that only git's index has were not asked for, and later hits could be wrong. Now a commit like that is remembered, and its folders are opened before the hit is printed, if git's index has a rule that the disk has not.
 
+**Hits with converted files** are printed here since then. `converters.py` draws them: seven programs that shout, cut, look at the name of the file, write a NUL or nothing, or fail; files that come, go, move, change their mode or their line ends or turn into links; and nearly every question prints something. 70,827 comparisons with git 2.98, 2.56.1 and 2.46.0, in 13,280 of which git stopped at a program that failed, and 1,090 more questions that were handed over: no wrong answer. Where nothing fails, a git was started for a hit in 116 of 1,479 searches that were watched, mostly for options that are git's. Six mistakes were planted. Four were found by the first 500 questions; for the others the files needed line ends that change on the way, and the programs something to say.
+
 The generated repositories have merges, octopuses, renames, copies, mode changes, binary and empty files, odd names and encodings, submodules, symbolic links, equal and backwards dates, loose and packed objects, every kind of commit-graph with and without changed-path filters, saved working trees with every trap for a patch that we could think of, files large enough to be cut, and attributes, mailmaps and settings at random. Every size that decides which way the program takes has a switch, see below.
 
 Two wrong answers were found on the way and put right, both with a test. With `-n` the search ended at enough hits, though `--author`, `--grep` or `--diff-filter` made git leave some of them out: `-n1 --author=...` could print nothing. The usual questions show that mistake about once in 4,700 comparisons, and those of `compare.py --few-hits`, where nearly every one has a limit, once in 3,400. And git's `%B` prints what is left over from earlier commits when one has no message at all. Once something was printed, git was asked about that commit alone, without the ones before it.
@@ -941,11 +965,10 @@ Kept on purpose: git's `%h` lengthens with the number of objects, unreachable on
 
 ## Windows and macOS
 
-The fuzzing and the benchmark ran on Linux on x86-64. On a Windows laptop with git 2.56.1 the version before the one that prints patches gave the same answers as git in 3,811 comparisons on several repositories, and the current one in 3,550 more: random searches, 810 with texts at the cuts of large text and binary files, paths with backslashes and drive letters, a linked worktree, and eight searches at once that all write the index. An ordinary search starts no process there either. Three things cost more than on Linux:
+The fuzzing and the benchmark ran on Linux on x86-64. On a Windows laptop with git 2.56.1 the version before the one that prints patches gave the same answers as git in 3,811 comparisons on several repositories, and the current one in 3,550 more: random searches, 810 with texts at the cuts of large text and binary files, paths with backslashes and drive letters, a linked worktree, and eight searches at once that all write the index. An ordinary search starts no process there either. Two things cost more than on Linux:
 
 - Where a program converts some files, the attributes of all files are looked up, which opens a file per folder. With `--all` over 3,000 snapshots that takes 0.1 seconds.
 - If `%APPDATA%\Git` exists, git is asked for its settings every time.
-- A hit with a file that a program converts is given to git to be printed, and git runs that program once more. For a commit with one PDF `-n1 -p` takes 306 ms and git 265, and `-n20 --stat` 174 and 152.
 
 What macOS does in its own way, found by comparing there, and what follows from it:
 

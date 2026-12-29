@@ -87,7 +87,7 @@ pub struct Case {
     records: Records
     probe: Probe
     options: JudgeOptions
-    /// Texts of converted files, and whether all that are needed are there. If not, git judges them.
+    /// Texts of converted files, and whether there are any of those that are needed. A pair that lacks one is for git to judge.
     converted: Converted
     has_texts: bool
     /// Those of them, as `text_key`, that nothing is found in. They change no count, wherever they are.
@@ -329,19 +329,34 @@ pub fn Case.wanted_texts(k: Case, h: History, commits: [u32], touched: [bool]) -
         if t.ask + t.may_hold == 0 { continue }
         let at = c
         while at != NONE && read.insert(at) {
-            let list = h.list_of(at.to_u64())
-            for i in 0..list.len() / 12 {
-                let path = nth(list, i * 3)
-                if k.options.inside[path.to_u64()] == 0 || k.options.kind(path) != AS_CONVERTED { continue }
-                for side in 1u64..3 {
-                    let file = nth(list, i * 3 + side)
-                    if file != 0 && kind_for(file, AS_CONVERTED) == AS_CONVERTED && seen.insert(text_key(path, file)) { out.push(FileAt { file, path }) }
-                }
-            }
+            k.add_converted(h.list_of(at.to_u64()), mut seen, mut out)
             at = h.base_of(at.to_u64())
         }
     }
     out
+}
+
+/// Adds the converted files of a list that nobody has seen yet.
+pub fn Case.add_converted(k: Case, list: [u8], mut seen: Set<u64>, mut out: Vec<FileAt>) {
+    for i in 0..list.len() / 12 {
+        let path = nth(list, i * 3)
+        if k.options.inside[path.to_u64()] == 0 || k.options.kind(path) != AS_CONVERTED { continue }
+        for side in 1u64..3 {
+            let file = nth(list, i * 3 + side)
+            if file != 0 && kind_for(file, AS_CONVERTED) == AS_CONVERTED && seen.insert(text_key(path, file)) { out.push(FileAt { file, path }) }
+        }
+    }
+}
+
+/// Whether a commit has a converted file without a text. git reads them all, and ends with an error if that fails.
+pub fn Case.lacks_text(k: Case, h: History, c: u32) -> bool {
+    let .Some(attrs) = k.options.attrs else { return true }
+    let list: Vec<u8> = []
+    let seen: Set<u64> = Set.new()
+    let files: Vec<FileAt> = []
+    h.expand(c.to_u64(), mut list)
+    k.add_converted(list, mut seen, mut files)
+    files.any { x => !k.converted.has(h, attrs, k.config, x) }
 }
 
 /// Looks through the texts of these files once, so that not every commit that has one must be unfolded
