@@ -190,7 +190,8 @@ priv fn Newest.note(mut l: Newest, mut n: Note, sizes: Sizes) {
         return
     }
     let .Some(p) = std.mem.replace(mut l.apart, .None) else { return }
-    if p.at == n.at && !p.there[n.part] && n.got != OPEN {
+    // A late note may be about a part of the same commit that was made to settle it, not to paint it.
+    if p.at == n.at && n.part < p.there.len() && !p.there[n.part] && n.got != OPEN {
         if p.sheets.len() > 0 {
             if n.painted is .None { l.apart = .Some(move p); return }
             p.painted[n.part] = std.mem.replace(mut n.painted, .None)
@@ -297,7 +298,7 @@ priv fn Newest.go_on_with_parts(mut l: Newest, st: Store, limits: PathSpec, mine
     if mine is .Some(_) { l.do_it(st, limits, mine); return .More }
     let .Some(p) = std.mem.replace(mut l.apart, .None) else { return .More }
     if p.left > 0 {
-        for k in 0..p.list.len() {
+        for k in 0..p.there.len() {
             if p.there[k] { continue }
             let j = p.job(k)
             l.apart = .Some(move p)
