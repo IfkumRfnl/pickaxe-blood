@@ -139,6 +139,10 @@ def main():
                 count["comparisons"] += 1
                 count["handed to git" if got.handed is not None else "git ends well" if want.code == 0 else "git stops"] += 1
                 if not is_right(want, got, before):
+                    # Of an object that says it is longer than it is git prints memory that it never set.
+                    if len({run([git] + args, {**env, "MALLOC_PERTURB_": fill}, work).out for fill in ("85", "170")}) > 1:
+                        count["git does not agree with itself"] += 1
+                        continue
                     count["DIFFERENT"] += 1
                     keep = os.path.join(os.path.abspath(o.save), "damage%d-%d" % (seed, i))
                     shutil.copytree(root, keep, symlinks=True, dirs_exist_ok=True)
