@@ -12,6 +12,8 @@
 
 Six searches of the whole history per repository, two that stop after the newest five hits, then one of a single file and one of a small folder, all picked by a rule before anything was timed. git ran in its best shape: one pack, a commit-graph, a warm cache, a larger delta cache. Both may use every core; git's search uses one. The index takes 6 MB for express, 130 MB for git and 439 MB for rust, whose packs have 11 MB, 335 MB and 1229 MB.
 
+With `-p` or `--stat` git prints what was found. For the newest few hits of a very common word it is itself [a few milliseconds faster](DESIGN.md#searches-that-end-after-a-few-hits), up to 20 on Windows, because one program starts sooner than two.
+
 Every output was compared with git's, and had one differed, nothing would have been recorded. [Method](DESIGN.md#the-benchmark) and [raw numbers](bench/results.json), or run it yourself: `node bench/run.mjs`.
 
 ## Use it
