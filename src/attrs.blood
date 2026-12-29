@@ -255,8 +255,9 @@ pub fn Attributes.driver(a: Attributes, path: u32) -> str {
 pub fn Attributes.of_stored(a: Attributes, path: u32) -> u8 { if a.of(path) == AS_CONVERTED { a.told_of(a.driver(path)) } else { a.of(path) } }
 
 /// What the attribute says about a path: how its files are treated, and the name of the driver. That is `default` when nothing is
-/// said, and empty for `diff` and `-diff`, which have a driver without a name.
-pub struct About { kind: u8, driver: str }
+/// said, and empty for `diff` and `-diff`, which have a driver without a name. `stored`: how they are treated where nobody converts
+/// them, for all that is said about the files themselves.
+pub struct About { kind: u8, stored: u8, driver: str }
 
 /// The same for a path without a number.
 pub fn Attributes.about(mut a: Attributes, path: [u8]) -> About needs { std.sys.Fs } fails { Handoff } {
@@ -265,7 +266,7 @@ pub fn Attributes.about(mut a: Attributes, path: [u8]) -> About needs { std.sys.
     a.enter(path[0..base])?
     let v = a.value_of(path, base)
     let kind = std.num.min(a.kind_of(v), AS_CONVERTED)
-    About { kind, driver: if v == SET || v == UNSET { "" } else if v == UNSPECIFIED { "default" } else { move v } }
+    About { kind, stored: if kind == AS_CONVERTED { a.told_of(v) } else { kind }, driver: if v == SET || v == UNSET { "" } else if v == UNSPECIFIED { "default" } else { move v } }
 }
 
 struct AttrFound { names: Vec<str>, values: Vec<str> }

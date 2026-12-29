@@ -302,6 +302,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     if q.git_does.is_empty() && shower is .None { shower = .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?) }
     if q.textconv && has_converters(place.config) { store.find() }
     let finder = Finder.new(q, place, Records.new(), std.u64.MAX, st.sizes, store.dir, false)?
+    std.mem.swap(mut finder.case.converted, mut known.converted)
     finder.known = known.clone()
     finder.needed = needed
     let index = Index.none("", st.sizes)

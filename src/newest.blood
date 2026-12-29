@@ -42,10 +42,10 @@ priv fn Apart.job(p: Apart, k: u64) -> Job {
 /// files of those that it has printed, as whoever goes on has to say all of it once more.
 /// How many commits it has compared under the path limits, how many hits it has met, and how much it has unpacked for that.
 /// `weight`: what the index has said about the text, and `weighed`: the direct way has been given up because the index is the
-/// shorter one.
-pub struct Known { ids: Oids, got: Vec<u8>, painted: Vec<([u8; 20], Painted)>, compared: u64, hits: u64, spent: u64, weight: Option<Weight>, weighed: bool }
+/// shorter one. `converted`: the texts of converted files that it has met.
+pub struct Known { ids: Oids, got: Vec<u8>, painted: Vec<([u8; 20], Painted)>, compared: u64, hits: u64, spent: u64, weight: Option<Weight>, weighed: bool, converted: Converted }
 
-pub fn Known.new() -> Known { Known { ids: Oids.new(), got: [], painted: [], compared: 0, hits: 0, spent: 0, weight: .None, weighed: false } }
+pub fn Known.new() -> Known { Known { ids: Oids.new(), got: [], painted: [], compared: 0, hits: 0, spent: 0, weight: .None, weighed: false, converted: Converted.new() } }
 
 /// The files of a hit that was printed.
 pub fn Known.picture(k: Known, id: [u8]) -> Option<Painted> {
@@ -557,6 +557,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     if store.home.is_empty() || goes_on { for i in 0..l.queue.len() { let s = l.front.state[i]; if s == MISS || s == HIT { known.note(l.commits.id(l.queue[i].to_u64()), s) } } }
     if shower is .Some(s) { known.painted = s.past.clone() }
     known.compared = l.commits.compared
+    std.mem.swap(mut known.converted, mut finder.case.converted)
     known.spent = l.work()
     known.hits = if shower is .Some(s) { s.shown.to_u64() } else { finder.sure }
     // Those hits that are certain can be shown while the others are looked for.

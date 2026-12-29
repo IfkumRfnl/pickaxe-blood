@@ -405,6 +405,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     refuse_ways(q, place)?
     let shower: Option<Shower> = if q.git_does.is_empty() { .Some(Shower.new(q, style, place, st, names, from, refs, move flags, mut r)?) } else { .None }
     let finder = Finder.new(q, place, move records, near, st.sizes, if store.home.is_empty() { "" } else { store.dir }, !store.home.is_empty())?
+    std.mem.swap(mut finder.case.converted, mut known.converted)
     finder.known = move known
     if q.full_diff { limits = PathSpec.none() }
     let hits: Vec<u32> = []
@@ -652,6 +653,12 @@ pub fn Finder.show_some(
     }
     f.complain(q, batch, found, if shower is .Some(s) { q.max_count - s.shown } else { 0 })?
     let trouble = ""
+    if f.doubtful.len() > 0 && q.git_does.is_empty() && q.max_count >= 0 && !q.reverse {
+        // Behind the last hit that is wanted nobody has to be asked, and no program run that may fail.
+        let n: u64 = 0
+        while n < found.len() && found[n] != f.doubtful[0] { n += 1 }
+        if shower is .Some(s) { if s.shown + n.to_i64() >= q.max_count { found.truncate(n); f.doubtful.clear() } }
+    }
     if f.doubtful.len() > 0 && q.git_does.is_empty() { found = git_filters(q, place, h, found, f.doubtful, mut trouble)?; watch.lap("asking git") }
     if shower is .None {
         for c in found { hits.push(c) }
@@ -811,6 +818,7 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
     f.case.has_texts = false
     f.case.silent = Set.new()
     let touched: Vec<bool> = []
+    let got = Texts.All
     if f.converts {
         touched = f.case.with_converted(h, these, st.sizes.many, workers)
         // Without a single hit only these commits can be one, and those that git may say something about.
@@ -819,7 +827,8 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
             batch = few
         }
         let wanted = f.case.wanted_texts(h, batch, touched)
-        if f.case.options.attrs is .Some(a) { f.case.has_texts = f.case.converted.fetch(h, a, place, wanted, f.writer.dir, st.sizes.texts) }
+        if f.case.options.attrs is .Some(a) { got = f.case.converted.fetch(h, a, place, wanted, f.writer.dir, st.sizes.texts) }
+        f.case.has_texts = got != .None
         f.case.find_silent(h, wanted)
         watch.lap("converted files")
     }
@@ -832,7 +841,7 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
         if verdicts[i] == .No { continue }
         // Options that change how git pairs files can still make a miss of what the counts call a hit,
         // and so can a converted file that we have no text of: git ends with an error if its program fails.
-        let unread = f.converts && !f.case.has_texts && touched[batch[i].to_u64()]
+        let unread = f.converts && got != .All && touched[batch[i].to_u64()] && f.case.lacks_text(h, batch[i])
         if verdicts[i] == .AskGit || f.case.options.loose || unread { f.doubtful.push(batch[i]) } else { f.sure += 1 }
     }
     watch.lap("judging")
@@ -1201,9 +1210,6 @@ pub fn join_shown(dir: str, args: [str], lines: [u8], format: Option<Format>, mo
     sink.failed
 }
 
-/// What git says when a program that is to convert a file for it fails. It stops there.
-const CONVERTER_FAILED: str = "fatal: unable to read files to diff\n"
-
 /// Lets git decide about the doubtful ones of these hits, which come in the same order. If it stops
 /// at one of them with an error, that goes to `trouble`, and the answer has the hits before.
 priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [u32], mut trouble: str) -> Vec<u32> needs { std.sys.Process } fails { Handoff } {
@@ -1213,8 +1219,10 @@ priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [
     args.push("--format=%H")
     with_paths(q, mut args)
     let yes = Oids.new()
-    // Usually all at once. After an error they are halved until the one is found that it is about.
+    // Usually all at once. After an error the one is looked for that it is about. That is mostly the first: the texts of files that
+    // come before it are known.
     let from: u64 = 0
+    let step: u64 = 0
     let to = doubtful.len()
     let end = doubtful.len()
     let halving = false
@@ -1227,15 +1235,16 @@ priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [
                 if push_unhex_oid(line, 0, mut raw) { let _ = yes.add(raw, 0) }
             }
             from = to
-            if halving { to = from + (end - from + 1) / 2 }
+            if halving { step *= 2; to = std.num.min(from + step, end) }
             continue
         }
         if out.ok || !out.err.ends_with(CONVERTER_FAILED) { fail Handoff { why: "git log did not take the commits" } }
         if to - from == 1 { trouble = out.err.clone(); break }
         // The first bad one is among these.
+        step = if halving { (to - from) / 2 } else { 1 }
         halving = true
         end = to
-        to = from + (to - from) / 2
+        to = from + step
     }
     if halving && trouble.is_empty() { fail Handoff { why: "a converter fails now and then" } }
     let kept: Vec<u32> = []
@@ -1442,6 +1451,7 @@ priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h:
                 pairs.clear()
                 h.expand(c, mut pairs)
                 sheet = Sheet.of(h, pairs, k.options.inside, k.counts, k.records, [])
+                if k.converted.texts.len() > 0 { sheet.take_texts(k, h, pairs) }
             } } else { counted = false }
             if !counted {
                 let trees: Vec<u8> = h.trees.oid(c).to_vec()

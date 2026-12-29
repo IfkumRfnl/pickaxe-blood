@@ -102,7 +102,7 @@ pub fn Painter.like(p: Painter) -> Painter {
 
 /// How the files at a path are treated, and the driver that its attribute names.
 priv fn Painter.about(mut p: Painter, path: [u8], mode: u32) -> About needs { std.sys.Fs } fails { NeedsGit } {
-    if !is_regular(mode) { return About { kind: AS_AUTO, driver: "default" } }
+    if !is_regular(mode) { return About { kind: AS_AUTO, stored: AS_AUTO, driver: "default" } }
     let .Some(a) = std.mem.replace(mut p.attrs, .None) else { fail NeedsGit { why: "the attributes are not known" } }
     let found = a.about(path) catch { Handoff { why } => fail NeedsGit { why } }
     p.attrs = .Some(move a)
@@ -126,7 +126,7 @@ pub fn Painter.pair_up(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) n
         if x.state != 'A' && x.state != 'D' { continue }
         let new = x.state == 'A'
         let mode = if new { x.new_mode } else { x.old_mode }
-        let kind = p.about(s.name(x), mode)?.kind
+        let kind = p.about(s.name(x), mode)?.stored
         let f = RenameFile { path_from: x.from, path_to: x.to, mode, oid: if new { x.new } else { x.old }, text: if kind == AS_TEXT { .Text } else if kind == AS_BINARY { .Binary } else { .Auto } }
         if new { come.push(f); come_at.push(i) } else { gone.push(f); gone_at.push(i) }
     }
@@ -145,6 +145,7 @@ pub fn Painter.pair_up(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) n
         x.old_mode = was.old_mode
         x.old = was.old
         x.old_value = was.old_value
+        x.old_text = was.old_text
         // In a tree that is not in order a file can go and come at the same path. To git that is a change without a score, or nothing.
         let stays = std.bytes.eq(s.name(x), s.name(was))
         x.state = if !stays { 'R' } else if x.old_mode == x.new_mode && std.bytes.eq(x.old, x.new) { UNCHANGED } else { 'M' }
@@ -290,7 +291,7 @@ pub fn Painter.paint(mut p: Painter, mut r: Reader, st: Store, s: Sheet, from: u
 priv fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x: Row, mut out: Painted) needs { std.sys.Fs } fails { NeedsGit } {
     let old_about = p.about(s.old_name(x), x.old_mode)?
     let new_about = if x.state == 'R' || x.old_mode == 0 { p.about(s.name(x), x.new_mode)? } else if is_regular(x.new_mode) == is_regular(x.old_mode) { old_about.clone() } else { p.about(s.name(x), x.new_mode)? }
-    if old_about.kind == AS_CONVERTED || new_about.kind == AS_CONVERTED { fail NeedsGit { why: "a file that is converted" } }
+    if old_about.kind == AS_CONVERTED || new_about.kind == AS_CONVERTED { p.paint_converted(mut r, st, s, x, old_about, new_about, mut out)?; return }
     // Where there is no file the id is null, and a broken tree can have that for a file as well.
     let same = x.old_mode != 0 && x.new_mode != 0 && std.bytes.eq(x.old, x.new)
     // Whether git takes a side for binary: known, or to be found out.
@@ -372,10 +373,12 @@ priv fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x:
     p.paint_patch(st, s, x, a, b, how, rule, compared, 0, mut out.patch)?
 }
 
-/// How the content of a pair is shown: line by line, as binary files that differ, or not at all since it does not.
+/// How the content of a pair is shown: line by line, as binary files that differ, or not at all since it does not. `AS_MADE`: the lines
+/// that a program has made of it, and those can differ where the content is the same.
 const AS_LINES: u8 = 0
 const AS_BYTES: u8 = 1
 const AS_EMPTY: u8 = 2
+const AS_MADE: u8 = 3
 
 /// How long a version is, without unpacking a large one.
 priv fn size_there(mut r: Reader, st: Store, mode: u32, oid: [u8]) -> u64 needs { std.sys.Fs } fails { NeedsGit } {
@@ -391,6 +394,75 @@ priv fn module_line(oid: [u8]) -> std.bytes.Bytes {
     push_hex(mut text, oid, 40)
     text.push_byte('\n')
     text
+}
+
+/// Paints a file that a program converts on one side at least. Whether it is a hit and what the patch shows is about the text that
+/// the program makes, and everything else about the file as it is stored: git runs nothing for `--stat`, names and modes.
+priv fn Painter.paint_converted(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x: Row, old_about: About, new_about: About, mut out: Painted) needs { std.sys.Fs } fails { NeedsGit } {
+    let old_made = old_about.kind == AS_CONVERTED
+    let new_made = new_about.kind == AS_CONVERTED
+    if !p.shape.all || p.shape.patch {
+        if (old_made && x.old_text == 0) || (new_made && x.new_text == 0) { fail NeedsGit { why: "a file that is converted" } }
+        // A file that nobody converts may have moved to or from such a name.
+        let a_own: Vec<u8> = []
+        let b_own: Vec<u8> = []
+        let a_at = load_version(mut r, st, if old_made { 0 } else { x.old_mode }, x.old, mut a_own)?
+        let b_at = load_version(mut r, st, if new_made { 0 } else { x.new_mode }, x.new, mut b_own)?
+        let a: [u8] = if old_made { s.texts[x.old_text.to_u64() - 1].view_of() } else if a_at.there { r.data[a_at.slot].view_of() } else { a_own.view_of() }
+        let b: [u8] = if new_made { s.texts[x.new_text.to_u64() - 1].view_of() } else if b_at.there { r.data[b_at.slot].view_of() } else { b_own.view_of() }
+        // What a program has made is never binary.
+        let old_binary = !old_made && (old_about.kind == AS_BINARY || (old_about.kind == AS_AUTO && is_binary(a)))
+        let new_binary = !new_made && (new_about.kind == AS_BINARY || (new_about.kind == AS_AUTO && is_binary(b)))
+        let binary = (old_binary || new_binary) && !p.options.as_text
+        let compared = false
+        if !p.shape.all && p.options.lines && binary { return }
+        if a.len() > XDIFF_MAX_SIZE || b.len() > XDIFF_MAX_SIZE { fail NeedsGit { why: "a very large file" } }
+        if !p.shape.all { if !p.is_hit(a, b, mut compared)? { return } }
+        if p.shape.patch {
+            if p.shape.modules && (x.old_mode == 0o160000 || x.new_mode == 0o160000) { fail NeedsGit { why: "a submodule is shown in another way" } }
+            let rule = if old_about.driver.is_empty() { 0 } else { p.heads.rule(old_about.driver)? }
+            if rule == 0 && !new_about.driver.is_empty() { rule = p.heads.rule(new_about.driver)? }
+            let none: [u8] = []
+            if x.state == 'T' {
+                // One side is a link or a submodule, which nobody converts.
+                p.paint_patch(st, s, x, a, none, if p.options.as_text || !old_binary { AS_MADE } else { AS_BYTES }, rule, false, 1, mut out.patch)?
+                p.paint_patch(st, s, x, none, b, if p.options.as_text || !new_binary { AS_MADE } else { AS_BYTES }, rule, false, 2, mut out.patch)?
+            } else {
+                let same = x.old_mode != 0 && x.new_mode != 0 && std.bytes.eq(x.old, x.new)
+                p.paint_patch(st, s, x, a, b, if !binary { AS_MADE } else if same { AS_EMPTY } else { AS_BYTES }, rule, compared, 0, mut out.patch)?
+            }
+        }
+    }
+    out.files += 1
+    p.paint_names(st, s, x, mut out)?
+    if p.shape.counts() { p.count_stored(mut r, st, s, x, old_about.stored, new_about.stored, mut out)? }
+}
+
+/// The lines or bytes that came and went in the files as they are stored.
+priv fn Painter.count_stored(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x: Row, old_kind: u8, new_kind: u8, mut out: Painted) needs { std.sys.Fs } fails { NeedsGit } {
+    let same = x.old_mode != 0 && x.new_mode != 0 && std.bytes.eq(x.old, x.new)
+    let binary = old_kind == AS_BINARY || new_kind == AS_BINARY || (old_kind == AS_AUTO && (x.known & OLD_BINARY) != 0) || (new_kind == AS_AUTO && (x.known & NEW_BINARY) != 0)
+    let (come, gone) = (0u64, 0u64)
+    if !binary {
+        let a_own: Vec<u8> = []
+        let b_own: Vec<u8> = []
+        let a_at = load_version(mut r, st, x.old_mode, x.old, mut a_own)?
+        let b_at = load_version(mut r, st, x.new_mode, x.new, mut b_own)?
+        let a: [u8] = if a_at.there { r.data[a_at.slot].view_of() } else { a_own.view_of() }
+        let b: [u8] = if b_at.there { r.data[b_at.slot].view_of() } else { b_own.view_of() }
+        binary = (old_kind == AS_AUTO && is_binary(a)) || (new_kind == AS_AUTO && is_binary(b))
+        if a.len() > XDIFF_MAX_SIZE || b.len() > XDIFF_MAX_SIZE { fail NeedsGit { why: "a very large file" } }
+        if !binary && !same {
+            p.hunker.compare(a, b, p.shape.hunks)?
+            come = p.hunker.come()
+            gone = p.hunker.gone()
+        }
+    }
+    if binary && !same {
+        come = size_there(mut r, st, x.new_mode, x.new)?
+        gone = size_there(mut r, st, x.old_mode, x.old)?
+    }
+    p.paint_counts(s, x, binary, come, gone, mut out)?
 }
 
 /// Reads for the rename detection.
@@ -556,17 +628,17 @@ priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8]
         if old_mode == new_mode { out.push_byte(' '); push_mode(mut out, old_mode) }
         out.push_byte('\n')
     }
-    let content = how == AS_BYTES || (how == AS_LINES && !(old_mode != 0 && new_mode != 0 && std.bytes.eq(old, new)) && a.len() + b.len() > 0)
+    let content = how == AS_BYTES || ((how == AS_MADE || (how == AS_LINES && !(old_mode != 0 && new_mode != 0 && std.bytes.eq(old, new)))) && a.len() + b.len() > 0)
     if !content { if !must { out.truncate(start) }; return }
     let from = out.len()
     out.push_str(if how == AS_BYTES { "Binary files " } else { "--- " })
     let named = out.len()
     if old_mode == 0 { out.push_str("/dev/null") } else { push_two_quoted(mut out, p.shape.before, old_name, high) }
-    if how == AS_LINES && std.bytes.find_byte(out.view_of(), named, out.len(), ' ') < out.len() { out.push_byte('\t') }
+    if how != AS_BYTES && std.bytes.find_byte(out.view_of(), named, out.len(), ' ') < out.len() { out.push_byte('\t') }
     out.push_str(if how == AS_BYTES { " and " } else { "\n+++ " })
     named = out.len()
     if new_mode == 0 { out.push_str("/dev/null") } else { push_two_quoted(mut out, p.shape.after, new_name, high) }
-    if how == AS_LINES && std.bytes.find_byte(out.view_of(), named, out.len(), ' ') < out.len() { out.push_byte('\t') }
+    if how != AS_BYTES && std.bytes.find_byte(out.view_of(), named, out.len(), ' ') < out.len() { out.push_byte('\t') }
     if how == AS_BYTES { out.push_str(" differ\n"); return }
     out.push_byte('\n')
     let body = out.len()

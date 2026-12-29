@@ -40,6 +40,10 @@ priv fn key_of(oid: [u8], path: [u8], driver: str, config: Config) -> Vec<u8> {
     key
 }
 
+pub fn Converted.has(c: Converted, h: History, a: Attributes, config: Config, x: FileAt) -> bool {
+    c.texts.contains(key_of(h.blobs.id((x.file & BLOB_MASK).to_u64()), h.paths.at(x.path.to_u64()), a.driver(x.path), config))
+}
+
 /// The text of a version, if it is there.
 pub fn Converted.text(c: Converted, h: History, a: Attributes, config: Config, file: u32, path: u32) -> Option<Vec<u8>> {
     let name = h.paths.at(path.to_u64())
@@ -93,45 +97,107 @@ priv fn Converted.save(c: Converted, dir: str, most: u64) needs { std.sys.Fs } {
     place_file(dir, "converted", out) ?? ()
 }
 
-/// Makes sure that the texts of these versions are there. False when git had something to say about
-/// it; then it has to judge the commits itself. `dir` is where the texts are kept, or empty.
-pub fn Converted.fetch(mut c: Converted, h: History, a: Attributes, place: Place, wanted: [FileAt], dir: str, most: u64) -> bool
+/// How many of the texts that were wanted are there.
+@derive(Copy, Eq)
+pub enum Texts { All, Some, None }
+
+/// What git says when a program that is to convert a file for it fails. It stops there.
+pub const CONVERTER_FAILED: str = "fatal: unable to read files to diff\n"
+
+/// What git had to say, without what is new in the name of a temporary file each time.
+priv fn same_each_time(err: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < err.len() {
+        let end = (err.find_from("git-blob-", at) ?? err.len()) + 9
+        if end >= err.len() { break }
+        out.push(err[at..end])
+        at = err.floor_char_boundary(std.num.min(end + 6, err.len()))
+    }
+    out.push(err[at..])
+    out
+}
+
+/// Makes sure that the texts of these versions are there, up to one that git cannot have or has something to say about. Then it has
+/// to judge the commits without a text itself. `dir` is where the texts are kept, or empty.
+pub fn Converted.fetch(mut c: Converted, h: History, a: Attributes, place: Place, wanted: [FileAt], dir: str, most: u64) -> Texts
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    if wanted.len() == 0 { return true }
+    if wanted.len() == 0 { return .All }
     if !c.read { c.load(dir, most) }
     let missing: Vec<Vec<u8>> = []
     let asked: Set<Vec<u8>> = Set.new()
     let input = std.bytes.Bytes.new()
+    let ends: Vec<u64> = [0]
+    let known: u64 = 0
     for w in wanted {
         let path = h.paths.at(w.path.to_u64())
         let oid = h.blobs.id((w.file & BLOB_MASK).to_u64())
         let key = key_of(oid, path, a.driver(w.path), place.config)
-        if c.texts.contains(key) || !asked.insert(key.clone()) { continue }
+        if c.texts.contains(key) { known += 1; continue }
+        if !asked.insert(key.clone()) { continue }
         push_hex(mut input, oid, 40)
         input.push_byte(' ')
         input.push_bytes(path)
         input.push_byte(0)
+        ends.push(input.len())
         missing.push(move key)
     }
-    if missing.len() == 0 { return true }
+    if missing.len() == 0 { return .All }
+    let few: Texts = if known > 0 { .Some } else { .None }
     // The size in git's answer is that of the file and not of its text, so a mark that no text can
     // know of tells where one ends.
     let mark = hex64(checksum(input, std.perf.now_ns() ^ std.sys.Clock.wall().ns.to_u64()))
-    let said = try { run_and_read(place.dir, ["cat-file", "--batch=$mark", "--textconv", "-z"], input)? } catch { Handoff { .. } => return false }
-    if !said.ok || !said.quiet { return false }
+    let args = ["cat-file", "--batch=$mark", "--textconv", "-z"]
+    let said = try { run_and_read(place.dir, args, input)? } catch { Handoff { .. } => return few }
+    let whole = said.ok && said.quiet
+    if !whole && (said.ok || !said.err.ends_with(CONVERTER_FAILED)) { return few }
     let out: [u8] = said.out
     let line = "$mark\n"
     let between = "\n$mark\n"
+    let texts: Vec<(u64, u64)> = []
     let at: u64 = 0
     for i in 0..missing.len() {
-        if !starts_with_at(out, at, line) { return false }
+        if !starts_with_at(out, at, line) { return few }
         at += line.len()
         let end = std.bytes.find(out, at, out.len(), between)
-        if i + 1 == missing.len() { if end < out.len() || out.len() <= at - 1 { return false }; end = out.len() - 1 } else if end >= out.len() { return false }
-        c.size += end - at + 32
-        c.texts.insert(missing[i].clone(), out[at..end].to_vec())
+        if whole && i + 1 == missing.len() { if end < out.len() || out.len() <= at - 1 { return few }; end = out.len() - 1 }
+        else if end >= out.len() { if whole { return few }; break }
+        texts.push((at, end))
         at = end + 1
     }
+    if !whole {
+        // Those before the one that fails are good, unless the program had something to say about them as well. Then git says more
+        // than about that one alone.
+        let n = texts.len()
+        if n == 0 || n == missing.len() { return few }
+        let last = try { run_and_read(place.dir, args, input.view_of()[ends[n]..ends[n + 1]])? } catch { Handoff { .. } => return few }
+        if last.ok || same_each_time(last.err) != same_each_time(said.err) { return few }
+    }
+    for i in 0..texts.len() {
+        c.size += texts[i].1 - texts[i].0 + 32
+        c.texts.insert(missing[i].clone(), out[texts[i].0..texts[i].1].to_vec())
+    }
     c.save(dir, most)
-    true
+    if whole { .All } else { .Some }
+}
+
+/// Puts the texts on the sheet of a commit, as far as they are known. `list` is what the sheet was made of.
+pub fn Sheet.take_texts(mut s: Sheet, k: Case, h: History, list: [u8]) {
+    let .Some(attrs) = k.options.attrs else { return }
+    let n: u64 = 0
+    for i in 0..list.len() / 12 {
+        let path = nth(list, i * 3)
+        if k.options.inside[path.to_u64()] == 0 { continue }
+        n += 1
+        if attrs.of(path) != AS_CONVERTED { continue }
+        let x = s.rows[n - 1]
+        for side in 1u64..3 {
+            let file = nth(list, i * 3 + side)
+            if file == 0 || kind_for(file, AS_CONVERTED) != AS_CONVERTED { continue }
+            let .Some(text) = k.converted.text(h, attrs, k.config, file, path) else { continue }
+            s.texts.push(move text)
+            if side == 1 { x.old_text = s.texts.len().to_u32() } else { x.new_text = s.texts.len().to_u32() }
+        }
+        s.rows[n - 1] = x
+    }
 }
