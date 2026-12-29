@@ -360,17 +360,20 @@ pub fn is_colour(v: str) -> bool {
 }
 
 /// Whether git has nothing to say about these rules for blanks. They do not matter here, but two of them exclude each
-/// other, and git stops at that.
+/// other, and git stops at that. It takes the first letters of a rule for all of it, and passes over what it does not know.
 pub fn blanks_in_order(v: str) -> bool {
+    let rules = ["trailing-space", "space-before-tab", "indent-with-non-tab", "cr-at-eol", "blank-at-eol", "blank-at-eof", "tab-in-indent", "incomplete-line"]
     let tabs = false
     let spaces = false
-    for part in v.replace(" ", ",").replace("\t", ",").split(",") {
-        let off = part.starts_with("-")
-        let name: str = if off { part[1..].clone() } else { part.clone() }
-        if name == "tab-in-indent" { tabs = tabs || !off }
-        else if name == "indent-with-non-tab" { spaces = spaces || !off }
-        else if name.starts_with("tabwidth=") { if !(name.len() == 10 && name.byte(9) >= '1' && name.byte(9) <= '9') { return false } }
-        else if part != "" && !["trailing-space", "space-before-tab", "blank-at-eol", "blank-at-eof", "cr-at-eol"].any({ x => x == name }) { return false }
+    for part in v.split(",") {
+        let from: u64 = 0
+        while from < part.len() && is_space(part.byte(from)) { from += 1 }
+        let off = from < part.len() && part.byte(from) == '-'
+        let name: str = part[from + (if off { 1 } else { 0 })..]
+        if name.is_empty() { continue }
+        if name.starts_with("tabwidth=") { if !(name.len() == 10 && name.byte(9) >= '1' && name.byte(9) <= '9') { return false } }
+        let k = rules.find_index({ r => r.starts_with(name) }) ?? rules.len()
+        if k == 6 { tabs = !off } else if k == 2 { spaces = !off }
     }
     !(tabs && spaces)
 }
@@ -433,7 +436,7 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
     } else if k.starts_with("color.") {
         if k == "color.pager" { let _ = read_flag(k, v)? }
         else if dots == 1 { ok = w == "auto" || w == "never" || w == "false" || w == "true" || w == "no" || w == "yes" }
-        else { ok = is_colour(v) }
+        else if ["color.diff.", "color.decorate.", "color.advice.", "color.grep."].any({ g => k.starts_with(g) }) { ok = is_colour(v) }
     } else if k.starts_with("format.") {
         ok = k == "format.pretty" || !(k == "format.filenamemaxlength" || k == "format.encodeemailheaders")
     } else if k.starts_with("grep.") {
