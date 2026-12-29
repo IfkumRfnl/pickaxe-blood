@@ -150,7 +150,7 @@ Anything else runs `git log` with the same arguments, before a byte is printed. 
 There are two shades of this:
 
 - **All of it goes to git:** options that change the walk or draw it (`--graph`, `--follow`, `--topo-order`, `-L`), `--all-match` with several patterns, replace refs, grafts, shallow and partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, `A...B` with path limits, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
-- **Only the printing goes to git:** `--word-diff`, `-W`, `--binary`, `--dirstat`, `--diff-filter`, `--author`, `--grep`, colours and their like. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
+- **Only the printing goes to git:** `--word-diff`, `-W`, `--binary`, `--dirstat`, `--diff-filter`, `--author`, `--grep` and their like. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
 
 ## What was measured
 
@@ -754,7 +754,31 @@ And with two or four other programs that keep a core busy (`BUSY=4`), the median
 
 With four of them git is level for `-S -n20` in express (23 to 27 ms against 22 to 28, apart from `-p`) and close behind for `-G -n20`. It loses the other rows.
 
-**What stays with git,** wholly: word diffs, `-W`, `--binary`, `--dirstat`, options that drop hits (`--author`, `--diff-filter`), colours, merges shown against several parents. For one commit alone: files that a program converts, submodules shown as logs, files of more than 1 GB, and what depends on a locale that is not known.
+**What stays with git,** wholly: word diffs, `-W`, `--binary`, `--dirstat`, options that drop hits (`--author`, `--diff-filter`), patches in colour with `diff.colorMoved`, merges shown against several parents. For one commit alone: files that a program converts, submodules shown as logs, files of more than 1 GB, and what depends on a locale that is not known.
+
+### In a pager
+
+Whoever types `git log -S` by hand reads the answer in a pager, and git makes it look different there. It tells its own commands with `GIT_PAGER_IN_USE` that a pager reads what they print, and the function in the README tells this program the same. All that git 2.46 to 2.98 do with it in `git log`:
+
+| Where | What changes |
+|---|---|
+| `color.c` | `auto` colours are on for a pipe, unless `color.pager` (or `pager.color`) is off or `TERM` is `dumb` or not set; Git for Windows sets it to `cygwin` itself. Whether they are `auto` at all is said by `--color` and `--no-color`, else by `color.diff`, else by `color.ui` |
+| `builtin/log.c` | Short names of refs beside the commits, unless `log.decorate` or an option says otherwise. `auto` means the same for both |
+| `date.c` | `--date=auto:X` and `log.date` are `X`, and not the usual dates |
+| `pretty.c` | `%C(auto)`, `%C(red)` and `%Cred` show, `%h`, `%H`, `%d`, `%D` and `%(decorate)` have colours behind `%C(auto)`, and what `--grep`, `--author` and `--committer` have found in a message is marked |
+| `diff.c`, `ws.c` | Patches, `--stat`, `--word-diff` and submodules in colour, blanks that should not be there are marked, `diff.colorMoved` counts |
+| `graph.c` | `--graph` in colour |
+| `git.c`, `column.c` | Nothing for `git log`: no second pager, and columns are for other commands |
+| `parse.c` | Any number but 0 means yes, `0`, `no`, `off`, `false` and nothing mean no, and git stops at all else |
+
+The width of a terminal has nothing to do with it: that comes from `COLUMNS`.
+
+- **Headers, names, `--raw`, `--stat`** and formats are coloured where they are made (`src/pretty.blood`, `src/stat.blood`), with the colours of `color.diff.*`, `diff.color.*` and `color.decorate.*` (`src/colours.blood`).
+- **A patch** is made as always, and then goes through `src/tint.blood`, one file at a time: the first letter of a line says what it is, and git's rules for blanks (`core.whitespace`, the attribute `whitespace`, `diff.wsErrorHighlight`) say what is marked in it. Which empty lines at the end of a file are new needs both versions, which are at hand there.
+- **`diff.colorMoved`** compares all lines of a commit with each other. Those patches are git's, but it is given the hits as they are found: the first one alone, then four, then sixteen, shared among the cores. So the first one is on the screen at once, as with everything else.
+- `--color=always`, `color.ui=always` and `color.diff=always` come with it, pager or not.
+
+Without the variable and without colours nothing of this runs.
 
 ### The text after the second `@@`
 
@@ -877,7 +901,7 @@ The switches found another fault at once, older than all of this: when the direc
 
 ## Differences from the original
 
-- **No pager and no colours of its own.** On a terminal the output is plain, as it is through a pipe, and without the names of branches that git adds there. The table of `--stat` is as wide as `COLUMNS` says, or 80, because nothing here asks the terminal. The shell function in the README passes the width on.
+- **A terminal is a pipe like any other.** Nothing here asks whether the output goes to one or how wide it is, and no pager is started. So the output is plain there and without the names of branches, and the table of `--stat` is as wide as `COLUMNS` says, or 80. With `GIT_PAGER_IN_USE=1` it looks as git's does in a pager, byte for byte. The shell function in the README sets that and the width, and starts the pager.
 - **A repository that lacks objects.** git stops with an error as soon as it wants a missing one. The same goes for one that is damaged. Here the search goes on if nothing needs it, or if the index has seen it before, and may have printed more than git when it stops.
 - **Damage that nobody asked about.** A `packed-refs` with a broken line behind the ref that is wanted ends git, and here it is not noticed. In a tree whose entries are not in order, which only a broken tool writes, git stops at the first name that lies behind all path limits, and may miss a file that this program finds.
 - **A text of more than 512 MB that moved.** git goes by the size when it calls such a file binary, but not after it has unpacked it to find out where it came from. What is shown of such a commit is left to git, but if nothing else in it is a hit for `-G`, it is not found.
