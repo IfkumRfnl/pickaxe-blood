@@ -66,7 +66,7 @@ priv fn is_attr_name(name: [u8]) -> bool {
 }
 
 /// Reads one file. Git complains about lines it does not like; then it should do the talking.
-priv fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { Handoff } {
+pub fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { Handoff } {
     let bad = "a .gitattributes line is not understood"
     let f = AttrFile { dir: dir.to_vec(), rules: [] }
     let at: u64 = if starts_with_at(text, 0, b"\xEF\xBB\xBF") { 3 } else { 0 }
@@ -120,7 +120,7 @@ priv fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { 
 }
 
 /// Whether a rule is about this path. `version` is git's.
-priv fn AttrFile.applies(f: AttrFile, r: AttrRule, path: [u8], base: u64, fold: bool, version: u64) -> bool {
+pub fn AttrFile.applies(f: AttrFile, r: AttrRule, path: [u8], base: u64, fold: bool, version: u64) -> bool {
     let p: [u8] = r.text
     // A pattern for directories only never fits a file.
     if p.len() > 0 && p[p.len() - 1] == '/' { return false }

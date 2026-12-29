@@ -3,8 +3,9 @@ namespace pickaxe
 
 /// Whether the only rule in a text is about a path, for a version of git. The file with the rule lies in `dir`.
 priv fn rule_fits(dir: str, text: str, path: str, version: u64) -> bool {
-    let f = AttrFile.parse(dir, text, true) catch { Handoff { .. } => { assert false; return false } }
-    let base = path.rfind("/") is .Some(at) ? at + 1 : 0
+    let f = AttrFile.parse(dir, text, true) catch { Handoff { .. } => return false }
+    let base = path.len()
+    while base > 0 && path.byte(base - 1) != '/' { base -= 1 }
     f.applies(f.rules[0], path, base, false, version)
 }
 
