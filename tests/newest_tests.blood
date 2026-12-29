@@ -125,7 +125,7 @@ test "scale: with filters it is known beforehand how much there is to do" {
     assert file.says(start, 0, 5, false) is .ToTheEnd
     assert file.says(SoFar { ahead: ahead(40_000, .Some(3_000)), ..start }, 0, 0, false) is .Back
     // To go by a very long history takes its time, even if nothing in it counts.
-    assert file.says(SoFar { ahead: ahead(400_000, .Some(0)), ..start }, 0, 0, false) is .Back
+    assert file.says(SoFar { ahead: ahead(500_000, .Some(0)), ..start }, 0, 0, false) is .Back
     // What was guessed to be the shorter way once is not left for a guess that is a little off.
     let now = SoFar { spent: 10_000_000, searched: 0, compared: 100, read: 5000, slow: false, ahead: ahead(35_000, .Some(400)) }
     assert file.says(now, 0, 0, false) is .Back

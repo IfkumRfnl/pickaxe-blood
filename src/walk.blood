@@ -296,6 +296,18 @@ pub fn Walk.start<S: Commits>(s: S, tips: [Tip], read: [u32], o: WalkOptions) ->
     w
 }
 
+/// Whether one commit is waiting and nothing is excluded. Then all that is still to come are its ancestors, so whatever lies between
+/// it and one of them, and is the same as its first parent, can be left out: nobody will come by there again, or ask about it.
+@inline
+pub fn Walk.is_single(w: Walk) -> bool { w.heap.len() == 1 && !w.limited }
+
+/// Goes on at this ancestor of the one that is waiting.
+pub fn Walk.leap<S: Commits>(mut w: Walk, s: S, c: u32) {
+    let left = w.flags[w.heap[0].2.to_u64()] & LEFT
+    w.set(c.to_u64(), SEEN | PARSED | left)
+    w.heap[0] = (s.date(c.to_u64()), w.heap[0].1, c)
+}
+
 /// Goes on by one commit, which may add one to `out`; false at the end.
 pub fn Walk.step<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
     if w.limited {

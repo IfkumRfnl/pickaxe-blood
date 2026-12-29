@@ -152,6 +152,17 @@ pub fn GraphLayer.parents(g: GraphLayer, i: u64, total: u64, mut out: Vec<u32>) 
     for k in first..out.len() { if out[k].to_u64() >= total { fail Handoff { why: GRAPH_DAMAGED } } }
 }
 
+/// Where in the whole graph the first parent of a commit is, or `NONE` when it has none, or there is anything about its parents
+/// that `parents` should take a look at.
+@inline
+pub fn GraphLayer.first_parent(g: GraphLayer, i: u64, total: u64) -> u32 {
+    if g.offsets != 0 && !g.has_date(i) { return NONE }
+    let at = g.commits + i * 36
+    let p1 = std.bytes.load_u32_be(g.data, at + 20)
+    let p2 = std.bytes.load_u32_be(g.data, at + 24)
+    if p1.to_u64() >= total || (p2 != GRAPH_NO_PARENT && p2.to_u64() >= total) { NONE } else { p1 }
+}
+
 /// Whether no commit's date points past the table of large ones. Of the commits it reads `parents` says so.
 pub fn GraphLayer.dates_are_sound(g: GraphLayer) -> bool {
     if g.offsets == 0 { return true }

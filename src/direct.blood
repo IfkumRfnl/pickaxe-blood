@@ -54,7 +54,7 @@ const READ_SOME: u64 = 16
 struct SoFar { spent: u64, searched: u64, compared: u64, read: u64, slow: bool, ahead: Ahead }
 
 /// To go by a commit that the graph has takes so long, in nanoseconds.
-const PASSED: u64 = 350
+const PASSED: u64 = 100
 
 /// So many `hits` have been found, and so many are `wanted`, or `all` and those only soon.
 pub fn Scale.says(x: Scale, now: SoFar, hits: u64, wanted: u64, all: bool) -> Goes {
@@ -81,7 +81,7 @@ pub fn Scale.says(x: Scale, now: SoFar, hits: u64, wanted: u64, all: bool) -> Go
 /// one has as well: for the same 1,100 commits 9.7 MB with 4 cores, 12.2 with 8 and 15.4 with 16. That takes no longer, so it is
 /// counted as if there were 4, as on the machine of the benchmark.
 priv fn LazyCommits.so_far(mut c: LazyCommits, w: Walk, count: u64, before: u64, searched: u64) -> SoFar needs { std.sys.Fs } {
-    SoFar { spent: before + c.work() * 20 / (16 + c.scouts.len()) + searched, searched, compared: c.compared, read: c.size(), slow: c.total == 0, ahead: c.ahead_of(w, count) }
+    SoFar { spent: before + c.work() * 20 / (16 + c.scouts.len()) + searched, searched, compared: c.compared, read: c.passed, slow: c.total == 0, ahead: c.ahead_of(w, count) }
 }
 
 /// The first of these commits with so much to search in it that all before it should be done with first, and how much that is, or
@@ -330,7 +330,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             let goes = x.says(now, shown.to_u64(), if rare { 0 } else { wanted }, q.max_count < 0)
             // To compare the commits of a stage is what costs, as long as the files are small. Nobody turns back before those are
             // looked at that have been compared.
-            let next = walk.upcoming()
+            let next = commits.next(mut walk, o)?
             leaving = goes is .Back && next != NONE && commits.is_compared(next.to_u64()) && finder.work <= commits.work() / 4
             if leaving { goes = .On }
             match goes {
@@ -349,7 +349,9 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         }
         let walked: u64 = 0
         while more && walk.out.len() - used < size {
-            let c = walk.upcoming()
+            let had = commits.passed
+            let c = commits.next(mut walk, o)?
+            walked += commits.passed - had
             if leaving && c != NONE && !commits.is_compared(c.to_u64()) { break }
             // Whoever wants a few hits wants to know now and then whether they are there already. Whoever may want them all, less often.
             if commits.stages && c != NONE && walk.out.len() > used && (walked >= (if q.max_count < 0 { std.num.max(before, st.sizes.pause * 2) } else { std.num.max(before / 2, st.sizes.pause) }) || commits.ends_stage(walk, c.to_u64())) { break }

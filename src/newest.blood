@@ -146,7 +146,7 @@ priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs 
     l.steps += 1
     // Comparing ahead of the walk is a bet as well: a part of what it has done so far, and nothing where nobody helps.
     l.commits.reach = if l.commits.helpers == 0 { 1 } else { std.num.clamp(l.steps / 64, 1, l.commits.st.sizes.ahead) }
-    let c = l.walk.upcoming()
+    let .Ok(c) = try l.commits.next(mut l.walk, l.options) else { l.broken = true; return }
     if c != NONE { if (try l.commits.prepare(mut l.walk, l.options, c.to_u64(), crew)) is .Err(_) { l.broken = true; return } }
     if !l.walk.step(l.commits, l.options) { l.ended = true }
     while l.used < l.walk.out.len() {
@@ -536,7 +536,9 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     // the look may go on for longer. And the direct way is quicker at many hits than this one.
     let most_hits: u64 = if !endless { std.u64.MAX } else if !question.limits.is_empty() { ENDLESS / 4 } else if store.home.is_empty() { std.u64.MAX } else if q.look == .Lines { ENDLESS + 10 } else { ENDLESS / 2 }
     let most_helpers = std.tasks.Tasks.width() - 1
-    let least = std.num.min(most_helpers, 2)
+    // Where filters leave few commits to compare, what is done for them hangs together: one tree is unpacked from the one before. Others
+    // would have to unpack the same again, and slow this one down, until there is a lot to do.
+    let least = if within is .Some(_) && l.commits.filter is .Some(_) { 0 } else { std.num.min(most_helpers, 2) }
     let helpers: u64 = 0
     while !l.stuck {
         // To wake one takes time, and on a busy computer the answer to a small question is there before it gets a turn.
