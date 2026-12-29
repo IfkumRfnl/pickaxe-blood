@@ -6,17 +6,19 @@ namespace pickaxe
 /// When there is more to do than this, the other way is the better one after all: files under the
 /// limits at the start, commits that change some of them, commits to compare, and bytes in all
 /// versions of those files. These count work and not time, so the same search always goes the same way.
+/// More files are fine if the filters say that no more than one in `part` commits changes any of them: what the index costs grows
+/// with the history, and 520 tests that 556 of 350,000 commits have changed are little to do. 0: no such exception.
 @derive(Copy)
-pub struct Budget { files: u64, commits: u64, compared: u64, bytes: u64 }
+pub struct Budget { files: u64, part: u64, commits: u64, compared: u64, bytes: u64 }
 
 /// With an index that is there already, what this way costs is weighed against that one: see `Scale`. So many files when that
 /// is not asked yet, and when it has said that it would have to read a lot.
-const INDEX_IS_THERE: Budget = Budget { files: 64, commits: std.u64.MAX, compared: std.u64.MAX, bytes: std.u64.MAX }
-const INDEX_WAS_ASKED: Budget = Budget { files: 512, commits: std.u64.MAX, compared: std.u64.MAX, bytes: std.u64.MAX }
+const INDEX_IS_THERE: Budget = Budget { files: 64, part: 0, commits: std.u64.MAX, compared: std.u64.MAX, bytes: std.u64.MAX }
+const INDEX_WAS_ASKED: Budget = Budget { files: 512, part: 2, commits: std.u64.MAX, compared: std.u64.MAX, bytes: std.u64.MAX }
 /// With one that would have to be made first, for later searches to profit from.
-const INDEX_TO_MAKE: Budget = Budget { files: 512, commits: 16_000, compared: 600_000, bytes: 4_000_000_000 }
+const INDEX_TO_MAKE: Budget = Budget { files: 512, part: 8, commits: 16_000, compared: 600_000, bytes: 4_000_000_000 }
 /// When there may be none.
-const NO_INDEX: Budget = Budget { files: 512, commits: 24_000, compared: 1_000_000, bytes: std.u64.MAX }
+const NO_INDEX: Budget = Budget { files: 512, part: 4, commits: 24_000, compared: 1_000_000, bytes: std.u64.MAX }
 
 /// This way against the one with the index, in nanoseconds on the machine of the benchmark, where it takes about one to unpack
 /// a byte and look at it. From the hits so far it is guessed how far away the last one is that is wanted.
@@ -115,16 +117,16 @@ priv fn heavy_one(mut r: Reader, st: Store, h: History, list: [u32], known: Know
     .None
 }
 
-/// The files under the limits in one tree, or `.None` when there are many, or many directories to
+/// The files under the limits in one tree, and whether that are all: not when there are many, or many directories to
 /// look into for them.
-priv fn few_files(mut r: Reader, st: Store, tree: [u8], limits: PathSpec, few: u64) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handoff } {
+priv fn few_files(mut r: Reader, st: Store, tree: [u8], limits: PathSpec, few: u64) -> (Vec<u8>, bool) needs { std.sys.Fs } fails { Handoff } {
     let files: Vec<u8> = []
     let count: u64 = 0
     let trees: Vec<u8> = tree.to_vec()
     let names: Vec<Vec<u8>> = [[]]
     let at: u64 = 0
     while at < names.len() {
-        if at >= few * 4 { return .None }
+        if at >= few * 4 { return (files, false) }
         r.tidy()
         let slot = r.load_oid(st, trees[at * 20..at * 20 + 20])?
         if r.kinds[slot] != KIND_TREE { fail Handoff { why: "a tree is not a tree" } }
@@ -140,19 +142,19 @@ priv fn few_files(mut r: Reader, st: Store, tree: [u8], limits: PathSpec, few: u
                 if limits.may_hold(path) { names.push(move path); trees.push_bytes(d[e.id..e.id + 20]) }
             } else if limits.matches(path, false) {
                 count += 1
-                if count > few { return .None }
+                if count > few { return (files, false) }
                 if e.mode != MODE_GITLINK { files.push_bytes(d[e.id..e.id + 20]) }
             }
         }
         at += 1
     }
-    .Some(move files)
+    (files, true)
 }
 
 /// How far this way may go for a search. `way`: see `run_direct`.
 pub fn Budget.of(way: str, again: bool, mut store: IndexFiles) -> Option<Budget> needs { std.sys.Fs } {
     if way == "direct" || way == "far" { return .None }
-    .Some(if way == "short" { Budget { files: 4, commits: 5, compared: 1000, bytes: 1000 } } else if store.home.is_empty() { NO_INDEX } else if again { INDEX_WAS_ASKED } else if store.is_there() { INDEX_IS_THERE } else { INDEX_TO_MAKE })
+    .Some(if way == "short" { Budget { files: 4, part: 0, commits: 5, compared: 1000, bytes: 1000 } } else if store.home.is_empty() { NO_INDEX } else if again { INDEX_WAS_ASKED } else if store.is_there() { INDEX_IS_THERE } else { INDEX_TO_MAKE })
 }
 
 /// Answers the question, or `.None` when that is for the index to do. Then `sink` is ready to be
@@ -255,10 +257,20 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let bytes: u64 = 0
     if budget is .Some(b) {
         let looked: u64 = 0
+        let seldom = false
         for t in tips {
             if t.flags != 0 || looked == 4 { continue }
             looked += 1
-            let .Some(files) = few_files(mut r, st, commits.tree(t.commit.to_u64()), question.limits, b.files)? else { return .None }
+            let (files, all) = few_files(mut r, st, commits.tree(t.commit.to_u64()), question.limits, std.num.min(b.files, st.sizes.few))?
+            if !all && !seldom {
+                if b.part == 0 { return .None }
+                let (some, of) = commits.share_of()
+                let expected = commits.total * some / std.num.max(of, 1)
+                if of == 0 || some * b.part > of || (!store.home.is_empty() && expected / 2 > b.commits) { return .None }
+                // Merges were not counted, and are some more.
+                budget = .Some(Budget { files: b.files, part: b.part, commits: std.num.max(b.commits, expected * 4), compared: std.num.max(b.compared, expected * 8), bytes: b.bytes })
+                seldom = true
+            }
             let sum: u64 = 0
             // A few of them give an idea.
             let few = std.num.min(files.len() / 20, 8)
@@ -368,7 +380,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
                     if extended || way_is_short || c == NONE { return .None }
                     let date = commits.date(c.to_u64())
                     if !commits.is_half_way(walk.out.len(), date) { return .None }
-                    budget = .Some(Budget { files: b.files, commits: b.commits * 2, compared: b.compared * 2, bytes: b.bytes })
+                    budget = .Some(Budget { files: b.files, part: b.part, commits: b.commits * 2, compared: b.compared * 2, bytes: b.bytes })
                     extended = true
                 }
             }

@@ -77,6 +77,9 @@ SETTINGS = {
     "PICKAXE_ROUNDS": _some("1", "4"),
     "PICKAXE_STEPS": _some("1", "20"),
     "PICKAXE_SAMPLES": _some("1", "9", "200"),
+    # So many files under the limits are few, and with so many commits a search of one file looks for the first few hits.
+    "PICKAXE_FEW": _some("1", "4"),
+    "PICKAXE_LONG": _some("1"),
     # Without a graph: from how many commits on a walk reads ahead in stages, and after how many what it has met is judged.
     "PICKAXE_STAGE": _some("1", "3", "20", "50"),
     "PICKAXE_PAUSE": _some("1", "4", "20", "50"),
@@ -123,6 +126,8 @@ def middle(rng):
     out.update(rng.choice([{}, {"PICKAXE_GLANCE": "1", "PICKAXE_LOOK": "1", "PICKAXE_BET": "1"}, {"PICKAXE_GLANCE": "600", "PICKAXE_LOOK": "600", "PICKAXE_BET": "3000"}, {"PICKAXE_GLANCE": "20000", "PICKAXE_LOOK": "1", "PICKAXE_BET": "1"}]))
     if rng.random() < 0.6:   # and a stage ends before a commit that has so much in it
         out["PICKAXE_HEAVY"] = rng.choice(["1", "300", "3000", "20000", "60000", "200000"])
+    if rng.random() < 0.3:
+        out["PICKAXE_FEW"] = rng.choice(["1", "3"])
     return out
 
 

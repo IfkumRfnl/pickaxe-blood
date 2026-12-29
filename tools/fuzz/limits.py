@@ -16,7 +16,7 @@ p.add_argument("--git", required=True)
 p.add_argument("--repo", required=True)
 p.add_argument("--time", type=float, default=60)
 p.add_argument("--seed", type=int, default=1)
-p.add_argument("--ways", default="direct,default,index,small,short,early,late")
+p.add_argument("--ways", default="direct,default,index,small,short,early,late,many")
 p.add_argument("--cache")
 p.add_argument("--window", type=int, default=0)
 p.add_argument("--few-hits", action="store_true", help="nearly every question has -n, and more ways are tried in which the first look may go")
@@ -43,7 +43,9 @@ ways = {"direct": {"PICKAXE_WAY": "direct", "PICKAXE_NO_INDEX": "1"}, "far": {"P
         "glance": {"PICKAXE_GLANCE": "30000", "PICKAXE_LOOK": "1", "PICKAXE_BET": "1"},
         # The look, then the direct way for some stages, then the index for the rest.
         "early": {"PICKAXE_PRICE": "1", "PICKAXE_STAGE": "20", "PICKAXE_PAUSE": "5", "PICKAXE_GLANCE": "1", "PICKAXE_LOOK": "1", "PICKAXE_BET": "1"}, "late": {"PICKAXE_PRICE": "100", "PICKAXE_STAGE": "50", "PICKAXE_PAUSE": "20", "PICKAXE_HEAVY": "50000"},
-        "never": {"PICKAXE_PRICE": "1000000", "PICKAXE_STAGE": "50"}}
+        "never": {"PICKAXE_PRICE": "1000000", "PICKAXE_STAGE": "50"},
+        # Every folder counts as a large one, and the filters say which way it is.
+        "many": {"PICKAXE_FEW": "2", "PICKAXE_NO_INDEX": "1"}}
 if o.few_hits and o.ways == p.get_default("ways"):
     o.ways = "default,newest,heavy,impatient,brief,tiny,glance,early,late,never"
 

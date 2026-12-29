@@ -45,9 +45,22 @@ A search of the whole history, one of a single file and one for the newest few h
 - Whether a commit changes the paths is answered by the graph's changed-path filters where there are any, as in git, and else by the entries on the way to the path in both root trees, and nothing beside them. Trees are compared ahead of the walk along first parents, on all cores.
 - The versions found are described, counted and judged like all others.
 
-**With the index**, for everything else. A search decides by counting work, not time, so the same one always goes the same way: at most 64 files under the paths and 4,000 commits that change them when there is an index, 512 and 16,000 when it would have to be made first, 512 and 24,000 when there may be none. Past that it gives up and takes the other way, unless half of the way is behind it already; the worst case is a few tenths of a second of lost work.
+**With the index**, for everything else. A search decides by counting work, not time, so the same one always goes the same way. With an index at hand and no more than 64 files under the paths, what the direct way still has to do is weighed against what the index would have to read, see "The direct way against the index". With more files the index is asked first, as it answers a rare word in no time, and only when it has more than 8 MB left to read for a common one the direct way gets another try. Where there is no index yet, the direct way goes on up to 16,000 commits that change something under the paths, and up to 24,000 where there may be none. Past that it gives up and takes the other way, unless half of the way is behind it already; the worst case is a few tenths of a second of lost work.
 
-A folder with hundreds of files that hardly ever changes is in between. The index answers a rare word there in no time, but has to read half of itself for a common one. So the filter is asked first, and when more than 8 MB are left to read, the direct way gets another try, for up to 512 files. After 32 commits, or from what the first look has met, it can be told how many there will be in all: the changed-path filters say it from 4,000 commits picked at random, and without them the dates do. Then the cheaper way is taken: 25 µs for each commit here and 1 µs for each in the history, against 0.8 µs for each in the history and a quarter of a nanosecond for each byte that the index would have to read. In `Documentation/config` of git that is the index (65 to 83 ms, the direct way 110), in `rustc_trait_selection` the direct way (321 ms, the index 650).
+**How many files are too many** depends on the history. What an index costs, to make or to read, grows with all of it, and what the direct way costs with the commits that change the paths. Up to 512 files nobody asks. With more, 4,096 of the changed-path filters say which part of the commits that is, before the walk takes its first step (`Budget.part`): it goes the direct way with up to an eighth of them when an index would have to be made first, which later searches profit from, a quarter when there may be none, and half when there is one that has a lot to read. Before, 512 files were the end of it, and folders of the rust repository paid for that:
+
+| `-Sreturn`, a list of all hits | Files | Commits | git | Before, no index | Now | Before, with an index | Now |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| rust, `tests/ui/typeck` | 520 | 556 | 389 ms | 7.5 s | 184 ms | 579 ms | 231 ms |
+| rust, `src/tools/clippy/clippy_lints` | 754 | 2,047 | 990 ms | 8.1 s | 318 ms | 643 ms | 332 ms |
+| rust, `src/tools/clippy` | 4,721 | 3,581 | 1.9 s | 7.8 s | 496 ms | 691 ms | 543 ms |
+| rust, `tests/ui/consts` | 1,268 | 1,338 | 624 ms | 7.0 s | 276 ms | 577 ms | 319 ms |
+| rust, `tests/ui` | 37,527 | 22,623 | 7.3 s | 7.3 s | 1.8 s | 567 ms | 557 ms |
+| rust, `library` | 2,419 | 33,421 | 12.3 s | 7.2 s | 1.4 s | 945 ms | 944 ms |
+| rust, `compiler` | 3,034 | 65,154 | 51.9 s | 9.0 s | 2.9 s | 960 ms | 881 ms |
+| git, `Documentation/RelNotes` | 549 | 2,404 | 558 ms | 695 ms | 145 ms | 130 ms | 153 ms |
+| git, `Documentation` | 992 | 17,857 | 2.5 s | 760 ms | 529 ms | 156 ms | 166 ms |
+| git, `t` | 2,564 | 25,764 | 5.2 s | 774 ms | 777 ms | 154 ms | 157 ms |
 
 ### The records
 

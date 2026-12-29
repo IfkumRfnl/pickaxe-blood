@@ -580,7 +580,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
 
 /// How many files are under the path limits at the first commit to start from, if they are few.
 priv fn files_within(mut r: Reader, st: Store, commits: LazyCommits, tips: [Tip], limits: PathSpec, few: u64) -> Option<u64> needs { std.sys.Fs } fails { Handoff } {
-    for t in tips { if t.flags == 0 { return if few_files(mut r, st, commits.tree(t.commit.to_u64()), limits, few)? is .Some(ids) { .Some(ids.len() / 20) } else { .None } } }
+    for t in tips { if t.flags == 0 { let (ids, all) = few_files(mut r, st, commits.tree(t.commit.to_u64()), limits, few)?; return if all { .Some(ids.len() / 20) } else { .None } } }
     .None
 }
 
