@@ -39,7 +39,7 @@ A search of the whole history, one of a single file and one for the newest few h
 
 **The newest commits first**, when only a few hits are wanted: see "Searches that end after a few hits". When there are not enough among them, one of the other two goes on.
 
-**Directly**, for a file or a small folder (`src/direct.blood`). This way never opens the index, and what it costs depends on the history of those paths, not on the size of the repository or of anything we keep.
+**Directly**, for a file or a small folder (`src/direct.blood`). What it costs depends on the history of those paths, not on the size of the repository or of anything we keep. Where there is an index, it is asked what that way would cost, and takes over when it is the shorter one.
 
 - Commits come from git's commit-graph, mapped, one by one as the walk gets to them. Without a graph they are read from the packs; as that is a chain, the cores follow it from some 500 places at once. With `-n` they do so in stages, see below.
 - Whether a commit changes the paths is answered by the graph's changed-path filters where there are any, as in git, and else by the entries on the way to the path in both root trees, and nothing beside them. Trees are compared ahead of the walk along first parents, on all cores.
