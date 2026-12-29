@@ -12,8 +12,6 @@
 
 Six searches of the whole history per repository, two that stop after the newest five hits, then one of a single file and one of a small folder, all picked by a rule before anything was timed. git ran in its best shape: one pack, a commit-graph, a warm cache, a larger delta cache. Both may use every core; git's search uses one. The index takes 6 MB for express, 130 MB for git and 439 MB for rust, whose packs have 11 MB, 335 MB and 1229 MB.
 
-With `-p` or `--stat` git prints what was found. For the newest few hits of a very common word it is itself [a few milliseconds faster](DESIGN.md#searches-that-end-after-a-few-hits), up to 20 on Windows, because one program starts sooner than two.
-
 Every output was compared with git's, and had one differed, nothing would have been recorded. [Method](DESIGN.md#the-benchmark) and [raw numbers](bench/results.json), or run it yourself: `node bench/run.mjs`.
 
 ## Use it
@@ -81,9 +79,10 @@ git() {
 - **One file costs one file.** A search limited to a file or a small folder follows only the commits that matter to it and compares nothing but the way to that path. It never opens the index.
 - **Snapshots cost what they change.** Thousands of saved working trees that all add the same folder are each kept as the difference to the most similar one.
 - **The costly work comes last.** Rename detection and real diffs run only for commits that could still be hits, and then exactly as git does them.
+- **Patches come from the same place.** With `-p`, `--stat` and their like the hits are printed here as well, on all cores, from what the search has unpacked already.
 
 [DESIGN.md](DESIGN.md) has the details, how it was compared with git, and the few differences.
 
 ---
 
-An independent port, built and tested on Blood 0.0.25 on Linux, macOS and Windows. [Git](https://github.com/git/git) is by Linus Torvalds, Junio C Hamano and [many others](https://github.com/git/git/graphs/contributors). Both are licensed under the [GPL, version 2 only](LICENSE).
+An independent port, built and tested on Blood 0.0.26 on Linux, macOS and Windows. [Git](https://github.com/git/git) is by Linus Torvalds, Junio C Hamano and [many others](https://github.com/git/git/graphs/contributors). Both are licensed under the [GPL, version 2 only](LICENSE).

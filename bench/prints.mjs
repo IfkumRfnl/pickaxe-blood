@@ -5,7 +5,8 @@
 // bench/run.mjs. Prints the table for DESIGN.md. Nothing is printed for a repository where an output differs from git's.
 //
 // BUSY=4 as in few.mjs: that many programs keep a core busy all the while, and the table shows the median of eleven runs and the ninth.
-// ONLY=express,git picks repositories, and RARE=0 leaves out the rare word, for which git needs minutes.
+// ONLY=express,git picks repositories, and RARE=0 leaves out the rare word, for which git needs minutes. Where it needs more than
+// one, only the first way to show the hits is timed: each of them is the same search again.
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -65,7 +66,9 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
   }
   const rows = [];
   for (const [name, args] of wanted) {
+    let long = false;
     for (const shown of SHOWN) {
+      if (long) break;
       const a = [...args, ...shown];
       const id = `${repo.name} ${a.join(" ")}`;
       const modes = { git: [git, ["-c", "core.deltaBaseCacheLimit=2g", ...a], {}], none: [exe, a, { PICKAXE_NO_INDEX: "1", PICKAXE_CACHE_DIR: bare }], index: [exe, a, { PICKAXE_CACHE_DIR: cache }] };
@@ -83,6 +86,7 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
         }
       }
       const [g, x, y] = [median(times.git), median(times.none), median(times.index)];
+      long = g > 60000;
       const mark = (t) => { if (t > g) lost++; return t > g ? `${show(t)}, git is ${(t / g).toFixed(1)}x as fast` : `${show(t)}, ${g / t < 99.5 ? (g / t).toFixed(1) : Math.round(g / t)}x`; };
       const tail = (list) => (busy ? ` / ${show(ninth(list))}` : "");
       rows.push(`| ${repo.name} | ${name} | \`${shown.join(" ")}\` | ${show(g)}${tail(times.git)} | ${mark(x)}${tail(times.none)} | ${mark(y)}${tail(times.index)} |`);
