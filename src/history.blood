@@ -22,6 +22,8 @@ pub struct History {
     blobs: Oids
     /// Per blob: 1 when it is a submodule commit instead.
     links: Table
+    /// An id was met as both.
+    mixed: bool
     /// Commits whose pairs were worked out in this run.
     fresh: Vec<u32>
 }
@@ -29,7 +31,7 @@ pub struct History {
 pub fn History.new() -> History {
     History {
         commits: Oids.new(), trees: Table.new(), dates: Table.new(), parent_ends: Table.new(), parents: Table.new(),
-        pair_at: Table.new(), pair_n: Table.new(), done: Table.new(), pairs: Table.new(), paths: Names.new(), blobs: Oids.new(), links: Table.new(), fresh: [],
+        pair_at: Table.new(), pair_n: Table.new(), done: Table.new(), pairs: Table.new(), paths: Names.new(), blobs: Oids.new(), links: Table.new(), mixed: false, fresh: [],
     }
 }
 
@@ -310,7 +312,7 @@ pub fn History.edge_sums(mut h: History, st: Store, edge: [u32], limits: PathSpe
 /// A blob of a list of differences under the number it has here.
 pub fn History.take_blob(mut h: History, d: TreeDiffs, b: u64) -> u32 {
     let (id, fresh) = h.blobs.add(d.blobs.id(b), 0)
-    if fresh { h.links.d.push(d.links[b]) }
+    if fresh { h.links.d.push(d.links[b]) } else if h.links.byte(id.to_u64()) != d.links[b] { h.mixed = true }
     id
 }
 

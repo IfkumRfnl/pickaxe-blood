@@ -49,6 +49,8 @@ CASES = [
         ["-Sfoo -n1 --oneline", "-Sfoo -n2 --oneline", "-Sfoo -n3 --oneline", "-Sfoo -n4 --oneline", "-Sfoo -n5 --oneline", "-Gfoo -n2 -p", "-Sfoo -n1 -- b", "PICKAXE_WAY=newest ! -Sfoo -n5 --oneline"]),
     ("a tree is gone behind the last hit", BASE + "for i in 1 2 3 4 5 6; do echo foo$i >> d/b; git add .; c more$i; done; y=$(git rev-parse HEAD~3^{tree}); rm -f .git/objects/$(echo $y | cut -c1-2)/$(echo $y | cut -c3-)", "r",
         ["-Sfoo -n1 --oneline", "-Sfoo -n2 --oneline", "-Sfoo -n3 --oneline", "-Sfoo -n4 --oneline", "-Sfoo -n1 --oneline -- d", "-Sfoo -n3 --oneline -- d"]),
+    ("a submodule with the id of a file", BASE + "git update-index --add --cacheinfo 160000,$(git rev-parse HEAD:a),s; c link; git rm -q --cached a; c gone; git update-index --cacheinfo 100644,$(git rev-parse HEAD:d/b),s; c file", "r",
+        ["-SSubproject", "-SSubproject -n1 -p", "-Gcommit --stat", "-Sfoo --raw", "-Sfoo -p -- s", "-GSub -n1 -- s d"]),
     ("whole folders come and go", BASE + "mkdir -p x/y/z q; for i in $(seq 80); do echo line $i > x/y/f$i; echo other $i > x/y/z/g$i; done; echo foo > x/y/z/zz; git add .; c came; git rm -qr x; c went; echo '*.txt -diff' > .gitattributes; echo foo > q/a.txt; git add .; c attributes; "
         "mkdir w; echo foo > w/a.txt; printf 'foo\\0' > w/b; git add .; c binary; mkdir v; echo foo > v/c; git add .; c plain; git mv v u; c moved; mkdir t; cp u/c t/c; git rm -qr w; git add .; c 'came and went'", "r",
         [look + " -n%d --oneline" % n for look in ("-Sfoo", "-Gfoo", "-Gfoo --no-renames", "-Gfoo -a") for n in (1, 2, 3, 4, 9)] + ["-Sother -n2 --oneline", "-Gother -n1 --name-only", "PICKAXE_HEAVY=1 PICKAXE_WAY=newest ! -Gfoo -n9 --oneline"]),
