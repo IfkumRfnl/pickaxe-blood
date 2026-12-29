@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Tests the harness: a stand-in that is git must show no difference, each stand-in with a planted bug must be caught.
+"""Tests the harness: a stand-in that is git must show no difference, each stand-in with a planted bug must be caught. Those with
+one wrong place in a patch or in --stat are for patches.py.
 
   selftest.py [--git G] [--seconds N]      N: how long a bug may stay unnoticed (default 40)
 """
@@ -11,7 +12,7 @@ import sys
 import time
 
 from common import find_git, new_scratch
-from standin import BUGS
+from standin import BUGS, PRINTS
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 NEED_INDEX = ("stale", "stale-objects", "trusting", "torn", "needs-cache")
@@ -38,22 +39,23 @@ def main():
         for name, args in (("fuzz", ("compare.py", ["fuzz"], right, *saved("--time", str(o.seconds)))),
                            ("attack", ("index_attack.py", [], right, *saved("--time", str(o.seconds)))),
                            ("walks", ("walks.py", [], right, *saved("--time", str(o.seconds)))),
+                           ("patches", ("patches.py", [], right, *saved("--time", str(o.seconds)))),
                            ("upstream", ("upstream.py", ["cases"], right))):
             if o.only:
                 continue
             text, _ = go(*args)
-            last = [x for x in text.splitlines() if "comparisons in" in x or x.startswith("upstream:")]
+            last = [x for x in text.splitlines() if "comparisons in" in x or x.startswith(("upstream:", "patches:"))]
             fine = "DIFFERENCES: 0" in text and "HARNESS" not in text or name == "upstream" and "FAILED 0" in text
             wrong += not fine
             print("%-4s right program, %s: %s" % ("ok" if fine else "BAD", name, " ".join(last)), flush=True)
             if not fine:
                 print(text[-3000:])
-        for bug, what in BUGS.items():
+        for bug, what in {**BUGS, **PRINTS}.items():
             if bug == "none" or o.only and bug != o.only:
                 continue
             program = "%s %s" % (os.path.join(HERE, "standin.py"), bug)
             more = saved("--time", str(o.seconds), "--keep-going", "1")
-            text, took = go("index_attack.py", [], program, *more) if bug in NEED_INDEX else go("compare.py", ["fuzz"], program, *more)
+            text, took = go("index_attack.py", [], program, *more) if bug in NEED_INDEX else go("patches.py", [], program, *more, "--shrink", "20") if bug in PRINTS else go("compare.py", ["fuzz"], program, *more)
             first = next((x for x in text.splitlines() if x.startswith("DIFFERENCE ")), None)
             wrong += first is None or "HARNESS" in text
             lines = text.splitlines()

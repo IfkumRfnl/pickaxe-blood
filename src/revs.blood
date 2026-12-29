@@ -96,8 +96,8 @@ const PLACES: [str; 6] = ["", "refs/", "refs/tags/", "refs/heads/", "refs/remote
 
 /// The commit that `name` stands for. Only what is certain is answered: a name that git would warn
 /// about, look for in the reflog or fail on is a `Handoff`. `passed` gets the commits on the way there:
-/// git has read them, and that shows in histories with odd dates.
-pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, name: str, mut passed: Vec<u8>) -> Vec<u8> needs { std.sys.Fs } fails { Handoff } {
+/// git has read them, and that shows in histories with odd dates. `graph`: the commit-graph, or nothing.
+pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, graph: [GraphLayer], name: str, mut passed: Vec<u8>) -> Vec<u8> needs { std.sys.Fs } fails { Handoff } {
     let cut = name.len()
     for i in 0..name.len() { if name.byte(i) == '^' || name.byte(i) == '~' { cut = i; break } }
     let base: str = name[0..cut].clone()
@@ -146,7 +146,10 @@ pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, name: str, mut passe
         if i < name.len() && name.byte(i) != '^' && name.byte(i) != '~' { fail Handoff { why: "the revision $name is not simple" } }
         if digits == 0 { n = 1 }
         if op == '^' && n == 0 { continue }
-        for _ in 0..(if op == '~' { n } else { 1 }) {
+        let left: u64 = if op == '~' { n } else { 1 }
+        while left > 0 {
+            if op == '~' && graph.len() > 0 { left -= go_back(graph, mut oid, left, mut passed); if left == 0 { break } }
+            left -= 1
             passed.push_bytes(oid)
             let slot = r.load_oid(st, oid)?
             let ps = parents_in(r.data[slot])

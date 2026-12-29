@@ -48,7 +48,7 @@ class Attack:
     def choose(self):
         """Questions that git answers, most of them with some output, and at most one that the program hands over: those say
         little about an index. Where all are handed over, few repositories are enough."""
-        maker, handed = gen_query.Maker(self.rng, self.repo, self.o.few_hits), 0
+        maker, handed = gen_query.Maker(self.rng, self.repo, self.o.few_hits, self.o.prints), 0
         for _ in range(200):
             q = maker.query()
             r = self.asker.git(q)
@@ -535,7 +535,7 @@ class Attack:
                 shutil.copytree(self.cache, os.path.join(self.root, "older"), dirs_exist_ok=True)
 
     def fresh_queries(self, n):
-        maker, out = gen_query.Maker(self.rng, self.repo, self.o.few_hits), []
+        maker, out = gen_query.Maker(self.rng, self.repo, self.o.few_hits, self.o.prints), []
         for _ in range(30):
             q = maker.query()
             if len(out) < n and self.asker.git(q).code == 0:

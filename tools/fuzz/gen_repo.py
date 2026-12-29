@@ -24,6 +24,7 @@ import struct
 import sys
 import zlib
 
+import prints
 from common import base_env, find_git, pick, side_job
 from graphs import NEVER, write_graph
 
@@ -315,12 +316,13 @@ class Repo:
 
 
 class Builder:
-    def __init__(self, seed, commits=None, plain=False, variant=None, shapes=()):
-        """shapes: any of SHAPES, whatever the variant is. plain: only what every git accepts, one pack or loose (for tests of the harness itself)."""
+    def __init__(self, seed, commits=None, plain=False, variant=None, shapes=(), prints=False):
+        """prints: often with settings that change patches and --stat. shapes: any of SHAPES, whatever the variant is. plain: only what every git accepts, one pack or loose (for tests of the harness itself)."""
         rng = self.rng = random.Random(seed)
         named = (variant or "").split(",")   # several shapes at once: "saves,converts"
         if set(named) <= set(SHAPES):
             variant, shapes = None, tuple(shapes) + tuple(named)
+        self.prints = prints
         self.odd = 0 if plain else pick(rng, [(5, 0.0), (4, 0.05), (1, 0.3)])
         self.plain = plain
         self.variant, self.shapes = variant, shapes
@@ -1196,6 +1198,10 @@ class Builder:
                 config += "[%s]\n\t%s = %s\n" % (section, name, value)
                 facts.features.append("config " + item)
             config += "[pretty]\n\tmine = format:%h|%s\n"
+        if not self.plain and rng.random() < (0.5 if self.prints else 0.04):
+            items = prints.settings(rng, 0)
+            config += prints.config_text(items)
+            facts.features += ["config %s=%s" % x for x in items]
 
         work = {}
         if not bare:
@@ -1262,6 +1268,8 @@ class Builder:
         facts.dates = sorted(n[2] for n in self.nodes)
         facts.env["TZ"] = rng.choice(TIMEZONES)
         facts.env["LC_ALL"] = rng.choice(["C", "C.UTF-8", "en_US.UTF-8"])
+        if self.prints and not self.plain:
+            facts.env.update(prints.variables(rng))
         if facts.cwd == "repo" and not bare:
             facts.subdirs = sorted({p.split(b"/")[0] for p in work if b"/" in p})
             facts.subdirs = [d for d in facts.subdirs if os.path.isdir(os.path.join(os.fsencode(top), d))]

@@ -37,11 +37,11 @@ pub fn Painted.join(mut p: Painted, move o: Painted) {
     p.patch.push_bytes(o.patch)
 }
 
-/// Appends all that is shown, in git's order.
-pub fn Painted.print(p: Painted, s: Shape, columns: i64, mut out: std.bytes.Bytes) fails { NeedsGit } {
+/// Appends all that is shown, in git's order. `table`: `--stat`, laid out.
+pub fn Painted.print(p: Painted, s: Shape, table: [u8], mut out: std.bytes.Bytes) {
     out.push_bytes(p.raw)
     out.push_bytes(p.numbers)
-    if s.stat { p.stats.print(s, columns, mut out)? }
+    out.push_bytes(table)
     if s.short { p.stats.print_sum(mut out) }
     out.push_bytes(p.summary)
     if s.patch {
@@ -82,9 +82,10 @@ pub fn Painter.new(q: Query, place: Place, packs: [str], homes: [u64]) -> Painte
     let options = case.options.clone()
     options.attrs = .None
     options.inside = []
+    let (where, latin) = head_locale()
     Painter {
         shape: q.shape.clone(), probe: case.probe.clone(), options, scratch,
-        attrs: (try Attributes.open(place.dir, place.repo, place.config, q.textconv)).ok(), rename: RenameScratch.new(), hunker: Hunker.new(), heads: Heads.new(place.config, q.shape.version.to_u32(), locale()),
+        attrs: (try Attributes.open(place.dir, place.repo, place.config, q.textconv)).ok(), rename: RenameScratch.new(), hunker: Hunker.new(), heads: Heads.new(place.config, q.shape.version.to_u32(), where, latin),
         abbrev: .None, packs: packs.to_vec(), homes: homes.to_vec(), midx: place.config.flag("core.multipackindex", true)?, usual: place.config.abbrev()?, least: q.abbrev, line: [], lines: [],
     }
 }
@@ -101,7 +102,7 @@ pub fn Painter.like(p: Painter) -> Painter {
 
 /// How the files at a path are treated, and the driver that its attribute names.
 priv fn Painter.about(mut p: Painter, path: [u8], mode: u32) -> About needs { std.sys.Fs } fails { NeedsGit } {
-    if !is_regular(mode) { return About { kind: AS_AUTO, driver: "" } }
+    if !is_regular(mode) { return About { kind: AS_AUTO, driver: "default" } }
     let .Some(a) = std.mem.replace(mut p.attrs, .None) else { fail NeedsGit { why: "the attributes are not known" } }
     let found = a.about(path) catch { Handoff { why } => fail NeedsGit { why } }
     p.attrs = .Some(move a)
@@ -350,8 +351,9 @@ priv fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x:
         p.paint_counts(s, x, binary, come, gone, mut out)?
     }
     if !p.shape.patch { return }
-    let rule = p.heads.rule(old_about.driver)
-    if rule == 0 { rule = p.heads.rule(new_about.driver) }
+    // The rule for the text after `@@`: that of the old file, or of the new one if the old one has none of its own.
+    let rule = if old_about.driver.is_empty() { 0 } else { p.heads.rule(old_about.driver)? }
+    if rule == 0 && !new_about.driver.is_empty() { rule = p.heads.rule(new_about.driver)? }
     let text = p.options.as_text
     if x.state == 'T' {
         // A file that turns into a link is shown as gone, and the link as new.

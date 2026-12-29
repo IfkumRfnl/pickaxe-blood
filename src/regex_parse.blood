@@ -1,6 +1,7 @@
 /// Regular expression syntax: a port of the parser in glibc's regcomp.c (the same as git's
-/// compat/regex) for REG_EXTENDED | REG_NEWLINE. The tree has glibc's exact shape, because the
-/// automaton built from it depends on the shape in corner cases.
+/// compat/regex) for REG_EXTENDED | REG_NEWLINE, and for REG_NEWLINE alone, the basic syntax. The
+/// tree has glibc's exact shape, because the automaton built from it depends on the shape in corner
+/// cases.
 namespace pickaxe
 
 /// The pattern can't be guaranteed to mean here what it means to the C library: let git do it.
@@ -52,6 +53,9 @@ priv struct RxTree {
     /// Made by a repetition. glibc confuses these with nodes it duplicated for a constraint, so
     /// that `(^b){2}` matches "bb".
     copied: bool = false
+    /// A group that may be passed over: an empty match of it does not count when it had one before.
+    /// glibc forgets this for the copies in `(a){0,3}`.
+    optional: bool = false
 }
 
 /// Which character classes a set needs to know about non-ASCII characters.
@@ -92,6 +96,10 @@ priv struct RxParser {
     at: u64
     icase: bool
     utf8: bool
+    /// The syntax without REG_EXTENDED, where `\(` is a group and `(` a character.
+    basic: bool = false
+    /// The next token begins an expression, a group or an alternative: `^` is an anchor there.
+    begins: bool = false
     tok: RxTok
     /// The token's byte, or in UTF-8 its character when that isn't ASCII.
     ch: u32
@@ -245,11 +253,23 @@ priv fn RxParser.advance(mut p: RxParser) {
             'W' => .NotWord,
             's' => .Space,
             'S' => .NotSpace,
+            _ => if p.basic { rx_basic_operator(e) } else { .Char },
+        }
+        return
+    }
+    let from = p.at
+    p.at += p.width()
+    if p.basic {
+        p.tok = match c {
+            '*' => .Star,
+            '[' => .OpenBracket,
+            '.' => .Dot,
+            '^' => if p.begins || from == 0 { p.anchor(RX_PREV_NEWLINE) } else { .Char },
+            '$' => if p.ends_here() { p.anchor(RX_NEXT_NEWLINE) } else { .Char },
             _ => .Char,
         }
         return
     }
-    p.at += p.width()
     p.tok = match c {
         '|' => .Alt,
         '*' => .Star,
@@ -265,6 +285,33 @@ priv fn RxParser.advance(mut p: RxParser) {
         '$' => p.anchor(RX_NEXT_NEWLINE),
         _ => .Char,
     }
+}
+
+/// The first token of an expression, a group or an alternative.
+priv fn RxParser.begin(mut p: RxParser) {
+    p.begins = true
+    p.advance()
+    p.begins = false
+}
+
+/// In the basic syntax these are ordinary characters without the backslash.
+priv fn rx_basic_operator(c: u8) -> RxTok {
+    match c {
+        '|' => .Alt,
+        '+' => .Plus,
+        '?' => .Question,
+        '{' => .OpenBrace,
+        '}' => .CloseBrace,
+        '(' => .OpenGroup,
+        ')' => .CloseGroup,
+        _ => .Char,
+    }
+}
+
+/// Is this the end of a basic pattern, or of a group or an alternative in it? Only there `$` is an
+/// anchor.
+priv fn RxParser.ends_here(p: RxParser) -> bool {
+    p.at >= p.text.len() || p.text[p.at] == '\\' && (p.peek(p.at + 1, ')') || p.peek(p.at + 1, '|'))
 }
 
 priv fn RxParser.anchor(mut p: RxParser, constraint: u32) -> RxTok {
@@ -285,7 +332,7 @@ priv fn RxParser.width(mut p: RxParser) -> u64 {
 
 /// The whole pattern: its tree followed by the end mark.
 priv fn rx_parse(mut p: RxParser) -> u32 fails { RegexError } {
-    p.advance()
+    p.begin()
     let tree = p.alternatives(0)?
     let end = rx_node(mut p, .End, RX_NONE, RX_NONE, 0)?
     if tree == RX_NONE { end } else { rx_node(mut p, .Cat, tree, end, 0)? }
@@ -299,7 +346,7 @@ priv fn RxParser.alternatives(mut p: RxParser, nest: u64) -> u32 fails { RegexEr
     if nest > RX_MAX_NEST { rx_refuse("deeply nested groups")? }
     let tree = p.branch(nest)?
     while p.tok == .Alt {
-        p.advance()
+        p.begin()
         let other = if p.at_branch_end(nest) { RX_NONE } else { p.branch(nest)? }
         tree = rx_node(mut p, .Alt, tree, other, 0)?
     }
@@ -324,12 +371,13 @@ priv fn RxParser.expression(mut p: RxParser, nest: u64) -> u32 fails { RegexErro
     match p.tok {
         // `}` alone, and `)` with nothing to close, are ordinary characters.
         .Char | .CloseBrace | .CloseGroup => {
+            if p.basic && p.tok == .CloseGroup { rx_refuse("an unmatched \\)")? }
             tree = p.character()?
         }
         .OpenGroup => {
             let number = p.groups
             p.groups += 1
-            p.advance()
+            p.begin()
             let body = RX_NONE
             if p.tok != .CloseGroup {
                 body = p.alternatives(nest + 1)?
@@ -342,7 +390,10 @@ priv fn RxParser.expression(mut p: RxParser, nest: u64) -> u32 fails { RegexErro
         }
         .BackRef => rx_refuse("a backreference")?,
         .Backslash => rx_refuse("a trailing backslash")?,
-        .OpenBrace | .Star | .Plus | .Question => rx_refuse("a repetition of nothing")?,
+        .OpenBrace | .Star | .Plus | .Question => {
+            if !p.basic || p.tok == .OpenBrace { rx_refuse("a repetition of nothing")? }
+            tree = p.character()?
+        }
         .Anchor => {
             if p.arg == RX_WORD_DELIM {
                 let a = rx_node(mut p, .Anchor, RX_NONE, RX_NONE, RX_PREV_NOTWORD | RX_NEXT_WORD)?
@@ -382,6 +433,7 @@ priv fn RxParser.expression(mut p: RxParser, nest: u64) -> u32 fails { RegexErro
     p.advance()
     while p.tok == .Star || p.tok == .Plus || p.tok == .Question || p.tok == .OpenBrace {
         tree = p.repeat(tree)?
+        if p.basic && (p.tok == .Star || p.tok == .OpenBrace) { rx_refuse("a repetition of a repetition")? }
     }
     tree
 }
@@ -497,6 +549,7 @@ priv fn RxParser.repeat(mut p: RxParser, operand: u32) -> u32 fails { RegexError
         elem = p.duplicate(elem)?
         before = tree
     }
+    if elem != RX_NONE && p.tree[elem.to_u64()].kind == .Group { p.tree[elem.to_u64()].optional = true }
     let tree = rx_node(mut p, if high == -1 { .Star } else { .Alt }, elem, RX_NONE, 0)?
     let i = low + 2
     while i <= high {

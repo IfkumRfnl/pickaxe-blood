@@ -1,0 +1,126 @@
+/// The Blood side of driver.c: reads its cases on stdin and writes the same answers.
+///
+///   heads_fuzz LOCALE VERSION < cases > actual     LOCALE: bytes, utf8, either, windows, mac or unknown
+///   heads_fuzz time NAME LOCALE < text             how fast it is
+namespace heads_fuzz
+
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
+    if args.len() == 3 { return time(args, input)? }
+    let d: [u8] = input
+    let locale = locale_of(args[0])
+    let version = (std.num.parse_u64(args[1]) ?? 2098).to_u32()
+    let out = std.bytes.Bytes.new()
+    let heads = pickaxe.Heads.new(pickaxe.Config.parse(b""), version, locale, true)
+    let at: u64 = 0
+    let first: u64 = 0
+    let count: u64 = 0
+    while at < d.len() {
+        let kind = d[at]
+        let n = std.bytes.load_u16_le(d, at + 1).to_u64()
+        let text = d[at + 3..at + 3 + n]
+        at += 3 + n
+        let lines = std.bytes.load_u32_le(d, at)
+        at += 4
+        if lines != 0xffff_ffff {
+            count = lines.to_u64()
+            first = at
+            for _ in 0..count { at += 4 + std.bytes.load_u32_le(d, at).to_u64() }
+        }
+        if kind == 0 {
+            answer(mut heads, std.text.from_utf8_lossy(text), d, first, count, mut out)?
+        } else {
+            let setting = std.bytes.Bytes.new()
+            setting.push_str(if kind == 1 { "local\0diff.custom.xfuncname\n" } else { "local\0diff.custom.funcname\n" })
+            setting.push_bytes(text)
+            setting.push_byte(0)
+            // Half of them as another core would have it.
+            let own = pickaxe.Heads.new(pickaxe.Config.parse(setting), version, locale, true)
+            if n % 2 == 1 { own = own.like() }
+            answer(mut own, "custom", d, first, count, mut out)?
+        }
+        if out.len() > 1 << 20 {
+            std.sys.Stdio.write_out(out)?
+            out.clear()
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+}
+
+priv fn locale_of(name: str) -> pickaxe.HeadLocale {
+    if name == "bytes" { return .Bytes }
+    if name == "utf8" { return .Utf8 }
+    if name == "either" { return .Either }
+    if name == "windows" { return .Windows }
+    if name == "mac" { return .Mac }
+    .Unknown
+}
+
+priv fn answer(mut heads: pickaxe.Heads, driver: str, d: [u8], first: u64, count: u64, mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let rule: Option<u32> = try { .Some(heads.rule(driver)?) } catch { pickaxe.NeedsGit { .. } => .None }
+    let at = first
+    for _ in 0..count {
+        let n = std.bytes.load_u32_le(d, at).to_u64()
+        let line = d[at + 4..at + 4 + n]
+        at += 4 + n
+        let len: u32 = 0xffff_fffe
+        let sum: u32 = 1
+        if rule is .Some(r) {
+            sum = 0
+            let found = try { heads.find(r, line)? } catch { pickaxe.NeedsGit { .. } => .Some((1, 0)) }
+            match found {
+                .None => { len = 0xffff_ffff }
+                .Some((from, to)) => {
+                    if from <= to {
+                        len = (to - from).to_u32()
+                        sum = sum_of(line[from..to])
+                    }
+                }
+            }
+        }
+        out.push_u32_le(len)
+        out.push_u32_le(sum)
+        if out.len() > 1 << 22 {
+            std.sys.Stdio.write_out(out)?
+            out.clear()
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn sum_of(d: [u8]) -> u32 {
+    let h: u32 = 2166136261
+    for c in d { h = (h ^ c.to_u32()) * 16777619 }
+    h
+}
+
+priv fn time(args: Vec<str>, d: [u8]) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let heads = pickaxe.Heads.new(pickaxe.Config.parse(b""), 2098, locale_of(args[2]), true)
+    let t = std.perf.now_ns()
+    let rule = heads.rule(args[1]) catch { pickaxe.NeedsGit { .. } => return }
+    let compiled = std.perf.now_ns() - t
+    let t2 = std.perf.now_ns()
+    for _ in 0..200 {
+        let other = heads.like()
+        let _ = other.rule(args[1]) catch { pickaxe.NeedsGit { .. } => 0 }
+    }
+    let again = (std.perf.now_ns() - t2) / 200
+    let ends: Vec<u64> = []
+    let at: u64 = 0
+    while at < d.len() {
+        at = std.num.min(std.bytes.find_byte(d, at, d.len(), '\n') + 1, d.len())
+        ends.push(at)
+    }
+    for round in 0..3 {
+        let t0 = std.perf.now_ns()
+        let found: u64 = 0
+        let start: u64 = 0
+        for end in ends {
+            if try { heads.find(rule, d[start..end])? is .Some(_) } catch { pickaxe.NeedsGit { .. } => false } { found += 1 }
+            start = end
+        }
+        let t1 = std.perf.now_ns()
+        if round == 2 { std.sys.Stdio.write_out("${args[1]}: ${ends.len()} lines, $found heads, ${(t1 - t0) * 10 / ends.len()} tenths of a ns per line, compiled in ${compiled / 1000} us, the next time in ${again / 1000}\n")? }
+    }
+}

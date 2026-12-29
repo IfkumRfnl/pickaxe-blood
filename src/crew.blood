@@ -36,6 +36,8 @@ pub struct Job {
     /// The commit, by its place in the queue, and its trees.
     at: u64
     trees: Vec<u8>
+    /// The files that it changes, if the walk has found that out already.
+    list: Option<TreeDiffs>
     /// How much may be unpacked for it.
     room: u64
     /// Which part of the commit it is, and its files; or all of it, `NO_PART`.
@@ -63,6 +65,9 @@ pub linear struct Crew {
     job_door: std.sync.Sink<Job>
     errands: std.sync.Shared<std.sync.Channel<Errand>>
     errand_door: std.sync.Sink<Errand>
+    /// Files of the hit in front that are to be painted. They come before all other jobs.
+    paints: std.sync.Shared<std.sync.Channel<Job>>
+    paint_door: std.sync.Sink<Job>
     notes: std.sync.Channel<Note>
     reports: std.sync.Channel<Report>
     /// The pack files, to be opened by each helper for itself.
@@ -74,11 +79,12 @@ linear struct Kit {
     looker: Looker
     limits: PathSpec
     packs: Vec<str>
-    dirs: Vec<str>
+    places: Vec<ObjectDir>
     sizes: Sizes
     signals: std.sync.Shared<Signals>
     jobs: std.sync.Shared<std.sync.Channel<Job>>
     errands: std.sync.Shared<std.sync.Channel<Errand>>
+    paints: std.sync.Shared<std.sync.Channel<Job>>
     notes: std.sync.Sink<Note>
     reports: std.sync.Sink<Report>
     /// Its own handle: there is nobody to give it to.
@@ -91,7 +97,9 @@ pub fn Crew.new(move packs: Vec<str>) -> Crew {
     let job_door = jobs.sink()
     let errands = std.sync.Channel.new<Errand>(0)
     let errand_door = errands.sink()
-    Crew { jobs: std.sync.Shared.new(move jobs), job_door: move job_door, errands: std.sync.Shared.new(move errands), errand_door: move errand_door, notes: std.sync.Channel.new(0), reports: std.sync.Channel.new(0), packs: move packs }
+    let paints = std.sync.Channel.new<Job>(0)
+    let paint_door = paints.sink()
+    Crew { paints: std.sync.Shared.new(move paints), paint_door: move paint_door, jobs: std.sync.Shared.new(move jobs), job_door: move job_door, errands: std.sync.Shared.new(move errands), errand_door: move errand_door, notes: std.sync.Channel.new(0), reports: std.sync.Channel.new(0), packs: move packs }
 }
 
 /// Enough is known. Whoever is at work stops, and those that wait for some are woken up to hear it.
@@ -103,7 +111,9 @@ pub fn Crew.send_home(c: Crew, st: Store) {
 /// Lets go of everybody, without waiting for them.
 pub fn Crew.dismiss(move c: Crew, st: Store) {
     c.send_home(st)
-    let Crew { jobs, job_door, errands, errand_door, notes, reports, .. } = move c
+    let Crew { jobs, job_door, errands, errand_door, paints, paint_door, notes, reports, .. } = move c
+    std.sync.Sink.release(move paint_door)
+    std.sync.Shared.release_with(move paints) { move x => std.sync.Channel.release(move x) }
     std.sync.Sink.release(move job_door)
     std.sync.Sink.release(move errand_door)
     std.sync.Shared.release_with(move jobs) { move x => std.sync.Channel.release(move x) }
@@ -117,10 +127,14 @@ pub fn Crew.offer(c: Crew, move j: Job) { let _ = c.job_door.send(move j) }
 /// Takes a job that nobody has begun with.
 pub fn Crew.take(c: Crew) -> Option<Job> { std.sync.Shared.with(c.jobs) { x => x.try_recv().ok() } }
 
+/// The same for files that are to be painted.
+pub fn Crew.offer_paint(c: Crew, move j: Job) { let _ = c.paint_door.send(move j) }
+pub fn Crew.take_paint(c: Crew) -> Option<Job> { std.sync.Shared.with(c.paints) { x => x.try_recv().ok() } }
+
 pub fn Crew.send_out(c: Crew, move e: Errand) { let _ = c.errand_door.send(move e) }
 
-/// Wakes a helper up to look for errands.
-pub fn Crew.nudge(c: Crew) { c.offer(Job { ticket: 0, at: 0, trees: [], room: 0, part: NO_PART, files: [], sheet: .None }) }
+/// Wakes a helper up to look for errands and files to paint.
+pub fn Crew.nudge(c: Crew) { c.offer(Job { ticket: 0, at: 0, trees: [], list: .None, room: 0, part: NO_PART, files: [], sheet: .None }) }
 
 /// One more helper. False when there is no thread to be had.
 pub fn Crew.hire(c: Crew, st: Store, limits: PathSpec, move looker: Looker) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Threads } {
@@ -128,7 +142,7 @@ pub fn Crew.hire(c: Crew, st: Store, limits: PathSpec, move looker: Looker) -> b
     let own = std.sync.Channel.new<std.sys.Thread<()>>(0)
     let hand = own.sink()
     let kit = Kit {
-        looker: move looker, limits: limits.clone(), packs: c.packs.clone(), dirs: st.dirs.clone(), sizes: st.sizes, signals: std.sync.Shared.share(st.signals), jobs: c.jobs.share(), errands: c.errands.share(),
+        looker: move looker, limits: limits.clone(), packs: c.packs.clone(), places: st.places.clone(), sizes: st.sizes, signals: std.sync.Shared.share(st.signals), jobs: c.jobs.share(), errands: c.errands.share(), paints: c.paints.share(),
         notes: c.notes.sink(), reports: c.reports.sink(), own: move own,
     }
     let made = std.sys.Thread.spawn(move kit) { move k => k.help() }
@@ -147,7 +161,8 @@ pub fn leave_alone(move t: std.sys.Thread<()>, hand: std.sync.Sink<std.sys.Threa
 }
 
 priv fn Kit.release(move k: Kit) {
-    let Kit { signals, jobs, errands, notes, reports, own, .. } = move k
+    let Kit { signals, jobs, errands, paints, notes, reports, own, .. } = move k
+    std.sync.Shared.release_with(move paints) { move x => std.sync.Channel.release(move x) }
     std.sync.Shared.release(move signals)
     std.sync.Shared.release_with(move jobs) { move x => std.sync.Channel.release(move x) }
     std.sync.Shared.release_with(move errands) { move x => std.sync.Channel.release(move x) }
@@ -175,7 +190,7 @@ priv fn Kit.work(mut k: Kit, mut maps: Vec<std.ReadMap>) needs { std.sys.Fs } fa
     } }
     let packs: Vec<PackView> = []
     for i in 0..k.packs.len() { packs.push(PackView.open(maps[i * 2].view_of(), maps[i * 2 + 1].view_of())?) }
-    let st = Store.new(move packs, k.dirs, k.sizes, k.signals)
+    let st = Store.new(move packs, k.places, k.sizes, k.signals)
     let scout = Scout.new(k.sizes.reader(5_000_000))
     scout.reader.helps = true
     while !st.is_dismissed() {
@@ -187,14 +202,24 @@ priv fn Kit.work(mut k: Kit, mut maps: Vec<std.ReadMap>) needs { std.sys.Fs } fa
             if !st.is_round(e.round) || st.is_dismissed() { continue }
             let _ = k.reports.send(scout.run(st, k.limits, e))
         }
-        if j.ticket == 0 { continue }
-        let n = k.looker.do_job(st, k.limits, j)
-        // One that was called off has nothing to say.
-        if n.got == OPEN && st.is_dismissed() { return }
-        let _ = k.notes.send(move n)
-        // The note is there by now.
-        st.has_done(j.ticket)
+        while true {
+            let next = std.sync.Shared.with(k.paints) { x => x.try_recv().ok() }
+            let .Some(p) = next else { break }
+            if !k.do_one(st, p) { return }
+        }
+        if j.ticket != 0 { if !k.do_one(st, j) { return } }
     }
+}
+
+/// Does a job and says so. False when the look is over.
+priv fn Kit.do_one(mut k: Kit, st: Store, j: Job) -> bool needs { std.sys.Fs } {
+    let n = k.looker.do_job(st, k.limits, j)
+    // One that was called off has nothing to say.
+    if n.got == OPEN && st.is_dismissed() { return false }
+    let _ = k.notes.send(move n)
+    // The note is there by now.
+    st.has_done(j.ticket)
+    true
 }
 
 /// Does a job.
@@ -208,7 +233,7 @@ pub fn Looker.do_job(mut w: Looker, st: Store, limits: PathSpec, j: Job) -> Note
         return Note { at: j.at, part: j.part, got: if w.judge.reader.is_stopped(st) { OPEN } else { HIT }, work: 1024, heft: 0, counts: [], painted: .Some(move got) }
     }
     let counts: Vec<Counted> = []
-    let got = if j.part == NO_PART { w.settle(st, limits, j.trees, j.room) } else { w.do_part(st, limits, j.trees, j.at, j.files, mut counts) }
+    let got = if j.part == NO_PART { w.settle(st, limits, j.trees, j.list, j.room) } else { w.do_part(st, limits, j.trees, j.list, j.at, j.files, mut counts) }
     let work = w.judge.reader.work - before + 1024
     let painted: Option<Painted> = if got == HIT && j.part == NO_PART { w.paint(st, limits, j.trees, st.sizes.look) } else { .None }
     // A commit costs something even if it is small.

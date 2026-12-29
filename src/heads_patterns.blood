@@ -1,0 +1,42 @@
+/// The built-in diff drivers of git (userdiff.c) from 2.46 to 2.98. Written by tools/heads.mjs: do not edit.
+namespace pickaxe
+
+/// The first and the last release whose drivers are known here.
+priv const HEADS_FIRST: u32 = 2046
+priv const HEADS_LAST: u32 = 2098
+
+/// What a driver looks for, in the releases `from` to `to`.
+priv struct HeadPattern { name: str, from: u32, to: u32, fold: bool, text: str }
+
+priv const HEAD_PATTERNS: [HeadPattern; 30] = [
+    HeadPattern { name: "ada", from: 2046, to: 2098, fold: true, text: "!^(.*[ \t])?(is[ \t]+new|renames|is[ \t]+separate)([ \t].*)?$$\n!^[ \t]*with[ \t].*$$\n^[ \t]*((procedure|function)[ \t]+.*)$$\n^[ \t]*((package|protected|task)[ \t]+.*)$$" },
+    HeadPattern { name: "bash", from: 2046, to: 2049, fold: false, text: "^[ \t]*(([a-zA-Z_][a-zA-Z0-9_]*[ \t]*\\([ \t]*\\))|(function[ \t]+[a-zA-Z_][a-zA-Z0-9_]*(([ \t]*\\([ \t]*\\))|([ \t]+)))[ \t]*(\\{|\\(\\(?|\\[\\[))" },
+    HeadPattern { name: "bash", from: 2050, to: 2098, fold: false, text: "^[ \t]*((([a-zA-Z_][a-zA-Z0-9_]*[ \t]*\\([ \t]*\\))|(function[ \t]+[a-zA-Z_][a-zA-Z0-9_]*(([ \t]*\\([ \t]*\\))|([ \t]+)))).*$$)" },
+    HeadPattern { name: "bibtex", from: 2046, to: 2098, fold: false, text: "(@[a-zA-Z]{1,}[ \t]*\\{{0,1}[ \t]*[^ \t\"@',\\#}{~%]*).*$$" },
+    HeadPattern { name: "cpp", from: 2046, to: 2098, fold: false, text: "!^[ \t]*[A-Za-z_][A-Za-z_0-9]*:[[:space:]]*($$|/[/*])\n^((::[[:space:]]*)?[A-Za-z_].*)$$" },
+    HeadPattern { name: "csharp", from: 2046, to: 2098, fold: false, text: "!(^|[ \t]+)(do|while|for|foreach|if|else|new|default|return|switch|case|throw|catch|using|lock|fixed)([ \t(]+|$$)\n^[ \t]*(([][[:alnum:]@_.](<[][[:alnum:]@_, \t<>]+>)?)+([ \t]+([][[:alnum:]@_.](<[][[:alnum:]@_, \t<>]+>)?)+)+[ \t]*\\([^;]*)$$\n^[ \t]*(([][[:alnum:]@_.](<[][[:alnum:]@_, \t<>]+>)?)+([ \t]+([][[:alnum:]@_.](<[][[:alnum:]@_, \t<>]+>)?)+)+[^;=:,()]*)$$\n^[ \t]*(((static|public|internal|private|protected|new|unsafe|sealed|abstract|partial)[ \t]+)*(class|enum|interface|struct|record)[ \t]+.*)$$\n^[ \t]*(namespace[ \t]+.*)$$" },
+    HeadPattern { name: "css", from: 2046, to: 2098, fold: true, text: "![:;][[:space:]]*$$\n^[:[@.#]?[_a-z0-9].*$$" },
+    HeadPattern { name: "dts", from: 2046, to: 2098, fold: false, text: "!;\n!=\n^[ \t]*((/[ \t]*\\{|&?[a-zA-Z_]).*)" },
+    HeadPattern { name: "elixir", from: 2046, to: 2098, fold: false, text: "^[ \t]*((def(macro|module|impl|protocol|p)?|test)[ \t].*)$$" },
+    HeadPattern { name: "fortran", from: 2046, to: 2098, fold: true, text: "!^([C*]|[ \t]*!)\n!^[ \t]*MODULE[ \t]+PROCEDURE[ \t]\n^[ \t]*((END[ \t]+)?(PROGRAM|MODULE|BLOCK[ \t]+DATA|([^!'\" \t]+[ \t]+)*(SUBROUTINE|FUNCTION))[ \t]+[A-Z].*)$$" },
+    HeadPattern { name: "fountain", from: 2046, to: 2098, fold: true, text: "^((\\.[^.]|(int|ext|est|int\\.?/ext|i/e)[. ]).*)$$" },
+    HeadPattern { name: "golang", from: 2046, to: 2098, fold: false, text: "^[ \t]*(func[ \t]*.*(\\{[ \t]*)?)\n^[ \t]*(type[ \t].*(struct|interface)[ \t]*(\\{[ \t]*)?)" },
+    HeadPattern { name: "html", from: 2046, to: 2098, fold: false, text: "^[ \t]*(<[Hh][1-6]([ \t].*)?>.*)$$" },
+    HeadPattern { name: "ini", from: 2050, to: 2098, fold: false, text: "^[ \t]*\\[[^]]+\\]" },
+    HeadPattern { name: "java", from: 2046, to: 2098, fold: false, text: "!^[ \t]*(catch|do|for|if|instanceof|new|return|switch|throw|while)\n^[ \t]*(([a-z-]+[ \t]+)*(class|enum|interface|record)[ \t]+.*)$$\n^[ \t]*(([A-Za-z_<>&][][?&<>.,A-Za-z_0-9]*[ \t]+)+[A-Za-z_][A-Za-z_0-9]*[ \t]*\\([^;]*)$$" },
+    HeadPattern { name: "kotlin", from: 2046, to: 2098, fold: false, text: "^[ \t]*(([a-z]+[ \t]+)*(fun|class|interface)[ \t]+.*)$$" },
+    HeadPattern { name: "markdown", from: 2046, to: 2098, fold: false, text: "^ {0,3}#{1,6}[ \t].*" },
+    HeadPattern { name: "matlab", from: 2046, to: 2098, fold: false, text: "^[[:space:]]*((classdef|function)[[:space:]].*)$$|^(%%%?|##)[[:space:]].*$$" },
+    HeadPattern { name: "objc", from: 2046, to: 2098, fold: false, text: "!^[ \t]*(do|for|if|else|return|switch|while)\n^[ \t]*([-+][ \t]*\\([ \t]*[A-Za-z_][A-Za-z_0-9* \t]*\\)[ \t]*[A-Za-z_].*)$$\n^[ \t]*(([A-Za-z_][A-Za-z_0-9]*[ \t]+)+[A-Za-z_][A-Za-z_0-9]*[ \t]*\\([^;]*)$$\n^(@(implementation|interface|protocol)[ \t].*)$$" },
+    HeadPattern { name: "pascal", from: 2046, to: 2098, fold: false, text: "^(((class[ \t]+)?(procedure|function)|constructor|destructor|interface|implementation|initialization|finalization)[ \t]*.*)$$\n^(.*=[ \t]*(class|record).*)$$" },
+    HeadPattern { name: "perl", from: 2046, to: 2098, fold: false, text: "^package .*\n^sub [[:alnum:]_':]+[ \t]*(\\([^)]*\\)[ \t]*)?(:[^;#]*)?(\\{[ \t]*)?(#.*)?$$\n^(BEGIN|END|INIT|CHECK|UNITCHECK|AUTOLOAD|DESTROY)[ \t]*(\\{[ \t]*)?(#.*)?$$\n^=head[0-9] .*" },
+    HeadPattern { name: "php", from: 2046, to: 2098, fold: false, text: "^[\t ]*(((public|protected|private|static|abstract|final)[\t ]+)*function.*)$$\n^[\t ]*((((final|abstract)[\t ]+)?class|enum|interface|trait).*)$$" },
+    HeadPattern { name: "python", from: 2046, to: 2098, fold: false, text: "^[ \t]*((class|(async[ \t]+)?def)[ \t].*)$$" },
+    HeadPattern { name: "r", from: 2051, to: 2098, fold: false, text: "^[ \t]*([a-zA-z][a-zA-Z0-9_.]*[ \t]*(<-|=)[ \t]*function.*)$$" },
+    HeadPattern { name: "ruby", from: 2046, to: 2098, fold: false, text: "^[ \t]*((class|module|def)[ \t].*)$$" },
+    HeadPattern { name: "rust", from: 2046, to: 2098, fold: false, text: "^[\t ]*((pub(\\([^\\)]+\\))?[\t ]+)?((async|const|unsafe|extern([\t ]+\"[^\"]+\"))[\t ]+)?(struct|enum|union|mod|trait|fn|impl|macro_rules!)[< \t]+[^;]*)$$" },
+    HeadPattern { name: "scheme", from: 2046, to: 2054, fold: false, text: "^[\t ]*(\\(((define|def(struct|syntax|class|method|rules|record|proto|alias)?)[-*/ \t]|(library|module|struct|class)[*+ \t]).*)$$" },
+    HeadPattern { name: "scheme", from: 2055, to: 2098, fold: false, text: "^(\\(.*)$$\n^[\t ]*(\\(((define|def(struct|syntax|class|method|rules|record|proto|alias)?)[-*/ \t]|(library|module|struct|class)[*+ \t]).*)$$\n^  ?(\\([Dd][Ee][Ff].*)$$" },
+    HeadPattern { name: "swift", from: 2056, to: 2098, fold: false, text: "^[ \t]*((@[A-Za-z_][A-Za-z0-9_]*(\\([^()]*\\))?[ \t]+)*([a-z]+[ \t]+)*(func|init|deinit|subscript|class|struct|enum|protocol|extension|actor)[ \t(?!<].*)$$" },
+    HeadPattern { name: "tex", from: 2046, to: 2098, fold: false, text: "^(\\\\((sub)*section|chapter|part)\\*{0,1}\\{.*)$$" },
+]

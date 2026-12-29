@@ -26,7 +26,7 @@ pub fn Config.open(dir: str, repo: Repo, home: str) -> Config
     let ours = git.read_alone(dir, repo)
     let standing = Standing.none()
     if ours is .Some(s) {
-        standing = Standing.of(repo, git, s.safe)
+        standing = Standing.of(repo, git, s.safe, s.own)
         if is_named_safe(s.safe, if repo.work_tree.is_empty() { repo.git_dir } else { repo.work_tree }) || standing.is_known(notes) {
             let c = Config.parse(s.listing)
             c.version = git.version
@@ -51,7 +51,7 @@ pub fn Config.open(dir: str, repo: Repo, home: str) -> Config
         // The question also checks our own reading. Twice, in case the files changed in between.
         ours = git.read_alone(dir, repo)
         if ours is .Some(s) {
-            if std.bytes.eq(s.listing, said.listing) { Standing.of(repo, git, s.safe).remember(home) }
+            if std.bytes.eq(s.listing, said.listing) { Standing.of(repo, git, s.safe, s.own).remember(home) }
             else if git.read_alone(dir, repo) is .Some(again) {
                 if std.bytes.eq(s.listing, again.listing) { git.alike = false; git.note(home, said.version) }
             }
@@ -190,19 +190,20 @@ pub fn Sources.find(dir: str, repo: Repo, system: str) -> Sources needs { std.sy
     }
     // Git does not look for a repository beyond the file system it starts in.
     let at = dir.clone()
-    let device = device_of(at)?
+    let device = device_of(repo, at)?
     while at != top {
         let up = at.len()
         while up > 0 && at.byte(up - 1) != '/' { up -= 1 }
         if up == 0 || at == "/" { fail Unusual { what: "the repository is not above" } }
         at = if up == 1 { "/" } else { at[0..up - 1].clone() }
-        if device_of(at)? != device { fail Unusual { what: "the repository is on another file system" } }
+        if device_of(repo, at)? != device { fail Unusual { what: "the repository is on another file system" } }
     }
     s
 }
 
-priv fn device_of(dir: str) -> u64 needs { std.sys.Fs } fails { Unusual } {
-    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dir))?.dev } catch { std.sys.IoError { .. } => fail Unusual { what: "a directory does not open" } }
+/// These directories are no links: the path to them was resolved.
+priv fn device_of(repo: Repo, dir: str) -> u64 needs { std.sys.Fs } fails { Unusual } {
+    try { repo.look_at(dir)?.dev } catch { std.sys.IoError { .. } => fail Unusual { what: "a directory does not open" } }
 }
 
 /// The settings without git's help; `.None` when it has to be asked.
@@ -318,6 +319,8 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
         let k = c.keys[i]
         let v = c.values[i]
         c.refuse_odd(i)?
+        // This is the driver of all files that have none.
+        if k.starts_with("diff.default.") && !k.ends_with("funcname") { fail Handoff { why: "$k is set" } }
         if k.starts_with("color.") && lower_text(v) == "always" { fail Handoff { why: "colours are always on" } }
         if (k == "i18n.logoutputencoding" || k == "i18n.commitencoding") && !is_utf8_name(v) { fail Handoff { why: "$k is not UTF-8" } }
         if k == "log.diffmerges" || k == "diff.orderfile" || k == "log.excludedecoration" || k == "log.initialdecorationset" {

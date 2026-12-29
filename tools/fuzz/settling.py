@@ -5,7 +5,8 @@ file says is often made up for by another.
     settling.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N]
 
 Sizes in src/settle.blood that have no switch are reached with real ones: files that are put off because they are large, and
-more files on both sides than are worth an early answer. Saved differences: compare.py replay.
+more files on both sides than are worth an early answer. --prints: with -p, --stat and the like, which need a verdict about every
+file. Saved differences: compare.py replay.
 """
 import os
 import random
@@ -172,8 +173,8 @@ def question(rng, n):
     look = rng.choice(["-Sfoo", "-Sfoo", "-Gfoo", "-Gfoo", "-Gfoo$", "-Sfoo x", "-Sbar", "-G^x", "-G}", "-Gfoo.*foo", "-Gfoo.", "-Gf[^x]*foo", "-SFOO", "-GFOO", "-G^$", "-G.", "-Sfoo\nfoo"])
     more = ["-n%d" % rng.choice([1, 1, 2, 3, 5, 9, 60])] if rng.random() < 0.9 else []
     for _ in range(rng.choice([0, 0, 0, 1, 2])):
-        more += rng.choice([["-i"], ["--no-renames"], ["-a"], ["--first-parent"], ["--skip=%d" % rng.randrange(4)], ["--name-status"], ["-p"], ["--no-textconv"], ["--pickaxe-regex"] if look[1] == "S" else ["-i"], ["--diff-filter=" + rng.choice("AMDR")]])
-    tip = rng.choice([[], [], ["t%d" % rng.randrange(n)], ["--all"]])
+        more += rng.choice([["-i"], ["--no-renames"], ["-a"], ["--first-parent"], ["--skip=%d" % rng.randrange(4)], ["--name-status"], ["-p"], ["--no-textconv"], ["--pickaxe-regex"] if look[1] == "S" else ["-i"], ["--diff-filter=" + rng.choice("AMDR")], ["--reverse"]])
+    tip = rng.choice([[], [], ["t%d" % rng.randrange(n)], ["--all"], [rng.choice(["HEAD", "t%d" % rng.randrange(n)]) + walks.steps(rng, n)]])
     limit = ["--"] + rng.choice([["a"], ["d", "a/b"], ["*.c"], [":!a"], ["many0", "many1"], ["n0", "n1", "a"], ["*.x", "*.t"]]) if rng.random() < 0.3 else []
     return Query([x.encode() for x in [look, "--format=%h %s"] + more + tip + limit])
 

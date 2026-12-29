@@ -47,13 +47,17 @@ pub fn ask_git(dir: str, args: [str]) -> std.bytes.Bytes needs { std.sys.Process
     move said.out
 }
 
-/// Maps every pack that has an index.
-pub fn open_packs(dirs: [str], mut maps: std.Vec<std.ReadMap>, mut names: Vec<str>, mut from: Vec<u64>) needs { std.sys.Fs } fails { Handoff } {
+/// Maps every pack that has an index, and notes what else is there.
+pub fn open_packs(mut dirs: Vec<ObjectDir>, mut maps: std.Vec<std.ReadMap>, mut names: Vec<str>, mut from: Vec<u64>) needs { std.sys.Fs } fails { Handoff } {
     for k in 0..dirs.len() {
-        let folder = "${dirs[k]}/pack"
+        let folder = "${dirs[k].path}/pack"
         let entries = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => continue }
         for e in entries {
-            if !e.name.ends_with(".idx") { continue }
+            if !e.name.ends_with(".idx") {
+                let name = lower_text(e.name)
+                if name == "multi-pack-index" { dirs[k].midx = true } else if name == "multi-pack-index.d" { dirs[k].midx_layers = true }
+                continue
+            }
             let stem = e.name[0..e.name.len() - 4].clone()
             let data = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str("$folder/$stem.pack"))? } catch { std.sys.IoError { .. } => continue }
             maps.push_linear(move data)
@@ -79,8 +83,6 @@ pub fn Stopwatch.lap(mut w: Stopwatch, what: str) needs { std.sys.Stdio } {
     w.last = now
 }
 
-/// Where the index is kept, if there is to be one.
-pub struct IndexFiles { home: str, dir: str, names: Vec<str> }
 
 /// Raised when the index turns out to be damaged: the search starts over without it.
 pub const INDEX_DAMAGED: str = "the index is damaged"
@@ -177,7 +179,27 @@ pub struct Question {
     walk: WalkOptions
 }
 
+/// Whether a name leads back over so many commits that the commit-graph is worth opening for it.
+priv fn goes_far(name: str) -> bool {
+    for i in 0..name.len() { if name.byte(i) == '~' && i + 2 < name.len() && name.byte(i + 1) >= '1' && name.byte(i + 1) <= '9' && name.byte(i + 2) >= '0' && name.byte(i + 2) <= '9' { return true } }
+    false
+}
+
 pub fn Question.read(mut q: Query, place: Place, st: Store, mut r: Reader) -> Question
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { Handoff } {
+    if !q.revs.any({ a => goes_far(a.text) }) || !place.config.flag("core.commitgraph", true)? { return Question.read_with(mut q, place, st, [], mut r)? }
+    // As in git, the way back goes along the graph.
+    let maps = Vec.new_linear<std.ReadMap>()
+    let whole = true
+    for name in graph_files(st.places) { match try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(name)) { .Ok(m) => maps.push_linear(move m), .Err(_) => { whole = false } } }
+    let files = [maps[k].view_of() for k in 0..maps.len()]
+    let layers: Vec<GraphLayer> = if whole { (try open_graph(files)).ok() ?? [] } else { [] }
+    let answer = try Question.read_with(mut q, place, st, layers, mut r)
+    Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
+    (move answer)?
+}
+
+priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphLayer], mut r: Reader) -> Question
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { Handoff } {
     let watch = Stopwatch.start()
     let repo = place.repo
@@ -199,7 +221,7 @@ pub fn Question.read(mut q: Query, place: Place, st: Store, mut r: Reader) -> Qu
             let text = a.text.clone()
             let word: str = if text.starts_with("^") { text[1..].clone() } else { text.clone() }
             let word_is_path = !q.dashdash && path_exists(join(place.dir, word))
-            let as_rev = try { r.name_tips(st, refs, text, flags, mut tip_ids, mut tip_flags, mut bases_of, mut passed)?; "" } catch { Handoff { why } => why.clone() }
+            let as_rev = try { r.name_tips(st, refs, graph, text, flags, mut tip_ids, mut tip_flags, mut bases_of, mut passed)?; "" } catch { Handoff { why } => why.clone() }
             if as_rev.is_empty() {
                 if word_is_path { fail Handoff { why: "$text is both a revision and a file" } }
                 continue
@@ -287,7 +309,12 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         if !question.limits.is_empty() {
             let much: u64 = 0
             for b in loaded.index.ask(make_probe(q, st.sizes)?.texts())? { much += b.1.text.to_u64() }
-            if much >= st.sizes.much { if run_direct(true, q, question, style, place, st, names, from, store, mut r, mut sink, mut known, mut shows)? is .Some(code) { return code } }
+            if much >= st.sizes.much {
+                let twin = store.twin()
+                let answer = try run_direct(true, q, question, style, place, st, names, from, mut twin, mut r, mut sink, mut known, mut shows)
+                twin.release()
+                if (move answer)? is .Some(code) { return code }
+            }
         }
     }
     let Question { refs, tip_ids, tip_flags, bases_of, passed, limits, walk } = move question
@@ -817,7 +844,7 @@ priv fn Finder.read_on(mut f: Finder, mut h: History, index: Index, st: Store, c
 }
 
 /// `A..B`, `A...B`, `^A` and plain names.
-priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, text: str, flags: u8, mut ids: Vec<u8>, mut out: Vec<u8>, mut bases_of: Vec<(u64, u64)>, mut passed: Vec<u8>) needs { std.sys.Fs } fails { Handoff } {
+priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, graph: [GraphLayer], text: str, flags: u8, mut ids: Vec<u8>, mut out: Vec<u8>, mut bases_of: Vec<(u64, u64)>, mut passed: Vec<u8>) needs { std.sys.Fs } fails { Handoff } {
     let dots = text.find("..") ?? text.len()
     let against = flags ^ (UNINTERESTING | BOTTOM)
     if dots < text.len() {
@@ -825,8 +852,8 @@ priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, text: str, flags:
         let both = dots + 2 < text.len() && text.byte(dots + 2) == '.'
         let a: str = text[0..dots].clone()
         let b: str = text[(if both { dots + 3 } else { dots + 2 })..].clone()
-        let x = resolve_commit(mut r, st, refs, if a.is_empty() { "HEAD" } else { a }, mut passed)?
-        let y = resolve_commit(mut r, st, refs, if b.is_empty() { "HEAD" } else { b }, mut passed)?
+        let x = resolve_commit(mut r, st, refs, graph, if a.is_empty() { "HEAD" } else { a }, mut passed)?
+        let y = resolve_commit(mut r, st, refs, graph, if b.is_empty() { "HEAD" } else { b }, mut passed)?
         if both && flags != 0 { fail Handoff { why: "a symmetric range is excluded" } }
         if both { bases_of.push((out.len(), out.len() + 1)) }
         ids.push_bytes(x)
@@ -837,7 +864,7 @@ priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, text: str, flags:
     }
     let not = text.starts_with("^")
     let name: str = if not { text[1..].clone() } else { text.clone() }
-    let x = resolve_commit(mut r, st, refs, name, mut passed)?
+    let x = resolve_commit(mut r, st, refs, graph, name, mut passed)?
     ids.push_bytes(x)
     out.push(if not { against } else { flags })
 }
@@ -1317,14 +1344,17 @@ priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h:
             for p in move done { ready[places[k]] = move p; k += 1 }
         }
         st.is_heard()?
+        let held: u64 = 0
+        for p in ready { held += p.patch.len() + p.raw.len() + p.stats.text.len() }
         let done = s.show(q, place, st, h, hits[at..to], ready, mut r, mut sink)?
         if facts.keeps && !done && s.past.len() < 64 { for k in 0..ready.len() { if ready[k].patch.len() < 1_000_000 { s.past.push((own_oid(h.commits.id(hits[at + k].to_u64())), ready[k].clone())) } } }
         if done { return true }
         sink.flush()
         if sink.closed { return true }
         st.talking.store(true, .Relaxed)
+        // The next window should hold no more than some tens of megabytes of patches, if its hits are like these.
+        size = std.num.clamp(size * 4, 4, std.num.max(48_000_000 / (held / (to - at) + 1), 16))
         at = to
-        size = std.num.min(size * 4, 4096)
     }
     q.max_count >= 0 && !q.reverse && s.shown >= q.max_count
 }
@@ -1349,20 +1379,20 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
     // Those that git has to print, as many as stand next to each other.
     let foreign: Vec<u32> = []
     let why_foreign = ""
+    let table = std.bytes.Bytes.new()
     for n in 0..hits.len() {
         let c = hits[n]
         if q.max_count >= 0 && !q.reverse && s.shown >= q.max_count { break }
         s.shown += 1
+        table.clear()
         if n < painted.len() {
             let p = painted[n]
-            if !p.why.is_empty() || p.files == 0 {
-                if p.why == HALTED { fail Handoff { why: HALTED } }
-                if p.why == OBJECT_MISSING { why_foreign = OBJECT_MISSING } else { why_foreign = if p.why.is_empty() { "a hit without a file" } else { p.why.clone() } }
-                foreign.push(c)
-                continue
-            }
+            if p.why == HALTED { fail Handoff { why: HALTED } }
+            why_foreign = if p.why.is_empty() && p.files == 0 { "a hit without a file" } else { p.why.clone() }
+            if why_foreign.is_empty() && q.shape.stat { why_foreign = try { p.stats.print(q.shape, s.columns, mut table)?; "" } catch { NeedsGit { why } => why.clone() } }
+            if !why_foreign.is_empty() { foreign.push(c); continue }
         }
-        if foreign.len() > 0 { s.show_foreign(q, place, h, foreign, why_foreign, mut sink)?; foreign.clear() }
+        if foreign.len() > 0 { s.show_foreign(q, place, h, foreign, "git did not show a commit", mut sink)?; foreign.clear() }
         let k = c.to_u64()
         let oid = h.commits.id(k)
         let tree = h.trees.oid(k)
@@ -1401,20 +1431,13 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             ""
         } catch { NeedsGit { why } => why.clone() }
         if !why.is_empty() {
-            // Before anything is printed git may as well do it all.
-            if !sink.started || shows_leftovers(r.data[slot]) { fail Handoff { why } }
+            // What is left over from the commits before cannot be had for one alone.
+            if shows_leftovers(r.data[slot]) { fail Handoff { why } }
             s.show_foreign(q, place, h, [c], why, mut sink)?
-        } else if n < painted.len() {
-            let base = sink.out.len()
-            if (try painted[n].print(q.shape, s.columns, mut sink.out)) is .Err(e) {
-                // The table is only laid out here. What the header has put there goes with it.
-                let _ = base
-                fail Handoff { why: e.why.clone() }
-            }
-        }
+        } else if n < painted.len() { painted[n].print(q.shape, table, mut sink.out) }
         // The first lines one by one: whoever reads them may want no more, and only the next write can tell.
         if sink.out.len() > std.num.min(sink.sent, st.sizes.print) { sink.flush(); if sink.closed { return true } }
     }
-    if foreign.len() > 0 { s.show_foreign(q, place, h, foreign, why_foreign, mut sink)? }
+    if foreign.len() > 0 { s.show_foreign(q, place, h, foreign, "git did not show a commit", mut sink)? }
     q.max_count >= 0 && !q.reverse && s.shown >= q.max_count
 }

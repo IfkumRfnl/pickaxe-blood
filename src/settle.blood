@@ -95,7 +95,19 @@ pub fn Looker.new(case: Case, converts: bool, sizes: Sizes) -> Looker {
 ///
 /// A saved working tree can add a folder with thousands of files. If nothing went there are no renames,
 /// and the first file in it that holds the text settles it, so such folders are only opened one by one.
-priv fn Looker.open(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], all: bool) -> u8 needs { std.sys.Fs } fails { Handoff } {
+///
+/// Under path limits the walk has compared the trees already to get to this commit, and what it found is in `list`.
+priv fn Looker.open(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], list: Option<TreeDiffs>, all: bool) -> u8 needs { std.sys.Fs } fails { Handoff } {
+    if list is .Some(d) {
+        w.diffs.pairs.clear()
+        w.folders.clear()
+        w.opened = false
+        for i in 0..d.pairs.len() / 3 {
+            w.diffs.pairs.push(w.h.paths.add(d.paths.at(d.pairs[i * 3].to_u64())).0)
+            for side in 1u64..3 { w.diffs.pairs.push(w.h.take_file(d, d.pairs[i * 3 + side])) }
+        }
+        return w.look_over()?
+    }
     // The numbers that the comparison gives are the ones used from here on.
     std.mem.swap(mut w.diffs.paths, mut w.h.paths)
     std.mem.swap(mut w.diffs.blobs, mut w.h.blobs)
@@ -115,8 +127,13 @@ priv fn Looker.open(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], all
     if w.folders.len() > 0 && w.case.options.git_renames {
         let came = w.folders.any { f => f.came } || for i in 0..w.diffs.pairs.len() / 3 { if w.diffs.pairs[i * 3 + 1] == 0 { break true } } else { false }
         let went = w.folders.any { f => !f.came } || for i in 0..w.diffs.pairs.len() / 3 { if w.diffs.pairs[i * 3 + 2] == 0 { break true } } else { false }
-        if came && went { return w.open(st, limits, trees, true)? }
+        if came && went { return w.open(st, limits, trees, .None, true)? }
     }
+    w.look_over()?
+}
+
+/// What the list of a commit that is open says by itself.
+priv fn Looker.look_over(mut w: Looker) -> u8 needs { std.sys.Fs } fails { Handoff } {
     w.take_list()?
     if w.changed.len() + w.came.len() + w.went.len() + w.folders.len() == 0 { return MISS }
     let o = w.case.options
@@ -457,9 +474,9 @@ priv fn Looker.moves(mut w: Looker, st: Store) -> u8 needs { std.sys.Fs } fails 
 }
 
 /// Settles one commit, with at most `most` bytes to unpack. `OPEN` when it was stopped before the end.
-pub fn Looker.settle(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], most: u64) -> u8 needs { std.sys.Fs } {
+pub fn Looker.settle(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], list: Option<TreeDiffs>, most: u64) -> u8 needs { std.sys.Fs } {
     try {
-        let first = w.open(st, limits, trees, false)?
+        let first = w.open(st, limits, trees, list, false)?
         if first != OPEN { first } else {
             let a = w.go_through(st, w.judge.reader.work + most)?
             if a != MISS && a != HARD { a } else {
@@ -483,7 +500,7 @@ pub fn Looker.settle(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], mo
 
 /// The files of the commit that was just settled, with what has been counted in them, once files that moved are paired.
 pub fn Looker.sheet(mut w: Looker, st: Store, limits: PathSpec, trees: [u8]) -> Sheet needs { std.sys.Fs } fails { Handoff } {
-    if w.folders.len() > 0 || w.opened { let _ = w.open(st, limits, trees, true)? }
+    if w.folders.len() > 0 || w.opened { let _ = w.open(st, limits, trees, .None, true)? }
     let list: Vec<u8> = Vec.with_capacity(w.diffs.pairs.len() * 4)
     for x in w.diffs.pairs { list.push_u32_le(x) }
     let s = Sheet.of(w.h, list, w.case.options.inside, w.case.counts, w.case.records, w.counted)
@@ -516,10 +533,10 @@ pub fn Looker.paint(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], roo
 }
 
 /// Takes a commit with a lot in it apart, for several cores. No more is given out than `room` bytes to unpack.
-pub fn Looker.take_apart(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], at: u64, room: u64) -> Parts needs { std.sys.Fs } {
+pub fn Looker.take_apart(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], list: Option<TreeDiffs>, at: u64, room: u64) -> Parts needs { std.sys.Fs } {
     let p = Parts { answer: OPEN, list: [], weight: 0, whole: true }
     p.answer = try {
-        let first = w.open(st, limits, trees, true)?
+        let first = w.open(st, limits, trees, list, true)?
         if first == OPEN {
             w.begin_files()
             w.parted = at + 1
@@ -541,10 +558,10 @@ pub fn Looker.take_apart(mut w: Looker, st: Store, limits: PathSpec, trees: [u8]
 }
 
 /// Does a part of a commit. What it counted in files that came or went is added to `out`.
-pub fn Looker.do_part(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], at: u64, files: [u32], mut out: Vec<Counted>) -> u8 needs { std.sys.Fs } {
+pub fn Looker.do_part(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], list: Option<TreeDiffs>, at: u64, files: [u32], mut out: Vec<Counted>) -> u8 needs { std.sys.Fs } {
     try {
         if w.parted != at + 1 {
-            if w.open(st, limits, trees, true)? != OPEN { return HARD }
+            if w.open(st, limits, trees, list, true)? != OPEN { return HARD }
             w.begin_files()
             w.parted = at + 1
         }

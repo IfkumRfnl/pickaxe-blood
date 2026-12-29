@@ -5,6 +5,7 @@ import re
 import resource
 import shutil
 import signal
+import stat
 import subprocess
 import tempfile
 import time
@@ -77,6 +78,7 @@ SETTINGS = {
     # The first look for a few hits: what one core unpacks before the others help, and how much one commit may have in it before
     # they share it. "newest" above lets it go on to the end, and with small numbers here it ends in the middle.
     "PICKAXE_LOOK": _some("1", "600", "3000", "20000"),
+    "PICKAXE_GLANCE": _some("1", "600", "3000", "20000", "100000"),
     "PICKAXE_HEAVY": _some("1", "1500", "10000"),
     # What it may always try. With little it gives up in the middle, and the other ways have to go on from there.
     "PICKAXE_BET": _some("1", "3000", "20000", "100000"),
@@ -91,6 +93,9 @@ SETTINGS = {
     "PICKAXE_SPARE": _some("1", "500"),
     "PICKAXE_CELLS": _some("1", "400"),
     "PICKAXE_PRINT": _some("1", "200"),
+    # What is printed of the files: how much one core unpacks for a hit, or a part of one, before another core is worth it. With
+    # little every hit is painted by many. PICKAXE_LOOK has a say in that as well. More sizes for the printing go here.
+    "PICKAXE_CANVAS": _some("1", "300", "5000", "100000"),
 }
 
 
@@ -136,6 +141,8 @@ def new_scratch(prefix="pickaxe-fuzz-"):
 
 def find_git(git):
     """Absolute path of the git to compare with."""
+    if os.name == "posix" and not stat.S_ISCHR(os.stat(os.devnull).st_mode):   # git would read as settings what others throw away
+        raise SystemExit("%s is a file and no device: somebody has written over it" % os.devnull)
     path = shutil.which(git)
     if not path:
         raise SystemExit("no such git: %s" % git)

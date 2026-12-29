@@ -1,0 +1,444 @@
+/// Where the first group of a match begins and ends, as `regexec` says it when it is given room for
+/// two: set_regs in glibc's regexec.c. The match itself comes from the tables in regex.blood.
+///
+/// Which way a match goes through the automaton is glibc's own choice, not POSIX's. For most
+/// patterns there is only one way, and the group is known from the pattern. For the others this goes
+/// through the match forwards and backwards, which leaves what can be part of a way, and then the
+/// way itself with glibc's preferences.
+namespace pickaxe
+
+/// Where the first group is in every match of a pattern.
+@derive(Copy)
+priv enum RxPlace {
+    /// It is the whole match, or there is no group.
+    Whole
+    /// It begins after all bytes of this kind and ends with the match.
+    After { skip: [u64; 4] }
+    /// It takes a walk.
+    Walk
+}
+
+/// The whole automaton, with the nodes that consume nothing. A set of nodes is a row of `words`
+/// words.
+priv struct RxWalk {
+    place: RxPlace
+    /// Every match begins where the text does.
+    anchored: bool
+    words: u64
+    kinds: Vec<RxKind>
+    args: Vec<u32>
+    optional: Vec<bool>
+    nexts: Vec<u32>
+    /// Two for each node, `RX_NONE` for none.
+    edges: Vec<u32>
+    start: u32
+    /// There is a choice somewhere; without one glibc does not go backwards.
+    plural: bool
+    /// A row for each node: what it leads to without consuming anything.
+    closures: Vec<u64>
+    /// A row for each column: who takes such a symbol.
+    accepts: Vec<u64>
+    contexts: Vec<u32>
+    /// A row for each context: whom it suits on the left, and on the right.
+    left: Vec<u64>
+    right: Vec<u64>
+    /// Those that take a character of several bytes at once. glibc forgets on the way back what they
+    /// ask of the right side.
+    wide: Vec<u64>
+    silent: Vec<u64>
+    ends: Vec<u64>
+}
+
+priv struct RxGroupScratch {
+    columns: Vec<u16>
+    /// Where each symbol begins, and the end.
+    places: Vec<u32>
+    forth: Vec<u64>
+    back: Vec<u64>
+    passed: Vec<u64>
+}
+
+priv fn rx_group_scratch() -> RxGroupScratch { RxGroupScratch { columns: [], places: [], forth: [], back: [], passed: [] } }
+
+/// Beyond this many words of notes git does the work.
+priv const RX_MAX_WALK: u64 = 1 << 18
+
+priv const RX_CONTEXTS: u64 = 16
+
+priv fn rx_no_walk() -> RxWalk {
+    RxWalk {
+        place: .Whole, anchored: false, words: 0, kinds: [], args: [], optional: [], nexts: [], edges: [], start: 0, plural: false,
+        closures: [], accepts: [], contexts: [], left: [], right: [], wide: [], silent: [], ends: []
+    }
+}
+
+/// Reads off the tree, as it was parsed, where the first group is.
+priv fn rx_place(p: RxParser, root: u32) -> RxPlace fails { RegexError } {
+    if p.groups == 0 { return .Whole }
+    // glibc keeps the sets of nodes it has seen, and forgets for some of them what a node asks of its
+    // left side. So with a `\b` or a `^` in the middle its groups, and even whether there is a match,
+    // depend on the lines it was given before.
+    if !rx_anchors_lead(p, root, true, 0) { rx_refuse("a group beside an anchor in the middle")? }
+    // It sometimes goes in a circle where something that may be empty is repeated.
+    for t in p.tree { if t.kind == .Star && rx_first_bytes(p, t.left, 0).1 { return .Walk } }
+    // What stands one behind the other. Anchors take no text.
+    let parts: Vec<u32> = []
+    let stack: Vec<u32> = [root]
+    while stack.try_pop() is .Some(id) {
+        let t = p.tree[id.to_u64()]
+        if t.kind == .Cat {
+            stack.push(t.right)
+            stack.push(t.left)
+        } else if t.kind != .Anchor && t.kind != .End { parts.push(id) }
+    }
+    if parts.is_empty() || parts.len() > 2 { return .Walk }
+    let group = p.tree[parts[parts.len() - 1].to_u64()]
+    if group.kind != .Group || group.arg != 0 { return .Walk }
+    if parts.len() == 1 { return .Whole }
+
+    let front = p.tree[parts[0].to_u64()]
+    if front.kind != .Star || front.left == RX_NONE || p.tree[front.left.to_u64()].kind != .Set { return .Walk }
+    let set = p.tree[front.left.to_u64()].arg.to_u64()
+    if p.sets[set].wide || (p.sets[set].bits[2] | p.sets[set].bits[3]) != 0 { return .Walk }
+    let (first, empty) = rx_first_bytes(p, group.left, 0)
+    if empty || first[0] & p.sets[set].bits[0] != 0 || first[1] & p.sets[set].bits[1] != 0 { return .Walk }
+    let skip: [u64; 4] = [0; 4]
+    for c in 0..128u8 { if rx_bit(p.sets[set].bits, if p.icase { rx_upper(c) } else { c }) { rx_set_bit(mut skip, c) } }
+    .After { skip }
+}
+
+/// Is every anchor in this subtree that asks for something on its left a `^` with no text before it?
+/// `leads` says that nothing is before the subtree.
+priv fn rx_anchors_lead(p: RxParser, id: u32, leads: bool, depth: u64) -> bool {
+    if id == RX_NONE { return true }
+    if depth > 500 { return false }
+    let t = p.tree[id.to_u64()]
+    match t.kind {
+        .Anchor => t.arg & (RX_ANY_WORD | RX_PREV_NEWLINE | RX_PREV_BEGBUF) == 0 || leads && t.arg & RX_ANY_WORD == 0,
+        .Star => rx_anchors_lead(p, t.left, false, depth + 1),
+        .Cat => rx_anchors_lead(p, t.left, leads, depth + 1) && rx_anchors_lead(p, t.right, leads && !rx_takes_text(p, t.left), depth + 1),
+        _ => rx_anchors_lead(p, t.left, leads, depth + 1) && rx_anchors_lead(p, t.right, leads, depth + 1),
+    }
+}
+
+/// Can a match of this subtree be anything but empty?
+priv fn rx_takes_text(p: RxParser, id: u32) -> bool { id != RX_NONE && rx_postorder(p.tree, id).any({ x => p.tree[x.to_u64()].kind == .Set }) }
+
+/// The ASCII characters that a match of this subtree can begin with, and whether it can be empty.
+priv fn rx_first_bytes(p: RxParser, id: u32, depth: u64) -> ([u64; 2], bool) {
+    if id == RX_NONE { return ([0, 0], true) }
+    if depth > 500 { return ([std.u64.MAX, std.u64.MAX], true) }
+    let t = p.tree[id.to_u64()]
+    match t.kind {
+        .Set => ([p.sets[t.arg.to_u64()].bits[0], p.sets[t.arg.to_u64()].bits[1]], false),
+        .Star => (rx_first_bytes(p, t.left, depth + 1).0, true),
+        .Group => rx_first_bytes(p, t.left, depth + 1),
+        .Cat | .Alt => {
+            let (a, a_empty) = rx_first_bytes(p, t.left, depth + 1)
+            if t.kind == .Cat && !a_empty { return (a, false) }
+            let (b, b_empty) = rx_first_bytes(p, t.right, depth + 1)
+            ([a[0] | b[0], a[1] | b[1]], if t.kind == .Cat { b_empty } else { a_empty || b_empty })
+        }
+        _ => ([0, 0], true),
+    }
+}
+
+priv fn rx_walk_of(re: Regex, n: RxNfa, place: RxPlace, sets: Vec<RxSet>, accepts: Vec<[u64; 4]>) -> RxWalk {
+    let w = rx_no_walk()
+    w.anchored = true
+    for i in re.start_from..re.start_to {
+        if re.nodes[re.closure[i].to_u64()].constraint & (RX_PREV_NEWLINE | RX_PREV_BEGBUF) == 0 { w.anchored = false }
+    }
+    w.place = place
+    if !(w.place is .Walk) { return w }
+    let count = n.kinds.len()
+    let words = (count + 63) / 64
+    w.words = words
+    w.start = n.start
+    w.left = Vec.filled(RX_CONTEXTS * words, 0)
+    w.right = Vec.filled(RX_CONTEXTS * words, 0)
+    w.accepts = Vec.filled(re.columns * words, 0)
+    w.closures = Vec.filled(count * words, 0)
+    w.wide = Vec.filled(words, 0)
+    w.silent = Vec.filled(words, 0)
+    w.ends = Vec.filled(words, 0)
+    for c in 0..re.columns { w.contexts.push(if c + 1 == re.columns { RX_AT_NEWLINE | RX_AT_ENDBUF } else if re.column_a[c] == RX_NO_SYMBOL { 0 } else { rx_context(re, re.column_a[c].to_u64()) }) }
+    for i in 0..count {
+        let kind = n.kinds[i]
+        w.kinds.push(kind)
+        w.args.push(n.args[i])
+        w.optional.push(n.optional[i])
+        w.nexts.push(n.nexts[i])
+        for k in 0..2 { w.edges.push(if k < n.edges[i].len() { n.edges[i][k] } else { RX_NONE }) }
+        if kind == .Star || kind == .Alt { w.plural = true }
+        for x in n.closures[i] { rx_put(mut w.closures, i * words, x) }
+        for at in 0..RX_CONTEXTS {
+            if rx_left_fits(n.constraints[i], at.to_u32()) { rx_put(mut w.left, at * words, i.to_u32()) }
+            if rx_right_fits(n.constraints[i], at.to_u32()) { rx_put(mut w.right, at * words, i.to_u32()) }
+        }
+        if kind == .End {
+            rx_put(mut w.ends, 0, i.to_u32())
+        } else if kind == .Set {
+            let set = n.args[i].to_u64()
+            if sets[set].wide && !sets[set].literal { rx_put(mut w.wide, 0, i.to_u32()) }
+            for c in 0..re.columns - 1 {
+                if re.column_a[c] != RX_NO_SYMBOL && rx_bit(accepts[set], re.column_a[c].to_u8()) { rx_put(mut w.accepts, c * words, i.to_u32()) }
+            }
+        } else {
+            rx_put(mut w.silent, 0, i.to_u32())
+        }
+    }
+    w
+}
+
+@inline
+priv fn rx_put(mut rows: Vec<u64>, row: u64, id: u32) { rows[row + (id >> 6).to_u64()] |= 1u64 << (id & 63) }
+
+/// Makes it `n` zeros.
+priv fn rx_clear(mut rows: Vec<u64>, n: u64) {
+    if rows.len() > n { rows.truncate(n) }
+    for x in mut rows { x = 0 }
+    rows.reserve(n - rows.len())
+    while rows.len() < n { rows.push(0) }
+}
+
+@inline
+priv fn rx_has(rows: Vec<u64>, row: u64, id: u32) -> bool { rows[row + (id >> 6).to_u64()] >> (id & 63) & 1 == 1 }
+
+/// The first group of the leftmost of the longest matches in a line without its newline, or the
+/// whole match where the group has no part in it. With `strict` it is only `Yes` if every library
+/// that finds this match has to agree about the group.
+pub fn Regex.first_group(re: Regex, mut scratch: RegexScratch, text: [u8], strict: bool) -> RegexMatch {
+    let m = RegexMatch { verdict: .No, start: 0, end: 0 }
+    if re.walk.anchored {
+        if rx_is_odd(re, text) { return RegexMatch { verdict: .Unsure, start: 0, end: 0 } }
+        let (verdict, end) = rx_longest(re, mut scratch.here, mut scratch.seen, mut scratch.round, text, 0, RX_AT_NEWLINE | RX_AT_BEGBUF)
+        m.verdict = verdict
+        m.end = end
+    } else {
+        m = re.find(mut scratch, text, 0, false)
+    }
+    if m.verdict != .Yes || m.start == m.end { return m }
+    match re.walk.place {
+        .Whole => {}
+        .After { skip } => { while m.start < m.end && rx_bit(skip, text[m.start]) { m.start += 1 } }
+        .Walk => return rx_walk(re, mut scratch.group, text, m, strict),
+    }
+    m
+}
+
+/// Follows a match.
+priv fn rx_walk(re: Regex, mut s: RxGroupScratch, d: [u8], m: RegexMatch, strict: bool) -> RegexMatch {
+    let w: view RxWalk = re.walk
+    let words = w.words
+    let unsure = RegexMatch { verdict: .Unsure, start: 0, end: 0 }
+    if d.len() >= RX_MAX_WALK || (m.end - m.start + 1) * words > RX_MAX_WALK { return unsure }
+
+    // The symbols of the match, and what is on both sides of it.
+    s.columns.clear()
+    s.places.clear()
+    let left = RX_AT_NEWLINE | RX_AT_BEGBUF
+    let last_context = RX_AT_NEWLINE | RX_AT_ENDBUF
+    let at: u64 = 0
+    while at < d.len() {
+        let column = re.byte_columns[d[at].to_u64()].to_u64()
+        let len: u64 = 1
+        if column == 0 {
+            let (c, l) = rx_wide_column(re, d, at)
+            column = c
+            len = l
+        }
+        // The answer may not depend on which of two symbols this is.
+        if re.column_a[column] != re.column_b[column] || re.column_a[column] == RX_NO_SYMBOL { return unsure }
+        if at >= m.end {
+            last_context = w.contexts[column]
+            break
+        }
+        if at < m.start { left = w.contexts[column] } else {
+            s.columns.push(column.to_u16())
+            s.places.push(at.to_u32())
+        }
+        at += len
+    }
+    let n = s.columns.len()
+    s.places.push(m.end.to_u32())
+
+    // Forwards: everything that can be reached from the start of the match.
+    rx_clear(mut s.forth, (n + 1) * words)
+    for k in 0..words { s.forth[k] = w.closures[w.start.to_u64() * words + k] & w.left[left.to_u64() * words + k] }
+    for i in 0..n {
+        let column = s.columns[i].to_u64()
+        let context = w.contexts[column].to_u64()
+        for k in 0..words {
+            let live = s.forth[i * words + k] & w.accepts[column * words + k] & w.right[context * words + k]
+            while live != 0 {
+                let to = w.nexts[k * 64 + live.trailing_zeros()].to_u64()
+                live &= live - 1
+                for j in 0..words { s.forth[(i + 1) * words + j] |= w.closures[to * words + j] }
+            }
+        }
+        for k in 0..words { s.forth[(i + 1) * words + k] &= w.left[context * words + k] }
+    }
+    let last = RX_NONE
+    for k in 0..words {
+        let ends = s.forth[n * words + k] & w.ends[k] & w.right[last_context.to_u64() * words + k]
+        if ends != 0 && last == RX_NONE { last = (k * 64).to_u32() + ends.trailing_zeros().to_u32() }
+    }
+    if last == RX_NONE { return unsure }
+
+    // Backwards: what is left of it when it also has to reach the end.
+    rx_clear(mut s.passed, words)
+    if w.plural {
+        rx_clear(mut s.back, (n + 1) * words)
+        rx_put(mut s.back, n * words, last)
+        let i = n
+        loop {
+            // Those before that lead there without consuming anything.
+            for k in 0..words { s.passed[k] = s.back[i * words + k] }
+            for k in 0..words {
+                let live = s.forth[i * words + k] & w.silent[k]
+                while live != 0 {
+                    let id = k * 64 + live.trailing_zeros()
+                    live &= live - 1
+                    for j in 0..words {
+                        if w.closures[id * words + j] & s.passed[j] != 0 {
+                            rx_put(mut s.back, i * words, id.to_u32())
+                            break
+                        }
+                    }
+                }
+            }
+            if i == 0 { break }
+            i -= 1
+            let column = s.columns[i].to_u64()
+            let context = w.contexts[column].to_u64()
+            let several = s.places[i + 1] - s.places[i] > 1
+            for k in 0..words {
+                let live = s.forth[i * words + k] & w.accepts[column * words + k] & (w.right[context * words + k] | if several { w.wide[k] } else { 0 })
+                while live != 0 {
+                    let id = k * 64 + live.trailing_zeros()
+                    live &= live - 1
+                    if rx_has(s.back, (i + 1) * words, w.nexts[id]) { rx_put(mut s.back, i * words, id.to_u32()) }
+                }
+            }
+        }
+        // glibc has lost the match and would look for another one further on.
+        let any = false
+        for k in 0..words { if s.back[k] != 0 { any = true } }
+        if !any { return unsure }
+    }
+
+    // The way itself.
+    let rows: view Vec<u64> = if w.plural { s.back } else { s.forth }
+    let node = w.start
+    let i: u64 = 0
+    let steps: u64 = 0
+    // The group, and what it was when it last took any text. `none` is before the text.
+    let none = std.u64.MAX
+    let start = none
+    let end = none
+    let good_start = none
+    let good_end = none
+    for k in 0..words { s.passed[k] = 0 }
+    loop {
+        let id = node.to_u64()
+        let kind = w.kinds[id]
+        if kind == .Open && w.args[id] == 0 {
+            start = i
+            end = none
+        } else if kind == .Close && w.args[id] == 0 {
+            if start == none || start < i {
+                end = i
+                good_start = start
+                good_end = end
+            } else if w.optional[id] && good_start != none {
+                start = good_start
+                end = good_end
+            } else {
+                end = i
+            }
+        }
+        if i == n && node == last { break }
+        if kind == .Set || kind == .End {
+            if i == n { return unsure }
+            if !rx_has(w.accepts, s.columns[i].to_u64() * words, node) { return RegexMatch { verdict: .No, start: 0, end: 0 } }
+            node = w.nexts[id]
+            i += 1
+            steps = 0
+            for k in 0..words { s.passed[k] = 0 }
+            continue
+        }
+        steps += 1
+        if steps > w.kinds.len() * 2 { return unsure }
+        rx_put(mut s.passed, 0, node)
+        let to = RX_NONE
+        for k in 0..2 {
+            let edge = w.edges[id * 2 + k]
+            if edge == RX_NONE || !rx_has(rows, i * words, edge) { continue }
+            if to == RX_NONE {
+                to = edge
+            } else {
+                if strict { return unsure }
+                // Not the same way twice, or `(a*)*` would never end.
+                if rx_has(s.passed, 0, to) { to = edge }
+            }
+        }
+        // Here glibc says that there is no match after all.
+        if to == RX_NONE { return RegexMatch { verdict: .No, start: 0, end: 0 } }
+        node = to
+    }
+    if start == none { return m }
+    if end == none || end < start { return unsure }
+    RegexMatch { verdict: .Yes, start: s.places[start].to_u64(), end: s.places[end].to_u64() }
+}
+
+/// Can this only match at the beginning of a line?
+pub fn Regex.begins_lines(re: Regex) -> bool { re.walk.anchored }
+
+/// With which bytes a line can begin that has a match: a bit for the first byte (1), one for the
+/// first after spaces and tabs (2), and one for a space or a tab in front that says nothing yet (4).
+/// Where the line ends before that, it is a `\n` or a `\r`.
+pub fn Regex.openings(re: Regex, mut s: RegexScratch) -> [u8; 256] {
+    let out: [u8; 256] = [3; 256]
+    if !re.walk.anchored { return out }
+    // Nobody knows here which letters beyond ASCII there are.
+    let known: u64 = if re.icase || re.ctype { 128 } else { 256 }
+    for b in 0..known { out[b] = 0 }
+    let first = rx_start(re, mut s.here, mut s.seen, mut s.round, RX_AT_NEWLINE | RX_AT_BEGBUF)
+    // Every state that blanks can lead to.
+    let rows: Vec<u32> = []
+    let i: u64 = 0
+    while i <= rows.len() {
+        // The table begins anew when it is full. Such a pattern goes without.
+        if rows.len() > 20 { return [3; 256] }
+        let row = if i == 0 { first } else { rows[i - 1] }
+        let bit: u8 = if i == 0 { 1 } else { 2 }
+        for b in 0..128u8 {
+            if b == '\n' { continue }
+            let cell = rx_cell(re, mut s.here, mut s.seen, mut s.round, row, re.byte_columns[b.to_u64()].to_u64())
+            if cell == RX_DEAD { continue }
+            if b == ' ' || b == '\t' {
+                out[b.to_u64()] |= 4
+                // A match that ends before the blank has to be seen.
+                if cell & (RX_HIT | RX_SPECIAL) != 0 { return [3; 256] }
+                if !rows.contains(cell) { rows.push(cell) }
+            }
+            out[b.to_u64()] |= bit
+        }
+        if known == 256 {
+            // Where a byte is no character (column 0), all of these go by what any character can do.
+            let any = false
+            for c in 1..re.columns - 1 { if re.column_a[c] >= 128 && rx_cell(re, mut s.here, mut s.seen, mut s.round, row, c) != RX_DEAD { any = true } }
+            for b in 128..256 {
+                let c = re.byte_columns[b].to_u64()
+                if if c == 0 { any } else { rx_cell(re, mut s.here, mut s.seen, mut s.round, row, c) != RX_DEAD } { out[b] |= bit }
+            }
+        }
+        if rx_cell(re, mut s.here, mut s.seen, mut s.round, row, re.columns - 1) != RX_DEAD {
+            out['\n'] |= bit
+            out['\r'] |= bit
+        }
+        i += 1
+    }
+    out
+}

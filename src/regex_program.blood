@@ -108,11 +108,22 @@ pub struct Regex {
     priv scan_is_match: bool
     /// The pattern is one literal, case and all.
     priv plain: bool
+    /// For `Regex.first_group`, if it was asked for.
+    priv walk: RxWalk
 }
 
-pub fn Regex.compile(pattern: [u8], icase: bool, utf8: bool) -> Regex fails { RegexError } {
+pub fn Regex.compile(pattern: [u8], icase: bool, utf8: bool) -> Regex fails { RegexError } { rx_compile(rx_parser(pattern, icase, utf8)?, false)? }
+
+/// One that also tells where its first group is. `basic` is the syntax without REG_EXTENDED.
+pub fn Regex.with_group(pattern: [u8], icase: bool, utf8: bool, basic: bool) -> Regex fails { RegexError } {
     let p = rx_parser(pattern, icase, utf8)?
+    p.basic = basic
+    rx_compile(move p, true)?
+}
+
+priv fn rx_compile(move p: RxParser, grouped: bool) -> Regex fails { RegexError } {
     let root = rx_parse(mut p)?
+    let place = if grouped { rx_place(p, root)? } else { RxPlace.Whole }
 
     // Everything about literals comes from the tree as parsed.
     let text = rx_text_of(p, root, 0)
@@ -123,7 +134,7 @@ pub fn Regex.compile(pattern: [u8], icase: bool, utf8: bool) -> Regex fails { Re
     if rx_score(scanned) < 9 && !scan_is_match { scanned = [] }
 
     // Does UTF-8 need characters, or will bytes do?
-    let by_char = utf8 && (p.uses != 0 || p.sets.any { s => s.wide })
+    let by_char = p.utf8 && (p.uses != 0 || p.sets.any { s => s.wide })
     let buffer_anchors = p.tree.any { t => t.kind == .Anchor && t.arg & (RX_PREV_BEGBUF | RX_NEXT_ENDBUF) != 0 }
 
     let chars: Vec<u32> = []
@@ -135,6 +146,7 @@ pub fn Regex.compile(pattern: [u8], icase: bool, utf8: bool) -> Regex fails { Re
     for s in p.sets { accepts.push(rx_accepts(s, chars, by_char, p.uses)?) }
 
     let n = rx_build(mut p, root)?
+    let icase = p.icase
     let re = Regex {
         facts: RegexFacts {
             can_match_newline: false
@@ -142,23 +154,25 @@ pub fn Regex.compile(pattern: [u8], icase: bool, utf8: bool) -> Regex fails { Re
             line_local: false
             literals: move literals
             literals_ignore_case: icase
-            odd_case: icase && utf8
-            mode_matters: icase || (p.mode_matters || p.uses != 0) && !(text.known && !anchored && text.exact.len() == 1 && std.bytes.eq(text.exact[0], pattern))
+            odd_case: icase && p.utf8
+            mode_matters: icase || (p.mode_matters || p.uses != 0) && !(text.known && !anchored && text.exact.len() == 1 && std.bytes.eq(text.exact[0], p.raw))
             ctype_matters: p.uses != 0
         }
         nodes: [], closure: [], start_from: 0, start_to: 0, whole: [], whole_start_from: 0, whole_start_to: 0, constrained: []
         byte_columns: [0; 256], symbol_columns: [0; 256], column_a: [], column_b: [], columns: 0
         chars: move chars
-        lax: utf8 && !icase && !p.complex
+        lax: p.utf8 && !icase && !p.complex
         icase
         most_cells: 1 << 18
         ctype: p.uses != 0
         scan: rx_scan(scanned, icase)
         scan_is_match
         plain: scan_is_match && !icase && scanned.len() == 1
+        walk: rx_no_walk()
     }
     rx_nodes(mut re, n, p.sets, accepts)
     rx_columns(mut re, p.uses, icase, by_char, accepts)
+    if grouped { re.walk = rx_walk_of(re, n, place, p.sets, accepts) }
     for x in re.nodes {
         if !x.end && rx_bit(x.accepts, '\n') { re.facts.can_match_newline = true }
     }
