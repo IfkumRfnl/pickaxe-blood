@@ -148,3 +148,8 @@ test "rules for blanks" {
     // Git takes a rule by its first letters as well.
     for v in ["tab-in-indent,indent-with-non-tab", "indent-with-non-tab tab-in-indent", "tab", "i,tab-in-indent", "tabwidth=0", "tabwidth=99", "what"] { assert !blanks_in_order(v) }
 }
+
+test "colours" {
+    for v in ["", "red", "yellow bold", "brightblue", "#ff0010 ul", "normal 200 nobold no-dim", "Reset RED", "-1 7 blink"] { assert is_colour(v) }
+    for v in ["junk", "red green blue", "256", "#ff00", "bright", "Bold", "red,bold"] { assert !is_colour(v) }
+}

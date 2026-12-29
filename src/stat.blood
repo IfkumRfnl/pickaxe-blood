@@ -90,6 +90,7 @@ pub fn Stats.print(s: Stats, o: Shape, columns: i64, mut out: std.bytes.Bytes) f
         if graph_most > 0 { graph = std.num.min(graph, graph_most) }
         if names > width - number - 6 - graph { names = width - number - 6 - graph } else { graph = width - number - 6 - names }
     }
+    if graph <= most && most * graph > 2_000_000_000 { fail NeedsGit { why: "a table that is too wide for its numbers" } }
     for r in s.rows[0..shown] {
         let name = s.text.view_of()[r.from.to_u64()..r.to.to_u64()]
         let room = names

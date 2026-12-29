@@ -574,7 +574,7 @@ pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u
 /// Whether the way from `c` on is to be compared in one go. A walk that has asked this often, or come this far, is likely to
 /// go all the way, or at least to the end of the next stage.
 priv fn LazyCommits.goes_far(s: LazyCommits, c: u64) -> bool {
-    (s.ahead >= s.st.sizes.ahead || s.rounds >= s.st.sizes.rounds || s.steps >= (if s.stages { s.st.sizes.stage } else { s.st.sizes.steps })) && !s.surveyed && s.date(c) <= s.horizon
+    (s.ahead >= s.st.sizes.ahead || s.rounds >= s.st.sizes.rounds || s.steps >= s.st.sizes.steps || (s.stages && s.steps >= s.st.sizes.stage * (if s.total == 0 { 1 } else { 3 }))) && !s.surveyed && s.date(c) <= s.horizon
 }
 
 /// Whether the next step of a walk in stages begins one. So this is the time to look at what it has found.
@@ -586,7 +586,7 @@ pub fn LazyCommits.ends_stage(s: LazyCommits, w: Walk, c: u64) -> bool {
 priv fn LazyCommits.next_stage(mut s: LazyCommits, c: u64, oldest: i64) -> i64 needs { std.sys.Fs, std.tasks.Tasks } {
     s.gone = std.num.max(s.gone, s.steps)
     let more = s.gone
-    s.gone += more
+    s.gone = std.num.min(s.gone + more, 1 << 40)
     let date = oldest
     if s.total == 0 {
         if s.from[c] >= OTHER && more * 2 <= s.st.sizes.row {

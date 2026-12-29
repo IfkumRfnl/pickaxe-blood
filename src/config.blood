@@ -343,6 +343,22 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
 /// Whether git reads a number in another way than we do: with a zero in front it has the base 8.
 priv fn is_octal(v: str) -> bool { v.len() > 1 && v.byte(0) == '0' }
 
+/// Whether git takes this for a colour. It reads them all, and stops at one that it does not know.
+pub fn is_colour(v: str) -> bool {
+    let colours: u64 = 0
+    for part in v.replace("\t", " ").split(" ") {
+        let w = lower_text(part)
+        let name: str = if w.starts_with("bright") { w[6..].clone() } else { w.clone() }
+        let number = std.num.parse_u64(w) ?? 256
+        let hex = w.starts_with("#") && (w.len() == 4 || w.len() == 7) && is_hex(w[1..])
+        if w == "" || w == "reset" { continue }
+        if w == "normal" || w == "default" || w == "-1" || hex || (number < 256 && !is_octal(w)) || ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"].any({ c => c == name }) { colours += 1; continue }
+        let sort: str = if part.starts_with("no-") { part[3..].clone() } else if part.starts_with("no") { part[2..].clone() } else { part.clone() }
+        if !["bold", "dim", "italic", "ul", "blink", "reverse", "strike"].any({ a => a == sort }) { return false }
+    }
+    colours <= 2
+}
+
 /// Whether git has nothing to say about these rules for blanks. They do not matter here, but two of them exclude each
 /// other, and git stops at that.
 pub fn blanks_in_order(v: str) -> bool {
@@ -399,7 +415,7 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         ok = k == "log.date" || k == "log.decorate" || k == "log.abbrevcommit" || k == "log.showroot" || k == "log.showsignature" || k == "log.follow" || k == "log.mailmap"
     } else if k.starts_with("core.") {
         for name in ["filemode", "bare", "symlinks", "ignorecase", "quotepath", "logallrefupdates", "trustctime", "precomposeunicode", "protecthfs", "protectntfs",
-            "longpaths", "fscache", "preloadindex", "commitgraph", "multipackindex", "warnambiguousrefs", "sparsecheckout", "sparsecheckoutcone", "usereplacerefs"] {
+            "longpaths", "fscache", "fsyncobjectfiles", "ignorestat", "usenanosec", "preloadindex", "commitgraph", "multipackindex", "warnambiguousrefs", "sparsecheckout", "sparsecheckoutcone", "usereplacerefs"] {
             if k == "core.$name" && !(name == "logallrefupdates" && w == "always") { let _ = read_flag(k, v)? }
         }
         if k == "core.autocrlf" && w != "input" { let _ = read_flag(k, v)? }
@@ -411,10 +427,13 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         if k == "core.whitespace" { ok = blanks_in_order(v) }
         if k == "core.checkstat" { ok = w == "default" || w == "minimal" }
         if k == "core.createobject" { ok = v == "rename" || v == "link" }
+        if k == "core.disambiguate" { ok = ["none", "commit", "committish", "tree", "treeish", "blob"].any({ x => x == v }) }
         if k == "core.maxtreedepth" || k == "core.lockfilepid" { ok = false }
         for name in ["packedgitwindowsize", "packedgitlimit", "deltabasecachelimit"] { if k == "core.$name" && !is_size(v) { ok = false } }
     } else if k.starts_with("color.") {
-        if dots == 1 { ok = w == "auto" || w == "never" || w == "false" || w == "true" || w == "no" || w == "yes" }
+        if k == "color.pager" { let _ = read_flag(k, v)? }
+        else if dots == 1 { ok = w == "auto" || w == "never" || w == "false" || w == "true" || w == "no" || w == "yes" }
+        else { ok = is_colour(v) }
     } else if k.starts_with("format.") {
         ok = k == "format.pretty" || !(k == "format.filenamemaxlength" || k == "format.encodeemailheaders")
     } else if k.starts_with("grep.") {
@@ -423,6 +442,17 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         else { ok = false }
     }
     else if k == "user.useconfigonly" || k.starts_with("feature.") || k.starts_with("advice.") { let _ = read_flag(k, v)? }
+    else if k == "pager.color" || k == "sparse.expectfilesoutsideofpatterns" || k == "gc.writecommitgraph" || k == "fetch.writecommitgraph" || k == "index.sparse" || k == "index.skiphash" { let _ = read_flag(k, v)? }
+    else if k == "branch.autosetupmerge" { if v != "always" && v != "inherit" && v != "simple" { let _ = read_flag(k, v)? } }
+    else if k == "branch.autosetuprebase" { ok = v == "never" || v == "local" || v == "remote" || v == "always" }
+    else if k == "push.default" { ok = ["nothing", "matching", "simple", "upstream", "tracking", "current"].any({ x => x == v }) }
+    else if k == "pack.packsizelimit" { ok = is_size(v) }
+    else if k == "pack.compression" { ok = v == "-1" || (v.len() == 1 && v.byte(0) >= '0' && v.byte(0) <= '9') }
+    else if k == "pack.usesparse" || k == "pack.usepathwalk" || k == "pack.readreverseindex" || k == "pack.usebitmapboundarytraversal" || k == "commitgraph.readchangedpaths" { let _ = read_flag(k, v)? }
+    else if k == "commitgraph.generationversion" || k == "commitgraph.changedpathsversion" { ok = v == "-1" || v == "1" || v == "2" }
+    else if k == "fetch.negotiationalgorithm" { ok = v == "default" || v == "consecutive" || v == "skipping" || v == "noop" }
+    // The second names a tree that attributes are read from.
+    else if k == "index.maxpathlen" || k == "attr.tree" { ok = false }
     else if k == "index.version" { ok = v == "2" || v == "3" || v == "4" }
     if !ok { fail Handoff { why: "the setting $k is unusual" } }
 }

@@ -201,7 +201,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             if !more { break }
         }
         before += walked
-        size *= if at_once { 4 } else { 1 }
+        if at_once { size = std.num.min(size * 4, 1 << 40) }
         // --skip counts from the front, and with --reverse so does -n. Merges have no diff of their
         // own, except with --first-parent.
         let list: Vec<u32> = []

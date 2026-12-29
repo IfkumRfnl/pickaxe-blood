@@ -56,8 +56,9 @@ pub fn Stake.of_all(w: Weight, look: u64) -> Stake {
 }
 
 /// For a search in a few files. The direct way goes on where the look ends, so nothing is lost with it, but on a long way it
-/// is the quicker one. `spent`: what the first commits have cost already.
-pub fn Stake.narrow(spent: u64, z: Sizes) -> Stake { Stake { base: spent + z.look, most: z.bet / 4 * 5, gap: z.bet / 4 } }
+/// is the quicker one. `spent`: what the first commits have cost already. Without a commit-graph (`slow`) the way is a long one
+/// from the start, because commits have to be unpacked, and there more cores can do that.
+pub fn Stake.narrow(spent: u64, slow: bool, z: Sizes) -> Stake { Stake { base: spent + (if slow { 0 } else { z.look }), most: z.bet / 4 * 5, gap: z.bet / 4 } }
 
 /// What it may cost to look at the newest commits first: that depends on how much the index would have to
 /// read for this text, or, without one, on what is in the packs. `all`: all hits are wanted. `limited`: only those under

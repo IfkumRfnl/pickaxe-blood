@@ -30,13 +30,20 @@ test "index: finds a name, stops behind it, does not guess" {
         std.sys.Fs.write("empty", index_with([], 2))?
         std.sys.Fs.write("four", index_with(["a"], 4))?
         std.sys.Fs.write("cut", [68u8, 73, 82])?
-        assert index_may_list("many", b".gitmodules")
-        assert !index_may_list("many", b".gitmodule")
-        assert !index_may_list("next", b".gitmodules")
-        assert index_may_list("last", b".gitmodules")
-        assert !index_may_list("empty", b".gitmodules")
-        assert index_may_list("four", b".gitmodules")
-        assert index_may_list("cut", b".gitmodules")
-        assert !index_may_list("none", b".gitmodules")
+        assert index_may_list("many", [b".gitmodules"])[0]
+        assert !index_may_list("many", [b".gitmodule"])[0]
+        assert !index_may_list("next", [b".gitmodules"])[0]
+        assert index_may_list("last", [b".gitmodules"])[0]
+        assert !index_may_list("empty", [b".gitmodules"])[0]
+        assert index_may_list("four", [b".gitmodules"])[0]
+        assert index_may_list("cut", [b".gitmodules"])[0]
+        assert !index_may_list("none", [b".gitmodules"])[0]
+        let both: [[u8]; 2] = [b".gitattributes", b".gitmodules"]
+        std.sys.Fs.write("both", index_with([".a", ".gitattributes", ".gitmodules", "x"], 2))?
+        assert index_may_list("both", both) == [true, true]
+        assert index_may_list("many", both) == [false, true]
+        assert index_may_list("next", both) == [false, false]
+        assert index_may_list("cut", both) == [true, true]
+        assert index_may_list("none", both) == [false, false]
     }
 }
