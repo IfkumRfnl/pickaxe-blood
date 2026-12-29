@@ -74,7 +74,8 @@ pub fn Scale.says(x: Scale, now: SoFar, hits: u64, wanted: u64, all: bool) -> Go
     // The more hits are missing the further away is the last one. Whoever wants them all gets the first ones sooner by going on,
     // and the others later.
     let gap = now.spent / (hits + 1)
-    let room = std.num.max(if all { x.there / 4 } else { x.there }, 5_000_000) / (wanted - hits + 1)
+    // As long as there is none at all, nothing says that there is one before the end, and in many files there is not.
+    let room = std.num.max(if all { x.there / 4 } else { x.there }, 5_000_000) / (wanted - hits + 1) / (if hits == 0 { 4 } else { 1 })
     // The next stage costs about as much as all so far. If that is in vain, it is still no more than to go on to the end.
     if gap <= room / 4 || (gap <= room && now.spent <= ahead - x.there) { .On } else { .Back }
 }
@@ -369,7 +370,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             walked += commits.passed - had
             if leaving && c != NONE && !commits.is_compared(c.to_u64()) { break }
             // Whoever wants a few hits wants to know now and then whether they are there already. Whoever may want them all, less often.
-            if commits.stages && c != NONE && walk.out.len() > used && (walked >= (if q.max_count < 0 { std.num.max(before, st.sizes.pause * 2) } else { std.num.max(before / 2, st.sizes.pause) }) || commits.ends_stage(walk, c.to_u64())) { break }
+            if commits.stages && c != NONE && (walk.out.len() > used || (scale is .Some(_) && walked > 0)) && (walked >= (if q.max_count < 0 { std.num.max(before, st.sizes.pause * 2) } else { std.num.max(before / 2, st.sizes.pause) }) || commits.ends_stage(walk, c.to_u64())) { break }
             walked += 1
             if c != NONE { commits.prepare(mut walk, o, c.to_u64(), .None)? }
             if commits.too_many { return .None }

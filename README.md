@@ -61,8 +61,9 @@ function git {
                 -S*|-G*)
                     if [ ! -t 1 ]; then command pickaxe "$@"; return; fi
                     (
+                        width=${COLUMNS:-$(stty size 2>/dev/null </dev/tty | cut -d' ' -f2)}
                         set -o pipefail
-                        GIT_PAGER_IN_USE=1 COLUMNS=$COLUMNS command pickaxe "$@" | {
+                        GIT_PAGER_IN_USE=1 COLUMNS=$width command pickaxe "$@" | {
                             pager=${pager:-$(command git "${dirs[@]}" config --default '' --get pager.log)}
                             case $pager in
                                 cat|false|no|off|0) pager=cat ;;
