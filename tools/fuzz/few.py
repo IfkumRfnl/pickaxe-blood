@@ -4,7 +4,7 @@ Many have an option that makes git drop some of the hits, so that more of them h
 import os, random, re, shutil, subprocess, sys, tempfile, time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-import prints
+import pager, prints
 from common import middle, plain_copy
 PK,repo,limit,rng=os.path.abspath(sys.argv[1]),sys.argv[2],float(sys.argv[3]),random.Random(int(sys.argv[4])); GIT=shutil.which("git"); C=Counter()
 T=tempfile.mkdtemp(prefix="few-"); g=lambda *a: subprocess.run([GIT,"-C",repo,*a],capture_output=True).stdout.decode("utf8","replace")
@@ -33,7 +33,7 @@ def q():
     return a+[os.fsdecode(x) for x in prints.some(rng,"--prints" in sys.argv)]+rng.choice([[],[],[],["--",rng.choice(dirs)],["--",rng.choice(files)]])
 def one(k):
     if time.time()>end: return
-    a,e,where=k; e=dict(os.environ,PICKAXE_CACHE_DIR=T,**e)
+    a,e,where=k; e={**{k:v for k,v in os.environ.items() if k not in ("TERM","COLUMNS")},"PICKAXE_CACHE_DIR":T,**e}
     ask=lambda p,**more: subprocess.run([p,"log",*a],cwd=where,env={**e,**more},capture_output=True,timeout=40)
     try:   # What the program hands to git is compared as well, but it does not count: there git is compared with git.
         x,y=ask(GIT),ask(PK,PICKAXE_NO_GIT="1"); alone=y.returncode!=125
@@ -45,7 +45,7 @@ def one(k):
         if x.cmd[0]!=GIT: print("SLOW",a,{k:v for k,v in e.items() if k.startswith("PICKAXE")},flush=True)
         return
     ok=(x.returncode,x.stdout)==(y.returncode,y.stdout); C["DIFFERENT" if not ok else "same" if alone else "handed to git"]+=1; C["hits"]+=bool(x.stdout) and alone
-    if not ok: print("DIFFERENT","in the copy without a graph" if where==PLAIN else "",a,{k:v for k,v in e.items() if k.startswith("PICKAXE_") and k!="PICKAXE_CACHE_DIR"},x.returncode,y.returncode,len(x.stdout),len(y.stdout),y.stderr[-200:],flush=True)
+    if not ok: print("DIFFERENT","in the copy without a graph" if where==PLAIN else "",a,{k:v for k,v in e.items() if k.startswith(("PICKAXE_","GIT_","TERM")) and k!="PICKAXE_CACHE_DIR"},x.returncode,y.returncode,len(x.stdout),len(y.stdout),y.stderr[-200:],flush=True)
 # The same history as an older git leaves it: no commit-graph and no .rev files, and with it half of the questions.
 PLAIN=plain_copy(GIT,repo,os.path.join(T,"plain"))
 end=time.time()+limit; # The first look to its end, given up early, and the index read bit by bit.
@@ -53,6 +53,10 @@ WAYS=[{},{},{},{"PICKAXE_BATCH":"1"},{"PICKAXE_BATCH":"5","PICKAXE_GLANCE":"1","
       {"PICKAXE_GLANCE":"60000","PICKAXE_LOOK":"1","PICKAXE_BET":"1"},{"PICKAXE_GLANCE":"400000","PICKAXE_LOOK":"1","PICKAXE_BET":"1","PICKAXE_NO_INDEX":"1"},
       {"PICKAXE_WAY":"newest"},{"PICKAXE_WAY":"newest","PICKAXE_LOOK":"1","PICKAXE_HEAVY":"20000"},
       {"PICKAXE_WAY":"newest","PICKAXE_LOOK":"1","PICKAXE_HEAVY":"20000","PICKAXE_PATIENCE":"1","BLOOD_THREADS":"9"}]
-todo=[(q(),middle(rng) if rng.random()<.35 else rng.choice(WAYS),rng.choice([repo,PLAIN])) for _ in range(6000)]
+def asked():   # a part of them in a pager, with its settings
+    a,e=q(),middle(rng) if rng.random()<.35 else rng.choice(WAYS); more,items=pager.some(rng)
+    if more or items: k=a.index("--") if "--" in a else len(a); a[k:k]=[os.fsdecode(x) for g in pager.options(rng) for x in g]
+    return a,{**e,**more,**prints.config_variables(items)},rng.choice([repo,PLAIN])
+todo=[asked() for _ in range(6000)]
 with ThreadPoolExecutor(3) as ex: list(ex.map(one,todo))
 print(dict(C)); shutil.rmtree(T,ignore_errors=True); sys.exit(1 if C["DIFFERENT"] else 0)

@@ -508,8 +508,22 @@ priv fn Painter.paint_counts(mut p: Painter, s: Sheet, x: Row, binary: bool, com
 
 priv fn after_slash(name: [u8]) -> [u8] { if name.len() > 0 && name[0] == '/' { name[1..] } else { name } }
 
-/// The patch of a pair. `half`: of a file that turns into something else only the old side, 1, or the new one, 2.
+/// The patch of a pair, in colour if there are any. `half`: of a file that turns into something else only the old side, 1, or the new one, 2.
 priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8], b: [u8], how: u8, rule: u32, compared: bool, half: u8, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { NeedsGit } {
+    if !p.shape.colours.are_on() { p.paint_plain(st, s, x, a, b, how, rule, compared, half, mut out)?; return }
+    let plain = std.bytes.Bytes.new()
+    p.paint_plain(st, s, x, a, b, how, rule, compared, half, mut plain)?
+    let .Some(attrs) = std.mem.replace(mut p.attrs, .None) else { fail NeedsGit { why: "the attributes are not known" } }
+    let said = attrs.blanks(s.name(x)) catch { Handoff { why } => fail NeedsGit { why } }
+    p.attrs = .Some(move attrs)
+    let o = p.shape
+    let blanks = blanks_for(said, o.blanks, o.version)
+    // A link never has a line break at its end. Before 2.54 git found fault with that.
+    if half != 1 && x.new_mode == 0o120000 && o.version >= 2_054 { blanks &= std.u32.MAX ^ INCOMPLETE_LINE }
+    Tint { colours: o.colours, blanks, marks: o.marks, version: o.version }.push(plain, a, b, mut out)?
+}
+
+priv fn Painter.paint_plain(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8], b: [u8], how: u8, rule: u32, compared: bool, half: u8, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { NeedsGit } {
     let start = out.len()
     let high = p.shape.high
     let old_mode: u32 = if half == 2 { 0 } else { x.old_mode }

@@ -41,6 +41,8 @@ pub struct Query {
     git_does: str
     /// One of these options can make git leave out some of the hits.
     git_drops: bool = false
+    /// git prints the hits as well, but because of `diff.colorMoved`: it is given a few of them at a time, as they are found.
+    git_colours: bool = false
     /// The arguments without everything that chooses commits, for that same purpose.
     show_args: Vec<str>
     /// A `--` was given.
@@ -191,8 +193,10 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
         i += 1
     }
     if q.look == .None { fail Handoff { why: "there is no -S or -G" } }
+    q.shape.colours = style.colours.clone()
     q.shape.nul = style.nul
     q.shape.settle()?
+    q.git_colours = q.git_does.is_empty() && q.shape.patch && q.shape.moved && style.colours.are_on()
     // Whatever git is to print, it looks at the files of each commit once more by its own rules.
     q.git_drops = drops && !q.git_does.is_empty()
     if q.pickaxe_regex && q.look == .Lines { fail Handoff { why: "-G and --pickaxe-regex are both given" } }
@@ -202,7 +206,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
 }
 
 /// Whether the files of the hits are shown here.
-pub fn Query.paints(q: Query) -> bool { q.git_does.is_empty() && q.shape.shows() }
+pub fn Query.paints(q: Query) -> bool { q.git_does.is_empty() && !q.git_colours && q.shape.shows() }
 
 /// Whether so many certain hits are all that git needs to print what is asked for.
 pub fn Query.has_enough(q: Query, sure: u64) -> bool { q.max_count >= 0 && !q.reverse && !q.git_drops && sure >= q.max_count.to_u64() }

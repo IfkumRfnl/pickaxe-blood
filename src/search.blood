@@ -1266,7 +1266,7 @@ priv fn label_commits(st: Store, refs: Refs, mut r: Reader, mut all: Vec<Ref>, m
     for i in 0..all.len() {
         let name = all[i].name
         let kind: RefKind = if name == "HEAD" { .Head } else if name.starts_with("refs/heads/") { .Branch } else if name.starts_with("refs/tags/") { .Tag }
-            else if name.starts_with("refs/remotes/") || name == "refs/stash" || name.starts_with("refs/stash/") { .Other } else { continue }
+            else if name.starts_with("refs/remotes/") { .Remote } else if name == "refs/stash" { .Stash } else if name.starts_with("refs/stash/") { .Other } else { continue }
         let what = st.kind(all[i].oid)?
         if what == 0 { what = r.kinds[r.load_oid(st, all[i].oid)?] }
         if what == KIND_COMMIT { out.push(Label { commit: named.add(all[i].oid, 0).0, ref: i.to_u32(), kind }) }
@@ -1392,7 +1392,7 @@ pub struct Facts { limits: view PathSpec, case: Option<view Case>, known: Option
 pub fn show_batch(mut shower: Option<Shower>, q: Query, place: Place, st: Store, h: History, hits: [u32], facts: Facts, mut painted: Vec<Option<Painted>>, mut r: Reader, mut sink: Sink) -> bool
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let .Some(s) = std.mem.replace(mut shower, .None) else { return true }
-    let done = if q.paints() { s.show_painted(q, place, st, h, hits, facts, mut painted, mut r, mut sink)? } else { s.show(q, place, st, h, hits, [], mut r, mut sink)? }
+    let done = if q.git_colours { s.show_coloured(q, place, st, h, hits, mut sink)? } else if q.paints() { s.show_painted(q, place, st, h, hits, facts, mut painted, mut r, mut sink)? } else { s.show(q, place, st, h, hits, [], mut r, mut sink)? }
     shower = .Some(move s)
     done
 }
@@ -1476,6 +1476,37 @@ priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h:
     q.max_count >= 0 && !q.reverse && s.shown >= q.max_count
 }
 
+/// Has git print these hits in its colours: the first one at once, and then more and more of them at a time, shared among the cores.
+priv fn Shower.show_coloured(mut s: Shower, q: Query, place: Place, st: Store, h: History, hits: [u32], mut sink: Sink) -> bool
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    if s.flags.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
+    let left = if q.max_count >= 0 && !q.reverse { std.num.min(std.num.max(q.max_count - s.shown, 0).to_u64(), hits.len()) } else { hits.len() }
+    let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
+    for a in q.show_args { args.push(a.clone()) }
+    with_paths(q, mut args)
+    let at: u64 = 0
+    let size: u64 = 1
+    while at < left {
+        let some = hits[at..std.num.min(at + size, left)]
+        need_messages(q, st, h, some)?
+        let few = if some.len() == 1 { 1 } else { std.num.min(std.tasks.Tasks.width(), some.len()) }
+        let parts: Vec<Result<GitSaid, Handoff>> = std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, some[some.len() * w / few..some.len() * (w + 1) / few])) }
+        for part in move parts {
+            let said = (move part)?
+            if !said.ok || !said.quiet { fail Handoff { why: "git log did not take the commits" } }
+            s.printer.add_foreign(s.format, said.out, mut sink.out)
+        }
+        s.shown += some.len().to_i64()
+        sink.flush()
+        if sink.closed { return true }
+        st.is_heard()?
+        st.talking.store(true, .Relaxed)
+        at += some.len()
+        size = std.num.min(size * 4, 1024)
+    }
+    q.max_count >= 0 && !q.reverse && s.shown >= q.max_count
+}
+
 /// Has git print a few commits in a row that cannot be printed here as it would.
 priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, commits: [u32], why: str, mut sink: Sink) needs { std.sys.Process } fails { Handoff } {
     if s.flags.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
@@ -1525,7 +1556,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         let here: Vec<RefLabel> = []
         if want.refs {
             let me = s.named.find(oid, 0)
-            let has_head = s.labels.any { l => l.commit == me && l.kind == .Head }
+            let has_head = me != NONE && s.labels.any { l => l.commit == me && l.kind == .Head }
             // Git keeps adding to the front of its list.
             let i: u64 = if me == NONE { 0 } else { s.labels.len() }
             while i > 0 {

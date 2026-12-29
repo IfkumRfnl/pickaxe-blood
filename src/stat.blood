@@ -66,6 +66,7 @@ priv fn cut_name(name: [u8], width: i64, room: i64) -> u64 {
 /// Appends the table. `columns`: how wide the output is when no option says so.
 pub fn Stats.print(s: Stats, o: Shape, columns: i64, mut out: std.bytes.Bytes) fails { NeedsGit } {
     if s.rows.len() == 0 { return }
+    let coloured = o.colours.are_on()
     let shown = if o.count > 0 { std.num.min(o.count, s.rows.len()) } else { s.rows.len() }
     let widest: i64 = 0
     let most: i64 = 0
@@ -108,7 +109,17 @@ pub fn Stats.print(s: Stats, o: Shape, columns: i64, mut out: std.bytes.Bytes) f
         if r.binary {
             push_many(mut out, ' ', number - 3)
             out.push_str("Bin")
-            if r.come != 0 || r.gone != 0 { out.push_byte(' '); out.push_u64(r.gone); out.push_str(" -> "); out.push_u64(r.come); out.push_str(" bytes") }
+            if r.come != 0 || r.gone != 0 {
+                out.push_byte(' ')
+                if coloured { out.push_str(o.colours.old) }
+                out.push_u64(r.gone)
+                if coloured { out.push_str(RESET) }
+                out.push_str(" -> ")
+                if coloured { out.push_str(o.colours.new) }
+                out.push_u64(r.come)
+                if coloured { out.push_str(RESET) }
+                out.push_str(" bytes")
+            }
             out.push_byte('\n')
             continue
         }
@@ -121,8 +132,13 @@ pub fn Stats.print(s: Stats, o: Shape, columns: i64, mut out: std.bytes.Bytes) f
             if all < 2 && plus > 0 && minus > 0 { all = 2 }
             if plus < minus { plus = scaled(plus, graph, most); minus = all - plus } else { minus = scaled(minus, graph, most); plus = all - minus }
         }
-        push_many(mut out, '+', plus)
-        push_many(mut out, '-', minus)
+        for side in 0u64..2 {
+            let count = if side == 0 { plus } else { minus }
+            if count <= 0 { continue }
+            if coloured { out.push_str(if side == 0 { o.colours.new } else { o.colours.old }) }
+            push_many(mut out, if side == 0 { '+' } else { '-' }, count)
+            if coloured { out.push_str(RESET) }
+        }
         out.push_byte('\n')
     }
     if shown < s.rows.len() { out.push_str(" ...\n") }

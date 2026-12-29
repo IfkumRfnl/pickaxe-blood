@@ -183,6 +183,20 @@ class Both:
         put_files(self.cache, self.remembered[1])
 
 
+def prints_leftovers(both, q, want):
+    """Whether git prints memory that is not its own to print, as in compare.py. Before 2.55 it did for `--stat` with less than three
+    columns for a name."""
+    env = both.env
+    try:
+        for fill in ("85", "170"):
+            both.env = {**env, "MALLOC_PERTURB_": fill}
+            if not both.git(q).same(want):
+                return True
+    finally:
+        both.env = env
+    return False
+
+
 def compare(both, q, index, more, tally, reports, label, size, want=None):
     """One question: the program alone, and with a git to help it if it says that it needs one, or now and then. index: whether it
     may use one. more: the switches for tests."""
@@ -203,7 +217,7 @@ def compare(both, q, index, more, tally, reports, label, size, want=None):
         tally["index rewritten meanwhile"] += rewriter is not None
         calls = both.called()
         kind = difference(want, got, o.stderr)
-        if kind and not both.git(q).same(want):   # names of temporary files, or a clock
+        if kind and (not both.git(q).same(want) or kind == "stdout" and prints_leftovers(both, q, want)):   # names of temporary files, or a clock
             tally["undecided"] += 1
             return
         if no_git and got.handed is not None:
@@ -211,6 +225,7 @@ def compare(both, q, index, more, tally, reports, label, size, want=None):
             tally["handed", got.handed] += 1
         elif no_git:
             tally["native"] += 1
+            tally["in colour"] += b"\x1b[" in want.out
             tally["with a git"] += any(x not in ("config", "var", "version") for x in calls)
         if got.handed is None:
             tally["compared"] += 1
@@ -571,6 +586,7 @@ def summary(o, t):
     print("  answered by the program itself %d (%.1f%%), handed to git %d (%.1f%%); %d comparisons in all" % (t["native"], 100 * t["native"] / n, t["handed"], 100 * t["handed"] / n, t["compared"]))
     if o.watch_git:
         print("  of those it answered itself %d with the help of a git" % t["with a git"])
+    print("  of those it answered itself in colour: %d" % t["in colour"])
     print("  while another one wrote the index anew: %d" % t["index rewritten meanwhile"])
     print("  git printed something in %d, failed in %d, was too slow in %d, did not agree with itself in %d" % (t["with output"], t["git failed"], t["git too slow"], t["undecided"]))
     alike = Counter()

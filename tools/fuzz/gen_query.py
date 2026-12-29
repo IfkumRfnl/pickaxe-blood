@@ -7,19 +7,21 @@ import random
 import re
 import sys
 
+import pager
 import prints
 from common import pick, quote_all
 
 
 class Query:
     """args: what follows `log`. cwd: below the working tree. flag_c: give the directory with -C, not by going there."""
-    __slots__ = ("args", "cwd", "flag_c", "say_log")
+    __slots__ = ("args", "cwd", "flag_c", "say_log", "env")
 
-    def __init__(self, args, cwd=b"", flag_c=False, say_log=True):
-        self.args, self.cwd, self.flag_c, self.say_log = args, cwd, flag_c, say_log
+    def __init__(self, args, cwd=b"", flag_c=False, say_log=True, env=None):
+        """env: variables for this question alone."""
+        self.args, self.cwd, self.flag_c, self.say_log, self.env = args, cwd, flag_c, say_log, env or {}
 
     def __str__(self):
-        return ("cd %s; " % quote_all([self.cwd]) if self.cwd else "") + "log " + quote_all(self.args)
+        return ("cd %s; " % quote_all([self.cwd]) if self.cwd else "") + "".join("%s=%s " % (k, quote_all([v])) for k, v in self.env.items()) + "log " + quote_all(self.args)
 
 
 ABSENT = [b"no such text", b"zzzqqq", b"foo  bar  baz  quux", b"Foo bar foobar aaaaaaaa", b"\xc3\xbf\xc3\xbf"]
@@ -398,7 +400,15 @@ class Maker:
                 args.append(b"--")
             args += paths
         args = [a.replace(b"\0", b"") for a in args]
-        return Query(args, cwd, rng.random() < 0.3, rng.random() < 0.7)
+        # Drawn on its own, so that the rest of the question is the same as without it.
+        own = random.Random(repr(args))
+        variables, items = pager.some(own)
+        if variables or items:
+            more = [a for g in pager.options(own) for a in g]
+            if any(a.startswith(b"--format=") for a in more):   # the last format counts
+                args = [a for a in args if a != b"--oneline" and not a.startswith((b"--format=", b"--pretty="))]
+            args = more + args
+        return Query(args, cwd, rng.random() < 0.3, rng.random() < 0.7, {**variables, **prints.config_variables(items)})
 
 
 if __name__ == "__main__":

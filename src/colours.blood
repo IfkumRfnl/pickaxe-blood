@@ -1,0 +1,105 @@
+/// The colours of git's output, and what else it shows only on a terminal or in a pager.
+///
+/// git tells the commands that it runs with GIT_PAGER_IN_USE that a pager reads what they print. Then a pipe counts as a
+/// terminal: there are colours, unless `color.pager` is off or `TERM` says that they do not work, the names of refs stand beside
+/// the commits, and dates come as the part behind `auto:` says. See git's color.c, pager.c, date.c and builtin/log.c.
+namespace pickaxe
+
+/// `color.diff`, `color.ui` and `--color`: never, always, or if whoever reads can see it.
+@derive(Copy, Eq, Show)
+pub enum When { Never, Auto, Always }
+
+/// What takes a colour back.
+pub const RESET: str = "\x1b[m"
+
+pub struct Colours {
+    /// A pager reads this.
+    pub pager: bool = false
+    /// It can show colours.
+    pub able: bool = false
+    pub when: When = .Auto
+    /// `color.diff.*`, each as its escape sequence.
+    pub commit: str = "\x1b[33m"
+    pub old: str = "\x1b[31m"
+    pub new: str = "\x1b[32m"
+    pub meta: str = "\x1b[1m"
+    pub frag: str = "\x1b[36m"
+    pub func: str = ""
+    pub context: str = ""
+    pub blank: str = "\x1b[41m"
+    /// `color.decorate.*`
+    pub branch: str = "\x1b[1;32m"
+    pub remote: str = "\x1b[1;31m"
+    pub tag: str = "\x1b[1;33m"
+    pub stash: str = "\x1b[1;35m"
+    pub head: str = "\x1b[1;36m"
+    pub none: str = RESET
+}
+
+/// Whether there are any.
+pub fn Colours.are_on(c: Colours) -> bool { c.when is .Always || (c.when is .Auto && c.able) }
+
+/// When there are colours if a setting has this value, git's `git_config_colorbool`.
+priv fn when_from(v: str) -> When fails { Handoff } {
+    let w = lower_text(v)
+    if w == "never" { return .Never }
+    if w == "always" { return .Always }
+    if w == "auto" || read_flag("for colours", v)? { .Auto } else { .Never }
+}
+
+/// From the settings and the environment.
+pub fn Colours.read(c: Config) -> Colours needs { std.sys.Env } fails { Handoff } {
+    // Git stops at a value that is neither yes nor no.
+    let pager = try { switched_on("GIT_PAGER_IN_USE")? } catch { Unusual { what } => fail Handoff { why: what } }
+    let k = Colours { pager }
+    let shows = true
+    let ui: When = .Auto
+    let diff: Option<When> = .None
+    for i in 0..c.keys.len() {
+        let key = c.keys[i]
+        let v = c.values[i]
+        if key == "color.pager" || key == "pager.color" { shows = read_flag(key, v)? }
+        else if key == "color.ui" { ui = when_from(v)? }
+        else if key == "color.diff" || key == "diff.color" { diff = .Some(when_from(v)?) }
+        else if key.starts_with("color.diff.") { k.set_diff(key[11..], v)? }
+        else if key.starts_with("diff.color.") { k.set_diff(key[11..], v)? }
+        else if key.starts_with("color.decorate.") { k.set_names(key[15..], v)? }
+    }
+    k.when = diff ?? ui
+    if pager && shows {
+        // Without TERM git takes a terminal for one that can do nothing, but on Windows it gives itself one.
+        k.able = match try std.sys.Env.var_strict("TERM") { .Ok(.Some(t)) => t != "dumb", .Ok(.None) => std.os.target() is .Windows, .Err(_) => true }
+    }
+    k
+}
+
+/// The escape sequence for a colour of the settings. An odd one ends git.
+priv fn sequence_of(v: str) -> str fails { Handoff } {
+    try { lossy(pretty_colour(v)?) } catch { Unsupported { .. } => fail Handoff { why: "a colour is unusual" } }
+}
+
+/// `color.diff.SLOT`, or `diff.color.SLOT`.
+priv fn Colours.set_diff(mut k: Colours, slot: str, v: str) fails { Handoff } {
+    if slot == "commit" { k.commit = sequence_of(v)? } else if slot == "old" { k.old = sequence_of(v)? } else if slot == "new" { k.new = sequence_of(v)? }
+    else if slot == "meta" { k.meta = sequence_of(v)? } else if slot == "frag" { k.frag = sequence_of(v)? } else if slot == "func" { k.func = sequence_of(v)? }
+    else if slot == "context" || slot == "plain" { k.context = sequence_of(v)? } else if slot == "whitespace" { k.blank = sequence_of(v)? }
+}
+
+priv fn Colours.set_names(mut k: Colours, slot: str, v: str) fails { Handoff } {
+    if slot == "branch" { k.branch = sequence_of(v)? } else if slot == "remotebranch" { k.remote = sequence_of(v)? } else if slot == "tag" { k.tag = sequence_of(v)? }
+    else if slot == "stash" { k.stash = sequence_of(v)? } else if slot == "head" { k.head = sequence_of(v)? }
+}
+
+/// Whether a setting is `diff.color.SLOT`, with one of the places that there are. Any other is about a language called `color`.
+pub fn is_diff_colour(key: str) -> bool {
+    if !key.starts_with("diff.color.") { return false }
+    let name: str = key[11..]
+    for x in ["plain", "context", "meta", "frag", "func", "old", "new", "commit", "whitespace", "oldmoved", "oldmovedalternative", "oldmoveddimmed", "oldmovedalternativedimmed",
+        "newmoved", "newmovedalternative", "newmoveddimmed", "newmovedalternativedimmed", "contextdimmed", "olddimmed", "newdimmed", "contextbold", "oldbold", "newbold"] { if x == name { return true } }
+    false
+}
+
+/// The colour of a name beside a commit. One that git knows no kind for only gets a reset.
+pub fn Colours.of_ref(c: Colours, kind: RefKind) -> view str from { c } {
+    match kind { .Head => c.head, .Branch => c.branch, .Remote => c.remote, .Tag => c.tag, .Stash => c.stash, .Other => c.none }
+}

@@ -170,7 +170,7 @@ def find_git(git):
 def base_env(git, extra=None):
     """The environment both sides run in. Nothing of the user's own configuration may leak in."""
     env = {k: v for k, v in os.environ.items()
-           if not k.startswith(("GIT_", "PICKAXE_", "LC_", "XDG_")) and k not in ("LANG", "LANGUAGE", "TZ", "PAGER")}
+           if not k.startswith(("GIT_", "PICKAXE_", "LC_", "XDG_")) and k not in ("LANG", "LANGUAGE", "TZ", "PAGER", "TERM", "COLUMNS")}
     env["PATH"] = os.path.dirname(git) + os.pathsep + env.get("PATH", "/usr/bin:/bin")
     env.update(HOME="/nonexistent-home", XDG_CACHE_HOME="/nonexistent-home/.cache",
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",

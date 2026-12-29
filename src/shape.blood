@@ -46,6 +46,12 @@ pub struct Shape {
     modules: bool = false
     /// git's version, 2098 for 2.98.
     version: u64 = 0
+    colours: Colours = Colours {}
+    /// What is wrong with a blank and in which lines that is marked, see `Tint`; and that lines which only moved have colours of
+    /// their own, which git gives them.
+    blanks: u32 = USUAL_BLANKS
+    marks: u8 = MARK_NEW
+    moved: bool = false
 }
 
 /// A size as git reads it from the settings, where `refuse_odd` has let it pass.
@@ -81,6 +87,9 @@ pub fn Shape.new(c: Config) -> Shape fails { Handoff } {
     if c.get("diff.statgraphwidth") is .Some(v) { s.usual_graph_width = size_value(v).to_i64() }
     s.high = c.flag("core.quotepath", true)?
     if c.get("diff.submodule") is .Some(v) { s.modules = v != "short" }
+    if c.get("core.whitespace") is .Some(v) { s.blanks = blanks_from(v, c.version) }
+    if c.get("diff.wserrorhighlight") is .Some(v) { s.marks = marks_from(v) ?? MARK_NEW }
+    if c.get("diff.colormoved") is .Some(v) { s.moved = v != "no" && v != "false" }
     s
 }
 
@@ -161,6 +170,11 @@ pub fn Shape.option(mut s: Shape, a: str) -> bool {
     if a == "--no-indent-heuristic" { s.hunks.indent = false; return true }
     if a == "--pickaxe-all" { s.all = true; return true }
     if a == "--no-ext-diff" { return true }
+    if a.starts_with("--ws-error-highlight=") {
+        let .Some(n) = marks_from(a[21..]) else { return false }
+        s.marks = n
+        return true
+    }
     if a.starts_with("--inter-hunk-context=") {
         let .Some(n) = few_digits(a[21..]) else { return false }
         // With a zero in front it is octal for some versions.
