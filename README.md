@@ -49,23 +49,29 @@ git does not let anyone replace `git log`, but your shell does. With this in `~/
 
 ```sh
 # `git log -S` and `git log -G` are answered by pickaxe, everything else by git.
-git() {
-    local a skip= sub= pager=
-    if [ -t 1 ]; then pager=1; fi
+function git {
+    local a dir= log= pager= dirs=(-C .)
     for a in "$@"; do
-        if [ -n "$skip" ]; then skip=
-        elif [ -z "$sub" ]; then
-            case $a in -C|-c|--git-dir|--work-tree|--namespace) skip=1 ;; log) sub=1 ;; -P|--no-pager) pager= ;; -*) ;; *) break ;; esac
+        if [ -n "$dir" ]; then dir=; dirs+=(-C "$a")
+        elif [ -z "$log" ]; then
+            case $a in -C) dir=1 ;; -P|--no-pager) pager=cat ;; log) log=1 ;; *) break ;; esac
         else
             case $a in
                 --) break ;;
                 -S*|-G*)
-                    if [ -z "$pager" ]; then command pickaxe "$@"
-                    else (
+                    if [ ! -t 1 ]; then command pickaxe "$@"; return; fi
+                    (
                         set -o pipefail
-                        width=${COLUMNS:-$(stty size 2>/dev/null </dev/tty | cut -d' ' -f2)}
-                        GIT_PAGER_IN_USE=1 COLUMNS=$width command pickaxe "$@" | LESS=${LESS-FRX} sh -c "$(command git var GIT_PAGER)"
-                    ); fi
+                        GIT_PAGER_IN_USE=1 COLUMNS=$COLUMNS command pickaxe "$@" | {
+                            pager=${pager:-$(command git "${dirs[@]}" config --default '' --get pager.log)}
+                            case $pager in
+                                cat|false|no|off|0) pager=cat ;;
+                                ''|true|yes|on|1) pager=$(command git "${dirs[@]}" var GIT_PAGER) ;;
+                                *) pager=${GIT_PAGER-$pager} ;;
+                            esac
+                            LESS=${LESS-FRX} LV=${LV--c} sh -c "$pager"
+                        }
+                    )
                     return ;;
             esac
         fi

@@ -26,7 +26,7 @@ pub struct Converted {
 pub fn Converted.new() -> Converted { Converted { texts: Map.new(), git: 0, size: 0, read: false } }
 
 /// What the text of a version depends on besides its content.
-priv fn key_of(oid: [u8], path: [u8], driver: str, config: Config) -> Vec<u8> {
+priv fn key_of(oid: [u8], path: [u8], driver: str, way: u64, config: Config) -> Vec<u8> {
     let from = path.len()
     while from > 0 && path[from - 1] != '/' { from -= 1 }
     let b = std.bytes.Bytes.new()
@@ -35,19 +35,20 @@ priv fn key_of(oid: [u8], path: [u8], driver: str, config: Config) -> Vec<u8> {
     b.push_str(config.get("diff.$driver.textconv") ?? "")
     b.push_byte(0)
     b.push_bytes(path[from..])
+    if way != 0 { b.push_byte(0); b.push_u64_le(way) }
     let key: Vec<u8> = oid.to_vec()
     key.push_u64_le(checksum(b, 11))
     key
 }
 
 pub fn Converted.has(c: Converted, h: History, a: Attributes, config: Config, x: FileAt) -> bool {
-    c.texts.contains(key_of(h.blobs.id((x.file & BLOB_MASK).to_u64()), h.paths.at(x.path.to_u64()), a.driver(x.path), config))
+    c.texts.contains(key_of(h.blobs.id((x.file & BLOB_MASK).to_u64()), h.paths.at(x.path.to_u64()), a.driver(x.path), a.way(x.path), config))
 }
 
 /// The text of a version, if it is there.
 pub fn Converted.text(c: Converted, h: History, a: Attributes, config: Config, file: u32, path: u32) -> Option<Vec<u8>> {
     let name = h.paths.at(path.to_u64())
-    c.texts.lookup(key_of(h.blobs.id((file & BLOB_MASK).to_u64()), name, a.driver(path), config))
+    c.texts.lookup(key_of(h.blobs.id((file & BLOB_MASK).to_u64()), name, a.driver(path), a.way(path), config))
 }
 
 priv fn Converted.load(mut c: Converted, dir: str, most: u64) needs { std.sys.Env, std.sys.Fs } {
@@ -129,11 +130,14 @@ pub fn Converted.fetch(mut c: Converted, h: History, a: Attributes, place: Place
     let input = std.bytes.Bytes.new()
     let ends: Vec<u64> = [0]
     let known: u64 = 0
+    let odd = false
     for w in wanted {
         let path = h.paths.at(w.path.to_u64())
         let oid = h.blobs.id((w.file & BLOB_MASK).to_u64())
-        let key = key_of(oid, path, a.driver(w.path), place.config)
+        let key = key_of(oid, path, a.driver(w.path), a.way(w.path), place.config)
         if c.texts.contains(key) { known += 1; continue }
+        // git passes over all blanks in front of a name that it is given this way, so this would be another file.
+        if path[0] == ' ' || path[0] == '\t' { odd = true; continue }
         if !asked.insert(key.clone()) { continue }
         push_hex(mut input, oid, 40)
         input.push_byte(' ')
@@ -142,8 +146,8 @@ pub fn Converted.fetch(mut c: Converted, h: History, a: Attributes, place: Place
         ends.push(input.len())
         missing.push(move key)
     }
-    if missing.len() == 0 { return .All }
     let few: Texts = if known > 0 { .Some } else { .None }
+    if missing.len() == 0 { return if odd { few } else { .All } }
     // The size in git's answer is that of the file and not of its text, so a mark that no text can
     // know of tells where one ends.
     let mark = hex64(checksum(input, std.perf.now_ns() ^ std.sys.Clock.wall().ns.to_u64()))
@@ -178,7 +182,7 @@ pub fn Converted.fetch(mut c: Converted, h: History, a: Attributes, place: Place
         c.texts.insert(missing[i].clone(), out[texts[i].0..texts[i].1].to_vec())
     }
     c.save(dir, most)
-    if whole { .All } else { .Some }
+    if whole && !odd { .All } else { .Some }
 }
 
 /// Puts the texts on the sheet of a commit, as far as they are known. `list` is what the sheet was made of.

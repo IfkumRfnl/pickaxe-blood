@@ -47,8 +47,12 @@ pub struct Attributes {
     /// Git's version, 2098 for 2.98.
     version: u64
     textconv: bool
+    /// The settings that say the same, with their values.
+    to_disk: Vec<str>
     /// Per path number: one more than the answer, 0 while it is not worked out.
     known: Vec<u8>
+    /// For the paths of files that are converted: a sum over all that decides what the converter gets to read.
+    ways: Map<u32, u64>
     /// The files for all of the repository, which are read when the first path is asked about: most searches with -S ask
     /// about none. Those of the system and the user, and last the one in the repository.
     files_for_all: Vec<str>
@@ -147,11 +151,12 @@ pub fn Attributes.open(place_dir: str, repo: Repo, config: Config, textconv: boo
     if config.get("attr.tree") is .Some(_) { fail Handoff { why: "attr.tree is set" } }
     let a = Attributes {
         top: repo.work_tree.clone(), below: [], info: AttrFile { dir: [], rules: [] }, dirs: Names.new(), there: [], files: [], converts: [], binary: [],
-        fold: config.flag("core.ignorecase", false)?, version: config.version, textconv, known: [], files_for_all: [],
+        fold: config.flag("core.ignorecase", false)?, version: config.version, textconv, to_disk: [], known: [], ways: Map.new(), files_for_all: [],
     }
     a.below.push(AttrFile.parse(b"", b"[attr]binary -diff -merge -text", true)?)
     for i in 0..config.keys.len() {
         let k = config.keys[i]
+        if k == "core.autocrlf" || k == "core.eol" || k.starts_with("filter.") { a.to_disk.push("$k=${config.values[i]}") }
         if !k.starts_with("diff.") || k.len() < 6 { continue }
         if k.ends_with(".textconv") && !a.converts.contains(k[5..k.len() - 9].clone()) { a.converts.push(k[5..k.len() - 9].clone()) }
         if a.converts.len() > 200 { fail Handoff { why: "there are too many converters" } }
@@ -238,8 +243,28 @@ pub fn Attributes.learn(mut a: Attributes, h: History, paths: [u32]) needs { std
         while base > 0 && path[base - 1] != '/' { base -= 1 }
         a.enter(path[0..base])?
         a.known[p.to_u64()] = a.look_up(path, base) + 1
+        if a.of(p) == AS_CONVERTED { a.ways.insert(p, a.way_to_disk(path, base)) }
     }
 }
+
+/// git writes the file for a converter as it writes one to the working tree: with other line ends, ids and encodings, and through a
+/// filter. Whoever keeps what the converter made of it has to know if any of that is different the next time.
+priv fn Attributes.way_to_disk(a: Attributes, path: [u8], base: u64) -> u64 {
+    let b = std.bytes.Bytes.new()
+    for name in ["text", "crlf", "eol", "ident", "filter", "working-tree-encoding"] {
+        let v = a.value_of(path, base, name)
+        if v == UNSPECIFIED { continue }
+        b.push_str(name)
+        b.push_byte(0)
+        b.push_str(v)
+        b.push_byte(0)
+    }
+    let filtered = a.value_of(path, base, "filter") != UNSPECIFIED
+    for s in a.to_disk { if filtered || !s.starts_with("filter.") { b.push_str(s); b.push_byte(0) } }
+    if b.len() == 0 { 0 } else { checksum(b, 17) }
+}
+
+pub fn Attributes.way(a: Attributes, path: u32) -> u64 { a.ways.get_cloned(path) ?? 0 }
 
 @inline
 pub fn Attributes.of(a: Attributes, path: u32) -> u8 {

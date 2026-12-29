@@ -22,6 +22,9 @@ pub fn PathSpec.none() -> PathSpec { PathSpec { items: [], excludes: false } }
 @inline
 pub fn PathSpec.is_empty(p: PathSpec) -> bool { p.items.len() == 0 }
 
+/// Whether a name in it has characters beyond ASCII.
+pub fn PathSpec.is_beyond_ascii(p: PathSpec) -> bool { p.items.any { x => x.text.any { c => c >= 128 } } }
+
 @inline
 pub fn is_glob_byte(c: u8) -> bool { c == '*' || c == '?' || c == '[' || c == '\\' }
 
