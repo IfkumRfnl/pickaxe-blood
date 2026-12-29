@@ -73,6 +73,11 @@ pub struct LazyCommits {
     too_many: bool
     /// The whole way has been compared.
     surveyed: bool
+    /// Whether that is done in stages, for a walk that may end early: each goes four times as far back as the one before.
+    /// Then the date of the first commit that was compared, and how far back the last stage went.
+    stages: bool
+    newest: i64
+    horizon: i64
     /// How many help the first look, and what they have unpacked for this.
     helpers: u64
     helped: u64
@@ -101,7 +106,7 @@ pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool
         st, limits, first_parent, layers: move layers, total, place: Vec.filled(total / PAGE + 1, []), others: Oids.new(), trees: [], other_place: [],
         from: [], dates: [], parent_at: [], parent_n: [], parents: [], state: [], later: Map.new(), filter,
         reader: Reader.new(st.sizes.reader(4_000_000)), scouts: [], ahead: 1, reach: st.sizes.ahead, rounds: 0, steps: 0, compared: 0, most, too_many: false,
-        surveyed: false, helpers: 0, helped: 0, errands: 0, oldest: -1, changed: Map.new(), files: History.new(),
+        surveyed: false, stages: false, newest: std.i64.MIN, horizon: std.i64.MAX, helpers: 0, helped: 0, errands: 0, oldest: -1, changed: Map.new(), files: History.new(),
     }
     s.hire(workers)
     s
@@ -471,18 +476,19 @@ pub struct Kept {
     steps: u64
     compared: u64
     oldest: i64
+    newest: i64
     changed: Map<u32, (u32, u32)>
     files: History
 }
 
 pub fn LazyCommits.put_away(move s: LazyCommits) -> Kept {
-    let LazyCommits { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, oldest, changed, files, .. } = move s
-    Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, oldest, changed, files }
+    let LazyCommits { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, oldest, newest, changed, files, .. } = move s
+    Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, oldest, newest, changed, files }
 }
 
 /// Goes on from there, with the same graph and limits.
 pub fn LazyCommits.take_up(mut s: LazyCommits, move k: Kept) {
-    let Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, oldest, changed, files } = move k
+    let Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, oldest, newest, changed, files } = move k
     s.place = move place
     s.others = move others
     s.trees = move trees
@@ -503,6 +509,7 @@ pub fn LazyCommits.take_up(mut s: LazyCommits, move k: Kept) {
     s.steps = steps
     s.compared = compared
     s.oldest = oldest
+    s.newest = newest
     s.changed = move changed
     s.files = move files
 }
@@ -545,11 +552,15 @@ priv fn LazyCommits.look_ahead(mut s: LazyCommits, w: Walk, c: u64, crew: Option
     let oldest = s.oldest
     s.rounds += 1
     // A walk that has asked this often, or come this far, is likely to go all the way.
-    if (s.ahead >= s.st.sizes.ahead || s.rounds >= s.st.sizes.rounds || s.steps >= s.st.sizes.steps) && !s.surveyed {
-        s.surveyed = true
+    if s.newest == std.i64.MIN { s.newest = s.date(c) }
+    if (s.ahead >= s.st.sizes.ahead || s.rounds >= s.st.sizes.rounds || s.steps >= s.st.sizes.steps) && !s.surveyed && s.date(c) <= s.horizon {
+        let until = oldest
+        if s.stages && s.newest > s.date(c) { until = std.num.max(oldest, s.newest - (s.newest - s.date(c)) * 4) }
+        s.surveyed = until == oldest
+        s.horizon = until
         let starts: Vec<u32> = [c.to_u32()]
         for i in w.heap { if !w.has(i.2.to_u64(), UNINTERESTING) { starts.push(i.2) } }
-        s.survey(move starts, oldest)?
+        s.survey(move starts, until)?
         // Then this way is given up, and what the scouts have so far is good for nothing.
         if s.too_many || (s.state[c] & FIRST_KNOWN) != 0 { return }
     }

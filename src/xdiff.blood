@@ -513,6 +513,7 @@ priv fn xdiff_room(mut v: Vec<u32>, n: u64) { if v.len() < n { xdiff_grow(mut v,
 priv fn xdiff_grow(mut v: Vec<u32>, n: u64) {
     if v.cap() < n { v.reserve(n * 2 - v.len()) }
     let enough = std.num.min(n + n / 8 + 64, v.cap())
+    v.reserve(enough - v.len())
     while v.len() < enough { v.push(0) }
 }
 

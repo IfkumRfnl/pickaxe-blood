@@ -126,7 +126,8 @@ pub fn Names.at(n: Names, i: u64) -> [u8] {
 }
 
 pub fn Names.add(mut n: Names, name: [u8]) -> (u32, bool) {
-    let h = std.hash.wyhash(name, 0).to_u32()
+    // These numbers are kept in the index, with the slots that follow from them.
+    let h = checksum(name, 0).to_u32()
     let size = n.slots.len() / 4
     if size > 0 {
         let i = slot_of(h.to_u64(), size)

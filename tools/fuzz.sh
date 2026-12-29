@@ -17,7 +17,7 @@ reference() {
     cc -O2 -w -DNO_GETTEXT -I"$tree" -I"$tree/xdiff" "$here/$source" "$@" -lz -lpthread -lrt -ldl -lm -o "$work/$program"
 }
 
-# printed CASES...: the hunks of these pairs, by every version there is.
+# printed WHAT: the hunks of the pairs in `cases`, by every version there is.
 printed() {
     for tree in "$git" $OLDER; do
         version=$(sed -n 's/^GIT_VERSION *= *\([0-9]*\)\.\([0-9]*\).*/\1 \2/p' "$tree/GIT-VERSION-FILE" | awk '{ print $1 * 1000 + $2 }')

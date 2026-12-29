@@ -73,6 +73,8 @@ priv fn names_in(d: str) -> Vec<str> needs { std.sys.Fs } fails { Handoff } {
     let out: Vec<str> = []
     for e in entries {
         let name = lower_text(e.name)
+        // As old versions of git make it. What it leads to is read like a commit id then, but git takes it for a name.
+        if name == "head" && e.kind is .Symlink { fail Handoff { why: "HEAD is a link of the file system" } }
         if (name == "objects" || name == "refs") && !(e.kind is .Dir) && !is_dir("$d/${e.name}") { continue }
         out.push(move name)
     }
