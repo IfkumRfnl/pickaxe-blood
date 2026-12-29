@@ -168,7 +168,10 @@ def in_pager(rng, q, chance=0.35):
     more = pager.options(rng)
     if any(b"-z" in g for g in q.groups) and rng.random() < 0.5:
         more = []
-    return q.but(groups=q.groups + more, settings=q.settings + items, env={**q.env, **variables}, attributes=q.attributes + pager.attributes(rng))
+    rules = pager.attributes(rng)
+    if rules and rng.random() < 0.6:   # an attribute takes the place of the setting, so there should be one
+        items.append(("core.whitespace", rng.choice(pager.BLANKS[:19])))
+    return q.but(groups=q.groups + more, settings=q.settings + items, env={**q.env, **variables}, attributes=q.attributes + rules)
 
 
 def config_text(items):
