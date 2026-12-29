@@ -241,3 +241,30 @@ pub fn Found.take_graph(mut found: Found, dirs: [ObjectDir]) -> bool needs { std
     }
     true
 }
+
+/// Goes back from a commit by up to so many first parents, as far as the graph knows the way, and answers how many it
+/// were. `passed` gets the commits on the way, the first one included and the last one not.
+pub fn go_back(layers: [GraphLayer], mut oid: Vec<u8>, steps: u64, mut passed: Vec<u8>) -> u64 {
+    let total: u64 = 0
+    for g in layers { total += g.count }
+    let at = NONE.to_u64()
+    for g in layers { if g.count > 0 { let i = g.find(oid, 0); if i != NONE { at = g.first + i.to_u64() } } }
+    if at == NONE.to_u64() { return 0 }
+    let went: u64 = 0
+    while went < steps {
+        let k = layers.len() - 1
+        while at < layers[k].first { k -= 1 }
+        let g = layers[k]
+        let i = at - g.first
+        let p = std.bytes.load_u32_be(g.data, g.commits + i * 36 + 20)
+        // Whatever is odd here is for the reading of the commits themselves to find out.
+        if p.to_u64() >= total || (g.offsets != 0 && !g.has_date(i)) { break }
+        passed.push_bytes(g.id(i))
+        at = p.to_u64()
+        went += 1
+    }
+    let k = layers.len() - 1
+    while at < layers[k].first { k -= 1 }
+    oid = layers[k].id(at - layers[k].first).to_vec()
+    went
+}

@@ -179,7 +179,27 @@ pub struct Question {
     walk: WalkOptions
 }
 
+/// Whether a name leads back over so many commits that the commit-graph is worth opening for it.
+priv fn goes_far(name: str) -> bool {
+    for i in 0..name.len() { if name.byte(i) == '~' && i + 2 < name.len() && name.byte(i + 1) >= '1' && name.byte(i + 1) <= '9' && name.byte(i + 2) >= '0' && name.byte(i + 2) <= '9' { return true } }
+    false
+}
+
 pub fn Question.read(mut q: Query, place: Place, st: Store, mut r: Reader) -> Question
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { Handoff } {
+    if !q.revs.any({ a => goes_far(a.text) }) || !place.config.flag("core.commitgraph", true)? { return Question.read_with(mut q, place, st, [], mut r)? }
+    // As in git, the way back goes along the graph.
+    let maps = Vec.new_linear<std.ReadMap>()
+    let whole = true
+    for name in graph_files(st.places) { match try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(name)) { .Ok(m) => maps.push_linear(move m), .Err(_) => { whole = false } } }
+    let files = [maps[k].view_of() for k in 0..maps.len()]
+    let layers: Vec<GraphLayer> = if whole { (try open_graph(files)).ok() ?? [] } else { [] }
+    let answer = try Question.read_with(mut q, place, st, layers, mut r)
+    Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
+    (move answer)?
+}
+
+priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphLayer], mut r: Reader) -> Question
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { Handoff } {
     let watch = Stopwatch.start()
     let repo = place.repo
@@ -201,7 +221,7 @@ pub fn Question.read(mut q: Query, place: Place, st: Store, mut r: Reader) -> Qu
             let text = a.text.clone()
             let word: str = if text.starts_with("^") { text[1..].clone() } else { text.clone() }
             let word_is_path = !q.dashdash && path_exists(join(place.dir, word))
-            let as_rev = try { r.name_tips(st, refs, text, flags, mut tip_ids, mut tip_flags, mut bases_of, mut passed)?; "" } catch { Handoff { why } => why.clone() }
+            let as_rev = try { r.name_tips(st, refs, graph, text, flags, mut tip_ids, mut tip_flags, mut bases_of, mut passed)?; "" } catch { Handoff { why } => why.clone() }
             if as_rev.is_empty() {
                 if word_is_path { fail Handoff { why: "$text is both a revision and a file" } }
                 continue
@@ -824,7 +844,7 @@ priv fn Finder.read_on(mut f: Finder, mut h: History, index: Index, st: Store, c
 }
 
 /// `A..B`, `A...B`, `^A` and plain names.
-priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, text: str, flags: u8, mut ids: Vec<u8>, mut out: Vec<u8>, mut bases_of: Vec<(u64, u64)>, mut passed: Vec<u8>) needs { std.sys.Fs } fails { Handoff } {
+priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, graph: [GraphLayer], text: str, flags: u8, mut ids: Vec<u8>, mut out: Vec<u8>, mut bases_of: Vec<(u64, u64)>, mut passed: Vec<u8>) needs { std.sys.Fs } fails { Handoff } {
     let dots = text.find("..") ?? text.len()
     let against = flags ^ (UNINTERESTING | BOTTOM)
     if dots < text.len() {
@@ -832,8 +852,8 @@ priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, text: str, flags:
         let both = dots + 2 < text.len() && text.byte(dots + 2) == '.'
         let a: str = text[0..dots].clone()
         let b: str = text[(if both { dots + 3 } else { dots + 2 })..].clone()
-        let x = resolve_commit(mut r, st, refs, if a.is_empty() { "HEAD" } else { a }, mut passed)?
-        let y = resolve_commit(mut r, st, refs, if b.is_empty() { "HEAD" } else { b }, mut passed)?
+        let x = resolve_commit(mut r, st, refs, graph, if a.is_empty() { "HEAD" } else { a }, mut passed)?
+        let y = resolve_commit(mut r, st, refs, graph, if b.is_empty() { "HEAD" } else { b }, mut passed)?
         if both && flags != 0 { fail Handoff { why: "a symmetric range is excluded" } }
         if both { bases_of.push((out.len(), out.len() + 1)) }
         ids.push_bytes(x)
@@ -844,7 +864,7 @@ priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, text: str, flags:
     }
     let not = text.starts_with("^")
     let name: str = if not { text[1..].clone() } else { text.clone() }
-    let x = resolve_commit(mut r, st, refs, name, mut passed)?
+    let x = resolve_commit(mut r, st, refs, graph, name, mut passed)?
     ids.push_bytes(x)
     out.push(if not { against } else { flags })
 }

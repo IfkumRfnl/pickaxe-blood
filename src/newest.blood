@@ -79,6 +79,8 @@ struct Newest {
     queue: Vec<u32>
     places: Vec<u32>
     passed: i64
+    /// Only the first so many of them count, or -1.
+    first: i64
     used: u64
     steps: u64
     /// The walk is over; or it has met something that git may have to say something about.
@@ -145,6 +147,8 @@ priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs 
     if c != NONE { if (try l.commits.prepare(mut l.walk, l.options, c.to_u64(), crew)) is .Err(_) { l.broken = true; return } }
     if !l.walk.step(l.commits, l.options) { l.ended = true }
     while l.used < l.walk.out.len() {
+        // Going backwards, `-n` counts the commits that are looked at.
+        if l.first >= 0 && l.passed >= std.num.max(skip, 0) + l.first { l.ended = true; return }
         let c = l.walk.out[l.used]
         l.used += 1
         l.passed += 1
@@ -152,6 +156,7 @@ priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs 
         // Merges have no diff of their own, except with --first-parent.
         if l.options.first_parent || l.commits.parent_count(c.to_u64()) < 2 { l.queue.push(c); l.places.push((l.used - 1).to_u32()) }
     }
+    if l.first >= 0 && l.passed >= std.num.max(skip, 0) + l.first { l.ended = true }
 }
 
 /// The tree of a commit and that of its first parent, if it has one, 20 bytes each.
@@ -435,9 +440,10 @@ priv fn Newest.work(l: Newest) -> u64 { l.commits.work() + l.steps * 256 + l.len
 
 /// Whether a search is one that a first look can answer.
 priv fn may_look(q: Query, question: Question, way: str) -> bool {
-    // git makes a list of all commits first when it goes backwards, and options that drop hits need git to
-    // say when there are enough.
-    (way.is_empty() || way == "newest") && !q.reverse && !q.git_drops && (q.max_count > 0 || q.git_does.is_empty()) && question.bases_of.len() == 0 && question.tip_flags.len() > 0 && !(q.full_diff && !question.limits.is_empty())
+    // Options that drop hits need git to say when there are enough. With `--reverse -n5` git only looks at the newest five
+    // commits, so that is no more than a look. Without a limit it needs all of them before it prints the first.
+    if q.reverse && (q.max_count <= 0 || q.max_count > 256 || !q.git_does.is_empty()) { return false }
+    (way.is_empty() || way == "newest") && !q.git_drops && (q.max_count > 0 || q.git_does.is_empty()) && question.bases_of.len() == 0 && question.tip_flags.len() > 0 && !(q.full_diff && !question.limits.is_empty())
 }
 
 /// Answers a question from the newest commits, if there are enough hits among them.
@@ -482,7 +488,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     looker.weighs = !q.git_does.is_empty()
     if q.paints() { looker.painter = .Some(Painter.new(q, place, names, from)?) }
     let l = Newest {
-        commits: move commits, walk: move walk, options: o, queue: [], places: [], passed: 0, used: 0, steps: 0, ended: false, broken: false, stuck: false,
+        commits: move commits, walk: move walk, options: o, queue: [], places: [], passed: 0, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
         front: Front { state: [], at: 0, hits: 0 }, told: 0, waiting: 0, hits: [], looker: move looker,
         sent: 0, tried: [], hefts: [], shown: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0,
     }
@@ -490,12 +496,13 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     // Without a limit the reader may still want no more than a few: `| head`.
     let endless = q.max_count < 0
     let wanted: u64 = if endless { ENDLESS } else { q.max_count.to_u64() }
-    let limit: u64 = if endless { std.u64.MAX / 4 } else { wanted }
+    let limit: u64 = if endless || q.reverse { std.u64.MAX / 4 } else { wanted }
+    if q.reverse { l.first = q.max_count }
     watch.lap("start")
 
     // To ask the index how common the text is takes about as long as to settle a few small commits, and often those are
     // enough. So they come first, whatever the text is.
-    let asked = way == "newest"
+    let asked = way == "newest" || q.reverse
     let stake = if asked { Stake { base: std.u64.MAX / 4, most: 0, gap: 0 } } else { Stake { base: l.work() + st.sizes.glance, most: 0, gap: 0 } }
     let narrow = false
     let over = false
@@ -544,7 +551,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     // Those hits that are certain can be shown while the others are looked for.
     if l.hits.len() > 0 && !l.broken { shows.begin(st.sizes) }
     watch.lap("nothing yet")
-    if goes_on && !l.broken && q.git_does.is_empty() {
+    if goes_on && !l.broken && q.git_does.is_empty() && !q.reverse {
         let used = if l.told < l.places.len() { l.places[l.told].to_u64() } else { l.used }
         let Newest { commits, walk, .. } = move l
         return .Begun { start: Start { commits: commits.put_away(), walk: move walk, used, shower: move shower, needed: finder.needed } }
@@ -634,6 +641,8 @@ priv fn Newest.deliver(
     let list: Vec<u32> = []
     let at: Vec<u64> = []
     let hard = false
+    // The oldest are printed first.
+    if q.reverse && (!l.is_through() || l.broken) { return false }
     // Those that are certain by now do not wait any more.
     l.waiting -= l.front.hits
     for i in l.told..l.front.at {
@@ -647,6 +656,7 @@ priv fn Newest.deliver(
     l.told = l.front.at
     l.front.hits = 0
     if list.len() == 0 { return false }
+    if q.reverse { list.reverse(); at.reverse() }
     if q.git_does.is_empty() && shower is .None { shower = .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?) }
     let batch = [i.to_u32() for i in 0..list.len()]
     let over = false
