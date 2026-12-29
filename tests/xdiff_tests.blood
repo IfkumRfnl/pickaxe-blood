@@ -51,7 +51,9 @@ test "xdiff: nothing is allocated for a pair once the buffers have grown" {
 
 test "xdiff: short lines have one hash wherever they stand" {
     let d: [u8] = b"abc\n--------abc\n"
-    assert xdiff_hash(d, 0, 4) == xdiff_hash(d, 12, 4)
+    assert xdiff_hash(d, 0, 4, false) == xdiff_hash(d, 12, 4, false)
+    assert xdiff_hash(b"ab\n", 0, 3, false) == xdiff_hash(b"12345678ab\n", 8, 3, false)
+    assert xdiff_hash(d, 0, 4, true) == xdiff_hash(d, 12, 4, true)
     assert xdiff_glance(d, 0, 4) == xdiff_glance(d, 12, 4)
 }
 
