@@ -565,8 +565,9 @@ priv fn Newest.begin(mut l: Newest, st: Store, limits: PathSpec, stake: Stake, a
         l.fill(l.front.at + 1, alone, skip, .None)
         if l.front.at >= l.queue.len() { break }
         let c = l.queue[l.front.at]
-        // One that was begun may take longer than that.
-        let room = std.num.min(stake.now(l.front.hits, wanted) - spent, st.sizes.heavy)
+        // One that was begun may take longer than that. `alone` is never more than the stake, but that was asked for with
+        // all hits so far, and here only those count that nobody has delivered yet.
+        let room = std.num.min(std.num.max(stake.now(l.front.hits, wanted), alone) - spent, st.sizes.heavy)
         let trees = trees_of(l.commits, c)
         let got = l.looker.settle(st, limits, trees, l.commits.files_of(c), room)
         if got == OPEN || (got == HEAVY && room < st.sizes.heavy) { break }
