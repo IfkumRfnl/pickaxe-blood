@@ -181,7 +181,7 @@ priv fn all_packed_commits(st: Store, workers: u64, mut found: Found) needs { st
                     for i in from..std.num.min(from + step, count) {
                         let p = st.packs[k]
                         let off = p.offset(i)
-                        if off + 20 > p.data.len() { fail Handoff { why: "a pack file is damaged" } }
+                        if off >= p.data.len() || p.data.len() - off < 20 { fail Handoff { why: "a pack file is damaged" } }
                         if ((p.data[off] >> 4) & 7) != KIND_COMMIT { continue }
                         let e = st.entry(((k + 1) << 48) | off)?
                         buf.clear()

@@ -615,6 +615,14 @@ priv fn LazyCommits.share_of(s: LazyCommits) -> (u64, u64) {
     (some, all)
 }
 
+/// Whether at least half of the commits that change something are done with when this many have been met down to a date.
+pub fn LazyCommits.is_half_way(mut s: LazyCommits, met: u64, date: i64) -> bool needs { std.sys.Fs } {
+    let (some, of) = s.share_of()
+    if of > 0 { return s.total * some / of <= met * 2 }
+    let (newer, all) = s.newer_than(date)
+    all <= newer * 2
+}
+
 /// Whether this way is the shorter one to the end, when it has met so many commits down to a date and the index would have to
 /// read `much`. In nanoseconds, on the machine of the benchmark: 25,000 for each commit that changes something, 1,000 for each of
 /// the history, and 2,500 where that has to be unpacked to be known. There 5 ms in any case, 800 for each commit of the

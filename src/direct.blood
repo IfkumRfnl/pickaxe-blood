@@ -95,7 +95,7 @@ pub fn run_direct(much: u64, q: Query, question: Question, style: Style, place: 
             if again && q.max_count > 1 && way != "short" {
                 if budget is .Some(b) { budget = .Some(Budget { files: b.files, commits: b.commits * std.num.min(q.max_count.to_u64(), 16), compared: b.compared, bytes: b.bytes }) }
             }
-            if possible { answer = search_directly(q, question, style, place, st, names, from, mut store, graph, budget, if way == "short" { 0 } else { much }, mut r, mut sink, known, move looked, mut shows)? }
+            if possible { answer = search_directly(q, question, style, place, st, names, from, mut store, graph, budget, much, mut r, mut sink, known, move looked, mut shows)? }
         }
         .Ok(answer)
     } catch { e => .Err(e) }
@@ -134,13 +134,15 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let workers = std.tasks.Tasks.width()
     let watch = Stopwatch.start()
     let budget = budget
-    let much = much
+    let extended = false
     let o = question.walk
-    let far = (std.sys.Env.var("PICKAXE_WAY") ?? "") == "far"
+    let forced = std.sys.Env.var("PICKAXE_WAY") ?? ""
+    let far = forced == "far"
+    let way_is_short = forced == "short"
     // The newest hits first, as soon as they are known, unless the end of the list has to be known too.
     let at_once = q.git_does.is_empty() && !q.reverse
     // In stages a walk does not look far ahead, and is asked at the end of each.
-    let most: u64 = if budget is .Some(b) { if much > 0 && at_once { std.u64.MAX } else { b.commits } } else { std.u64.MAX }
+    let most: u64 = if budget is .Some(b) { if at_once && !way_is_short { std.u64.MAX } else { b.commits } } else { std.u64.MAX }
     let shower: Option<Shower> = .None
     let used: u64 = 0
     let needed: u64 = 0
@@ -160,7 +162,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     if much > 0 && q.max_count < 0 && known.met >= MET {
         if !commits.is_worth_it(known.met, known.down_to, much) { return .None }
         budget = .Some(INDEX_TO_MAKE)
-        much = 0
+        extended = true
     }
     let (tips, read) = commits.take_tips(question)?
 
@@ -207,8 +209,8 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         let walked: u64 = 0
         while walk.out.len() - used < size {
             let c = walk.upcoming()
-            // Whoever wants a few hits wants to know now and then whether they are there already.
-            if commits.stages && c != NONE && walk.out.len() > used && (walked >= std.num.max(before / 2, st.sizes.pause) || commits.ends_stage(walk, c.to_u64())) { break }
+            // Whoever wants a few hits wants to know now and then whether they are there already. Whoever may want them all, less often.
+            if commits.stages && c != NONE && walk.out.len() > used && (walked >= (if q.max_count < 0 { std.num.max(before, st.sizes.pause * 2) } else { std.num.max(before / 2, st.sizes.pause) }) || commits.ends_stage(walk, c.to_u64())) { break }
             walked += 1
             if c != NONE { commits.prepare(mut walk, o, c.to_u64(), .None)? }
             if commits.too_many { return .None }
@@ -216,9 +218,11 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             if budget is .Some(b) {
                 if walk.out.len() > b.commits || commits.compared > b.compared {
                     // Now it is known how close to each other they are.
-                    if much == 0 || c == NONE || !commits.is_worth_it(walk.out.len(), commits.date(c.to_u64()), much) { return .None }
-                    budget = .Some(INDEX_TO_MAKE)
-                    much = 0
+                    if extended || way_is_short || c == NONE { return .None }
+                    let date = commits.date(c.to_u64())
+                    if !(if much > 0 { commits.is_worth_it(walk.out.len(), date, much) } else { commits.is_half_way(walk.out.len(), date) }) { return .None }
+                    budget = .Some(if much > 0 { INDEX_TO_MAKE } else { Budget { files: b.files, commits: b.commits * 2, compared: b.compared * 2, bytes: b.bytes } })
+                    extended = true
                 }
             }
             if !more { break }
