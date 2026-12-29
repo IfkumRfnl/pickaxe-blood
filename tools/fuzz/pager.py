@@ -34,6 +34,10 @@ def settings(rng):
     if rng.random() < 0.3:
         for _ in range(rng.choice([1, 1, 2, 3, 6])):
             out.append((rng.choice(["color.diff.", "color.diff.", "color.diff.", "diff.color."]) + rng.choice(DIFF if rng.random() < 0.95 else RARE), colour(rng)))
+        if rng.random() < 0.4:   # once more under the other name
+            out.append((rng.choice(["color.diff.", "diff.color."]) + out[-1][0].rpartition(".")[2], colour(rng)))
+    if rng.random() < 0.12:   # whoever comes last counts for the first two, and the third only without them
+        out += [(name, pick(rng, WHEN)) for name in rng.sample(["color.diff", "diff.color", "color.ui"], rng.choice([2, 3]))]
     if rng.random() < 0.2:
         out += [("color.decorate." + rng.choice(NAMES), colour(rng)) for _ in range(rng.choice([1, 1, 2, 4]))]
     rng.shuffle(out)
