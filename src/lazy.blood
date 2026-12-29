@@ -73,6 +73,15 @@ pub struct LazyCommits {
     too_many: bool
     /// The whole way has been compared.
     surveyed: bool
+    /// Whether that is done in stages, for a walk that may end early: each goes twice as far back as the one before.
+    /// Then roughly how many commits that is so far, and the date where the last stage ended.
+    stages: bool
+    gone: u64
+    horizon: i64
+    /// Without a graph: some commits from all over the packs with their dates, the newest first, and of how many commits
+    /// each is one.
+    marks: Vec<(i64, [u8; 20])>
+    every: u64
     /// How many help the first look, and what they have unpacked for this.
     helpers: u64
     helped: u64
@@ -101,7 +110,7 @@ pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool
         st, limits, first_parent, layers: move layers, total, place: Vec.filled(total / PAGE + 1, []), others: Oids.new(), trees: [], other_place: [],
         from: [], dates: [], parent_at: [], parent_n: [], parents: [], state: [], later: Map.new(), filter,
         reader: Reader.new(st.sizes.reader(4_000_000)), scouts: [], ahead: 1, reach: st.sizes.ahead, rounds: 0, steps: 0, compared: 0, most, too_many: false,
-        surveyed: false, helpers: 0, helped: 0, errands: 0, oldest: -1, changed: Map.new(), files: History.new(),
+        surveyed: false, stages: false, gone: 0, horizon: std.i64.MAX, marks: [], every: 0, helpers: 0, helped: 0, errands: 0, oldest: -1, changed: Map.new(), files: History.new(),
     }
     s.hire(workers)
     s
@@ -224,7 +233,7 @@ pub fn LazyCommits.name(mut s: LazyCommits, oid: [u8], at: u64) -> u32 {
 }
 
 /// Appends the tree and the parents of a raw commit, 20 bytes each, and answers its date.
-priv fn commit_links(d: [u8], mut raw: Vec<u8>) -> i64 fails { Handoff } {
+pub fn commit_links(d: [u8], mut raw: Vec<u8>) -> i64 fails { Handoff } {
     if d.len() < 47 || !starts_with_at(d, 0, b"tree ") || d[45] != '\n' || !push_unhex_oid(d, 5, mut raw) { fail Handoff { why: "a commit is damaged" } }
     let at: u64 = 46
     while at + 48 < d.len() && starts_with_at(d, at, b"parent ") {
@@ -276,15 +285,12 @@ priv fn LazyCommits.fill(mut s: LazyCommits, c: u64, date: i64, raw: [u8]) {
     for n in 1..raw.len() / 20 { let p = s.name(raw, n * 20); s.parents.push(p) }
 }
 
-/// Without a graph a commit has to be unpacked before its parents are known, one after the other.
-/// But whichever commit one starts from, its first parents soon lead to the line that the walk
-/// follows. So commits from all over the packs serve as starting points, and each core follows one
-/// down to the date of the next. What is missing in between, or was read in vain, does no harm.
-priv fn LazyCommits.read_far(mut s: LazyCommits, newest: i64, oldest: i64) needs { std.sys.Fs, std.tasks.Tasks } {
+/// Takes a look at some commits from all over the packs.
+priv fn LazyCommits.set_marks(mut s: LazyCommits) needs { std.sys.Fs } {
     let count: u64 = 0
     for p in s.st.packs { count += p.count }
-    let starts: Vec<(i64, [u8; 20])> = []
     let every = count / s.st.sizes.samples + 1
+    s.every = every
     let raw: Vec<u8> = []
     for k in 0..s.st.packs.len() {
         let i = every / 2
@@ -295,14 +301,23 @@ priv fn LazyCommits.read_far(mut s: LazyCommits, newest: i64, oldest: i64) needs
                 let oid = own_oid(p.idx[1032 + i * 20..1052 + i * 20])
                 let .Ok(slot) = try s.reader.load(s.st, ((k + 1) << 48) | off) else { i += every; continue }
                 raw.clear()
-                if (try commit_links(s.reader.data[slot], mut raw)) is .Ok(date) { if date < newest && date > oldest { starts.push((date, oid)) } }
+                if (try commit_links(s.reader.data[slot], mut raw)) is .Ok(date) { s.marks.push((date, oid)) }
                 s.reader.tidy()
             }
             i += every
         }
     }
+    s.marks.sort_by { x, y => y.0.cmp(x.0) }
+}
+
+/// Without a graph a commit has to be unpacked before its parents are known, one after the other.
+/// But whichever commit one starts from, its first parents soon lead to the line that the walk
+/// follows. So commits from all over the packs serve as starting points, and each core follows one
+/// down to the date of the next. What is missing in between, or was read in vain, does no harm.
+priv fn LazyCommits.read_far(mut s: LazyCommits, newest: i64, oldest: i64) needs { std.sys.Fs, std.tasks.Tasks } {
+    if s.every == 0 { s.set_marks() }
+    let starts = [m for m in s.marks if m.0 < newest && m.0 > oldest]
     if starts.len() < 2 { return }
-    starts.sort_by { x, y => y.0.cmp(x.0) }
     let next = std.sync.Atomic.new(0u64)
     let scouts = std.mem.take(mut s.scouts)
     std.tasks.par_for_chunks_mut(mut scouts[0..], 1) { _, mut one =>
@@ -539,17 +554,53 @@ pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u
     w.make_room(s.size())
 }
 
+/// Whether the way from `c` on is to be compared in one go. A walk that has asked this often, or come this far, is likely to
+/// go all the way, or at least to the end of the next stage.
+priv fn LazyCommits.goes_far(s: LazyCommits, c: u64) -> bool {
+    (s.ahead >= s.st.sizes.ahead || s.rounds >= s.st.sizes.rounds || s.steps >= (if s.stages { s.st.sizes.stage } else { s.st.sizes.steps })) && !s.surveyed && s.date(c) <= s.horizon
+}
+
+/// Whether the next step of a walk in stages begins one. So this is the time to look at what it has found.
+pub fn LazyCommits.ends_stage(s: LazyCommits, w: Walk, c: u64) -> bool {
+    s.stages && (s.state[c] & (CHECKED | FIRST_KNOWN)) == CHECKED && !w.has(c, UNINTERESTING) && s.goes_far(c)
+}
+
+/// The date where the next stage ends, which begins at `c`: `oldest` if that is the last one.
+priv fn LazyCommits.next_stage(mut s: LazyCommits, c: u64, oldest: i64) -> i64 needs { std.sys.Fs } {
+    s.gone = std.num.max(s.gone, s.steps)
+    let more = s.gone
+    s.gone += more
+    let date = oldest
+    if s.total == 0 {
+        if s.every == 0 { s.set_marks() }
+        let from = s.marks.find_index({ m => m.0 < s.date(c) }) ?? s.marks.len()
+        let to = from + std.num.max(more / s.every, 2)
+        if to < s.marks.len() { date = s.marks[to].0 }
+    } else {
+        let at = c
+        for _ in 0..more {
+            if s.parent_count(at) == 0 { return oldest }
+            at = s.parent(at, 0).to_u64()
+            if (try s.read(at)) is .Err(_) { return oldest }
+        }
+        date = s.date(at)
+    }
+    // Where dates are out of order this may lead nowhere.
+    if date < s.date(c) { std.num.max(date, oldest) } else { oldest }
+}
+
 /// Follows first parents from `c` on, which is where the walk is most likely to go, and compares
 /// the commits on the way.
 priv fn LazyCommits.look_ahead(mut s: LazyCommits, w: Walk, c: u64, crew: Option<view Crew>) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     let oldest = s.oldest
     s.rounds += 1
-    // A walk that has asked this often, or come this far, is likely to go all the way.
-    if (s.ahead >= s.st.sizes.ahead || s.rounds >= s.st.sizes.rounds || s.steps >= s.st.sizes.steps) && !s.surveyed {
-        s.surveyed = true
+    if s.goes_far(c) {
+        let until = if s.stages { s.next_stage(c, oldest) } else { oldest }
+        s.surveyed = until == oldest
+        s.horizon = until
         let starts: Vec<u32> = [c.to_u32()]
         for i in w.heap { if !w.has(i.2.to_u64(), UNINTERESTING) { starts.push(i.2) } }
-        s.survey(move starts, oldest)?
+        s.survey(move starts, until)?
         // Then this way is given up, and what the scouts have so far is good for nothing.
         if s.too_many || (s.state[c] & FIRST_KNOWN) != 0 { return }
     }

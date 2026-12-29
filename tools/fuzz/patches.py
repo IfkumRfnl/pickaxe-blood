@@ -36,6 +36,7 @@ TOKENS = [b"a", b"b", b"c", b"foo", b"bar", b"{", b"}", b"x = 1", b"return", b"e
 # Lines that look like parts of a patch, or could be taken for something else.
 LIKE_A_PATCH = [b"--- a/x", b"+++ b/x", b"@@ -1 +1 @@", b"diff --git a/x b/x", b"-", b"+", b" ", b"--", b"++", b"\\ No newline at end of file", b"commit 0123456789012345678901234567890123456789", b"---", b"index 1..2",
                 b"\x1b[31mred", b"\x01", b"\x7f", b"\x0c", b"\x0b", b"a\x00b", b"Binary files a and b differ"]
+ALIKE = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 ODD_LETTERS = [b"\xff", b"\xc3", b"\xc3\xbc", b"\xe6\x97\xa5\xe6\x9c\xac", b"\xf0\x9f\x98\x80", b"\xe2\x82", b"\xed\xa0\x80", b"\xef\xbb\xbf", b"\xc0\xaf", b"caf\xe9", b"\xe2\x80\xa8"]
 FOLDERS = [b"", b"", b"", b"src/", b"src/", b"src/a/b/", b"lib/", b"a b/", b"src/util/", b"d\xc3\xa9p/", b"tab\there/", b"q\"uo/", b"\xe6\x97\xa5\xe6\x9c\xac/", b"x" * 70 + b"/", (b"deep" * 12 + b"/") * 5]
 LATIN = b"lat\xe9/"   # a folder that is not UTF-8 is a reason for the program to leave the whole repository to git
@@ -63,9 +64,9 @@ class Pairs:
 
     def __init__(self, rng, small):
         self.rng, self.small, self.serial, self.large = rng, small, 0, False
-        self.kinds = [(10, "few"), (8, "blank"), (12, "blocks"), (9, "numbers"), (16, "language"), (4, "words"), (4, "cr"), (4, "nul"), (1.5, "empty"), (2.5, "long"), (0.6 if small else 1.5, "many"), (3, "bytes"), (2.5, "patch")]
+        self.kinds = [(10, "few"), (8, "blank"), (12, "blocks"), (9, "numbers"), (16, "language"), (4, "words"), (4, "cr"), (4, "nul"), (1.5, "empty"), (2.5, "long"), (0.6 if small else 1.5, "many"), (3, "bytes"), (2.5, "patch"), (4, "alike")]
         if rng.random() < 0.5:   # a repository that is mostly about one thing
-            self.kinds.append((60, rng.choice(["few", "blank", "blocks", "numbers", "language", "cr", "nul", "bytes"])))
+            self.kinds.append((60, rng.choice(["few", "blank", "blocks", "numbers", "language", "cr", "nul", "bytes", "alike"])))
         self.letters = rng.sample(TOKENS, rng.choice([2, 3, 4]))
         self.folders = FOLDERS + [LATIN] * (rng.random() < 0.04)
 
@@ -101,6 +102,8 @@ class Pairs:
             return pick(rng, [(3, bytes([rng.choice(b"ab_ ")]) * rng.randint(70, 90) + rng.choice([b"", b"x", b"\xc3\xbc"])), (2, b"word " * rng.randint(100, 2000)), (0.3, b"%d" % rng.randrange(10) * rng.randint(20000, 150000)), (4, rng.choice(self.letters))])
         if kind == "bytes":
             return b"".join(rng.choice(ODD_LETTERS + TOKENS[:4]) for _ in range(rng.randrange(6))) if rng.random() < 0.7 else rng.randbytes(rng.randrange(30)).replace(b"\n", b"").replace(b"\0", b"" if rng.random() < 0.9 else b"\0")
+        if kind == "alike":   # the same for some 24 bytes, and another end
+            return ALIKE[:rng.randint(22, 27) if rng.random() < 0.8 else rng.choice([7, 8, 9, 15, 16, 17, 31, 32, 33, 48])] + rng.choice([b"", b"", b"x", b"y", b" ", b"\r", b"\xff"] + [b"\0", b"\0\0"] * (rng.random() < 0.02))
         if kind == "patch":
             return rng.choice(LIKE_A_PATCH) if rng.random() < 0.6 else rng.choice(self.letters)
         return rng.choice(TOKENS)

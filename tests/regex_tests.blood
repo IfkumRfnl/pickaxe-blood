@@ -171,3 +171,8 @@ test "regex search doesn't allocate" {
 
 @budget(max_heap_allocs: 0)
 priv fn rx_count_again(re: pickaxe.Regex, mut scratch: pickaxe.RegexScratch, text: [u8]) -> pickaxe.RegexCount { re.count(mut scratch, text, 0) }
+
+test "where i and I are two letters" {
+    for name in ["tr_TR.UTF-8", "tr_TR", "tr", "az_AZ", "crh_UA", "ku_TR.utf8", "tt_RU@iqtelif", "turkish", "Turkish_Turkey.1254", "/home/locale"] { assert parts_i(name) }
+    for name in ["C", "C.UTF-8", "en_US.UTF-8", "de_DE", "POSIX", "trv_TW", "English_United States.1252"] { assert !parts_i(name) }
+}
