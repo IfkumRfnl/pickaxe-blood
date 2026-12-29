@@ -208,7 +208,9 @@ priv fn Attributes.enter(mut a: Attributes, dir: [u8]) needs { std.sys.Fs } fail
             let over = a.dirs.add(dir[0..up]).0.to_u64()
             if a.there[over] == 0 {
                 let folder = lossy(dir[0..up - 1])
-                let found = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("${a.top}/$folder"))?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+                let found = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("${a.top}/$folder"))?.kind is .Dir } catch {
+                    std.sys.IoError { kind, .. } => { if !(kind is .NotFound || kind is .NotDir) { fail Handoff { why: "a folder does not open" } }; false },
+                }
                 a.there[over] = if found { THERE } else { GONE }
             }
             if a.there[over] == GONE { a.there[me.to_u64()] = GONE; return }

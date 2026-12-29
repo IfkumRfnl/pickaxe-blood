@@ -99,9 +99,13 @@ pub struct Sink {
     sum: u64
     /// The exit code when printing failed for another reason than a reader that went away.
     failed: u8
+    /// What git says about the settings, before anything else. A git that takes over says it itself.
+    word: str
 }
 
-pub fn Sink.new() -> Sink { Sink { out: std.bytes.Bytes.new(), started: false, closed: false, known: 0, sent: 0, sum: 0, failed: 0 } }
+pub fn Sink.new() -> Sink { Sink { out: std.bytes.Bytes.new(), started: false, closed: false, known: 0, sent: 0, sum: 0, failed: 0, word: "" } }
+
+pub fn Sink.speak(mut s: Sink) needs { std.sys.Stdio } { if !s.word.is_empty() { std.sys.Stdio.eprintln(s.word); s.word = "" } }
 
 /// A hash that does not depend on how the bytes were cut into pieces.
 @overflow(wrap)
@@ -129,6 +133,7 @@ pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio } {
                     .Other { code } => "error $code",
                     _ => "$kind",
                 }
+                s.speak()
                 std.sys.Stdio.eprintln("fatal: write failure on 'stdout': $why")
             }
         },
@@ -205,6 +210,8 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     let repo = place.repo
     let refs = Refs.open(repo)?
     if !repo.work_tree.is_empty() { refs.follow_head()? }
+    // git looks for HEAD by name when no revision is given, and for `HEAD:.gitmodules` when it meets a submodule.
+    if place.config.flag("core.warnambiguousrefs", true)? { refs.refuse_second_head()? }
     refuse_modules(place, refs, st, mut r)?
 
     // Names to commits, and bare words to paths.
@@ -566,7 +573,7 @@ priv fn Finder.go(
         if f.writer.at > limit { f.writer.drop_file() }
     }
     watch.lap("done")
-    f.warn(sink)
+    f.warn(mut sink)
 }
 
 /// -G does not look into files that git takes for binary.
@@ -648,6 +655,7 @@ pub fn Finder.show_some(
     sink.flush()
     if found.len() > 0 { st.talking.store(true, .Relaxed) }
     if !trouble.is_empty() && !done && !sink.closed {
+        sink.speak()
         std.sys.Stdio.write_err_bytes(trouble) ?? ()
         sink.closed = true
         sink.failed = 128
@@ -661,8 +669,9 @@ pub fn Finder.cut(f: Finder, q: Query, mut hits: Vec<u32>) {
 }
 
 /// Says what git says at the end when there were too many files for renames.
-pub fn Finder.warn(f: Finder, sink: Sink) needs { std.sys.Stdio } {
+pub fn Finder.warn(f: Finder, mut sink: Sink) needs { std.sys.Stdio } {
     if f.needed == 0 || sink.closed { return }
+    sink.speak()
     std.sys.Stdio.eprintln("warning: exhaustive rename detection was skipped due to too many files.")
     std.sys.Stdio.eprintln("warning: you may want to set your diff.renameLimit variable to at least ${f.needed} and retry the command.")
 }
@@ -1197,7 +1206,7 @@ priv fn label_commits(st: Store, refs: Refs, mut r: Reader, mut all: Vec<Ref>, m
     for i in 0..all.len() {
         let name = all[i].name
         let kind: RefKind = if name == "HEAD" { .Head } else if name.starts_with("refs/heads/") { .Branch } else if name.starts_with("refs/tags/") { .Tag }
-            else if name.starts_with("refs/remotes/") || name == "refs/stash" { .Other } else { continue }
+            else if name.starts_with("refs/remotes/") || name == "refs/stash" || name.starts_with("refs/stash/") { .Other } else { continue }
         let what = st.kind(all[i].oid)?
         if what == 0 { what = r.kinds[r.load_oid(st, all[i].oid)?] }
         if what == KIND_COMMIT { out.push(Label { commit: named.add(all[i].oid, 0).0, ref: i.to_u32(), kind }) }

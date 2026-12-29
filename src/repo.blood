@@ -32,10 +32,27 @@ pub fn read_file(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
     try { std.sys.Fs.read_into(path, mut b)?; .Some(b.into_vec()) } catch { std.sys.IoError { .. } => .None }
 }
 
+/// The same, but only what is not there counts as missing, and so does a directory. Git has something to say about a file
+/// that is there and does not open.
+pub fn read_if_there(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handoff } {
+    let b = std.bytes.Bytes.new()
+    try { std.sys.Fs.read_into(path, mut b)?; .Some(b.into_vec()) } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound || kind is .NotDir || kind is .IsDir || is_dir(path) { return .None }
+            fail Handoff { why: "a file of the repository does not open" }
+        },
+    }
+}
+
 pub fn path_exists(path: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false } }
 
 pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
     try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+}
+
+/// Whether there is nothing at the end of a link.
+priv fn leads_nowhere(path: str) -> bool needs { std.sys.Fs } {
+    try { let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?; false } catch { std.sys.IoError { kind, .. } => kind is .NotFound || kind is .NotDir }
 }
 
 /// A file's text without the line break at its end.
@@ -67,7 +84,7 @@ priv fn read_head(d: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handof
 priv fn is_hex_bytes(d: [u8]) -> bool { !d.any { c => hex_digit(c) > 15 } }
 
 /// The names in a directory in lower case, those of links as well, but not those of `objects` and `refs` when they are
-/// something else than directories.
+/// something else than directories, or written in another way where that makes another name.
 priv fn names_in(d: str) -> Vec<str> needs { std.sys.Fs } fails { Handoff } {
     let entries = try { std.sys.Fs.list(d)? } catch { std.sys.IoError { .. } => fail Handoff { why: "a git directory does not open" } }
     let out: Vec<str> = []
@@ -76,6 +93,7 @@ priv fn names_in(d: str) -> Vec<str> needs { std.sys.Fs } fails { Handoff } {
         // As old versions of git make it. What it leads to is read like a commit id then, but git takes it for a name.
         if name == "head" && e.kind is .Symlink { fail Handoff { why: "HEAD is a link of the file system" } }
         if (name == "objects" || name == "refs") && !(e.kind is .Dir) && !is_dir("$d/${e.name}") { continue }
+        if (name == "objects" || name == "refs") && e.name != name && !is_dir("$d/$name") { continue }
         out.push(move name)
     }
     out
@@ -90,14 +108,16 @@ priv fn GitDir.open(d: str) -> Option<GitDir> needs { std.sys.Fs } fails { Hando
     if names.contains("commondir") {
         let .Some(c) = read_word("$d/commondir") else { fail Handoff { why: "a commondir does not open" } }
         let common = join(d, c)
-        return .Some(GitDir { head, names: names_in(common)?, common: .Some(common) })
+        let shared = names_in(common)?
+        if !shared.contains("objects") || !shared.contains("refs") { return .None }
+        return .Some(GitDir { head, names: shared, common: .Some(common) })
     }
     if !names.contains("objects") || !names.contains("refs") { return .None }
     .Some(GitDir { head, names, common: .None })
 }
 
 /// The variables that change what git would look at. With any of them set, git answers.
-const FOREIGN: [str; 32] = [
+const FOREIGN: [str; 33] = [
     "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_NAMESPACE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_INDEX_FILE",
     "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
@@ -106,6 +126,7 @@ const FOREIGN: [str; 32] = [
     "GIT_PAGER_IN_USE", "GIT_REFERENCE_BACKEND", "GIT_FLUSH", "GIT_NO_LAZY_FETCH", "GIT_COMMIT_GRAPH_PARANOIA",
     // Refs and objects in another place, how alike files of one name have to be, and how much git may load.
     "GIT_REF_STORAGE_FORMAT", "GIT_OBJECT_STORAGE_FORMAT", "GIT_BASENAME_FACTOR", "GIT_ALLOC_LIMIT", "GIT_MMAP_LIMIT",
+    "GIT_EXTERNAL_DIFF_TRUST_EXIT_CODE",
 ]
 
 /// Where `Tools` also opens `tools`, git goes by the name on the disk. Whether all folders and the
@@ -124,6 +145,14 @@ pub fn stored_as_written(top: str, below: str) -> bool needs { std.sys.Fs } {
 pub fn Repo.find(start: str) -> Repo needs { std.sys.Fs, std.sys.Env } fails { Handoff } {
     for name in FOREIGN {
         if std.sys.Env.var(name) is .Some(_) { fail Handoff { why: "$name is set" } }
+    }
+    // One that is not UTF-8 looks as if it was not set, and a git that is asked something would not get it either.
+    for e in std.sys.Env.vars_bytes() {
+        let .Ok(name) = try e.key.to_str() else { continue }
+        if !name.starts_with("GIT_") && name != "HOME" && name != "XDG_CONFIG_HOME" { continue }
+        let .Ok(v) = try e.value.to_str() else { fail Handoff { why: "$name is not UTF-8" } }
+        // What git says about its own work is about that of the git that is asked for.
+        if name.starts_with("GIT_TRACE_") && v != "" && v != "0" && lower_text(v) != "false" { fail Handoff { why: "$name is set" } }
     }
     let dir = start.clone()
     while dir.len() > 1 && dir.ends_with("/") { dir = dir[0..dir.len() - 1].clone() }
@@ -145,6 +174,8 @@ pub fn Repo.find(start: str) -> Repo needs { std.sys.Fs, std.sys.Env } fails { H
                 found = GitDir.open(git_dir)?
                 if found is .None { fail Handoff { why: "a .git file points nowhere" } }
             }
+            // Git passes over a link that leads nowhere, and stops at everything else that it cannot read.
+            else if !leads_nowhere(dot) { fail Handoff { why: "a .git file does not open" } }
         }
         if found is .None && path_exists("$dir/HEAD") {
             found = GitDir.open(dir)?
@@ -220,14 +251,16 @@ pub struct Ref { name: str, oid: [u8; 20], target: str }
 
 /// All loose refs below `dir`/`name`.
 priv fn list_loose(dir: str, name: str, mut out: Vec<Ref>) needs { std.sys.Fs } fails { Handoff } {
-    let found = try { std.sys.Fs.list_lossless("$dir/$name")? } catch { std.sys.IoError { .. } => return }
+    let found = try { std.sys.Fs.list_lossless("$dir/$name")? } catch {
+        std.sys.IoError { kind, .. } => { if kind is .NotFound || kind is .NotDir { return }; fail Handoff { why: "a folder of refs does not open" } },
+    }
     if found.invalid.len() > 0 { fail Handoff { why: "a ref has an odd name" } }
     for e in found.entries {
         let full = "$name/${e.name}"
         if e.name.ends_with(".lock") || e.name.starts_with(".") { continue }
         if (e.kind is .Dir) || (!(e.kind is .File) && is_dir("$dir/$full")) { list_loose(dir, full, mut out)?; continue }
         if !is_ref_name(full) { fail Handoff { why: "a ref has an odd name" } }
-        let .Some(d) = read_file("$dir/$full") else { continue }
+        let .Some(d) = read_if_there("$dir/$full")? else { continue }
         out.push(parse_ref(full, d)?)
     }
 }
@@ -258,7 +291,7 @@ pub struct Refs {
 }
 
 pub fn Refs.open(r: Repo) -> Refs needs { std.sys.Fs } fails { Handoff } {
-    let packed = if r.has("packed-refs") { read_file("${r.common_dir}/packed-refs") ?? [] } else { [] }
+    let packed = if r.has("packed-refs") { read_if_there("${r.common_dir}/packed-refs")? ?? [] } else { [] }
     if std.bytes.find(packed, 0, packed.len(), b" refs/replace/") < packed.len() { fail Handoff { why: "the repository has replacement refs" } }
     Refs { git_dir: r.git_dir.clone(), common_dir: r.common_dir.clone(), packed, head: .Some(r.head.clone()), tip: .None }
 }
@@ -271,8 +304,8 @@ priv fn is_per_worktree(name: str) -> bool {
 pub fn Refs.lookup(rs: Refs, name: str) -> Option<Ref> needs { std.sys.Fs } fails { Handoff } {
     if name == "HEAD" { if rs.head is .Some(d) { return .Some(parse_ref(name, d)?) } }
     let dir = if is_per_worktree(name) { rs.git_dir.clone() } else { rs.common_dir.clone() }
-    // A directory of that name does not read.
-    if read_file("$dir/$name") is .Some(d) { return .Some(parse_ref(name, d)?) }
+    // One that does not open must not give way to an older one that is packed.
+    if read_if_there("$dir/$name")? is .Some(d) { return .Some(parse_ref(name, d)?) }
     let what = std.bytes.Bytes.new()
     what.push_byte(' ')
     what.push_str(name)
@@ -285,17 +318,41 @@ pub fn Refs.lookup(rs: Refs, name: str) -> Option<Ref> needs { std.sys.Fs } fail
 
 /// Follows symbolic refs to an object id; `.None` for a ref that is missing or not born yet.
 pub fn Refs.resolve(rs: Refs, name: str) -> Option<[u8; 20]> needs { std.sys.Fs } fails { Handoff } {
+    let dangling = false
+    rs.trace(name, mut dangling)?
+}
+
+/// The same, and whether the ref is there but leads nowhere.
+pub fn Refs.trace(rs: Refs, name: str, mut dangling: bool) -> Option<[u8; 20]> needs { std.sys.Fs } fails { Handoff } {
     if name == "HEAD" { if rs.tip is .Some(t) { return t } }
     let at = name.clone()
     // As many as git takes.
     for _ in 0u64..5 {
-        let .Some(r) = rs.lookup(at)? else { return .None }
+        let .Some(r) = rs.lookup(at)? else { dangling = at != name; return .None }
         // Then git names the branch at the end of the way, and counts the steps in another way.
         if name == "HEAD" && at != "HEAD" && !r.target.is_empty() { fail Handoff { why: "HEAD leads to another symbolic ref" } }
         if r.target.is_empty() { return .Some(r.oid) }
         at = r.target.clone()
     }
     fail Handoff { why: "a symbolic ref goes round in circles" }
+}
+
+/// Leaves it to git when something else is called HEAD as well, a branch or a tag: it says so, and takes the right one.
+pub fn Refs.refuse_second_head(rs: Refs) needs { std.sys.Fs } fails { Handoff } {
+    let why = "the name HEAD is ambiguous"
+    for name in ["refs/HEAD", "refs/tags/HEAD", "refs/heads/HEAD", "refs/remotes/HEAD"] {
+        let path = "${rs.common_dir}/$name"
+        if path_exists(path) && (!is_dir(path) || path_exists("$path/HEAD")) { fail Handoff { why } }
+    }
+    let p: [u8] = rs.packed
+    let at = std.bytes.find(p, 0, p.len(), b"/HEAD\n")
+    while at < p.len() {
+        for name in ["refs/HEAD", "refs/tags/HEAD", "refs/heads/HEAD", "refs/remotes/HEAD", "refs/remotes/HEAD/HEAD"] {
+            let end = at + 5
+            if end > name.len() && p[end - name.len() - 1] == ' ' && std.bytes.eq(p[end - name.len()..end], name) { fail Handoff { why } }
+        }
+        at = std.bytes.find(p, at + 1, p.len(), b"/HEAD\n")
+    }
 }
 
 /// Follows HEAD, which nearly everybody asks for.
@@ -328,9 +385,12 @@ pub fn Refs.all(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
         if c is .Equal { x.cmp(y) } else { c }
     }
     let out: Vec<Ref> = []
+    let last = ""
     for i in order {
         let r = loose[i]
-        if out.len() > 0 && out[out.len() - 1].name == r.name { continue }
+        // It does so even when it leads nowhere.
+        if r.name == last { continue }
+        last = r.name.clone()
         let oid = r.oid
         if !r.target.is_empty() {
             let .Some(o) = rs.resolve(r.name)? else { continue }
@@ -367,22 +427,30 @@ pub struct ObjectDir { path: str, graph: bool, graphs: bool, midx: bool, midx_la
 /// Every object directory: the repository's own and its alternates, theirs included.
 pub fn object_dirs(r: Repo) -> Vec<ObjectDir> needs { std.sys.Fs } fails { Handoff } {
     let dirs: Vec<str> = ["${r.common_dir}/objects"]
+    // How many alternates led to each, and where it really is: git takes none twice, whatever it is called.
+    let depth: Vec<u64> = [0]
+    let real: Vec<str> = []
     let out: Vec<ObjectDir> = []
     let i: u64 = 0
     while i < dirs.len() {
         if i > 20 { fail Handoff { why: "there are too many alternates" } }
         let dir = dirs[i].clone()
+        let deep = depth[i]
         i += 1
         let names = [lower_text(e.name) for e in std.sys.Fs.list("$dir/info") ?? []]
         out.push(ObjectDir { path: dir.clone(), graph: names.contains("commit-graph"), graphs: names.contains("commit-graphs"), midx: false, midx_layers: false })
         if !names.contains("alternates") { continue }
-        let .Some(d) = read_file("$dir/info/alternates") else { continue }
+        let .Some(d) = read_file("$dir/info/alternates") else { fail Handoff { why: "the list of alternates does not open" } }
         let text = try { std.text.from_utf8_slice(d)? } catch { _ => fail Handoff { why: "an alternate has an odd name" } }
-        for line in text.lines() {
+        if real.len() == 0 { real.push(try { std.sys.Fs.resolve(dir)? } catch { std.sys.IoError { .. } => dir.clone() }) }
+        for line in text.split("\n") {
             if line.is_empty() || line.starts_with("#") { continue }
             if line.starts_with("\"") { fail Handoff { why: "an alternate has an odd name" } }
+            // Git says so when one is not there, or comes at the end of too long a chain.
             let full = join(dir, line)
-            if !dirs.contains(full) { dirs.push(full) }
+            if deep > 5 || !is_dir(full) { fail Handoff { why: "an alternate is not there" } }
+            let place = try { std.sys.Fs.resolve(full)? } catch { std.sys.IoError { .. } => fail Handoff { why: "an alternate is not there" } }
+            if !real.contains(place) { real.push(place); dirs.push(full); depth.push(deep + 1) }
         }
     }
     out

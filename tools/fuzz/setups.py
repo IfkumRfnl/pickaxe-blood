@@ -11,6 +11,8 @@ BASE = """
 git init -q -b main r; cd r; mkdir d
 echo foo > b; git add .; c 1; echo foo > d/b; git add .; c 2; echo foo > a; git add .; c 3; echo bar > b; git add .; c 4
 """
+# After this git is known, and that it trusts the repository, so nobody asks it about settings any more.
+KNOWN = "git config --global safe.directory '*'; $PK log -Sfoo > /dev/null; "
 MAILMAP = "echo 'Mapped <m@x> <a@example.com>' > .mailmap; git add .; c map; "
 
 # Trees that git itself does not write: `e NAME ID [MODE]` is an entry, `t` makes a tree of some, and `h TREE` a commit.
@@ -224,6 +226,15 @@ mk A 1700000500; mk B 1700000100 A; mk C 1700000900 B; mk D 1700000050 B; mk E 1
     ("a blank behind [attr]", BASE + "printf '[attr] own -diff\\n*.own own\\n' > .gitattributes; echo foo > x.own; echo foo > t; git add .; c rules", "r", ["-Gfoo --name-only", "-Gfoo -- t", "-Gfoo -- x.own", "-Sfoo --numstat"]),
     ("names that no attribute may have", BASE + "for x in '* builtin_x -diff' '[attr]builtin_x -diff' '[attr]a/b -diff' '[attr]-x -diff'; do mkdir s$((++i)); cp -r .git s$i; echo \"$x\" > s$i/.gitattributes; done", "r",
         ["! -C s%d log %s" % (n, how) for n in (1, 2, 3, 4) for how in ("-Gfoo", "-Sfoo -p", "-Gfoo --stat -- d")]),
+    ("a second HEAD, a branch", BASE + "git update-ref refs/heads/HEAD HEAD~2", "r", ["-Sfoo --oneline", "-Sfoo -n1 -p", "-Sfoo --all --oneline", "-Sfoo --oneline -- d", "-Sfoo main", "-Sfoo HEAD"]),
+    ("a second HEAD, a packed tag", BASE + "git update-ref refs/tags/HEAD HEAD~2; git pack-refs --all; git update-ref refs/remotes/o/HEAD HEAD~1; git pack-refs --all", "r", ["-Sfoo --oneline", "-Sfoo --oneline main"]),
+    ("a packed HEAD of a remote, which is no second one", BASE + "git update-ref refs/remotes/o/HEAD HEAD~1; git pack-refs --all", "r", ["-Sfoo --oneline", "-Sfoo --oneline o"]),
+    ("a second HEAD that leads nowhere", BASE + "git symbolic-ref refs/remotes/HEAD/HEAD refs/remotes/HEAD/gone", "r", ["-Sfoo --oneline", "-Sfoo main --oneline"]),
+    ("a second HEAD and a submodule", BASE + "git update-ref refs/heads/HEAD HEAD~2; git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),m; git commit -qm 5", "r", ["-Sfoo --oneline main", "-Sfoo --oneline --tags"]),
+    ("a remote named like a branch, with a HEAD that leads nowhere", BASE + "git branch o HEAD~1; git symbolic-ref refs/remotes/o/HEAD refs/remotes/o/gone", "r", ["-Sfoo o --oneline", "-Sfoo o~1..main --oneline"]),
+    ("refs below refs/stash", BASE + "git update-ref refs/stash/one HEAD~1; git tag -a -m t t HEAD~2; git update-ref refs/stash/two t", "r", ["-Sfoo --decorate", "-Sfoo --format=%h%d --decorate=full", "-Sfoo --all --oneline"]),
+    ("a branch and a tag called like an id", BASE + "git tag $(git rev-parse HEAD~2) HEAD~3; git pack-refs --all; git update-ref refs/heads/$(git rev-parse HEAD~1) HEAD~3", "r",
+        ["-Sfoo $(git rev-parse HEAD~1) --oneline", "-Sfoo $(git rev-parse HEAD~2)..HEAD --oneline", "-Sfoo $(git rev-parse HEAD~1 HEAD~2) --oneline -- d", "-Sfoo $(git rev-parse HEAD)"]),
     ("options of git itself, with patches", BASE, "r", ["! -c diff.context=0 log -Sfoo -p", "! -c diff.noprefix log -Sfoo -p", "! --attr-source=HEAD log -Sfoo -p", "! --attr-source HEAD log -Sfoo -p", "! --no-literal-pathspecs log -Sfoo", "! -c diff.context=x log -Sfoo -p", "! -c diff.context=x log -Sfoo", "! -C d log -Sfoo --stat", "! -c core.quotePath=x log -Sfoo --raw", "! -c diff.algorithm=nope log -Sfoo -n1 --name-only"]),
     ("variables that change a patch", BASE + "seq 30 > a; echo foo >> a; git add .; c 5; sed -i 's/^10$/foo/; s/^19$/foo/' a; git add .; c 6", "r",
         [v + " ! -Sfoo " + how for v in ("GIT_DIFF_OPTS=-u1", "GIT_DIFF_OPTS=--unified=0", "GIT_DIFF_OPTS=-U2", "GIT_DIFF_OPTS=x", "COLUMNS=20", "COLUMNS=0", "COLUMNS=x", "COLUMNS=30000", "LC_ALL=C", "LC_ALL=de_DE.ISO-8859-1") for how in ("-p", "--stat", "-U3 --stat=30", "-p --inter-hunk-context=5")]),
@@ -235,6 +246,27 @@ mk A 1700000500; mk B 1700000100 A; mk C 1700000900 B; mk D 1700000050 B; mk E 1
         ["rm -rf .git; cp -r ../kept .git; $PK log -Sfoo > ../nothing; PATH=../bin:$PATH ! log -Sfoo -p" + how for how in ("", " -- a x.up", " -n1", " -n2", " --stat --oneline")]),
     ("what is said before the options were understood", BASE, "r", ["-Sfoo " + how for how in ("--stat=x", "-U-1", "-Ux", "--unified", "--name-only --name-status", "--name-only -s", "-s --name-only", "--abbrev=x -p", "--stat=0,0,0", "--diff-algorithm=x -p", "--stat --stat-count=0", "-p -s --stat", "-s -p", "--raw -s -p", "--no-patch --stat", "-p --no-stat", "--numstat=3", "-M200% -p", "-U99999999999 -p", "--stat=99999999999",
         "--stat-width=5", "--stat --stat-width=5", "--stat-name-width=3 --stat", "--stat-graph-width=2 --stat", "--shortstat --stat --numstat --summary --raw -p", "--patch-with-raw --patch-with-stat", "--inter-hunk-context=9999999 -p", "--src-prefix= --dst-prefix= -p", "--no-prefix --src-prefix=x/ -p", "--src-prefix=x/ --no-prefix -p", "--no-prefix --default-prefix -p")]),
+    ("settings that git complains about and goes on", BASE, "r", ["GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.%s GIT_CONFIG_VALUE_0='%s' ! -Sfoo -n1" % kv for kv in (("fsyncObjectFiles", "true"), ("fsyncMethod", "batch"), ("fsyncMethod", "x"), ("fsync", "all,-loose"),
+        ("fsync", "none"), ("fsync", "none,all"), ("fsync", "true"), ("fsync", "-"), ("fsync", ", pack,,"), ("fsync", "pack "), ("fsync", ""))]),
+    ("a setting out of use, in more places than one", BASE + "git config --global core.fsyncObjectFiles true; git config core.fsyncObjectFiles false; git mv a e; git mv b f; echo foo >> e; echo foo >> f; git add .; c moved", "r",
+        ["-Sfoo", "-Snohit -n1", "-Sfoo -n0", "-Sfoo -n1 -p", "-Sfoo --stat --word-diff", "-Gfoo -- d", "-Sfoo > /dev/full", "-Sfoo -l1 -M", "! -c diff.renameLimit=1 log -Sfoo --name-only", "-Sfoo --author=A", "-Sfoo nobody", "LC_ALL=de_DE.UTF-8 ! -Sfoo"]),
+    ("another thing called HEAD", BASE + "git update-ref refs/heads/HEAD HEAD~1", "r", ["-Sfoo", "-Sfoo --all", "-Sfoo --branches", "-Sfoo main", "-Sfoo HEAD", "-Sfoo ^HEAD~1 main"]),
+    ("another thing called HEAD, packed", BASE + "git update-ref refs/remotes/HEAD/HEAD HEAD~1; git pack-refs --all", "r", ["-Sfoo", "-Sfoo -n1 -p", "-Sfoo main"]),
+    ("another thing called HEAD, and nobody wants to know", BASE + "git update-ref refs/tags/HEAD HEAD~1; git config core.warnAmbiguousRefs false; mkdir -p .git/refs/remotes/HEAD", "r", ["-Sfoo", "-Sfoo --all --decorate"]),
+    ("a branch called like a commit", BASE + "git update-ref refs/heads/$(git rev-parse HEAD) HEAD~1", "r", ["-Sfoo $(git rev-parse HEAD)", "-Sfoo $(git rev-parse HEAD~1)", "-Sfoo"]),
+    ("symbolic refs that lead nowhere", BASE + "git branch x HEAD~1; git branch y HEAD~2; git pack-refs --all; git symbolic-ref refs/tags/x refs/tags/none; echo 'ref: refs/heads/none' > .git/refs/heads/y", "r", ["-Sfoo x", "-Sfoo y", "-Sfoo --all --decorate", "-Sfoo --branches --format=%h%d"]),
+    ("a ref that does not open, and an older one that is packed", BASE + "git branch x; git pack-refs --all; mkdir -p .git/refs/heads; ln -s x .git/refs/heads/x", "r", ["-Sfoo x", "-Sfoo --all --decorate", "-Sfoo main"]),
+    ("alternates that are not there", BASE + KNOWN + "echo /nowhere/objects > .git/objects/info/alternates", "r", ["-Sfoo", "-Sfoo -n1 -p"]),
+    ("alternates with CRLF", BASE + "git init -q ../b; " + KNOWN + "printf '../../../b/.git/objects\\r\\n' > .git/objects/info/alternates", "r", ["-Sfoo"]),
+    ("a chain of alternates", BASE + "for i in 1 2 3 4 5 6; do git init -q ../b$i; [ $i = 1 ] || echo $PWD/../b$i/.git/objects > ../b$((i-1))/.git/objects/info/alternates; done; " + KNOWN + "echo ../../../b1/.git/objects > .git/objects/info/alternates", "r", ["-Sfoo"]),
+    ("a chain of alternates that is too long", BASE + "for i in 1 2 3 4 5 6 7; do git init -q ../b$i; [ $i = 1 ] || echo $PWD/../b$i/.git/objects > ../b$((i-1))/.git/objects/info/alternates; done; " + KNOWN + "echo ../../../b1/.git/objects > .git/objects/info/alternates", "r", ["-Sfoo"]),
+    ("one alternate under three names", BASE + "git init -q ../b; for i in $(seq 9000); do printf 'blob\\ndata %d\\n%s\\n' ${#i} $i; done | git -C ../b fast-import --quiet; ln -s b ../l; "
+        "for x in b/.git/objects b/.git/objects/ l/.git/objects; do echo ../../../$x >> .git/objects/info/alternates; done", "r", ["-Sfoo --oneline", "-Sfoo --raw"]),
+    ("a .git that does not open", BASE + "ln -s .git d/.git", "r/d", ["-Sfoo"]),
+    ("a .git that shares what is no repository", BASE + "mkdir -p s/.git s/e; echo 'ref: refs/heads/main' > s/.git/HEAD; echo ../e > s/.git/commondir", "r/s", ["-Sfoo --all", "-Sfoo"]),
+    ("a .git with names in capitals", BASE + "mkdir -p s/.git/Objects s/.git/Refs; echo 'ref: refs/heads/main' > s/.git/HEAD", "r/s", ["-Sfoo --all", "-Sfoo"]),
+    ("variables that lead elsewhere", BASE + "cp -r .git $'../g\\xff'; git reset -q --hard HEAD~1; git init -q ../b", "r",
+        ["GIT_DIR=$'../g\\xff' ! -Sfoo", "GIT_REF_STORAGE_FORMAT=reftable ! -Sfoo", "GIT_REF_STORAGE_FORMAT=files ! -Sfoo", "GIT_OBJECT_STORAGE_FORMAT=files://$PWD/../b/.git/objects ! -Sfoo", "GIT_EXTERNAL_DIFF_TRUST_EXIT_CODE=x ! -Sfoo -p"]),
 ]
 
 HEAD = """set -e

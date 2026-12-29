@@ -378,6 +378,19 @@ pub fn blanks_in_order(v: str) -> bool {
     !(tabs && spaces)
 }
 
+/// Whether git knows all parts of a `core.fsync`. It takes their first letters for all of them, and says which it passes over.
+priv fn is_kept_safe(v: str) -> bool {
+    let known = ["loose-object", "pack", "pack-metadata", "commit-graph", "index", "objects", "reference", "derived-metadata", "committed", "added", "all"]
+    let parts = v.split(",")
+    for i in 0..parts.len() {
+        let part = parts[i].trim()
+        if part.is_empty() || (part == "none" && parts[i].ends_with("none") && i + 1 == parts.len()) { continue }
+        let name: str = part[(if part.starts_with("-") { 1 } else { 0 })..]
+        if name.is_empty() || !parts[i].ends_with(name) || !known.any({ k => k.starts_with(name) }) { return false }
+    }
+    true
+}
+
 priv fn is_size(v: str) -> bool {
     if is_octal(v) { return false }
     let n = v.len()
@@ -432,6 +445,8 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         if k == "core.createobject" { ok = v == "rename" || v == "link" }
         if k == "core.disambiguate" { ok = ["none", "commit", "committish", "tree", "treeish", "blob"].any({ x => x == v }) }
         if k == "core.maxtreedepth" || k == "core.lockfilepid" { ok = false }
+        if k == "core.fsync" { ok = is_kept_safe(v) }
+        if k == "core.fsyncmethod" { ok = v == "fsync" || v == "writeout-only" || v == "batch" }
         for name in ["packedgitwindowsize", "packedgitlimit", "deltabasecachelimit"] { if k == "core.$name" && !is_size(v) { ok = false } }
     } else if k.starts_with("color.") {
         if k == "color.pager" { let _ = read_flag(k, v)? }
