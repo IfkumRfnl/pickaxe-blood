@@ -69,8 +69,9 @@ pub struct Painter {
     /// `core.abbrev`, and what `--abbrev` says, as in `Query.abbrev`.
     usual: Option<u64>
     least: Option<u64>
-    /// Unfinished last lines with their line break.
+    /// Unfinished last lines with their line break, and the lines that differ.
     line: Vec<u8>
+    lines: Vec<XdiffLine>
 }
 
 /// `packs` and `homes`: the names of the packs, and the object folder that each is in.
@@ -84,7 +85,7 @@ pub fn Painter.new(q: Query, place: Place, packs: [str], homes: [u64]) -> Painte
     Painter {
         shape: q.shape.clone(), probe: case.probe.clone(), options, scratch,
         attrs: (try Attributes.open(place.dir, place.repo, place.config, q.textconv)).ok(), rename: RenameScratch.new(), hunker: Hunker.new(), heads: Heads.new(place.config, q.shape.version.to_u32(), locale()),
-        abbrev: .None, packs: packs.to_vec(), homes: homes.to_vec(), midx: place.config.flag("core.multipackindex", true)?, usual: place.config.abbrev()?, least: q.abbrev, line: [],
+        abbrev: .None, packs: packs.to_vec(), homes: homes.to_vec(), midx: place.config.flag("core.multipackindex", true)?, usual: place.config.abbrev()?, least: q.abbrev, line: [], lines: [],
     }
 }
 
@@ -94,7 +95,7 @@ pub fn Painter.like(p: Painter) -> Painter {
     match p.probe { .Lines { re } | .Matches { re } | .WholeMatches { re } => scratch.push(re.scratch()), _ => {} }
     Painter {
         shape: p.shape.clone(), probe: p.probe.clone(), options: p.options.clone(), scratch, attrs: p.attrs.clone(), rename: RenameScratch.new(), hunker: Hunker.new(), heads: p.heads.like(),
-        abbrev: p.abbrev.clone(), packs: p.packs.clone(), homes: p.homes.clone(), midx: p.midx, usual: p.usual, least: p.least, line: [],
+        abbrev: p.abbrev.clone(), packs: p.packs.clone(), homes: p.homes.clone(), midx: p.midx, usual: p.usual, least: p.least, line: [], lines: [],
     }
 }
 
@@ -225,7 +226,7 @@ priv fn Painter.is_hit(mut p: Painter, a: [u8], b: [u8], mut compared: bool) -> 
                     else {
                         let o = p.shape.hunks
                         o.algorithm = .Myers
-                        p.hunker.compare(a, b, o)
+                        p.hunker.compare(a, b, o)?
                         compared = p.shape.hunks.algorithm == .Myers
                         .Ok(p.changed_matches(re, a, b)?)
                     }
@@ -243,9 +244,10 @@ priv fn return_no() -> Result<bool, NeedsGit> { .Ok(false) }
 priv fn Painter.changed_matches(mut p: Painter, re: Regex, a: [u8], b: [u8]) -> bool fails { NeedsGit } {
     for side in 0u64..2 {
         let d: [u8] = if side == 0 { a } else { b }
-        let count = if side == 0 { p.hunker.gone() } else { p.hunker.come() }
-        for i in 0..count {
-            let l = p.hunker.changed(side == 1, i)
+        p.lines.clear()
+        if side == 0 { p.hunker.gone_lines(d, mut p.lines) } else { p.hunker.come_lines(d, mut p.lines) }
+        for i in 0..p.lines.len() {
+            let l = p.lines[i]
             let v = p.has_match(re, d[l.from.to_u64()..l.to.to_u64()], l.to.to_u64() == d.len())
             if v == .Yes { return true }
             if v == .Unsure { fail NeedsGit { why: "a line that depends on the locale" } }
@@ -341,7 +343,7 @@ priv fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x:
         let (come, gone) = (0u64, 0u64)
         if binary { if !same { come = b_size; gone = a_size } }
         else if !same {
-            if !compared { p.hunker.compare(a, b, p.shape.hunks); compared = true }
+            if !compared { p.hunker.compare(a, b, p.shape.hunks)?; compared = true }
             come = p.hunker.come()
             gone = p.hunker.gone()
         }
@@ -551,7 +553,7 @@ priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8]
     if how == AS_BYTES { out.push_str(" differ\n"); return }
     out.push_byte('\n')
     let body = out.len()
-    if !compared { p.hunker.compare(a, b, p.shape.hunks) }
+    if !compared { p.hunker.compare(a, b, p.shape.hunks)? }
     p.hunker.print(a, b, p.shape.hunks, mut p.heads, rule, mut out)?
     if out.len() == body { out.truncate(if must { from } else { start }) }
 }

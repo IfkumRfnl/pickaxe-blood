@@ -7,7 +7,8 @@
 /// `xdl_change_compact` is left out on purpose. It only slides a group of changed lines by one line at a time,
 /// and only when the line it gives up and the line it takes have the same class, that is the same bytes, newline
 /// included. The changed lines may end up elsewhere, but the multiset of their texts, which is all `-G` tests,
-/// stays what the search found. Its re-diff of merged groups runs for the histogram algorithm only.
+/// stays what the search found. Its re-diff of merged groups runs for the histogram algorithm only. What is to be
+/// printed goes through `src/hunks.blood`, which does all that, and which also asks for the other ways to search.
 namespace pickaxe
 
 /// One line of a file, as byte offsets: its text and, unless the file ends without one, its '\n'.
@@ -18,6 +19,25 @@ namespace pickaxe
 
 /// git refuses to diff a file larger than this, and `-G` then counts the pair as a match without any search.
 pub const XDIFF_MAX_SIZE: u64 = 1072693248
+
+/// How the search is done; the default is what `-G` uses.
+@derive(Copy) pub struct XdiffHow {
+    /// `--minimal`: no way of giving up early.
+    pub minimal: bool = false
+    /// Whether lines with very many matches may be left out of the search. Not with `--minimal` since git 2.50.
+    pub clean: bool = true
+}
+
+/// What lies between the lines that both files start with and those that both end with, as byte offsets.
+@derive(Copy) pub struct XdiffMiddle {
+    pub from: u64
+    pub a_to: u64
+    pub b_to: u64
+    /// Every line in it differs. Then `a_action` and `b_action` say nothing.
+    pub whole: bool
+    /// Whether `a_ids` and `b_ids` were filled.
+    pub classes: bool
+}
 
 /// Buffers reused from one pair of files to the next.
 ///
@@ -139,7 +159,6 @@ priv fn xdiff_tail_cut(a: [u8], b: [u8]) -> u64 {
     if newline == a.len() { 0 } else { a.len() - newline - 1 }
 }
 
-@overflow(wrap)
 priv fn xdiff_search(
     a: [u8]
     b: [u8]
@@ -149,8 +168,26 @@ priv fn xdiff_search(
 ) {
     a_changed.clear()
     b_changed.clear()
+    let middle = xdiff_middle(a, b, XdiffHow {}, mut s)
+    if middle.whole {
+        xdiff_push_all(s.a_starts, mut a_changed)
+        xdiff_push_all(s.b_starts, mut b_changed)
+    } else {
+        xdiff_push_changed(s.a_starts, s.a_action, mut a_changed)
+        xdiff_push_changed(s.b_starts, s.b_action, mut b_changed)
+    }
+}
+
+/// The search itself. Afterwards `a_starts` and `b_starts` hold the lines of the middle, and the actions are 1 for
+/// each that differs.
+@overflow(wrap)
+priv fn xdiff_middle(a: [u8], b: [u8], how: XdiffHow, mut s: XdiffScratch) -> XdiffMiddle {
     let same = std.bytes.common_prefix_len(a, b)
-    if same == a.len() && same == b.len() { return }
+    if same == a.len() && same == b.len() {
+        xdiff_split_lines(a, same, same, mut s.a_starts)
+        xdiff_split_lines(b, same, same, mut s.b_starts)
+        return XdiffMiddle { from: same, a_to: same, b_to: same, whole: true, classes: false }
+    }
     // The lines both files start with, then those both end with: git's xdl_trim_ends. Whole lines are equal
     // exactly when their bytes are, so comparing bytes and backing up to a line start gives the same cut.
     let head: u64 = 0
@@ -158,30 +195,87 @@ priv fn xdiff_search(
     let tail = xdiff_common_tail_lines(a[head..], b[head..])
     let a_end = a.len() - tail
     let b_end = b.len() - tail
+    let middle = XdiffMiddle { from: head, a_to: a_end, b_to: b_end, whole: true, classes: false }
     xdiff_split_lines(a, head, a_end, mut s.a_starts)
     let a_count = s.a_starts.len() - 1
     // With no line of one middle present in the other, nothing can be kept. That covers plain insertions and
     // deletions, where one middle is empty.
-    if a_count == 0 || head == b_end || !xdiff_classify(a, b, head, b_end, mut s) {
-        if a_count == 0 || head == b_end { xdiff_split_lines(b, head, b_end, mut s.b_starts) }
-        xdiff_push_all(s.a_starts, mut a_changed)
-        xdiff_push_all(s.b_starts, mut b_changed)
-        return
+    if a_count == 0 || head == b_end {
+        xdiff_split_lines(b, head, b_end, mut s.b_starts)
+        return middle
     }
-    // From here on the lines outside the middle matter too: git counts occurrences in whole files.
+    middle.classes = true
+    if !xdiff_classify(a, b, head, b_end, mut s) { return middle }
+    middle.whole = false
     let b_count = s.b_ids.len()
+    // From here on the lines outside the middle matter too: git counts occurrences in whole files.
     let common = xdiff_count_common(a, b, 0, head, mut s) + xdiff_count_common(a, b, a_end, a.len(), mut s)
-    let a_many = std.num.min(xdiff_bogosqrt(common + a_count), XDIFF_MAX_EQLIMIT)
-    let b_many = std.num.min(xdiff_bogosqrt(common + b_count), XDIFF_MAX_EQLIMIT)
+    let a_many: u64 = std.u64.MAX
+    let b_many: u64 = std.u64.MAX
+    if how.clean {
+        a_many = std.num.min(xdiff_bogosqrt(common + a_count), XDIFF_MAX_EQLIMIT)
+        b_many = std.num.min(xdiff_bogosqrt(common + b_count), XDIFF_MAX_EQLIMIT)
+    }
     s.a_action.clear()
     s.b_action.clear()
     for id in s.a_ids { s.a_action.push(xdiff_action(s.classes[id.to_u64()].b_count.to_u64(), a_many)) }
     for id in s.b_ids { s.b_action.push(xdiff_action(s.classes[id.to_u64()].a_count.to_u64(), b_many)) }
     xdiff_keep(mut s.a_action, s.a_ids, mut s.a_kept, mut s.a_line)
     xdiff_keep(mut s.b_action, s.b_ids, mut s.b_kept, mut s.b_line)
-    xdiff_compare(mut s)
-    xdiff_push_changed(s.a_starts, s.a_action, mut a_changed)
-    xdiff_push_changed(s.b_starts, s.b_action, mut b_changed)
+    xdiff_compare(mut s, 0, 0, how.minimal)
+    middle
+}
+
+/// Gives classes to all lines of both files and marks none of them, for the algorithms that search in their own way
+/// and call [[xdiff_part]] where they cannot go on. Neither file may be empty.
+priv fn xdiff_classify_all(a: [u8], b: [u8], mut s: XdiffScratch) -> XdiffMiddle {
+    xdiff_split_lines(a, 0, a.len(), mut s.a_starts)
+    let shared = xdiff_classify(a, b, 0, b.len(), mut s)
+    s.a_action.clear()
+    s.b_action.clear()
+    s.a_action.resize_u8(s.a_ids.len(), 0)
+    s.b_action.resize_u8(s.b_ids.len(), 0)
+    XdiffMiddle { from: 0, a_to: a.len(), b_to: b.len(), whole: !shared, classes: true }
+}
+
+/// Lines `a_from..a_to` of the middle of a against `b_from..b_to` of b, as if they were files: git's
+/// `xdl_fall_back_diff`, without cutting them out and hashing them again. Neither may be empty.
+@overflow(wrap)
+priv fn xdiff_part(mut s: XdiffScratch, a_from: u64, a_to: u64, b_from: u64, b_to: u64) {
+    let a_many = std.num.min(xdiff_bogosqrt(a_to - a_from), XDIFF_MAX_EQLIMIT)
+    let b_many = std.num.min(xdiff_bogosqrt(b_to - b_from), XDIFF_MAX_EQLIMIT)
+    for i in a_from..a_to { s.classes[s.a_ids[i].to_u64()].a_count = 0; s.classes[s.a_ids[i].to_u64()].b_count = 0 }
+    for i in b_from..b_to { s.classes[s.b_ids[i].to_u64()].a_count = 0; s.classes[s.b_ids[i].to_u64()].b_count = 0 }
+    for i in a_from..a_to { s.classes[s.a_ids[i].to_u64()].a_count += 1 }
+    for i in b_from..b_to { s.classes[s.b_ids[i].to_u64()].b_count += 1 }
+    let i = a_from
+    let j = b_from
+    while i < a_to && j < b_to && s.a_ids[i] == s.b_ids[j] {
+        s.a_action[i] = 0
+        s.b_action[j] = 0
+        i += 1
+        j += 1
+    }
+    let a_end = a_to
+    let b_end = b_to
+    while i < a_end && j < b_end && s.a_ids[a_end - 1] == s.b_ids[b_end - 1] {
+        a_end -= 1
+        b_end -= 1
+        s.a_action[a_end] = 0
+        s.b_action[b_end] = 0
+    }
+    for k in i..a_end { s.a_action[k] = xdiff_action(s.classes[s.a_ids[k].to_u64()].b_count.to_u64(), a_many) }
+    for k in j..b_end { s.b_action[k] = xdiff_action(s.classes[s.b_ids[k].to_u64()].a_count.to_u64(), b_many) }
+    xdiff_keep(mut s.a_action[i..a_end], s.a_ids[i..a_end], mut s.a_kept, mut s.a_line)
+    xdiff_keep(mut s.b_action[j..b_end], s.b_ids[j..b_end], mut s.b_kept, mut s.b_line)
+    xdiff_compare(mut s, i, j, false)
+}
+
+/// Makes the first file the second and the other way round.
+priv fn xdiff_turn(mut s: XdiffScratch) {
+    std.mem.swap(mut s.a_starts, mut s.b_starts)
+    std.mem.swap(mut s.a_ids, mut s.b_ids)
+    std.mem.swap(mut s.a_action, mut s.b_action)
 }
 
 /// The number of bytes `a` and `b` have in common at their ends.
@@ -493,7 +587,7 @@ priv fn xdiff_action(matches: u64, many: u64) -> u8 {
 /// The second half of git's `xdl_cleanup_records`: leaves lines out of the search that have no match, and lines
 /// with very many matches among those. Afterwards `action` is 1 for each record that is changed, else 0.
 @overflow(wrap)
-priv fn xdiff_keep(mut action: Vec<u8>, ids: [u32], mut kept: Vec<u32>, mut line: Vec<u32>) {
+priv fn xdiff_keep(mut action: [u8], ids: [u32], mut kept: Vec<u32>, mut line: Vec<u32>) {
     kept.clear()
     line.clear()
     // Judge every line against the untouched actions first; bit 4 collects the verdicts.
@@ -539,16 +633,17 @@ priv fn xdiff_noise(action: [u8], i: u64) -> bool {
     many * XDIFF_KPDIS_RUN < many + none
 }
 
-/// git's `xdl_recs_cmp`, with its recursion on a list, since a hostile pair could make it deep.
+/// git's `xdl_recs_cmp`, with its recursion on a list, since a hostile pair could make it deep. The numbers in
+/// `a_kept` and `b_kept` count from the records `a_base` and `b_base`.
 @overflow(wrap)
-priv fn xdiff_compare(mut s: XdiffScratch) {
+priv fn xdiff_compare(mut s: XdiffScratch, a_base: u64, b_base: u64, minimal: bool) {
     let n1 = s.a_line.len().to_i64()
     let n2 = s.b_line.len().to_i64()
     // The diagonal vectors are only needed when the ends do not settle everything, so they grow below.
     let diagonals = n1 + n2 + 3
     let max_cost = std.num.max(xdiff_bogosqrt(diagonals.to_u64()).to_i64(), XDIFF_MAX_COST_MIN)
     s.boxes.clear()
-    s.boxes.push(XdiffBox { off1: 0, lim1: n1, off2: 0, lim2: n2, minimal: false })
+    s.boxes.push(XdiffBox { off1: 0, lim1: n1, off2: 0, lim2: n2, minimal })
     while s.boxes.len() > 0 {
         let x = s.boxes[s.boxes.len() - 1]
         s.boxes.truncate(s.boxes.len() - 1)
@@ -564,9 +659,9 @@ priv fn xdiff_compare(mut s: XdiffScratch) {
             x.lim2 -= 1
         }
         if x.off1 == x.lim1 {
-            for i in x.off2.to_u64()..x.lim2.to_u64() { s.b_action[s.b_kept[i].to_u64()] = 1 }
+            for i in x.off2.to_u64()..x.lim2.to_u64() { s.b_action[b_base + s.b_kept[i].to_u64()] = 1 }
         } else if x.off2 == x.lim2 {
-            for i in x.off1.to_u64()..x.lim1.to_u64() { s.a_action[s.a_kept[i].to_u64()] = 1 }
+            for i in x.off1.to_u64()..x.lim1.to_u64() { s.a_action[a_base + s.a_kept[i].to_u64()] = 1 }
         } else {
             while s.forward.len() < diagonals.to_u64() {
                 s.forward.push(0)
