@@ -512,7 +512,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let over = false
     while true {
         // The first few on this core alone: to wake the others would take longer.
-        if asked || !endless { l.begin(st, question.limits, stake, std.num.min(if asked { st.sizes.look } else { std.u64.MAX }, stake.now(l.found(finder, shower), wanted)), wanted, limit - l.found(finder, shower), q.skip) }
+        if asked || !endless { l.begin(st, question.limits, stake, std.num.min(if asked { if endless && !question.limits.is_empty() { l.work() + st.sizes.glance } else { st.sizes.look } } else { std.u64.MAX }, stake.now(l.found(finder, shower), wanted)), wanted, limit - l.found(finder, shower), q.skip) }
         watch.lap("first commits")
         over = l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)?
         if over || l.stuck || asked || l.is_through() { break }
@@ -521,12 +521,8 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         // Is it worth a look? In a few files the direct way goes on from here, so nothing is lost. Otherwise the filter of
         // the index knows whether the text is a common one.
         if goes_on { if Budget.of(way, false, mut store) is .Some(b) { narrow = is_narrow(mut r, st, l.commits, tips, question.limits, b.files)? } }
-        // Who wants all hits in a few files is better off with the direct way, except for those at the very top.
-        if narrow && endless { l.stuck = true }
-        if narrow && endless { stake = Stake { base: l.work() + (if graph.len() == 0 { st.sizes.look } else { st.sizes.glance }), most: 0, gap: 0 } } else {
-            let weight = known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), st.sizes)
-            stake = if narrow { Stake.narrow(l.work(), graph.len() == 0, weight, st.packed(), st.sizes) } else { Stake.ask(st, weight, endless, wanted, !question.limits.is_empty(), graph.len() == 0, !store.home.is_empty()) }
-        }
+        let weight = known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), st.sizes)
+        stake = if narrow { Stake.narrow(l.work(), graph.len() == 0, weight, st.packed(), st.sizes) } else { Stake.ask(st, weight, endless, wanted, !question.limits.is_empty(), graph.len() == 0, !store.home.is_empty()) }
         asked = true
         watch.lap(if narrow { "a look at the limits" } else { "asking the filter" })
         // Where even the first commits take long to list, a rare text is better left to the index.
@@ -535,7 +531,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     if over || (!l.stuck && l.is_through()) { return if l.end(over, q, question, style, place, st, names, from, finder, shower, mut shows, mut r, mut sink, mut watch)? is .Some(code) { .Done { code } } else { .Nothing } }
     // With an index the other way takes over soon. All hits of -G take it several times as long as those of -S, so there
     // the look may go on for longer. And the direct way is quicker at many hits than this one.
-    let most_hits: u64 = if !endless { std.u64.MAX } else if narrow { ENDLESS } else if !question.limits.is_empty() { ENDLESS / 2 } else if store.home.is_empty() { std.u64.MAX } else if q.look == .Lines { ENDLESS + 10 } else { ENDLESS / 2 }
+    let most_hits: u64 = if !endless { std.u64.MAX } else if narrow { ENDLESS / 4 } else if !question.limits.is_empty() { ENDLESS / 2 } else if store.home.is_empty() { std.u64.MAX } else if q.look == .Lines { ENDLESS + 10 } else { ENDLESS / 2 }
     let most_helpers = std.tasks.Tasks.width() - 1
     let least = std.num.min(most_helpers, 2)
     let helpers: u64 = 0
