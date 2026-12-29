@@ -178,7 +178,7 @@ pub fn Attributes.open(place_dir: str, repo: Repo, config: Config, textconv: boo
 priv fn read_rules(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handoff } {
     let b = std.bytes.Bytes.new()
     try { std.sys.Fs.read_into(path, mut b)?; .Some(b.into_vec()) } catch {
-        std.sys.IoError { kind, .. } => { if kind is .NotFound || kind is .NotDir { .None } else { fail Handoff { why: "a file with attributes does not open" } } },
+        std.sys.IoError { kind, .. } => { if is_absent(kind) { .None } else { fail Handoff { why: "a file with attributes does not open" } } },
     }
 }
 
@@ -209,7 +209,7 @@ priv fn Attributes.enter(mut a: Attributes, dir: [u8]) needs { std.sys.Fs } fail
             if a.there[over] == 0 {
                 let folder = lossy(dir[0..up - 1])
                 let found = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("${a.top}/$folder"))?.kind is .Dir } catch {
-                    std.sys.IoError { kind, .. } => { if !(kind is .NotFound || kind is .NotDir) { fail Handoff { why: "a folder does not open" } }; false },
+                    std.sys.IoError { kind, .. } => { if !is_absent(kind) { fail Handoff { why: "a folder does not open" } }; false },
                 }
                 a.there[over] = if found { THERE } else { GONE }
             }
@@ -221,7 +221,7 @@ priv fn Attributes.enter(mut a: Attributes, dir: [u8]) needs { std.sys.Fs } fail
     let name = "${a.top}/$folder.gitattributes"
     // git opens no links here, not even one that leads nowhere, and says so.
     let plain = try { std.sys.Fs.stat_os(std.path.OsPath.from_str(name))?.kind is .File } catch {
-        std.sys.IoError { kind, .. } => { if kind is .NotFound || kind is .NotDir { return }; false },
+        std.sys.IoError { kind, .. } => { if is_absent(kind) { return }; false },
     }
     if !plain { fail Handoff { why: "a .gitattributes is no plain file" } }
     if read_rules(name)? is .Some(d) { a.files.push(AttrFile.parse(dir, d, dir.len() == 0)?) }

@@ -32,13 +32,21 @@ pub fn read_file(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
     try { std.sys.Fs.read_into(path, mut b)?; .Some(b.into_vec()) } catch { std.sys.IoError { .. } => .None }
 }
 
+/// Whether an error says that there is nothing. On Windows a name that no disk there can hold, `aux` or `a?b`, has errors of
+/// its own, and a history from elsewhere may be full of such names.
+pub fn is_absent(kind: std.sys.IoKind) -> bool {
+    if kind is .NotFound || kind is .NotDir { return true }
+    if !(std.os.target() is .Windows) { return false }
+    match kind { .Invalid => true, .Other { code } => code == 123 || code == 161 || code == 267, _ => false }
+}
+
 /// The same, but only what is not there counts as missing, and so does a directory. Git has something to say about a file
 /// that is there and does not open.
 pub fn read_if_there(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handoff } {
     let b = std.bytes.Bytes.new()
     try { std.sys.Fs.read_into(path, mut b)?; .Some(b.into_vec()) } catch {
         std.sys.IoError { kind, .. } => {
-            if kind is .NotFound || kind is .NotDir || kind is .IsDir || is_dir(path) { return .None }
+            if is_absent(kind) || kind is .IsDir || is_dir(path) { return .None }
             fail Handoff { why: "a file of the repository does not open" }
         },
     }
@@ -52,7 +60,7 @@ pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
 
 /// Whether there is nothing at the end of a link.
 priv fn leads_nowhere(path: str) -> bool needs { std.sys.Fs } {
-    try { let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?; false } catch { std.sys.IoError { kind, .. } => kind is .NotFound || kind is .NotDir }
+    try { let _ = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?; false } catch { std.sys.IoError { kind, .. } => is_absent(kind) }
 }
 
 /// A file's text without the line break at its end.
@@ -254,7 +262,7 @@ pub struct Ref { name: str, oid: [u8; 20], target: str }
 /// All loose refs below `dir`/`name`.
 priv fn list_loose(dir: str, name: str, mut out: Vec<Ref>) needs { std.sys.Fs } fails { Handoff } {
     let found = try { std.sys.Fs.list_lossless("$dir/$name")? } catch {
-        std.sys.IoError { kind, .. } => { if kind is .NotFound || kind is .NotDir { return }; fail Handoff { why: "a folder of refs does not open" } },
+        std.sys.IoError { kind, .. } => { if is_absent(kind) { return }; fail Handoff { why: "a folder of refs does not open" } },
     }
     if found.invalid.len() > 0 { fail Handoff { why: "a ref has an odd name" } }
     for e in found.entries {
