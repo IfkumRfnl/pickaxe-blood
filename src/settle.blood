@@ -39,6 +39,8 @@ pub struct Looker {
     went: Vec<u32>
     /// Folders that came or went as a whole and have not been opened, and those, by their tree, that hold nothing.
     folders: Vec<Folder>
+    /// Whether there were any.
+    folded: bool
     empty: Oids
     /// Grows whenever files count for nothing because of their paths.
     passed: u64
@@ -86,7 +88,7 @@ pub fn Looker.new(case: Case, converts: bool, sizes: Sizes) -> Looker {
     judge.reader.budget = sizes.reader(24_000_000)
     Looker {
         h: History.new(), case: move own, judge: move judge, walker: TreeWalker.new(), diffs: TreeDiffs.new(), lines: LineDiff.new(sizes.window), block: Block { text: [], entries: [] }, scratch,
-        counted: [], converts, changed: [], came: [], went: [], folders: [], empty: Oids.new(), passed: 0, order: [], late: [], pairing: false, early: false, few: [], values: [], ready: false, plain: true, parted: 0, weighs: false, painter: .None, painting: 0, opened: false,
+        counted: [], converts, changed: [], came: [], went: [], folders: [], folded: false, empty: Oids.new(), passed: 0, order: [], late: [], pairing: false, early: false, few: [], values: [], ready: false, plain: true, parted: 0, weighs: false, painter: .None, painting: 0, opened: false,
     }
 }
 
@@ -101,6 +103,7 @@ priv fn Looker.open(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], lis
     if list is .Some(d) {
         w.diffs.pairs.clear()
         w.folders.clear()
+        w.folded = false
         w.opened = false
         for i in 0..d.pairs.len() / 3 {
             w.diffs.pairs.push(w.h.paths.add(d.paths.at(d.pairs[i * 3].to_u64())).0)
@@ -125,6 +128,7 @@ priv fn Looker.open(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], lis
     w.opened = false
     w.judge.reader.tidy()
     w.folders = std.mem.take(mut w.diffs.folders)
+    w.folded = w.folders.len() > 0
     if w.folders.len() > 0 && w.case.options.git_renames {
         let came = w.folders.any { f => f.came } || for i in 0..w.diffs.pairs.len() / 3 { if w.diffs.pairs[i * 3 + 1] == 0 { break true } } else { false }
         let went = w.folders.any { f => !f.came } || for i in 0..w.diffs.pairs.len() / 3 { if w.diffs.pairs[i * 3 + 2] == 0 { break true } } else { false }
@@ -476,6 +480,12 @@ priv fn Looker.moves(mut w: Looker, st: Store) -> u8 needs { std.sys.Fs } fails 
 
 /// Settles one commit, with at most `most` bytes to unpack. `OPEN` when it was stopped before the end.
 pub fn Looker.settle(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], list: Option<TreeDiffs>, most: u64) -> u8 needs { std.sys.Fs } {
+    let got = w.settle_it(st, limits, trees, list, most)
+    if got == HIT && w.folded { st.note_folded() }
+    got
+}
+
+priv fn Looker.settle_it(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], list: Option<TreeDiffs>, most: u64) -> u8 needs { std.sys.Fs } {
     try {
         let first = w.open(st, limits, trees, list, false)?
         if first != OPEN { first } else {
