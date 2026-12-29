@@ -1,0 +1,143 @@
+/// `--stat`: a line for each file with how much changed in it, as wide as git makes it, and the sums below.
+/// A port of `show_stats` in git's diff.c.
+namespace pickaxe
+
+/// A file: where its name stands in `Stats.text`, how wide that is, and the lines that came and went, or for a binary
+/// file the bytes on both sides.
+@derive(Copy)
+pub struct StatRow { from: u32, to: u32, width: i64, binary: bool, come: u64, gone: u64 }
+
+pub struct Stats { text: std.bytes.Bytes, rows: Vec<StatRow> }
+
+pub fn Stats.new() -> Stats { Stats { text: std.bytes.Bytes.new(), rows: [] } }
+
+/// Whether all versions of git since 2.46 agree on how wide this character is.
+priv fn is_settled(code: u32) -> bool {
+    code < 0x483 || (code >= 0x4E00 && code < 0xA000) || (code >= 0xAC00 && code < 0xD7A4) || (code >= 0x3041 && code < 0x3097) || (code >= 0x30A0 && code < 0x3100)
+}
+
+/// Adds a file whose name stands at the end of `text`, from `from` on.
+pub fn Stats.add(mut s: Stats, from: u64, version: u64, binary: bool, come: u64, gone: u64) fails { NeedsGit } {
+    let name = s.text.view_of()[from..]
+    let width: i64 = name.len().to_i64()
+    if name.any({ c => c >= 0x80 }) {
+        width = pretty_width(name)
+        if version < 2_098 {
+            let i: u64 = 0
+            while i < name.len() {
+                let ch = pretty_char(name, i)
+                if ch.len == 0 { break }
+                if !is_settled(ch.code) { fail NeedsGit { why: "the width of a character in a name" } }
+                i += ch.len
+            }
+        }
+    }
+    s.rows.push(StatRow { from: from.to_u32(), to: s.text.len().to_u32(), width, binary, come, gone })
+}
+
+/// Takes over the files of another part of the same commit.
+pub fn Stats.join(mut s: Stats, o: Stats) {
+    let base = s.text.len().to_u32()
+    s.text.push_bytes(o.text)
+    for r in o.rows { let x = r; x.from += base; x.to += base; s.rows.push(x) }
+}
+
+priv fn digits(n: u64) -> i64 { let d: i64 = 1; let x = n; while x >= 10 { x /= 10; d += 1 }; d }
+
+/// Scales to `width` columns, with one left for anything that is there at all.
+priv fn scaled(n: i64, width: i64, most: i64) -> i64 { if n == 0 { 0 } else { 1 + n * (width - 1) / most } }
+
+priv fn push_many(mut out: std.bytes.Bytes, c: u8, count: i64) { for _ in 0..std.num.max(count, 0) { out.push_byte(c) } }
+
+/// Where a name goes on once it is no wider than `room`: behind the first characters, and at the next slash if there is one.
+priv fn cut_name(name: [u8], width: i64, room: i64) -> u64 {
+    let left = width
+    let at: u64 = 0
+    while left > room && at < name.len() {
+        let ch = pretty_char(name, at)
+        if ch.len == 0 { at += 1; left -= 1; continue }
+        left -= std.num.max(pretty_char_width(ch.code), 0)
+        at += ch.len
+    }
+    let slash = std.bytes.find_byte(name, at, name.len(), '/')
+    if slash < name.len() { slash } else { at }
+}
+
+/// Appends the table. `columns`: how wide the output is when no option says so.
+pub fn Stats.print(s: Stats, o: Shape, columns: i64, mut out: std.bytes.Bytes) fails { NeedsGit } {
+    if s.rows.len() == 0 { return }
+    let shown = if o.count > 0 { std.num.min(o.count, s.rows.len()) } else { s.rows.len() }
+    let widest: i64 = 0
+    let most: i64 = 0
+    let bin: i64 = 0
+    let number: i64 = 0
+    for r in s.rows[0..shown] {
+        widest = std.num.max(widest, r.width)
+        // "Bin XXX -> YYY bytes"
+        if r.binary { bin = std.num.max(bin, 14 + digits(r.come) + digits(r.gone)); number = 3 } else { most = std.num.max(most, (r.come + r.gone).to_i64()) }
+    }
+    // Beyond that git's numbers run over.
+    if most > 10_000_000 { fail NeedsGit { why: "a file with very many lines" } }
+    number = std.num.max(digits(most.to_u64()), number)
+    let name_most = if o.name_width == -1 { o.usual_name_width } else { o.name_width }
+    let graph_most = if o.graph_width == -1 { o.usual_graph_width } else { o.graph_width }
+    let width = std.num.max(if o.width == -1 { columns } else if o.width == 0 { 80 } else { o.width }, 22 + number)
+    let graph = if most + 4 > bin { most } else { bin - 4 }
+    if graph_most > 0 { graph = std.num.min(graph, graph_most) }
+    let names = if name_most > 0 && name_most < widest { name_most } else { widest }
+    if names + number + 6 + graph > width {
+        if graph > width * 3 / 8 - number - 6 { graph = std.num.max(width * 3 / 8 - number - 6, 6) }
+        if graph_most > 0 { graph = std.num.min(graph, graph_most) }
+        if names > width - number - 6 - graph { names = width - number - 6 - graph } else { graph = width - number - 6 - names }
+    }
+    for r in s.rows[0..shown] {
+        let name = s.text.view_of()[r.from.to_u64()..r.to.to_u64()]
+        let room = names
+        out.push_byte(' ')
+        if names < r.width {
+            // How a name is cut that is not ASCII, or to less than nothing, has changed.
+            if o.version < 2_055 && (names < 3 || name.any({ c => c >= 0x80 })) { fail NeedsGit { why: "a name is cut" } }
+            out.push_str("...")
+            room = std.num.max(names - 3, 0)
+            name = name[cut_name(name, r.width, room)..]
+        }
+        out.push_bytes(name)
+        push_many(mut out, ' ', room - pretty_width(name))
+        out.push_str(" | ")
+        if r.binary {
+            push_many(mut out, ' ', number - 3)
+            out.push_str("Bin")
+            if r.come != 0 || r.gone != 0 { out.push_byte(' '); out.push_u64(r.gone); out.push_str(" -> "); out.push_u64(r.come); out.push_str(" bytes") }
+            out.push_byte('\n')
+            continue
+        }
+        let (plus, minus) = (r.come.to_i64(), r.gone.to_i64())
+        push_many(mut out, ' ', number - digits(r.come + r.gone))
+        out.push_u64(r.come + r.gone)
+        if plus + minus > 0 { out.push_byte(' ') }
+        if graph <= most {
+            let all = scaled(plus + minus, graph, most)
+            if all < 2 && plus > 0 && minus > 0 { all = 2 }
+            if plus < minus { plus = scaled(plus, graph, most); minus = all - plus } else { minus = scaled(minus, graph, most); plus = all - minus }
+        }
+        push_many(mut out, '+', plus)
+        push_many(mut out, '-', minus)
+        out.push_byte('\n')
+    }
+    if shown < s.rows.len() { out.push_str(" ...\n") }
+    s.print_sum(mut out)
+}
+
+/// The last line, which is all of `--shortstat`.
+pub fn Stats.print_sum(s: Stats, mut out: std.bytes.Bytes) {
+    if s.rows.len() == 0 { return }
+    let come: u64 = 0
+    let gone: u64 = 0
+    for r in s.rows { if !r.binary { come += r.come; gone += r.gone } }
+    out.push_byte(' ')
+    out.push_u64(s.rows.len())
+    out.push_str(if s.rows.len() == 1 { " file changed" } else { " files changed" })
+    if come > 0 || gone == 0 { out.push_str(", "); out.push_u64(come); out.push_str(if come == 1 { " insertion(+)" } else { " insertions(+)" }) }
+    if gone > 0 || come == 0 { out.push_str(", "); out.push_u64(gone); out.push_str(if gone == 1 { " deletion(-)" } else { " deletions(-)" }) }
+    out.push_byte('\n')
+}

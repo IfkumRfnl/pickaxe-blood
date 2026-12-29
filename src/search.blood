@@ -462,14 +462,14 @@ struct Finder {
 /// `dir` is where the index is, or empty. `keeps`: write down what is found out, for the index.
 pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, sizes: Sizes, dir: str, keeps: bool) -> Finder needs { std.sys.Env, std.sys.Clock } fails { Handoff } {
     // Options that make git pair or diff files differently: then it gets every commit that could count.
-    let loose = place.config.get("diff.context") is .Some(_) && q.look == .Lines && !q.git_does.is_empty()
-        || q.show_args.any { a => (a.starts_with("-M") && a.len() > 2) || a.starts_with("-U") || a.starts_with("--unified") || a.starts_with("--find-renames=") }
+    let loose = !q.git_does.is_empty() && (place.config.get("diff.context") is .Some(_) && q.look == .Lines
+        || q.show_args.any { a => (a.starts_with("-M") && a.len() > 2) || a.starts_with("-U") || a.starts_with("--unified") || a.starts_with("--find-renames=") })
     let by_default = place.config.renames()?
     Finder {
         case: Case {
             counts: Counts.new(), records, probe: make_probe(q, sizes)?,
             options: JudgeOptions {
-                lines: q.look == .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), git_renames: loose || (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, crowd: sizes.crowd, inside: [], attrs: .None, loose,
+                lines: q.look == .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), git_renames: loose || (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, alike: q.shape.alike, trims: q.shape.hunks.context == 0, crowd: sizes.crowd, inside: [], attrs: .None, loose,
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
@@ -612,7 +612,8 @@ pub fn Finder.show_some(
         for c in found { hits.push(c) }
         return q.has_enough(f.sure)
     }
-    let done = show_batch(mut shower, q, place, st, h, found, mut r, mut sink)?
+    let none: Vec<Option<Painted>> = []
+    let done = show_batch(mut shower, q, place, st, h, found, Facts { limits, case: .Some(f.case), known: .Some(f.known), keeps: false }, mut none, mut r, mut sink)?
     sink.flush()
     if found.len() > 0 { st.talking.store(true, .Relaxed) }
     if !trouble.is_empty() && !done && !sink.closed {
@@ -1086,6 +1087,7 @@ const CONVERTER_FAILED: str = "fatal: unable to read files to diff\n"
 priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [u32], mut trouble: str) -> Vec<u32> needs { std.sys.Process } fails { Handoff } {
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
     for a in q.show_args { args.push(a.clone()) }
+    args.push("-s")
     args.push("--format=%H")
     with_paths(q, mut args)
     let yes = Oids.new()
@@ -1182,6 +1184,17 @@ priv fn load_mailmap(place: Place, st: Store, refs: Refs, mut r: Reader) -> Mail
     m
 }
 
+/// How wide a table may be: what COLUMNS says, or 80, as nothing here looks at a terminal.
+priv fn columns_wanted() -> i64 needs { std.sys.Env } {
+    let v = env_or_empty("COLUMNS")
+    let i: u64 = 0
+    while i < v.len() && (v.byte(i) == ' ' || (v.byte(i) >= 9 && v.byte(i) <= 13)) { i += 1 }
+    if i < v.len() && v.byte(i) == '+' { i += 1 }
+    let n: i64 = 0
+    while i < v.len() && v.byte(i) >= '0' && v.byte(i) <= '9' && n < 100_000_000 { n = n * 10 + (v.byte(i) - '0').to_i64(); i += 1 }
+    if n > 0 { n } else { 80 }
+}
+
 /// Prints commits.
 struct Shower {
     format: Format
@@ -1196,6 +1209,13 @@ struct Shower {
     /// The flags of the walk per commit; none when nothing was on the left of `A...B`.
     flags: Vec<u8>
     shown: i64
+    /// Paints the files, once there are any to paint: with the names of the packs, the folder of each, and how wide a table may be.
+    press: Option<Press>
+    packs: Vec<str>
+    homes: Vec<u64>
+    columns: i64
+    /// What was printed of the files of each hit, as long as that may be wanted once more.
+    past: Vec<([u8; 20], Painted)>
 }
 
 pub fn Shower.new(
@@ -1216,14 +1236,19 @@ pub fn Shower.new(
     let abbrev = Abbrev.new(st, names, from, place.config.flag("core.multipackindex", true)?)?
     let least: Option<u64> = if q.abbrev is .Some(n) { .Some(n) } else { place.config.abbrev()? }
     let printer = Printer.new(place.now)
-    Shower { format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, shown: 0 }
+    Shower { format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, shown: 0, press: .None, packs: names.to_vec(), homes: from.to_vec(), columns: columns_wanted(), past: [] }
 }
 
-/// Prints hits; true once there have been as many as asked for.
-pub fn show_batch(mut shower: Option<Shower>, q: Query, place: Place, st: Store, h: History, hits: [u32], mut r: Reader, mut sink: Sink) -> bool
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Handoff } {
+/// What a search knows about the hits that it wants printed: their files are in the history under these limits, with what was
+/// counted in them. `known` has the hits of a first look, about whose files this search knows nothing. `keeps`: what is printed may
+/// be wanted once more.
+pub struct Facts { limits: view PathSpec, case: Option<view Case>, known: Option<view Known>, keeps: bool }
+
+/// Prints hits; true once there have been as many as asked for. `painted` may have the files of the first of them ready.
+pub fn show_batch(mut shower: Option<Shower>, q: Query, place: Place, st: Store, h: History, hits: [u32], facts: Facts, mut painted: Vec<Option<Painted>>, mut r: Reader, mut sink: Sink) -> bool
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let .Some(s) = std.mem.replace(mut shower, .None) else { return true }
-    let done = s.show(q, place, st, h, hits, mut r, mut sink)?
+    let done = if q.paints() { s.show_painted(q, place, st, h, hits, facts, mut painted, mut r, mut sink)? } else { s.show(q, place, st, h, hits, [], mut r, mut sink)? }
     shower = .Some(move s)
     done
 }
@@ -1244,14 +1269,100 @@ pub fn shows_leftovers(d: [u8]) -> bool {
     std.bytes.find(d, 0, d.len(), b"\n\n") + 2 >= d.len() || std.bytes.find_byte(d, 0, d.len(), 0) < d.len() || is_in_wide_units(d)
 }
 
-priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History, hits: [u32], mut r: Reader, mut sink: Sink) -> bool
+/// Paints the files of these hits, a window of them at a time, and prints them in order.
+priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h: History, hits: [u32], facts: Facts, mut painted: Vec<Option<Painted>>, mut r: Reader, mut sink: Sink) -> bool
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    let at: u64 = 0
+    let size: u64 = 4
+    let pairs: Vec<u8> = []
+    while at < hits.len() {
+        if q.max_count >= 0 && !q.reverse && s.shown >= q.max_count { return true }
+        // The first few soon, then as many as all cores have enough to do with, and no more than fit into memory.
+        let sheets: Vec<Sheet> = []
+        let ready: Vec<Painted> = []
+        let places: Vec<u64> = []
+        let files: u64 = 0
+        let to = at
+        while to < hits.len() && to - at < size && files < 20_000 {
+            if q.max_count >= 0 && !q.reverse && s.shown + (to - at).to_i64() >= q.max_count { break }
+            let c = hits[to].to_u64()
+            ready.push(Painted.new())
+            let there: Option<Painted> = if to < painted.len() { std.mem.replace(mut painted[to], .None) } else { .None }
+            to += 1
+            if there is .None { if facts.known is .Some(k) { there = k.picture(h.commits.id(c)) } }
+            if there is .Some(p) { ready[ready.len() - 1] = move p; continue }
+            let sheet = Sheet.new()
+            let counted = h.has_pairs(c)
+            if facts.known is .Some(k) { if k.of(h.commits.id(c)) != OPEN { counted = false } }
+            if facts.case is .Some(k) { if counted {
+                pairs.clear()
+                h.expand(c, mut pairs)
+                sheet = Sheet.of(h, pairs, k.options.inside, k.counts, k.records, [])
+            } } else { counted = false }
+            if !counted {
+                let trees: Vec<u8> = h.trees.oid(c).to_vec()
+                if h.parent_count(c) > 0 { trees.push_bytes(h.trees.oid(h.first_parent(c).to_u64())) }
+                sheet = sheet_of_trees(mut r, st, trees, facts.limits)?
+            }
+            files += sheet.rows.len()
+            sheets.push(move sheet)
+            places.push(ready.len() - 1)
+        }
+        if sheets.len() > 0 {
+            if s.press is .None { s.press = .Some(Press.new(Painter.new(q, place, s.packs, s.homes)?)) }
+            let .Some(press) = std.mem.replace(mut s.press, .None) else { fail Handoff { why: "there is nothing to paint with" } }
+            let done = press.paint(st, mut sheets, mut r)
+            s.press = .Some(move press)
+            let k: u64 = 0
+            for p in move done { ready[places[k]] = move p; k += 1 }
+        }
+        st.is_heard()?
+        let done = s.show(q, place, st, h, hits[at..to], ready, mut r, mut sink)?
+        if facts.keeps && !done && s.past.len() < 64 { for k in 0..ready.len() { if ready[k].patch.len() < 1_000_000 { s.past.push((own_oid(h.commits.id(hits[at + k].to_u64())), ready[k].clone())) } } }
+        if done { return true }
+        sink.flush()
+        if sink.closed { return true }
+        st.talking.store(true, .Relaxed)
+        at = to
+        size = std.num.min(size * 4, 4096)
+    }
+    q.max_count >= 0 && !q.reverse && s.shown >= q.max_count
+}
+
+/// Has git print a few commits in a row that cannot be printed here as it would.
+priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, commits: [u32], why: str, mut sink: Sink) needs { std.sys.Process } fails { Handoff } {
+    if s.flags.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
+    let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
+    for a in q.show_args { args.push(a.clone()) }
+    with_paths(q, mut args)
+    let out = run_and_read(place.dir, args, hex_lines(h, commits))?
+    if !out.ok || !out.quiet { fail Handoff { why: why.clone() } }
+    s.printer.add_foreign(s.format, out.out, mut sink.out)
+}
+
+/// Prints commits. `painted` has the files of each, or nothing when they are not shown.
+priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History, hits: [u32], painted: [Painted], mut r: Reader, mut sink: Sink) -> bool
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Handoff } {
     let want = s.format.wants()
     let parents: Vec<u8> = []
     let shorts: Vec<u8> = []
-    for c in hits {
-        if q.max_count >= 0 && !q.reverse && s.shown >= q.max_count { return true }
+    // Those that git has to print, as many as stand next to each other.
+    let foreign: Vec<u32> = []
+    let why_foreign = ""
+    for n in 0..hits.len() {
+        let c = hits[n]
+        if q.max_count >= 0 && !q.reverse && s.shown >= q.max_count { break }
         s.shown += 1
+        if n < painted.len() {
+            let p = painted[n]
+            if !p.why.is_empty() || p.files == 0 {
+                if p.why == HALTED { fail Handoff { why: HALTED } }
+                if p.why == OBJECT_MISSING { why_foreign = OBJECT_MISSING } else { why_foreign = if p.why.is_empty() { "a hit without a file" } else { p.why.clone() } }
+                foreign.push(c)
+                continue
+            }
+        }
+        if foreign.len() > 0 { s.show_foreign(q, place, h, foreign, why_foreign, mut sink)?; foreign.clear() }
         let k = c.to_u64()
         let oid = h.commits.id(k)
         let tree = h.trees.oid(k)
@@ -1286,21 +1397,24 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             s.printer.commit(s.format, Commit {
                 oid, raw: r.data[slot], parents, oid_short: if short == 40 { 0 } else { short }, tree_short: if tree_short == 40 { 0 } else { tree_short },
                 parent_shorts: shorts, refs: here, mark,
-            }, s.people, false, mut sink.out)?
+            }, s.people, painted.len() > 0, q.shape.stat && q.shape.patch, mut sink.out)?
             ""
         } catch { NeedsGit { why } => why.clone() }
         if !why.is_empty() {
             // Before anything is printed git may as well do it all.
             if !sink.started || shows_leftovers(r.data[slot]) { fail Handoff { why } }
-            let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
-            for a in q.show_args { args.push(a.clone()) }
-            with_paths(q, mut args)
-            let out = run_and_read(place.dir, args, hex_lines(h, [c]))?
-            if !out.ok || !out.quiet { fail Handoff { why } }
-            s.printer.add_foreign(s.format, out.out, mut sink.out)
+            s.show_foreign(q, place, h, [c], why, mut sink)?
+        } else if n < painted.len() {
+            let base = sink.out.len()
+            if (try painted[n].print(q.shape, s.columns, mut sink.out)) is .Err(e) {
+                // The table is only laid out here. What the header has put there goes with it.
+                let _ = base
+                fail Handoff { why: e.why.clone() }
+            }
         }
         // The first lines one by one: whoever reads them may want no more, and only the next write can tell.
         if sink.out.len() > std.num.min(sink.sent, st.sizes.print) { sink.flush(); if sink.closed { return true } }
     }
+    if foreign.len() > 0 { s.show_foreign(q, place, h, foreign, why_foreign, mut sink)? }
     q.max_count >= 0 && !q.reverse && s.shown >= q.max_count
 }

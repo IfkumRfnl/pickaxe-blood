@@ -322,7 +322,27 @@ A look in vain costs a few milliseconds with an index, and more only when it was
 - **Without an index such a search takes a look, too,** and prints each hit as soon as it is certain, for an eightieth of what is to come if there are none, and up to a tenth if there are. What it finds out is not lost.
 - **With an index the first batch is there at once,** except where the tables take a tenth of a second to load, as in rust. There a common text gets a look for a part of that time, which costs the full list about 6%.
 
-**What git prints** (`-p`, `--stat`) takes longer to print than to find, because git unpacks and searches all files of a commit again. So git is started together with the search (`src/show.blood`) and waits for the hits, two of them when more than two hits are wanted. How many share the hits in the end depends on how much there is in these commits: five small ones are not worth four processes. When the look gives up, the hits it has are certain, and are shown while the others are looked for. For the newest hit alone git has to do all that it would have done by itself, so `-n1 -p` is no faster here. Where the newest hits are near and their commits small, git alone is faster, by what it takes to start a second program: about 3 ms on Linux and on an M2 (9.1 ms against 12.1 for `-n1 -p`, 17.7 against 18.3 for `-n5 -p`), 6 ms on an Intel Mac and 10 to 20 ms on Windows (27 ms against 44, 47 against 68).
+### Printing patches
+
+With `-p`, `--stat`, `--name-only` and their like git used to do the printing: this program found the commits and gave them to a git of its own. That git is a second program to start, and unpacks and searches every file of each hit once more. So for the newest few hits of a very common word git alone was faster, by 1 to 3 ms on Linux and on an M2, 6 on an Intel Mac and 10 to 20 on Windows. Now they are printed here, and git is only asked for what is rare.
+
+What git does for each hit, with `-S word -p --stat`:
+
+| Step | git | Here |
+|---|---|---|
+| Find out which files of the commit are hits | unpacks both versions of every changed file and counts in both | The counts are known where the search has made them. Else only the lines between the common beginning and end are searched |
+| `--stat` | unpacks both versions again, splits both into lines, hashes every line, searches, slides the groups, walks over the lines to count them | One comparison serves the search with `-G`, `--stat` and the patch. Counting needs no sliding |
+| The patch | all of that again | Lines that both files begin or end with are never split or hashed. Only context, sliding and the text after `@@` look at them |
+| A new file | a comparison with nothing | A `+` in front of each line |
+| The next hit | when this one is printed | On another core, meanwhile |
+
+**A sheet** (`src/sheet.blood`) is the list of changed files of one commit on its own: names, modes, ids, and what the search knows about them. It is all that a core needs to print them, whichever way found the commit: the first look, the direct way or the index. **A painter** (`src/paint.blood`) pairs the files that moved, as git does before it filters, leaves out those that are no hits, and makes the pieces of the output: raw lines, numbers, rows of `--stat`, the summary, the patch. What it cannot do as git would, it says so for this commit alone, and git prints that one in between.
+
+- **In the first look** whoever settles a commit paints it as well, as its files are unpacked already. A commit with a lot in it is painted in parts by whoever is free, and the thread that answers does again what does not come back.
+- **For all hits of a history** the hits are painted on all cores, a window of them at a time, and printed in order.
+- **`src/hunks.blood`** is what git's xdiff does after the search: the sliding of groups with the indent heuristic, the merging of hunks, and the text after `@@` (`src/heads.blood`), with the patterns of `userdiff.c` for the languages that `.gitattributes` names.
+
+**What stays with git,** wholly: word diffs, `-W`, `--binary`, `--dirstat`, options that drop hits (`--author`, `--diff-filter`), colours, merges shown against several parents. For one commit alone: files that a program converts, submodules shown as logs, files of more than 1 GB, and what depends on a locale that is not known.
 
 **What counts as enough:**
 
