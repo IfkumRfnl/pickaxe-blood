@@ -205,12 +205,14 @@ def main():
     p.add_argument("--program", required=True)
     p.add_argument("--git", required=True)
     p.add_argument("--only")
+    p.add_argument("--part", default="1/1", metavar="K/N", help="only one of N parts, each of about as many cases")
     p.add_argument("--show", action="store_true", help="only say what git answers, to see whether a case is what it should be")
     o = p.parse_args()
     program, git = os.path.abspath(o.program), os.path.abspath(o.git)
     failed = compared = handed = 0
-    for name, script, where, commands in CASES:
-        if o.only and o.only not in name:
+    part, parts = map(int, o.part.split("/"))
+    for n, (name, script, where, commands) in enumerate(CASES):
+        if o.only and o.only not in name or n % parts != part - 1:
             continue
         top = tempfile.mkdtemp(prefix="setups-")
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PICKAXE_", "LC_", "LANG"))}

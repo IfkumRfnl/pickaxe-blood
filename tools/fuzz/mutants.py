@@ -2,7 +2,7 @@
 """How sharp is patches.py? Builds gits that each have one wrong number or one wrong comparison in the code that prints, the mistakes
 that somebody writing it again would make, and counts the seconds until each is found.
 
-    mutants.py --source GIT_SOURCE [--git G] [--time SECONDS] [--only TEXT] [--make "NAME=VALUE ..."] [--jobs N]
+    mutants.py --source GIT_SOURCE [--git G] [--time SECONDS] [--only TEXT | --number N] [--make "NAME=VALUE ..."] [--jobs N]
 
 GIT_SOURCE is a copy of git's source that has been built; it is changed and put back. --git is the same version, unchanged. A mistake
 that is not found within the time is either one that patches.py should learn to find, or one that no input can show.
@@ -73,6 +73,7 @@ def main():
     p.add_argument("--git", default="git")
     p.add_argument("--time", type=int, default=60)
     p.add_argument("--only", default="")
+    p.add_argument("--number", type=int, help="only this one of them, counted from 0")
     p.add_argument("--make", default="NO_TCLTK=1 NO_GETTEXT=1 NO_PERL=1 NO_PYTHON=1 NO_EXPAT=1")
     p.add_argument("--jobs", type=int, default=2)
     p.add_argument("--seeds", default="0:1000000")
@@ -80,8 +81,8 @@ def main():
     git, source, scratch, missed = find_git(o.git), os.path.abspath(o.source), new_scratch("mutants-"), 0
     build = lambda: subprocess.run(["make", "-j%d" % o.jobs, *o.make.split(), "git"], cwd=source, capture_output=True)
     try:
-        for what, file, old, new in MUTANTS:
-            if o.only not in what:
+        for n, (what, file, old, new) in enumerate(MUTANTS):
+            if o.only not in what or o.number not in (None, n):
                 continue
             path = os.path.join(source, file)
             with open(path) as f:
@@ -103,7 +104,7 @@ def main():
                     continue
                 began = time.time()
                 out = subprocess.run([sys.executable, os.path.join(HERE, "patches.py"), "--program", os.path.join(source, "git"), "--git", git, "--time", str(o.time), "--jobs", str(o.jobs), "--seeds", o.seeds,
-                                      "--keep-going", "1", "--shrink", "20", "--save", os.path.join(scratch, "failures")], capture_output=True).stdout.decode("latin-1").splitlines()
+                                      "--keep-going", "1", "--shrink", "10", "--save", os.path.join(scratch, "failures")], capture_output=True).stdout.decode("latin-1").splitlines()
                 first = next((i for i, x in enumerate(out) if x.startswith("DIFFERENCE ")), None)
                 missed += first is None
                 shown = [x.strip()[:110] for x in out[first + 1:first + 5]] if first is not None else [x for x in out if x.startswith("patches:")]
@@ -114,7 +115,8 @@ def main():
         build()
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    print("mutants: %d not found" % missed)
+    if o.number is None:
+        print("mutants: %d not found" % missed)
     return 1 if missed else 0
 
 
