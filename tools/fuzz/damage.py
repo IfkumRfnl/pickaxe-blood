@@ -80,6 +80,8 @@ def harm(rng, path):
 def is_right(want, got, before):
     if got.code is None or got.code < 0:
         return False
+    if got.same(want):   # an object that says something else than it did can change git's answer too, before git stops
+        return True
     if want.code != 0 and before.code == 0 and not before.out.startswith(got.out):
         return False
     if got.handed is not None:
