@@ -69,10 +69,10 @@ pub fn Scale.says(x: Scale, now: SoFar, hits: u64, wanted: u64, all: bool) -> Go
     if hits >= wanted { return .Back }
     // The more hits are missing the further away is the last one. Whoever wants them all gets the first ones sooner by going on,
     // and the others later.
-    let missing = now.spent / (hits + 1) * (wanted - hits + 1)
-    let risk = std.num.max(if all { x.there / 4 } else { x.there }, 5_000_000)
+    let gap = now.spent / (hits + 1)
+    let room = std.num.max(if all { x.there / 4 } else { x.there }, 5_000_000) / (wanted - hits + 1)
     // The next stage costs about as much as all so far. If that is in vain, it is still no more than to go on to the end.
-    if missing <= risk / 4 || (missing <= risk && now.spent <= ahead - x.there) { .On } else { .Back }
+    if gap <= room / 4 || (gap <= room && now.spent <= ahead - x.there) { .On } else { .Back }
 }
 
 /// `searched`: how much has been unpacked to search files.
