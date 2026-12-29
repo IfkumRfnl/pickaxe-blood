@@ -313,9 +313,9 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         if !question.limits.is_empty() {
             let much: u64 = 0
             for b in loaded.index.ask(make_probe(q, st.sizes)?.texts())? { much += b.1.text.to_u64() }
-            if much >= st.sizes.much {
+            if much >= st.sizes.much && !known.weighed {
                 let twin = store.twin()
-                let answer = try run_direct(much, q, question, style, place, st, names, from, mut twin, mut r, mut sink, mut known, mut shows)
+                let answer = try run_direct(true, q, question, style, place, st, names, from, mut twin, mut r, mut sink, mut known, mut shows)
                 twin.release()
                 if (move answer)? is .Some(code) { return code }
             }
@@ -488,6 +488,8 @@ struct Finder {
     converts: bool
     /// What need not be found out again.
     known: Known
+    /// How much was unpacked to search the files.
+    work: u64
 }
 
 /// `dir` is where the index is, or empty. `keeps`: write down what is found out, for the index.
@@ -504,7 +506,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
-        whole_records: Records.new(), keep: 0, pending: [], asked: [], last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(),
+        whole_records: Records.new(), keep: 0, pending: [], asked: [], last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0,
         writer: Writer.new(dir, if keeps { part_file(dir) } else { "" }, sizes),
     }
 }
@@ -770,6 +772,7 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
         let first = f.whole_records.need(h, these, f.case.options.inside, false)
         let plan = Plan.new(h.paths.len(), f.whole_records.fresh[first..], f.whole_records.homes[first..], st.sizes.group)
         let done = count_whole(h, st, plan, f.case.probe, workers)?
+        for d in done { f.work += d.work }
         for b in plan.order { f.whole_records.base.set(b.to_u64(), NONE) }
         f.case.counts.add(f.whole_records.base, done)
         f.case.records.cover(h.blobs.len())
@@ -781,6 +784,7 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
             let plan = Plan.new(h.paths.len(), f.case.records.fresh[first..], f.case.records.homes[first..], st.sizes.group)
             let done = build_records(h, st, plan, f.case.records.base, workers, f.case.probe, mut f.writer)?
             f.case.records.note(done)
+            for d in done { f.work += d.work }
             f.case.counts.add(f.case.records.base, done)
             if f.writer.is_on() { f.keep = f.case.records.fresh.len() }
         } else { f.case.counts.add(f.case.records.base, []) }

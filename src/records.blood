@@ -210,10 +210,10 @@ pub struct Hit {
 /// What became of the blocks of one worker: the hits, and the blobs that are `BINARY` or `WHOLE`.
 ///
 /// `doubt` has blobs that are `WHOLE` in the index, but whose record, made again with another
-/// `Sizes.window`, is not: it may lack a line that the first one had.
-pub struct BlockDone { hits: Vec<Hit>, flags: Vec<(u32, u8)>, doubt: Vec<u32> }
+/// `Sizes.window`, is not: it may lack a line that the first one had. `work`: how much was unpacked for all that.
+pub struct BlockDone { hits: Vec<Hit>, flags: Vec<(u32, u8)>, doubt: Vec<u32>, work: u64 }
 
-pub fn BlockDone.new() -> BlockDone { BlockDone { hits: [], flags: [], doubt: [] } }
+pub fn BlockDone.new() -> BlockDone { BlockDone { hits: [], flags: [], doubt: [], work: 0 } }
 
 pub fn any_hits(done: [BlockDone]) -> bool { done.any { d => d.hits.len() > 0 } }
 
@@ -324,6 +324,7 @@ pub fn build_records(
                 }
                 if k.entries.len() > 0 { k.hand_over(probe, mut done, desk, mut pen) }
                 if odd.entries.len() > 0 { odd.hand_over(probe, mut done, desk, mut pen) }
+                done.work = r.work
                 .Ok(move done)
             } catch { e => .Err(e) }
         }
@@ -508,7 +509,7 @@ pub fn Counts.is_touched(c: Counts, file: u32) -> bool { c.any && c.touched[(fil
 pub fn count_whole(h: History, st: Store, plan: Plan, probe: Probe, workers: u64) -> Vec<BlockDone> needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     let next = std.sync.Atomic.new(0u64)
     let groups = plan.ends.len()
-    let parts: Vec<Result<Vec<Hit>, Handoff>> = std.tasks.run_workers(workers) { _ =>
+    let parts: Vec<Result<BlockDone, Handoff>> = std.tasks.run_workers(workers) { _ =>
         let hits: Vec<Hit> = []
         let r = Reader.new(st.sizes.share(workers))
         let scratch: Vec<RegexScratch> = []
@@ -542,13 +543,13 @@ pub fn count_whole(h: History, st: Store, plan: Plan, probe: Probe, workers: u64
                     r.tidy()
                 }
             }
-            .Ok(move hits)
+            .Ok(BlockDone { hits: move hits, flags: [], doubt: [], work: r.work })
         } catch { e => .Err(e) }
     }
     let done: Vec<BlockDone> = []
     for part in move parts {
         match move part {
-            .Ok(hits) => done.push(BlockDone { hits, flags: [], doubt: [] }),
+            .Ok(d) => done.push(move d),
             .Err(e) => fail e,
         }
     }

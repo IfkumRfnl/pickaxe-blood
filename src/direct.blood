@@ -9,17 +9,74 @@ namespace pickaxe
 @derive(Copy)
 pub struct Budget { files: u64, commits: u64, compared: u64, bytes: u64 }
 
-/// With an index that is there already.
-const INDEX_IS_THERE: Budget = Budget { files: 64, commits: 4_000, compared: 150_000, bytes: 1_000_000_000 }
-/// With one that is there and would have to read a lot. A folder that hardly ever changes costs less than
-/// that, and that it is none shows early.
-const FEW_CHANGES: Budget = Budget { files: 512, commits: 32, compared: 20_000, bytes: 1_000_000_000 }
+/// With an index that is there already, what this way costs is weighed against that one: see `Scale`. So many files when that
+/// is not asked yet, and when it has said that it would have to read a lot.
+const INDEX_IS_THERE: Budget = Budget { files: 64, commits: std.u64.MAX, compared: std.u64.MAX, bytes: std.u64.MAX }
+const INDEX_WAS_ASKED: Budget = Budget { files: 512, commits: std.u64.MAX, compared: std.u64.MAX, bytes: std.u64.MAX }
 /// With one that would have to be made first, for later searches to profit from.
 const INDEX_TO_MAKE: Budget = Budget { files: 512, commits: 16_000, compared: 600_000, bytes: 4_000_000_000 }
-/// How many commits say something about how many there are.
-const MET: u64 = 10
 /// When there may be none.
 const NO_INDEX: Budget = Budget { files: 512, commits: 24_000, compared: 1_000_000, bytes: std.u64.MAX }
+
+/// This way against the one with the index, in nanoseconds on the machine of the benchmark, where it takes about one to unpack
+/// a byte and look at it. What is ahead is guessed: from the hits so far how far away the last one is that is wanted, and from
+/// the filters of the commit-graph, or from how much of the history has been read, how far it is to the end.
+@derive(Copy)
+struct Scale {
+    /// What the other way costs.
+    there: u64
+    /// What the first look has unpacked apart from commits and trees, and how large a file is.
+    before: u64
+    size: u64
+    /// How many commits there are, and how many of them the filters do not rule out, if there are any.
+    commits: u64
+    suspects: Option<u64>
+    /// What one of those costs that are compared, before that is known here.
+    each: u64
+    /// That this way is the shorter one has been said before. To turn back then it takes more than a guess that is a little off.
+    sure: bool
+}
+
+/// What a scale says: that this way is the shorter one to the end, or worth it for a while, or not any more.
+@derive(Copy)
+enum Goes { ToTheEnd, On, Back }
+
+/// In less than so many percent of the blocks of the index.
+const RARE: u64 = 15
+
+/// How many commits say something about what one of them costs: compared ones, or without filters any that have been read.
+const COMPARED: u64 = 8
+const READ: u64 = 500
+
+/// How far this way has come: how much it has unpacked, and how many commits it has compared and read. `slow`: there is no
+/// commit-graph, so each of them had to be unpacked.
+@derive(Copy)
+struct SoFar { spent: u64, compared: u64, read: u64, slow: bool }
+
+/// So many `hits` have been found, and so many are `wanted`, or `all` and those only soon.
+pub fn Scale.says(x: Scale, now: SoFar, hits: u64, wanted: u64, all: bool) -> Goes {
+    let each: u64 = if x.suspects is .Some(_) { x.each } else if now.slow { 5_000 } else { 3_000 }
+    let rest = x.commits - std.num.min(now.read, x.commits)
+    if x.suspects is .Some(n) {
+        if now.compared >= COMPARED { each = now.spent / now.compared }
+        // The graph may have branches where these files change more often, or less.
+        let (left, likely) = (n - std.num.min(now.compared, n), rest * now.compared / std.num.max(now.read, 1))
+        rest = if now.compared < COMPARED || now.read < READ { left } else if left == 0 { likely } else { std.num.min(left, likely) }
+    } else if now.read >= READ { each = now.spent / now.read }
+    // What is done in one go takes little more than half as long as in short stages.
+    let ahead = rest * each / 5 * 3
+    if ahead <= (if x.sure { x.there / 2 * 3 } else { x.there }) { return .ToTheEnd }
+    if hits >= wanted { return .Back }
+    // The more hits are missing the further away is the last one. Whoever wants them all gets the first ones sooner by going on,
+    // and the others later.
+    let missing = now.spent / (hits + 1) * (wanted - hits + 1)
+    let risk = std.num.max(if all { x.there / 4 } else { x.there }, 5_000_000)
+    // The next stage costs about as much as all so far. If that is in vain, it is still no more than to go on to the end.
+    if missing <= risk / 4 || (missing <= risk && now.spent <= ahead - x.there) { .On } else { .Back }
+}
+
+/// `searched`: how much has been unpacked to search files.
+priv fn LazyCommits.so_far(c: LazyCommits, before: u64, searched: u64) -> SoFar { SoFar { spent: before + c.work() + searched, compared: c.compared, read: c.size(), slow: c.total == 0 } }
 
 /// The files under the limits in one tree, or `.None` when there are many, or many directories to
 /// look into for them.
@@ -58,17 +115,16 @@ priv fn few_files(mut r: Reader, st: Store, tree: [u8], limits: PathSpec, few: u
 /// How far this way may go for a search. `way`: see `run_direct`.
 pub fn Budget.of(way: str, again: bool, mut store: IndexFiles) -> Option<Budget> needs { std.sys.Fs } {
     if way == "direct" || way == "far" { return .None }
-    .Some(if way == "short" { Budget { files: 4, commits: 5, compared: 1000, bytes: 1000 } } else if store.home.is_empty() { NO_INDEX } else if again { FEW_CHANGES } else if store.is_there() { INDEX_IS_THERE } else { INDEX_TO_MAKE })
+    .Some(if way == "short" { Budget { files: 4, commits: 5, compared: 1000, bytes: 1000 } } else if store.home.is_empty() { NO_INDEX } else if again { INDEX_WAS_ASKED } else if store.is_there() { INDEX_IS_THERE } else { INDEX_TO_MAKE })
 }
 
 /// Answers the question, or `.None` when that is for the index to do. Then `sink` is ready to be
-/// told the whole answer from its beginning. `much`: the index has been asked, and has so many bytes to read.
-pub fn run_direct(much: u64, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut store: IndexFiles, mut r: Reader, mut sink: Sink, mut known: Known, mut shows: Shows) -> Option<u8>
+/// told the whole answer from its beginning. `again`: the index has been asked, and has a lot to read.
+pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut store: IndexFiles, mut r: Reader, mut sink: Sink, mut known: Known, mut shows: Shows) -> Option<u8>
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     // For tests: `direct` forces this way, `index` forbids it. `far` compares everything ahead at once,
     // and `short` gives up early on.
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
-    let again = much > 0
     let possible = way != "index" && !question.limits.is_empty() && !q.full_diff && question.bases_of.len() == 0 && question.tip_flags.len() > 0
 
     let maps = Vec.new_linear<std.ReadMap>()
@@ -91,11 +147,7 @@ pub fn run_direct(much: u64, q: Query, question: Question, style: Style, place: 
                 if !g.dates_are_sound() { fail Handoff { why: GRAPH_DAMAGED } }
             }
             let budget = if possible { Budget.of(way, again, mut store) } else { Option<Budget>.None }
-            // So many for each hit that is wanted.
-            if again && q.max_count > 1 && way != "short" {
-                if budget is .Some(b) { budget = .Some(Budget { files: b.files, commits: b.commits * std.num.min(q.max_count.to_u64(), 16), compared: b.compared, bytes: b.bytes }) }
-            }
-            if possible { answer = search_directly(q, question, style, place, st, names, from, mut store, graph, budget, much, mut r, mut sink, known, move looked, mut shows)? }
+            if possible { answer = search_directly(q, question, style, place, st, names, from, mut store, graph, budget, again, mut r, mut sink, mut known, move looked, mut shows)? }
         }
         .Ok(answer)
     } catch { e => .Err(e) }
@@ -129,7 +181,7 @@ pub fn LazyCommits.take_tips(mut commits: LazyCommits, question: Question) -> (V
     (tips, read)
 }
 
-priv fn search_directly(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut store: IndexFiles, graph: [GraphLayer], budget: Option<Budget>, much: u64, mut r: Reader, mut sink: Sink, known: Known, move looked: Looked, mut shows: Shows) -> Option<u8>
+priv fn search_directly(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut store: IndexFiles, graph: [GraphLayer], budget: Option<Budget>, again: bool, mut r: Reader, mut sink: Sink, mut known: Known, move looked: Looked, mut shows: Shows) -> Option<u8>
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let workers = std.tasks.Tasks.width()
     let watch = Stopwatch.start()
@@ -158,12 +210,6 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         commits.take_up(move kept)
     } else if sink.sent > 0 { sink.start_over() }
     if far { commits.steps = st.sizes.steps }
-    // The first look may have seen already how close to each other they are.
-    if much > 0 && q.max_count < 0 && known.met >= MET {
-        if !commits.is_worth_it(known.met, known.down_to, much) { return .None }
-        budget = .Some(INDEX_TO_MAKE)
-        extended = true
-    }
     let (tips, read) = commits.take_tips(question)?
 
     // How much there is to look at in the first few tips, and how large those files are.
@@ -186,6 +232,33 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         watch.lap("size of the limits")
     }
 
+    // So many hits say how far away the last one is, and whoever wants them all wants the first few soon.
+    let wanted: u64 = if !at_once { 0 } else if q.max_count >= 0 { q.max_count.to_u64() } else if again { 0 } else { ENDLESS / 4 }
+    let scale: Option<Scale> = .None
+    if !way_is_short && budget is .Some(_) && store.is_there() {
+        if known.weigh(mut store, make_probe(q, st.sizes)?, true, st.sizes) is .Some(w) {
+            let (some, of) = commits.share_of(true)
+            // The graph may have those of other branches as well.
+            let all = if commits.total > 0 { std.num.min(commits.total, w.commits) } else { w.commits }
+            let each = if known.compared >= COMPARED { known.spent / known.compared } else { 30_000 + bytes / 2 }
+            // The second time a part of the other way is behind us already.
+            let there = if again { w.price() / 3 * 2 } else { w.price() }
+            let x = Scale {
+                there: there / 100 * st.sizes.price, before: known.spent - std.num.min(commits.work(), known.spent), size: bytes,
+                commits: all, suspects: if of > 0 { .Some(all * some / of) } else { .None }, each, sure: false,
+            }
+            // The first look was somewhere else, but it has seen how far apart the hits are. All of them are to be found anew.
+            if again && known.spent > 0 {
+                if (known.spent / (known.hits + 1) > x.there / 2 / (wanted + 1) || w.part < RARE) && x.says(commits.so_far(x.before, 0), 0, 0, false) is .Back { return .None }
+                x.before = 0
+            }
+            scale = .Some(x)
+        }
+        // It is there, but it does not say anything.
+        if scale is .None { budget = .Some(INDEX_TO_MAKE) }
+        watch.lap("weighing")
+    }
+
     refuse_ways(q, place)?
     if q.git_does.is_empty() && shower is .None { shower = .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?) }
     if q.textconv && has_converters(place.config) { store.find() }
@@ -199,6 +272,8 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     commits.stages = at_once
     if at_once && graph.len() == 0 { for k in 0..names.len() { commits.packs.push("${st.dirs[from[k]]}/pack/${names[k]}") } }
     let size: u64 = if !at_once { std.u64.MAX } else if early { std.num.min(st.sizes.first, 16) } else if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64(), 1, st.sizes.first) } else if budget is .Some(b) { std.num.min(st.sizes.first, b.commits / 2) } else { st.sizes.first }
+    // A rare text is hardly in the next few commits, so either all of them or none.
+    let rare = known.weight is .Some(w) && w.part < RARE
     let more = true
     let any = false
     let before: u64 = 0
@@ -208,16 +283,22 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         // they are not among the newest commits they are rare. What is left is compared in one go then, as long as it is not
         // more than this way should do.
         let shown = if shower is .Some(s) { s.shown } else { 0 }
-        if q.max_count < 0 && commits.stages && (shown >= ENDLESS.to_i64() || (commits.total > 0 && before >= std.num.max(commits.total / 16, 800))) {
+        if q.max_count < 0 && commits.stages && (shown >= ENDLESS.to_i64() || (commits.total > 0 && before >= std.num.max(commits.total / 64, 800)) || finder.work >= st.sizes.bet) {
             commits.stages = false
-            if budget is .Some(b) && !way_is_short {
-                let c = walk.upcoming()
-                if much > 0 && !extended && c != NONE {
-                    if !commits.is_worth_it(walk.out.len(), commits.date(c.to_u64()), much) { return .None }
-                    budget = .Some(INDEX_TO_MAKE)
-                    extended = true
-                    commits.most = INDEX_TO_MAKE.commits
-                } else { commits.most = if extended { b.commits } else { b.commits * 2 } }
+            if budget is .Some(b) && scale is .None && !way_is_short { commits.most = if extended { b.commits } else { b.commits * 2 } }
+        }
+        if scale is .Some(x) {
+            let goes = x.says(commits.so_far(x.before, finder.work), shown.to_u64(), if rare { 0 } else { wanted }, q.max_count < 0)
+            match goes {
+                .Back => { known.weighed = true; return .None },
+                // Where files are large the next few commits may cost more than all of the other way.
+                .On => { size = std.num.clamp(x.there / 8 / std.num.max(if walk.out.len() < COMPARED { x.size } else { finder.work / walk.out.len() }, 1), 1, size) },
+                .ToTheEnd => {
+                    let settled = x
+                    settled.sure = true
+                    scale = .Some(settled)
+                    if rare && commits.stages && commits.compared >= COMPARED { commits.stages = false; size = std.num.max(size, st.sizes.first) }
+                },
             }
         }
         let walked: u64 = 0
@@ -234,8 +315,8 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
                     // Now it is known how close to each other they are.
                     if extended || way_is_short || c == NONE { return .None }
                     let date = commits.date(c.to_u64())
-                    if !(if much > 0 { commits.is_worth_it(walk.out.len(), date, much) } else { commits.is_half_way(walk.out.len(), date) }) { return .None }
-                    budget = .Some(if much > 0 { INDEX_TO_MAKE } else { Budget { files: b.files, commits: b.commits * 2, compared: b.compared * 2, bytes: b.bytes } })
+                    if !commits.is_half_way(walk.out.len(), date) { return .None }
+                    budget = .Some(Budget { files: b.files, commits: b.commits * 2, compared: b.compared * 2, bytes: b.bytes })
                     extended = true
                 }
             }

@@ -49,6 +49,8 @@ SETTINGS = {
     "PICKAXE_ROOM": _some("1", "1000000"),
     "PICKAXE_WORTH": _some("1", "1", "1", "1000"),
     "PICKAXE_MUCH": _some("1", "1", "1000"),
+    # How much the direct way may cost: 1 gives up at once, and the last never does.
+    "PICKAXE_PRICE": _some("1", "10", "50", "300", "3000", "1000000"),
     "PICKAXE_PART": _some("1", "1", "500", "5000"),
     # Segments: how many are merged, and how large they are at most; when a file goes that none names; all indexes together.
     "PICKAXE_CHAIN": _some("1", "2", "3"),

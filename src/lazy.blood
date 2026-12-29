@@ -601,8 +601,9 @@ priv fn LazyCommits.newer_than(mut s: LazyCommits, date: i64) -> (u64, u64) need
 }
 
 /// Which part of the history may change the files under the limits, as the filters of the commit-graph have it: so many of so many
-/// commits. Merges do not count, as the walk goes round most of them. Nothing without filters.
-priv fn LazyCommits.share_of(s: LazyCommits) -> (u64, u64) {
+/// commits. Merges count only if `all_of_them`, as the walk goes round most of them, but it has to compare them to know that.
+/// Nothing without filters.
+pub fn LazyCommits.share_of(s: LazyCommits, all_of_them: bool) -> (u64, u64) {
     let .Some(f) = s.filter else { return (0, 0) }
     let step = s.total / 4096 + 1
     let some: u64 = 0
@@ -610,34 +611,17 @@ priv fn LazyCommits.share_of(s: LazyCommits) -> (u64, u64) {
     for g in s.layers {
         if g.filter_kind() != .Some(f.kind) { return (0, 0) }
         let i: u64 = 0
-        while i < g.count { all += 1; if !g.is_merge(i) && f.may_change(g.filter(i)) { some += 1 }; i += step }
+        while i < g.count { all += 1; if (all_of_them || !g.is_merge(i)) && f.may_change(g.filter(i)) { some += 1 }; i += step }
     }
     (some, all)
 }
 
 /// Whether at least half of the commits that change something are done with when this many have been met down to a date.
 pub fn LazyCommits.is_half_way(mut s: LazyCommits, met: u64, date: i64) -> bool needs { std.sys.Fs } {
-    let (some, of) = s.share_of()
+    let (some, of) = s.share_of(false)
     if of > 0 { return s.total * some / of <= met * 2 }
     let (newer, all) = s.newer_than(date)
     all <= newer * 2
-}
-
-/// Whether this way is the shorter one to the end, when it has met so many commits down to a date and the index would have to
-/// read `much`. In nanoseconds, on the machine of the benchmark: 25,000 for each commit that changes something, 1,000 for each of
-/// the history, and 2,500 where that has to be unpacked to be known. There 5 ms in any case, 800 for each commit of the
-/// history, and a quarter for each byte.
-pub fn LazyCommits.is_worth_it(mut s: LazyCommits, met: u64, date: i64, much: u64) -> bool needs { std.sys.Fs } {
-    let total = s.total
-    let commits: u64 = 0
-    let (some, of) = s.share_of()
-    if of > 0 { commits = total * some / of } else {
-        let (newer, all) = s.newer_than(date)
-        commits = met * all / std.num.max(newer, 1)
-        if total == 0 { total = all * s.every }
-    }
-    let here = commits * 25_000 + total * (if s.total == 0 { 2500 } else { 1000 })
-    here <= 5_000_000 + total * 800 + much / 4
 }
 
 /// The date where the next stage ends, which begins at `c`: `oldest` if that is the last one.

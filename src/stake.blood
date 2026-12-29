@@ -55,30 +55,61 @@ pub fn Stake.of_all(w: Weight, look: u64) -> Stake {
     Stake { base, most: base * 7, gap: 0 }
 }
 
-/// For a search in a few files. The direct way goes on where the look ends, so nothing is lost with it, but on a long way it
-/// is the quicker one. `spent`: what the first commits have cost already. Without a commit-graph (`slow`) the way is a long one
-/// from the start, because commits have to be unpacked, and there more cores can do that.
-pub fn Stake.narrow(spent: u64, slow: bool, z: Sizes) -> Stake { Stake { base: spent + (if slow { z.look / 5 * 3 } else { z.look }), most: z.bet / 4 * 5, gap: z.bet / 4 } }
+/// What a search in some files may spend, when the way with the index costs `there`. Without a commit-graph (`slow`) nothing gets
+/// to hits at a middling distance as soon as this look. With one the direct way does, and that knows all commits of a stage
+/// before it compares them.
+priv fn share(there: u64, slow: bool, z: Sizes) -> (u64, u64) {
+    if slow { (std.num.min(there / 3, z.look * 8), std.num.min(there, z.look * 32)) } else { (std.num.min(there / 8, z.look * 3), std.num.min(there / 2, z.look * 8)) }
+}
+
+/// For a search in a few files. The direct way goes on where the look ends, so nothing is lost with it. `spent`: what the first
+/// commits have cost already, and `w`: what the index says, if there is one.
+pub fn Stake.narrow(spent: u64, slow: bool, w: Option<Weight>, packs: u64, z: Sizes) -> Stake {
+    let (base, most) = share(if w is .Some(w) { w.price() / 100 * z.price } else { std.u64.MAX }, slow, z)
+    if w is .Some(w) {
+        // The rarer the text the further away it is likely to be. In a small repository all of this is hardly anything.
+        base = std.num.max(base, z.look / 4 * 5) / 100 * (if w.price() < 10_000_000 { 100 } else { w.part })
+        most = std.num.max(most, z.look * 4) / 100 * std.num.max(w.part, 25)
+        return Stake { base: spent + base, most, gap: std.num.max(most / 200 * (120 - w.part), z.bet / 4) }
+    }
+    Stake { base: spent + std.num.min(base, std.num.max(packs / 8, z.look)), most, gap: most / 2 }
+}
+
+/// What a search costs that is left to the index, in nanoseconds on the machine of the benchmark: to take in its tables, and to
+/// read the blocks that may hold the text. With path limits it does not need all of those, but nobody knows how many. And then
+/// there are the files of merges, if it has not needed them before.
+pub fn Weight.price(w: Weight) -> u64 { 3_000_000 + w.tables / 10 * 19 + w.some / 16 + w.gaps * 10_000 }
+
+/// What the index says about the texts of a search, if there is one. It is asked once.
+pub fn Known.weigh(mut k: Known, mut store: IndexFiles, probe: Probe, limited: bool, z: Sizes) -> Option<Weight> needs { std.sys.Fs } {
+    if k.weight is .None {
+        store.open(z)
+        if store.names.len() > 0 {
+            let files = [store.maps[k].view_of() for k in 0..store.names.len()]
+            k.weight = Index.weigh(store.dir, z, store.names, files, probe.texts(), limited, 16_000_000)
+        }
+    }
+    k.weight
+}
 
 /// What it may cost to look at the newest commits first: that depends on how much the index would have to
-/// read for this text, or, without one, on what is in the packs. `all`: all hits are wanted. `limited`: only those under
-/// some paths, for which the index has to load all that it has about files.
-pub fn Stake.ask(st: Store, mut store: IndexFiles, probe: Probe, all: bool, limited: bool) -> Stake needs { std.sys.Fs } {
+/// read for this text, or, without one, on what is in the packs. `all`: all hits are wanted, or else `wanted`. `limited`: only those under
+/// some paths, for which the index has to load all that it has about files. `writes`: the search may leave an index.
+pub fn Stake.ask(st: Store, weight: Option<Weight>, all: bool, wanted: u64, limited: bool, slow: bool, writes: bool) -> Stake {
     let packs = st.packed()
-    store.open(st.sizes)
-    let much: Option<Weight> = .None
-    if store.names.len() > 0 {
-        let files = [store.maps[k].view_of() for k in 0..store.names.len()]
-        much = Index.weigh(store.dir, st.sizes, store.names, files, probe.texts(), 16_000_000)
-    }
-    match much {
+    match weight {
         .Some(w) => {
-            if !all { return Stake.of(w, st.sizes.bet) }
-            if !limited { return Stake.of_all(w, st.sizes.look) }
-            // For the first few hits, if they are near. All others are quicker to find on the ways that come after this.
+            if !limited { return if all { Stake.of_all(w, st.sizes.look) } else { Stake.of(w, st.sizes.bet) } }
+            let there = w.price() / 100 * st.sizes.price
             let s = Stake.of(w, st.sizes.bet)
-            Stake { base: std.num.min(s.base, st.sizes.bet * 3), most: std.num.min(s.most, st.sizes.bet * 10), gap: s.gap }
+            if !all {
+                // What it finds is lost when that is not enough, and many hits are hardly all near.
+                let (base, most) = share(there, slow, st.sizes)
+                return Stake { base: std.num.max(s.base, base / 100 * w.part * 5 / std.num.max(wanted, 5)), most: std.num.max(s.most, most), gap: std.num.max(s.gap, most / 200 * (120 - w.part)) }
+            }
+            // For the first few hits, if they are near. All others are quicker to find on the ways that come after this.
+            Stake { base: std.num.min(std.num.min(s.base, st.sizes.bet * 3), there / 8), most: std.num.min(s.most, std.num.max(there / 4, st.sizes.bet * 2)), gap: s.gap }
         },
-        .None => if all { Stake.small(st, !store.home.is_empty() && !limited) } else { Stake { base: packs / 16, most: packs / 2 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) } },
+        .None => if all { Stake.small(st, writes && !limited) } else { Stake { base: packs / 16, most: packs / 2 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) } },
     }
 }

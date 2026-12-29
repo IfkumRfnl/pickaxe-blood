@@ -40,10 +40,12 @@ priv fn Apart.job(p: Apart, k: u64) -> Job {
 
 /// What a first look has found out about commits before it gave up: which are hits for certain, and which are none. And the
 /// files of those that it has printed, as whoever goes on has to say all of it once more.
-/// How many commits it has met under the path limits, and down to which date.
-pub struct Known { ids: Oids, got: Vec<u8>, painted: Vec<([u8; 20], Painted)>, met: u64, down_to: i64 }
+/// How many commits it has compared under the path limits, how many hits it has met, and how much it has unpacked for that.
+/// `weight`: what the index has said about the text, and `weighed`: the direct way has been given up because the index is the
+/// shorter one.
+pub struct Known { ids: Oids, got: Vec<u8>, painted: Vec<([u8; 20], Painted)>, compared: u64, hits: u64, spent: u64, weight: Option<Weight>, weighed: bool }
 
-pub fn Known.new() -> Known { Known { ids: Oids.new(), got: [], painted: [], met: 0, down_to: 0 } }
+pub fn Known.new() -> Known { Known { ids: Oids.new(), got: [], painted: [], compared: 0, hits: 0, spent: 0, weight: .None, weighed: false } }
 
 /// The files of a hit that was printed.
 pub fn Known.picture(k: Known, id: [u8]) -> Option<Painted> {
@@ -521,7 +523,10 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         if goes_on { if Budget.of(way, false, mut store) is .Some(b) { narrow = is_narrow(mut r, st, l.commits, tips, question.limits, b.files)? } }
         // Who wants all hits in a few files is better off with the direct way, except for those at the very top.
         if narrow && endless { l.stuck = true }
-        stake = if narrow && endless { Stake { base: l.work() + st.sizes.glance, most: 0, gap: 0 } } else if narrow { Stake.narrow(l.work(), graph.len() == 0, st.sizes) } else { Stake.ask(st, mut store, finder.case.probe, endless, !question.limits.is_empty()) }
+        if narrow && endless { stake = Stake { base: l.work() + (if graph.len() == 0 { st.sizes.look } else { st.sizes.glance }), most: 0, gap: 0 } } else {
+            let weight = known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), st.sizes)
+            stake = if narrow { Stake.narrow(l.work(), graph.len() == 0, weight, st.packed(), st.sizes) } else { Stake.ask(st, weight, endless, wanted, !question.limits.is_empty(), graph.len() == 0, !store.home.is_empty()) }
+        }
         asked = true
         watch.lap(if narrow { "a look at the limits" } else { "asking the filter" })
         // Where even the first commits take long to list, a rare text is better left to the index.
@@ -552,7 +557,9 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     // writes nothing.
     if store.home.is_empty() || goes_on { for i in 0..l.queue.len() { let s = l.front.state[i]; if s == MISS || s == HIT { known.note(l.commits.id(l.queue[i].to_u64()), s) } } }
     if shower is .Some(s) { known.painted = s.past.clone() }
-    if l.walk.out.len() > 0 { known.met = l.walk.out.len(); known.down_to = l.commits.date(l.walk.out[l.walk.out.len() - 1].to_u64()) }
+    known.compared = l.commits.compared
+    known.spent = l.work()
+    known.hits = if shower is .Some(s) { s.shown.to_u64() } else { finder.sure }
     // Those hits that are certain can be shown while the others are looked for.
     if l.hits.len() > 0 && !l.broken { shows.begin(st.sizes) }
     watch.lap("nothing yet")

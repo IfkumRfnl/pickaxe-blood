@@ -432,8 +432,10 @@ pub struct Weight {
     total: u64
     /// How large the tables are that have to be taken in before the first of them is read.
     tables: u64
-    /// How many commits all of that is about.
+    /// How many commits all of that is about, and of how many of them nobody knows yet which files they change. Those are
+    /// merges, and a search with path limits has to find it out for all that it comes by.
     commits: u64
+    gaps: u64
     /// How many percent of the ordinary texts may hold it. Models, pictures and generated files have blocks to
     /// themselves; they are most of what some repositories hold, and say nothing about how far the next hit is.
     part: u64
@@ -441,7 +443,7 @@ pub struct Weight {
 
 /// Finds out how common a text is. `.None` when the index is damaged. Takes nothing else into memory, and stops once `plenty` have
 /// come together: then the rest is likely to be like what was seen.
-pub fn Index.weigh(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [Vec<u8>], plenty: u64) -> Option<Weight> {
+pub fn Index.weigh(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [Vec<u8>], limited: bool, plenty: u64) -> Option<Weight> {
     let x = Index.none(dir, sizes)
     if !x.open_all(names, files) { return .None }
     let (left, seen, all) = (0u64, 0u64, 0u64)
@@ -481,7 +483,30 @@ pub fn Index.weigh(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [
     }
     // Where all of it is large, all of it counts.
     let part = if usual == 0 { left / 1024 * 100 / (seen / 1024 + 1) } else { few / 1024 * 100 / (usual / 1024 + 1) }
-    .Some(Weight { some: if left >= plenty && seen > 0 { left * (all / 1024 + 1) / (seen / 1024 + 1) } else { left }, total: all, tables, commits, part: std.num.clamp(part, 1, 100) })
+    .Some(Weight { some: if left >= plenty && seen > 0 { left * (all / 1024 + 1) / (seen / 1024 + 1) } else { left }, total: all, tables, commits, gaps: if limited { x.gaps() } else { 0 }, part: std.num.clamp(part, 1, 100) })
+}
+
+/// How many commits have no list of files.
+priv fn Index.gaps(x: Index) -> u64 {
+    let sum: u64 = 0
+    let filled: u64 = 0
+    let ends: Vec<u64> = []
+    for s in x.segments {
+        let d = s.section(S_PAIR_AT)
+        for i in 0..d.len() / 4 { if nth(d, i) == NONE { sum += 1 } }
+        ends.push((if ends.len() == 0 { 0 } else { ends[ends.len() - 1] }) + d.len() / 4)
+        // What was found out later is in later segments.
+        let late = s.section(S_LATE_COMMITS)
+        for i in 0..late.len() / 16 {
+            if nth(late, i * 4 + 1) == NONE { continue }
+            let c = nth(late, i * 4).to_u64()
+            let k = ends.find_index({ e => c < e }) ?? ends.len()
+            if k == ends.len() { continue }
+            let before = x.segments[k].section(S_PAIR_AT)
+            if nth(before, c + before.len() / 4 - ends[k]) == NONE { filled += 1 }
+        }
+    }
+    sum - std.num.min(filled, sum)
 }
 
 /// Runs a probe over some blocks. Big ones without a text are made again from the repository, which

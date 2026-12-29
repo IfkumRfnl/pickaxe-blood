@@ -28,8 +28,8 @@ test "front: a heavy commit holds everything up" {
 }
 
 test "stake: a rare text is worth next to nothing, a common one a part of what the index would cost" {
-    let rare = Stake.of(Weight { some: 300_000, total: 640_000_000, tables: 15_000_000, commits: 80_000, part: 1 }, 4_000_000)
-    let common = Stake.of(Weight { some: 600_000_000, total: 640_000_000, tables: 15_000_000, commits: 80_000, part: 93 }, 4_000_000)
+    let rare = Stake.of(Weight { some: 300_000, total: 640_000_000, tables: 15_000_000, commits: 80_000, gaps: 0, part: 1 }, 4_000_000)
+    let common = Stake.of(Weight { some: 600_000_000, total: 640_000_000, tables: 15_000_000, commits: 80_000, gaps: 0, part: 93 }, 4_000_000)
     assert rare.now(0, 5) < 1_000_000
     assert rare.now(1, 5) < 1_000_000
     assert common.now(0, 5) > 10_000_000
@@ -37,45 +37,87 @@ test "stake: a rare text is worth next to nothing, a common one a part of what t
 }
 
 test "stake: every hit is a reason to go on, and every one that is wanted one to stop" {
-    let s = Stake.of(Weight { some: 2_000_000_000, total: 2_400_000_000, tables: 90_000_000, commits: 300_000, part: 83 }, 4_000_000)
+    let s = Stake.of(Weight { some: 2_000_000_000, total: 2_400_000_000, tables: 90_000_000, commits: 300_000, gaps: 0, part: 83 }, 4_000_000)
     for n in 1u64..40 {
         assert s.now(n, 20) >= s.now(n - 1, 20)
         assert s.now(3, n) >= s.now(3, n + 1)
     }
     // No limit is too large, and no repository too small.
     let _ = s.now(0, std.u64.MAX / 2)
-    let none = Stake.of(Weight { some: 0, total: 0, tables: 0, commits: 0, part: 1 }, 1)
+    let none = Stake.of(Weight { some: 0, total: 0, tables: 0, commits: 0, gaps: 0, part: 1 }, 1)
     assert none.now(0, 1) <= 1
 }
 
 test "stake: where every commit changes a lot the index is not that much cheaper" {
-    let few = Stake.of(Weight { some: 430_000_000, total: 432_000_000, tables: 10_000_000, commits: 1_300, part: 99 }, 4_000_000)
-    let many = Stake.of(Weight { some: 430_000_000, total: 432_000_000, tables: 10_000_000, commits: 130_000, part: 99 }, 4_000_000)
+    let few = Stake.of(Weight { some: 430_000_000, total: 432_000_000, tables: 10_000_000, commits: 1_300, gaps: 0, part: 99 }, 4_000_000)
+    let many = Stake.of(Weight { some: 430_000_000, total: 432_000_000, tables: 10_000_000, commits: 130_000, gaps: 0, part: 99 }, 4_000_000)
     assert few.now(0, 5) > many.now(0, 5)
     assert few.now(3, 5) > many.now(3, 5) + 10_000_000
 }
 
 test "stake: large files that do not hold it say nothing about how far the next hit is" {
     // Most of this repository is models, and nearly every commit has the text.
-    let models = Weight { some: 99_000_000, total: 267_000_000, tables: 700_000, commits: 1_312, part: 95 }
-    let seldom = Weight { some: 99_000_000, total: 267_000_000, tables: 700_000, commits: 1_312, part: 37 }
+    let models = Weight { some: 99_000_000, total: 267_000_000, tables: 700_000, commits: 1_312, gaps: 0, part: 95 }
+    let seldom = Weight { some: 99_000_000, total: 267_000_000, tables: 700_000, commits: 1_312, gaps: 0, part: 37 }
     assert Stake.of(models, 4_000_000).now(0, 1) > Stake.of(seldom, 4_000_000).now(0, 1) * 4
     assert Stake.of(models, 4_000_000).now(0, 1) > 10_000_000
 }
 
 test "stake: the first batch of commits cannot cost more than everything" {
-    let one = Stake.of(Weight { some: 1_000_000, total: 1_000_000, tables: 10_000, commits: 1, part: 100 }, 1_000_000)
-    let more = Stake.of(Weight { some: 1_000_000, total: 1_000_000, tables: 10_000, commits: 200, part: 100 }, 1_000_000)
+    let one = Stake.of(Weight { some: 1_000_000, total: 1_000_000, tables: 10_000, commits: 1, gaps: 0, part: 100 }, 1_000_000)
+    let more = Stake.of(Weight { some: 1_000_000, total: 1_000_000, tables: 10_000, commits: 200, gaps: 0, part: 100 }, 1_000_000)
     assert one.now(0, 1) == more.now(0, 1)
 }
 
 test "stake: a search for all hits looks at the newest first only where the tables are large" {
-    let rust = Weight { some: 2_300_000_000, total: 2_350_000_000, tables: 140_000_000, commits: 350_000, part: 97 }
-    let small = Weight { some: 640_000_000, total: 640_000_000, tables: 15_000_000, commits: 80_000, part: 100 }
-    let rare = Weight { some: 1_000_000, total: 2_350_000_000, tables: 140_000_000, commits: 350_000, part: 1 }
+    let rust = Weight { some: 2_300_000_000, total: 2_350_000_000, tables: 140_000_000, commits: 350_000, gaps: 0, part: 97 }
+    let small = Weight { some: 640_000_000, total: 640_000_000, tables: 15_000_000, commits: 80_000, gaps: 0, part: 100 }
+    let rare = Weight { some: 1_000_000, total: 2_350_000_000, tables: 140_000_000, commits: 350_000, gaps: 0, part: 1 }
     assert Stake.of_all(rust, 1_500_000).now(0, ENDLESS) > 20_000_000
     assert Stake.of_all(small, 1_500_000).now(ENDLESS, ENDLESS) == 0
     assert Stake.of_all(rare, 1_500_000).now(ENDLESS, ENDLESS) == 0
+}
+
+test "stake: in a few files a rare text gets less of a look, and never more than the index costs" {
+    let z = Sizes.usual()
+    let common = Weight { some: 400_000_000, total: 410_000_000, tables: 20_000_000, commits: 55_000, gaps: 0, part: 99 }
+    let rare = Weight { some: 4_000_000, total: 410_000_000, tables: 20_000_000, commits: 55_000, gaps: 0, part: 1 }
+    assert Stake.narrow(0, true, .Some(common), 150_000_000, z).now(0, 5) > Stake.narrow(0, true, .Some(rare), 150_000_000, z).now(0, 5) * 10
+    for slow in [false, true] {
+        for found in 0u64..5 {
+            let s = Stake.narrow(1000, slow, .Some(common), 150_000_000, z)
+            assert s.now(found, 5) <= common.price() + 1000 && s.now(found + 1, 5) >= s.now(found, 5)
+        }
+    }
+    // Without a graph the look is worth more, and where there is no index as well.
+    assert Stake.narrow(0, true, .None, 150_000_000, z).now(0, 5) > Stake.narrow(0, false, .None, 150_000_000, z).now(0, 5)
+    assert Stake.narrow(0, true, .None, 0, z).now(0, 5) == z.look
+}
+
+test "scale: the direct way goes on while it is the shorter one, or the hits are near" {
+    let way = Scale { there: 60_000_000, before: 0, size: 10_000, commits: 50_000, suspects: .None, each: 40_000, sure: false }
+    let far = SoFar { spent: 12_000_000, compared: 1000, read: 2000, slow: true }
+    assert way.says(far, 0, 1, false) is .On
+    assert way.says(far, 0, 20, false) is .Back
+    assert way.says(far, 18, 20, false) is .On
+    // Nobody waits for the last one when all are wanted.
+    assert way.says(far, 0, 5, true) is .Back
+    assert way.says(far, 5, 5, true) is .Back
+    assert way.says(SoFar { spent: 80_000_000, compared: 9000, read: 45_000, slow: true }, 0, 20, false) is .ToTheEnd
+}
+
+test "scale: with filters it is known beforehand how much there is to do" {
+    let file = Scale { there: 40_000_000, before: 0, size: 20_000, commits: 80_000, suspects: .Some(300), each: 40_000, sure: false }
+    let start = SoFar { spent: 0, compared: 0, read: 1, slow: false }
+    assert file.says(start, 0, 5, false) is .ToTheEnd
+    assert Scale { suspects: .Some(30_000), ..file }.says(start, 0, 0, false) is .Back
+    // What was guessed to be the shorter way once is not left for a guess that is a little off.
+    let now = SoFar { spent: 10_000_000, compared: 100, read: 5000, slow: false }
+    let more = Scale { suspects: .Some(900), ..file }
+    assert more.says(now, 0, 0, false) is .Back
+    assert Scale { sure: true, ..more }.says(now, 0, 0, false) is .ToTheEnd
+    // Nothing is left, whatever the filters said.
+    assert more.says(SoFar { spent: 900_000_000, compared: 5000, read: 80_000, slow: false }, 0, 5, false) is .ToTheEnd
 }
 
 test "known: what the first look has settled" {

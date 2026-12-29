@@ -334,7 +334,7 @@ A test build whose helpers take a job and never come back still gives every answ
 
 A look in vain costs a few milliseconds with an index, and more only when it was close: with four of five hits near the top and the last one far away, 40 of 195 ms on git's repository. Without one it takes 1 to 5% of the search on average, and up to a quarter for single words, because the look unpacks versions one commit at a time that the other way needs once more to build on.
 
-**Under paths with few files the direct way goes on where the look ends,** with the same walk and the same commits, so a look in vain loses nothing there. It is the quicker one on a long way, as it compares trees on all cores in one go, so the look leaves to it soon: after 1.5 MB with `-n`, after 900 KB without a commit-graph, and after a glance at the newest commits if all hits are wanted. The direct way goes in stages, too:
+**Under paths with few files the direct way goes on where the look ends,** with the same walk and the same commits, so a look in vain loses nothing there. With a commit-graph the direct way is as quick to the next hit as the look and quicker on a long way, as it compares trees on all cores in one go, so the look leaves to it after 2 to 4 MB with `-n`, after next to nothing for a rare text, and after a glance at the newest commits if all hits are wanted. Without a graph nothing gets to hits at a middling distance as soon as the look does, and it goes on for up to 12 MB, or 48 MB while the last hit is expected soon. With an index it never spends more than the index would cost. The direct way goes in stages, too:
 
 - It compares the next 450 commits, or 150 without a graph, then as many as it has passed so far, and so on. A hit that is 2,000 commits away costs at most the comparison of 4,000. Before, the whole history was read as soon as the walk had come a little way, which is right for a search that wants all hits and wrong for `-n2`: in a clone without a commit-graph `-Sused -n2 -- read-cache.c` took 256 ms, as long as the whole history, and git 190. Now it takes 88.
 - Without a graph nobody knows which commit is 2,000 further back. But 512 places in the packs have been looked at anyway, to give each core a point to start from. The commits among them have dates, and each stands for so many others.
@@ -342,6 +342,26 @@ A look in vain costs a few milliseconds with an index, and more only when it was
 - **The first stages read their commits from the pack in a row** (`src/neighbours.blood`). Without a graph a commit has to be unpacked before anybody knows its parents, one after the other, and git is no slower at that. But git writes the commits of a pack one behind the other in the order of a walk, and keeps beside it where each begins (`.rev`). So the next 300 are right behind this one, and all cores can unpack them at once. Beyond 1,000 the other way is better, as it follows first parents alone and most of a history with many merges is on branches that the walk never enters.
 - The same without `-n`, for `| head`, until 20 hits are out or a sixteenth of the history is behind it. Whoever still reads then wants them all, and the rest is compared in one go.
 - What has been met is judged before the next stage begins, and every now and then on the way.
+
+**The direct way is weighed against the index** (`Scale` in `src/direct.blood`) where there is one. It used to go on until it had met 4,000 commits, whatever that cost, although the index alone needs 30 ms for git's repository and 50 for Homebrew's, where a clone without a commit-graph takes 150 ms to read. What each of them costs is known well enough beforehand:
+
+- **The index:** 3 ms, 1.9 ns for each byte of its tables, and a sixteenth of a nanosecond for each byte that its filter leaves to be read. In five repositories that was right within a third, from 5 ms (express) to 260 (rust). A fresh index does not know yet which files the merges change, and finds that out in the first search under paths that is left to it: 10 µs more for each of them.
+- **The direct way:** about 1 ns for each byte it unpacks, and 0.6 in one long go. The changed-path filters tell how many commits there are to compare, and after eight of them it is known what one costs. Without filters the part of the history that has been read tells it. Bytes and not time are counted, so the same search always goes the same way.
+- **To the end** when the rest costs less than the index. **On for one more stage** when the last hit that is wanted is expected before the price of the index is spent, and when the stage, should it be in vain, and the index after it cost no more than the direct way to its end. **Back** to the index otherwise. A rare text is never worth one more stage, and with large files a stage has fewer commits.
+- When the direct way has given up like this, the index is not left a second time. It used to be: a search that found the index to have a lot to read went back to the direct way and unpacked once more what the first attempt had shown to be too much. In a repository with generated files of 1 MB that nearly every commit changes, 243 of 560 ms went there.
+
+Random searches under paths (`-S` with twelve words, `-n1` to `-n20` and without, 300 files that change often and their folders), the published version `c3f7de2` against this one, best of three to twelve:
+
+| Repository | Rows | Time, geometric mean | More than 5% and 0.5 ms slower |
+|---|---|---|---|
+| Homebrew, no commit-graph | 56 | 0.61 | 2 |
+| git, no commit-graph | 51 | 0.53 | 0 |
+| express, no commit-graph | 267 | 0.56 | 3 |
+| A TypeScript project with 24,500 commits and large generated files | 87 | 0.78 | 0 |
+| git | 86 | 0.83 | 4 |
+| rust | 33 | 0.92 | 5 |
+
+The slower ones are those where the direct way was given up shortly before it had enough, or was not and should have been. The worst were `-Stranslate -n5 -- RELEASES.md` in rust, 360 instead of 201 ms, and `-Sclass -n20 -- src/tools/miri/src`, 438 instead of 306.
 
 **`--reverse -n5`** looks at the newest five commits and shows them backwards, so it is a short look and nothing else. **`HEAD~1500`** goes along the commit-graph, as in git. Without one the commits on the way are read once. They used to be read again, because git counts them as read when its walk meets them, but a walk that starts from one commit never meets those that came after it.
 
