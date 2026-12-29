@@ -142,8 +142,10 @@ pub fn Painter.pair_up(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) n
         x.old_mode = was.old_mode
         x.old = was.old
         x.old_value = was.old_value
-        x.state = 'R'
-        x.score = matches[n].score
+        // In a tree that is not in order a file can go and come at the same path. That is a change to git, and has no score.
+        let stays = std.bytes.eq(s.name(x), s.name(was))
+        x.state = if stays { 'M' } else { 'R' }
+        x.score = if stays { 0 } else { matches[n].score }
         // Each has said that it knows all about the side where it had no file.
         x.known = (x.known & (NEW_COUNTED | NEW_BINARY)) | (was.known & (OLD_COUNTED | OLD_BINARY)) | ((x.known | was.known) & HOPELESS)
         s.rows[come_at[n]] = x
