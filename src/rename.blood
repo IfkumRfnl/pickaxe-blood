@@ -410,10 +410,7 @@ priv fn rename_print(
     let text = match file.text {
         .Text => true
         .Binary => false
-        .Auto => {
-            let look = std.num.min(data.len(), 8000)
-            data.len() <= BIG_FILE && std.bytes.find_byte(data, 0, look, 0) == look
-        }
+        .Auto => !begins_binary(data)
     }
     let from = s.prints.len()
     rename_chunks(data, text, mut s.counts, mut s.prints)
