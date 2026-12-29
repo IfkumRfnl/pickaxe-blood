@@ -77,14 +77,19 @@ FIELDS = [b"%C(auto)", b"%C(auto)%h", b"%C(auto)%d", b"%C(auto,blue)", b"%C(alwa
           b"%(decorate:prefix=,suffix=,tag=)", b"%(decorate:separator= | ,pointer=>)", b"%C(auto)%(decorate:prefix=[,suffix=])", b"%D", b"%d", b"%h", b"%H", b"%s", b"%n", b" ", b"%an", b"%b"]
 
 
+# What says that ids and names have colours of their own, and what ends that.
+TURNS = [b"%C(auto)"] * 4 + [b"%Cred", b"%Creset", b"%C(blue)", b"%C(normal)", b"%Cyellow", b"%C(auto,bold)", b"%C(always,red)"] + [b"%h", b"%d", b"%H", b"%D", b"x"] * 2
+
+
 def format(rng):
-    return b"--format=" + rng.choice([b"", b"", b"", b"format:", b"tformat:"]) + b"".join(rng.choice(FIELDS) for _ in range(rng.randint(1, 7)))
+    fields = rng.choice([FIELDS, TURNS])
+    return b"--format=" + rng.choice([b"", b"", b"", b"format:", b"tformat:"]) + b"".join(rng.choice(fields) for _ in range(rng.randint(1, 9)))
 
 
 def options(rng):
     """For questions with the variable: sometimes a format with colours, or a word about them."""
     out = []
-    if rng.random() < 0.25:
+    if rng.random() < 0.35:
         out.append([format(rng)])
     if rng.random() < 0.15:
         out.append([rng.choice(OPTIONS)])

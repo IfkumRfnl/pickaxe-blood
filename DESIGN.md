@@ -778,7 +778,20 @@ The width of a terminal has nothing to do with it: that comes from `COLUMNS`.
 - **`diff.colorMoved`** compares all lines of a commit with each other. Those patches are git's, but it is given the hits as they are found: the first one alone, then four, then sixteen, shared among the cores. So the first one is on the screen at once, as with everything else.
 - `--color=always`, `color.ui=always` and `color.diff=always` come with it, pager or not.
 
-Without the variable and without colours nothing of this runs.
+Without the variable and without colours nothing of this runs. With it, the newest five hits of the common word, medians on the machine of the benchmark. "Handed over" is what the variable used to do:
+
+| Repository | Shown | git | Handed over | Here | With an index |
+|---|---|---|---|---|---|
+| express | `--oneline` | 8.8 ms | 10 ms | 5.2 ms | 5.3 ms |
+| express | `-p` | 10 ms | 13 ms | 6.1 ms | 6.6 ms |
+| git | `--oneline` | 50 ms | 53 ms | 20 ms | 20 ms |
+| git | `-p` | 92 ms | 93 ms | 25 ms | 26 ms |
+| rust | `--oneline` | 107 ms | 112 ms | 38 ms | 42 ms |
+| rust | `-p` | 109 ms | 111 ms | 42 ms | 45 ms |
+| snapshots | `--oneline` | 1.0 s | 1.0 s | 34 ms | 34 ms |
+| snapshots | `-p` | 1.2 s | 1.1 s | 391 ms | 381 ms |
+
+A search without a limit has its first hit on the screen after 8 ms in git's repository, 13 with `-p`, where git takes 18 and 28. In express git is there first, after 4.0 and 4.5 ms against 4.6 and 5.8.
 
 ### The text after the second `@@`
 
@@ -908,7 +921,7 @@ The switches found another fault at once, older than all of this: when the direc
 - **Complaints about `.gitattributes`.** git warns on stderr about a line it does not like in any such file next to a changed file, and about a file that does not open or is a link. Here only the files that could change the answer are read, and if there is something to say about one of those, git takes over.
 - **A hand-over after some hits are printed** passes on what git says on stderr as text, so a byte there that is not UTF-8 is replaced.
 - **A reader that goes away before the search ends** (`| head -1`, on Linux). git finds out when it prints the next hit, and ends with a SIGPIPE, which a shell shows as 141, or with 0 when there is no other hit. Here the search stops as soon as it sees that nobody reads, so it does not know which of the two it would have been, and ends with 0. That shows in a script with `pipefail`. What was printed is the same.
-- **A commit in UTF-16 or UTF-32 with `%B`.** Its header has no end that git finds, so git prints memory that it never set. Such a commit is handed to git, but two runs of git need not agree about it either.
+- **A commit in UTF-16 or UTF-32 with `%B`.** Its header has no end that git finds, so git prints memory that it never set. Such a commit is handed to git, but two runs of git need not agree about it either. The same goes for `--stat` with less than three columns for the names, before git 2.55.
 - **A git that crashes** while it runs in place of pickaxe is reported as exit code 128 plus the signal, as in a shell.
 
 - **Who owns a repository** cannot be seen from safe Blood code. Git decides once whether it trusts a repository, and its yes is remembered together with the user, `safe.directory`, the folders and the `config` file. If its folders are given to someone else later, but not that file, and nothing else about it changes, that is not noticed. Nothing from the repository is run by this program.
