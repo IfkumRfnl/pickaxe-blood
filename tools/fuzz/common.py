@@ -354,6 +354,11 @@ def plain_copy(git, repo, where, env=None):
                        ("packed-refs", b"# pack-refs with: sorted \n" + ask("for-each-ref", "--format=%(objectname) %(refname)").strip())):
         with open(os.path.join(top, name), "wb") as f:
             f.write(text + b"\n")
+    for name in (".gitattributes", ".gitmodules"):   # the program looks for these in the working tree
+        r = subprocess.run([git, "-C", repo, "cat-file", "blob", "HEAD:" + name], env=env, capture_output=True)
+        if not r.returncode:
+            with open(os.path.join(where, name), "wb") as f:
+                f.write(r.stdout)
     if ask("rev-list", "-n1", "--all") != subprocess.run([git, "-C", where, "rev-list", "-n1", "--all"], env=env, capture_output=True).stdout:
         raise SystemExit("the copy of %s without a graph does not work" % repo)   # else both would fail alike and nobody would see it
     return where

@@ -187,7 +187,11 @@ def main():
     p.add_argument("--from", dest="first", type=int, default=0, metavar="N", help="with --cover: begin with this part")
     p.add_argument("--to", type=int, metavar="N", help="with --cover: and end before this one")
     p.add_argument("--replay", metavar="FOLDER")
-    o = narrow.ready(p.parse_args(), "history")
+    o = p.parse_args()
+    whole = o.cover is not None and not o.time
+    o = narrow.ready(o, "history")
+    if whole:   # all parts, however long that takes
+        o.time = 0
     if o.replay:
         return narrow.replay(o)
     o.repo = os.path.abspath(o.repo or sys.exit("--repo is missing"))
