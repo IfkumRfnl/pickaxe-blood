@@ -521,24 +521,28 @@ static void every_line(int argc, char **argv)
 
 static void timed(const char *name, const char *locale)
 {
-	size_t size, at, end;
+	size_t size, at, end, *ends, n = 0;
 	char *d = read_all(&size), buf[80];
 	xdemitconf_t c = { 0 };
 	int round;
+	struct timespec x, y;
 	if (!setlocale(LC_CTYPE, locale)) exit(1);
+	clock_gettime(CLOCK_MONOTONIC, &x);
 	find_rule(&c, 0, name);
+	clock_gettime(CLOCK_MONOTONIC, &y);
+	ends = xmalloc((size + 1) * sizeof(size_t));
+	for (at = 0; at < size; at = end) {
+		char *e = memchr(d + at, '\n', size - at);
+		ends[n++] = end = e ? e - d + 1 : size;
+	}
 	for (round = 0; round < 3; round++) {
 		struct timespec a, b;
-		long lines = 0, heads = 0;
+		long lines, heads = 0;
 		clock_gettime(CLOCK_MONOTONIC, &a);
-		for (at = 0; at < size; at = end) {
-			char *e = memchr(d + at, '\n', size - at);
-			end = e ? e - d + 1 : size;
-			lines++;
-			heads += ask(&c, d + at, end - at, buf) >= 0;
-		}
+		for (at = 0, lines = 0; lines < (long)n; at = ends[lines++]) heads += ask(&c, d + at, ends[lines] - at, buf) >= 0;
 		clock_gettime(CLOCK_MONOTONIC, &b);
-		if (round == 2) printf("%-10s %8ld lines %7ld heads %8.1f ns per line\n", name, lines, heads, ((b.tv_sec - a.tv_sec) * 1e9 + b.tv_nsec - a.tv_nsec) / lines);
+		if (round == 2) printf("%-10s %8ld lines %7ld heads %8.1f ns per line, compiled in %ld us\n", name, lines, heads,
+			       ((b.tv_sec - a.tv_sec) * 1e9 + b.tv_nsec - a.tv_nsec) / lines, (y.tv_nsec - x.tv_nsec) / 1000);
 	}
 }
 

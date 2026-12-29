@@ -5,7 +5,7 @@
 # GIT_TREE is a built checkout of git 2.46 or later, VERSION its number (2098 for 2.98). Every line of
 # each TEXT is asked under every driver; each round is 2,000 rules with lines made for them.
 set -e
-git=$1 version=$2 work=$3 seed=${4:-1} rounds=${5:-10}
+from=$(pwd) git=$(cd "$1" && pwd) version=$2 work=$(cd "$3" && pwd) seed=${4:-1} rounds=${5:-10}
 shift; shift; shift
 [ $# -gt 0 ] && shift
 [ $# -gt 0 ] && shift
@@ -47,6 +47,7 @@ compare() {
 }
 for text in "$@"; do
     name=$(basename "$text")
+    case $text in /*) ;; *) text=$from/$text ;; esac
     ./driver lines < "$text" > cases
     compare must
 done

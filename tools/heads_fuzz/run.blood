@@ -4,7 +4,7 @@
 ///   heads_fuzz time NAME LOCALE < text             how fast it is
 namespace heads_fuzz
 
-pub fn main() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+pub fn main() needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let args = std.os.args()
     let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
     if args.len() == 3 { return time(args, input)? }
@@ -100,6 +100,12 @@ priv fn time(args: Vec<str>, d: [u8]) needs { std.sys.Stdio } fails { std.sys.Io
     let t = std.perf.now_ns()
     let rule = heads.rule(args[1]) catch { pickaxe.NeedsGit { .. } => return }
     let compiled = std.perf.now_ns() - t
+    let t2 = std.perf.now_ns()
+    for _ in 0..200 {
+        let other = heads.like()
+        let _ = other.rule(args[1]) catch { pickaxe.NeedsGit { .. } => 0 }
+    }
+    let again = (std.perf.now_ns() - t2) / 200
     let ends: Vec<u64> = []
     let at: u64 = 0
     while at < d.len() {
@@ -115,6 +121,6 @@ priv fn time(args: Vec<str>, d: [u8]) needs { std.sys.Stdio } fails { std.sys.Io
             start = end
         }
         let t1 = std.perf.now_ns()
-        if round == 2 { std.sys.Stdio.write_out("${args[1]}: ${ends.len()} lines, $found heads, ${(t1 - t0) * 10 / ends.len()} tenths of a ns per line, compiled in ${compiled / 1000} us\n")? }
+        if round == 2 { std.sys.Stdio.write_out("${args[1]}: ${ends.len()} lines, $found heads, ${(t1 - t0) * 10 / ends.len()} tenths of a ns per line, compiled in ${compiled / 1000} us, the next time in ${again / 1000}\n")? }
     }
 }
