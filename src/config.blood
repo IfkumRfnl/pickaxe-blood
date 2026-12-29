@@ -454,6 +454,8 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         if k == "color.pager" { let _ = read_flag(k, v)? }
         else if dots == 1 { ok = w == "auto" || w == "never" || w == "false" || w == "true" || w == "no" || w == "yes" }
         else if ["color.diff.", "color.decorate.", "color.advice.", "color.grep."].any({ g => k.starts_with(g) }) { ok = is_colour(v) }
+        // Other names git passes over, but not here.
+        if k.starts_with("color.grep.") && !["context", "filename", "function", "linenumber", "column", "matchcontext", "matchselected", "selected", "separator", "match"].any({ s => s == k[11..] }) { ok = false }
     } else if k.starts_with("format.") {
         ok = k == "format.pretty" || !(k == "format.filenamemaxlength" || k == "format.encodeemailheaders")
     } else if k.starts_with("grep.") {
@@ -473,6 +475,8 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
     else if k == "fetch.negotiationalgorithm" { ok = v == "default" || v == "consecutive" || v == "skipping" || v == "noop" }
     // The second names a tree that attributes are read from.
     else if k == "index.maxpathlen" || k == "attr.tree" { ok = false }
+    // Read when git needs its index, which nobody knows beforehand.
+    else if k == "index.threads" { if !is_size(v) { let _ = read_flag(k, v)? } }
     else if k == "index.version" { ok = v == "2" || v == "3" || v == "4" }
     if !ok { fail Handoff { why: "the setting $k is unusual" } }
 }
