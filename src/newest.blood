@@ -256,10 +256,9 @@ priv fn Newest.take_apart(mut l: Newest, crew: Crew, st: Store, limits: PathSpec
     l.apart = .Some(Apart { at, trees: move trees, list: move p.list, there: Vec.filled(n, false), left: n, first, hard: false, whole: p.whole, sheets: [], painted: [] })
 }
 
-/// Begins to paint the hit in front, in which there is a lot.
+/// Begins to paint the hit in front, in which there is a lot. What was offered of other commits goes on meanwhile.
 priv fn Newest.paint_apart(mut l: Newest, crew: Crew, st: Store, limits: PathSpec) needs { std.sys.Fs } {
     let at = l.front.at
-    l.call_back(crew)
     let trees = trees_of(l.commits, l.queue[at])
     let before = l.looker.judge.reader.work
     // Its list may be of another commit by now.
@@ -286,11 +285,36 @@ priv fn Newest.paint_apart(mut l: Newest, crew: Crew, st: Store, limits: PathSpe
     let painted: Vec<Option<Painted>> = []
     for _ in 0..n { painted.push(.None) }
     let p = Apart { at, trees: move trees, list: [], there: Vec.filled(n, false), left: n, first: l.tickets + 1, hard: false, whole: true, sheets: move sheets, painted: move painted }
-    for k in 0..n { crew.offer(p.job(k)) }
+    for k in 0..n { crew.offer_paint(p.job(k)) }
+    // This core takes one of them itself.
+    for _ in 1..std.num.min(n, 64) { crew.nudge() }
     l.tickets += n
     l.out += n
     l.wish = std.num.max(l.wish, weight / HELP)
     l.apart = .Some(move p)
+}
+
+/// Goes on with painting the hit in front: a part that nobody has begun with, or another commit while the helpers have
+/// all that is left, or one of theirs when that takes too long, or the end of it.
+priv fn Newest.go_on_painting(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, now: u64) needs { std.sys.Fs } {
+    if crew.take_paint() is .Some(j) { l.out -= 1; l.do_it(st, limits, .Some(move j)); return }
+    let .Some(p) = std.mem.replace(mut l.apart, .None) else { return }
+    if p.left == 0 {
+        let all = Painted.new()
+        for x in move p.painted { if move x is .Some(one) { all.join(move one) } }
+        l.keep(p.at, .Some(move all))
+        l.front.state[p.at] = HIT
+        return
+    }
+    let first: u64 = 0
+    while p.there[first] { first += 1 }
+    let again = p.job(first)
+    l.apart = .Some(move p)
+    if l.waits_since == 0 { l.waits_since = now }
+    let mine = l.take_job(crew)
+    if mine is .Some(_) { if now - l.waits_since <= st.sizes.patience { l.do_it(st, limits, mine); return } }
+    l.hand = move mine
+    l.work_on(st, limits, again, true)
 }
 
 /// Goes on with a commit in parts: one that nobody has begun with, or one that a helper still has, or the end of it.
@@ -305,13 +329,6 @@ priv fn Newest.go_on_with_parts(mut l: Newest, st: Store, limits: PathSpec, mine
             l.work_on(st, limits, j, true)
             return .More
         }
-    }
-    if p.sheets.len() > 0 {
-        let all = Painted.new()
-        for x in move p.painted { if move x is .Some(one) { all.join(move one) } }
-        l.keep(p.at, .Some(move all))
-        l.front.state[p.at] = HIT
-        return .More
     }
     if !p.whole { return .GivesUp }
     l.settled(p.at, l.looker.put_together(st, p.hard))
@@ -337,7 +354,7 @@ priv fn Newest.take_job(mut l: Newest, crew: Crew) -> Option<Job> {
         if j.ticket == 0 { continue }
         l.out -= 1
         if j.part == NO_PART { if l.front.state[j.at] == OPEN { return .Some(move j) } }
-        else if l.apart is .Some(p) { if p.at == j.at && !p.there[j.part] { return .Some(move j) } }
+        else if l.apart is .Some(p) { if p.at == j.at && p.sheets.len() == 0 && !p.there[j.part] { return .Some(move j) } }
     }
     .None
 }
@@ -370,12 +387,14 @@ priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stak
     }
     // Under path limits the walk is work, too.
     let walks = !limits.is_empty() && !l.ended && !l.broken && l.queue.len() < l.sent + l.window && (l.out < l.window || l.front.at >= l.queue.len()) && !enough && !last
-    if l.apart is .None && !last && (!enough || l.sent <= l.front.at) {
+    let painting = l.apart is .Some(_) && paints
+    if (l.apart is .None || painting) && !last && (!enough || l.sent <= l.front.at) {
         if walks { l.walk_on(skip, .Some(crew)); l.fill(0, 0, skip, .None) } else if limits.is_empty() || l.sent >= l.queue.len() { l.fill(l.sent + (if limits.is_empty() { l.window } else { 1 }), most, skip, .Some(crew)) }
         l.hand_out(crew, most, st.sizes)
         l.window = std.num.min(l.window + l.window / 8 + 1, 256)
     }
     if l.front.at >= l.queue.len() { return .More }
+    if painting { l.go_on_painting(crew, st, limits, now); return .More }
     let mine = l.take_job(crew)
     if last { if mine is .Some(j) { if j.at != l.front.at { l.hand = move mine; mine = .None } } }
     if l.apart is .Some(_) { return l.go_on_with_parts(st, limits, mine) }
@@ -480,7 +499,8 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         let room = std.num.min(stake.now(0, wanted) - spent, st.sizes.heavy)
         let got = l.looker.settle(st, question.limits, trees, room)
         if got == OPEN || (got == HEAVY && room < st.sizes.heavy) { break }
-        if got == HIT { let p = l.looker.paint(st, question.limits, trees, st.sizes.look); l.keep(l.front.at, move p) }
+        // When more hits are wanted, the others can look for them while a large one is painted.
+        if got == HIT { let p = l.looker.paint(st, question.limits, trees, if limit > 1 { st.sizes.canvas / 2 } else { st.sizes.look }); l.keep(l.front.at, move p) }
         l.settled(l.front.at, got)
         if got == HIT && l.looker.weighs { l.weigh(l.front.at, l.looker.heft(st)) }
         if l.front.state[l.front.at] == HEAVY || l.front.state[l.front.at] == UNSEEN { break }
