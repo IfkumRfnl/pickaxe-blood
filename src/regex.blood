@@ -64,10 +64,11 @@ pub struct RegexScratch {
     /// How the literal search is doing: its hits, and the bytes it covered.
     priv tries: u64
     priv skipped: u64
+    priv group: RxGroupScratch
 }
 
 pub fn Regex.scratch(re: Regex) -> RegexScratch {
-    RegexScratch { any: rx_table(.Any), lines: rx_table(.Lines), here: rx_table(.Here), seen: Vec.filled(re.nodes.len(), 0), round: 0, tries: 0, skipped: 0 }
+    RegexScratch { any: rx_table(.Any), lines: rx_table(.Lines), here: rx_table(.Here), seen: Vec.filled(re.nodes.len(), 0), round: 0, tries: 0, skipped: 0, group: rx_group_scratch() }
 }
 
 priv fn rx_table(run: RxRun) -> RxTable {

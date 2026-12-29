@@ -17,6 +17,8 @@ priv struct RxNfa {
     nexts: Vec<u32>
     duplicated: Vec<bool>
     origins: Vec<u32>
+    /// `RxTree.optional` of the group a `Close` ends.
+    optional: Vec<bool>
     edges: Vec<Vec<u32>>
     closures: Vec<Vec<u32>>
     /// 0 not started, 1 in progress, 2 done.
@@ -34,6 +36,7 @@ priv fn RxNfa.add(mut n: RxNfa, kind: RxKind, arg: u32, constraint: u32) -> u32 
     n.nexts.push(RX_NONE)
     n.duplicated.push(false)
     n.origins.push(RX_NONE)
+    n.optional.push(false)
     n.edges.push([])
     n.closures.push([])
     n.state.push(0)
@@ -44,7 +47,7 @@ priv fn rx_build(mut p: RxParser, root: u32) -> RxNfa fails { RegexError } {
     rx_merge_groups(mut p.tree, root)
     rx_lower_groups(mut p, root)?
 
-    let n = RxNfa { kinds: [], args: [], constraints: [], nexts: [], duplicated: [], origins: [], edges: [], closures: [], state: [], start: 0, total: 0, work: 0 }
+    let n = RxNfa { kinds: [], args: [], constraints: [], nexts: [], duplicated: [], origins: [], optional: [], edges: [], closures: [], state: [], start: 0, total: 0, work: 0 }
     let order = rx_postorder(p.tree, root)
     for id in order {
         let t = p.tree[id.to_u64()]
@@ -56,6 +59,7 @@ priv fn rx_build(mut p: RxParser, root: u32) -> RxNfa fails { RegexError } {
             p.tree[id.to_u64()].first = id
             let node = n.add(t.kind, t.arg, if t.kind == .Anchor { t.arg } else { 0 })?
             n.duplicated[node.to_u64()] = t.copied
+            n.optional[node.to_u64()] = t.optional
             p.tree[id.to_u64()].node = node
         }
     }
@@ -137,6 +141,7 @@ priv fn rx_lower_group(mut p: RxParser, id: u32) -> u32 fails { RegexError } {
     let t = p.tree[id.to_u64()]
     let open = rx_node(mut p, .Open, RX_NONE, RX_NONE, t.arg)?
     let close = rx_node(mut p, .Close, RX_NONE, RX_NONE, t.arg)?
+    p.tree[close.to_u64()].optional = t.optional
     let rest = if t.left != RX_NONE { rx_node(mut p, .Cat, t.left, close, 0)? } else { close }
     rx_node(mut p, .Cat, open, rest, 0)?
 }
@@ -180,6 +185,7 @@ priv fn RxNfa.duplicate(mut n: RxNfa, origin: u32, constraint: u32) -> u32 fails
     let o = origin.to_u64()
     let id = n.add(n.kinds[o], n.args[o], constraint | n.constraints[o])?
     n.duplicated[id.to_u64()] = true
+    n.optional[id.to_u64()] = n.optional[o]
     n.origins[id.to_u64()] = origin
     id
 }
