@@ -325,22 +325,37 @@ def plain_copy(git, repo, where, env=None):
     packs. It takes no time and no room, for the packs are links. Its working tree is empty."""
     env = env or base_env(git)
     ask = lambda *a: subprocess.run([git, "-C", repo, *a], env=env, capture_output=True, check=True).stdout
-    source = os.path.join(repo, os.fsdecode(ask("rev-parse", "--git-path", "objects").strip()))
+    sources = [os.path.realpath(os.path.join(repo, os.fsdecode(ask("rev-parse", "--git-path", "objects").strip())))]
+    for source in sources:   # and what it borrows from others, which may borrow as well
+        try:
+            with open(os.path.join(source, "info/alternates")) as f:
+                more = [os.path.realpath(os.path.join(source, x)) for x in f.read().splitlines() if x and not x.startswith("#")]
+            sources += [x for x in more if x not in sources]
+        except OSError:
+            pass
     top = os.path.join(where, ".git")
     os.makedirs(os.path.join(top, "objects/pack"))
     for d in ("objects/info", "refs/heads"):
         os.makedirs(os.path.join(top, d))
-    for name in os.listdir(os.path.join(source, "pack")):
-        if name.endswith((".pack", ".idx")):
-            os.symlink(os.path.realpath(os.path.join(source, "pack", name)), os.path.join(top, "objects/pack", name))
-    for name in os.listdir(source):
-        if len(name) == 2:
-            os.symlink(os.path.realpath(os.path.join(source, name)), os.path.join(top, "objects", name))
+    for source in sources:
+        for name in os.listdir(os.path.join(source, "pack")):
+            to = os.path.join(top, "objects/pack", name)
+            if name.endswith((".pack", ".idx")) and not os.path.lexists(to):
+                os.symlink(os.path.join(source, "pack", name), to)
+        for name in os.listdir(source):
+            if len(name) == 2:
+                os.makedirs(os.path.join(top, "objects", name), exist_ok=True)
+                for x in os.listdir(os.path.join(source, name)):
+                    to = os.path.join(top, "objects", name, x)
+                    if not os.path.lexists(to):
+                        os.symlink(os.path.join(source, name, x), to)
     head = ask("rev-parse", "--symbolic-full-name", "HEAD").strip()
     for name, text in (("HEAD", b"ref: " + head if head != b"HEAD" else ask("rev-parse", "HEAD").strip()), ("config", b"[core]\n\trepositoryformatversion = 0\n\tbare = false"),
                        ("packed-refs", b"# pack-refs with: sorted \n" + ask("for-each-ref", "--format=%(objectname) %(refname)").strip())):
         with open(os.path.join(top, name), "wb") as f:
             f.write(text + b"\n")
+    if ask("rev-list", "-n1", "--all") != subprocess.run([git, "-C", where, "rev-list", "-n1", "--all"], env=env, capture_output=True).stdout:
+        raise SystemExit("the copy of %s without a graph does not work" % repo)   # else both would fail alike and nobody would see it
     return where
 
 
