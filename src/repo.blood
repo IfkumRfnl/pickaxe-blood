@@ -249,12 +249,14 @@ pub struct Refs {
     common_dir: str
     packed: Vec<u8>
     head: Option<Vec<u8>>
+    /// Where that leads, once somebody has followed it: the commit, or nothing when there is none yet.
+    tip: Option<Option<[u8; 20]>>
 }
 
 pub fn Refs.open(r: Repo) -> Refs needs { std.sys.Fs } fails { Handoff } {
     let packed = if r.has("packed-refs") { read_file("${r.common_dir}/packed-refs") ?? [] } else { [] }
     if std.bytes.find(packed, 0, packed.len(), b" refs/replace/") < packed.len() { fail Handoff { why: "the repository has replacement refs" } }
-    Refs { git_dir: r.git_dir.clone(), common_dir: r.common_dir.clone(), packed, head: .Some(r.head.clone()) }
+    Refs { git_dir: r.git_dir.clone(), common_dir: r.common_dir.clone(), packed, head: .Some(r.head.clone()), tip: .None }
 }
 
 priv fn is_per_worktree(name: str) -> bool {
@@ -279,6 +281,7 @@ pub fn Refs.lookup(rs: Refs, name: str) -> Option<Ref> needs { std.sys.Fs } fail
 
 /// Follows symbolic refs to an object id; `.None` for a ref that is missing or not born yet.
 pub fn Refs.resolve(rs: Refs, name: str) -> Option<[u8; 20]> needs { std.sys.Fs } fails { Handoff } {
+    if name == "HEAD" { if rs.tip is .Some(t) { return t } }
     let at = name.clone()
     for _ in 0u64..6 {
         let .Some(r) = rs.lookup(at)? else { return .None }
@@ -287,6 +290,9 @@ pub fn Refs.resolve(rs: Refs, name: str) -> Option<[u8; 20]> needs { std.sys.Fs 
     }
     fail Handoff { why: "a symbolic ref goes round in circles" }
 }
+
+/// Follows HEAD, which nearly everybody asks for.
+pub fn Refs.follow_head(mut rs: Refs) needs { std.sys.Fs } fails { Handoff } { if rs.tip is .None { let t = rs.resolve("HEAD")?; rs.tip = .Some(t) } }
 
 /// Every ref, in git's order, symbolic ones resolved. Refs that lead nowhere are left out.
 pub fn Refs.all(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
@@ -341,7 +347,7 @@ pub fn Refs.other_heads(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Hando
     for i in 0..dirs.len() {
         let mine = if i == 0 { rs.git_dir == rs.common_dir } else { rs.git_dir.ends_with("/worktrees/${names[i - 1]}") }
         if mine { continue }
-        let one = Refs { git_dir: dirs[i].clone(), common_dir: rs.common_dir.clone(), packed: rs.packed.clone(), head: .None }
+        let one = Refs { git_dir: dirs[i].clone(), common_dir: rs.common_dir.clone(), packed: rs.packed.clone(), head: .None, tip: .None }
         if one.resolve("HEAD")? is .Some(oid) { out.push(Ref { name: "HEAD", oid, target: "" }) }
     }
     out

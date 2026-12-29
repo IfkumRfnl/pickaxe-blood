@@ -61,6 +61,8 @@ pub const KIND_BLOB: u8 = 3
 pub const KIND_TAG: u8 = 4
 
 const LOOSE: u64 = 0xFFFF_0000_0000_0000
+/// A loose file of this size is read at once when somebody asks how large it is.
+const SMALL: u64 = 16_384
 
 pub fn PackView.open(data: [u8], idx: [u8]) -> PackView fails { Handoff } {
     if idx.len() < 1032 + 40 || std.bytes.load_u32_be(idx, 0) != 0xFF74_4F63 || std.bytes.load_u32_be(idx, 4) != 2 {
@@ -408,7 +410,22 @@ pub fn Reader.weigh(mut r: Reader, st: Store, oid: [u8]) -> u64 needs { std.sys.
     let last = r.lately[a & (LATELY - 1)]
     let loc = if last.loc != 0 && last.a == a && last.b == b && last.c == c { last.loc } else { st.locate(oid) }
     if loc == 0 {
-        for dir in st.dirs { if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(loose_path(dir, oid)))) is .Ok(s) { return s.len * 4 } }
+        if r.find(LOOSE | (std.bytes.load_u64_be(oid, 0) >> 16), std.bytes.load_u64_be(oid, 8)) != NONE.to_u64() { return 0 }
+        for dir in st.dirs {
+            let fd = try { std.sys.Fs.open(loose_path(dir, oid), .Read)? } catch { std.sys.IoError { .. } => continue }
+            let file = std.bytes.Bytes.new()
+            // A small one is read now that it is open, and costs nothing any more. If something is wrong with it, that
+            // comes up when it is wanted.
+            let size = try {
+                let n = std.sys.Fs.size(fd)?
+                if n <= SMALL { let _ = std.sys.Fs.read_at(fd, 0, n + 1, mut file)? }
+                n
+            } catch { std.sys.IoError { .. } => std.u64.MAX }
+            std.sys.Fs.close_quiet(move fd)
+            if size == std.u64.MAX { return 0 }
+            if file.len() == size && size > 0 { if (try r.take_loose(oid, file)) is .Ok(slot) { return r.data[slot].len() } }
+            return size * 4
+        }
         return 0
     }
     r.lately[a & (LATELY - 1)] = Whereabouts { a, b, c, loc }
@@ -459,32 +476,36 @@ priv fn Reader.load_loose_file(mut r: Reader, st: Store, oid: [u8]) -> u64 needs
     for dir in st.dirs {
         let file = std.bytes.Bytes.new()
         let found = try { std.sys.Fs.read_into(loose_path(dir, oid), mut file)?; true } catch { std.sys.IoError { .. } => false }
-        if !found { continue }
-        let raw: Vec<u8> = []
-        let options = std.compress.deflate.Options { max_out: std.u64.MAX, max_blocks: std.u64.MAX }
-        let n = match try std.compress.deflate.inflate_zlib_consumed_with_scratch_into(file, options, mut r.scratch, mut raw) { .Ok(x) => x.written, .Err(_) => 0 }
-        let kind: u8 = if starts_with_at(raw, 0, b"commit ") { KIND_COMMIT }
-            else if starts_with_at(raw, 0, b"tree ") { KIND_TREE }
-            else if starts_with_at(raw, 0, b"blob ") { KIND_BLOB }
-            else if starts_with_at(raw, 0, b"tag ") { KIND_TAG }
-            else { 0 }
-        let nul = std.bytes.find_byte(raw, 0, n, 0)
-        if kind == 0 || nul == n { fail Handoff { why: "a loose object is damaged" } }
-        let digits = std.bytes.find_byte(raw, 0, nul, ' ') + 1
-        let size: u64 = 0
-        while digits < nul {
-            let c = raw[digits]
-            if c < '0' || c > '9' || size > 1_000_000_000_000 { fail Handoff { why: "a loose object is damaged" } }
-            size = size * 10 + (c - '0').to_u64()
-            digits += 1
-        }
-        if size != n - nul - 1 { fail Handoff { why: "a loose object is damaged" } }
-        r.work += n
-        let out = r.blank()
-        out.push_bytes(raw[nul + 1..n])
-        return r.keep(key, key2, kind, move out)
+        if found { return r.take_loose(oid, file)? }
     }
     fail Handoff { why: OBJECT_MISSING }
+}
+
+/// Unpacks a loose object from what is in its file.
+priv fn Reader.take_loose(mut r: Reader, oid: [u8], file: [u8]) -> u64 fails { Handoff } {
+    let raw: Vec<u8> = []
+    let options = std.compress.deflate.Options { max_out: std.u64.MAX, max_blocks: std.u64.MAX }
+    let n = match try std.compress.deflate.inflate_zlib_consumed_with_scratch_into(file, options, mut r.scratch, mut raw) { .Ok(x) => x.written, .Err(_) => 0 }
+    let kind: u8 = if starts_with_at(raw, 0, b"commit ") { KIND_COMMIT }
+        else if starts_with_at(raw, 0, b"tree ") { KIND_TREE }
+        else if starts_with_at(raw, 0, b"blob ") { KIND_BLOB }
+        else if starts_with_at(raw, 0, b"tag ") { KIND_TAG }
+        else { 0 }
+    let nul = std.bytes.find_byte(raw, 0, n, 0)
+    if kind == 0 || nul == n { fail Handoff { why: "a loose object is damaged" } }
+    let digits = std.bytes.find_byte(raw, 0, nul, ' ') + 1
+    let size: u64 = 0
+    while digits < nul {
+        let c = raw[digits]
+        if c < '0' || c > '9' || size > 1_000_000_000_000 { fail Handoff { why: "a loose object is damaged" } }
+        size = size * 10 + (c - '0').to_u64()
+        digits += 1
+    }
+    if size != n - nul - 1 { fail Handoff { why: "a loose object is damaged" } }
+    r.work += n
+    let out = r.blank()
+    out.push_bytes(raw[nul + 1..n])
+    r.keep(LOOSE | (std.bytes.load_u64_be(oid, 0) >> 16), std.bytes.load_u64_be(oid, 8), kind, move out)
 }
 
 @inline
