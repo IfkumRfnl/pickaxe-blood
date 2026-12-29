@@ -34,12 +34,17 @@ def q():
 def one(k):
     if time.time()>end: return
     a,e,where=k; e=dict(os.environ,PICKAXE_CACHE_DIR=T,**e)
-    try: x,y=(subprocess.run([p,"log",*a],cwd=where,env=e,capture_output=True,timeout=40) for p in (GIT,PK))
+    ask=lambda p,**more: subprocess.run([p,"log",*a],cwd=where,env={**e,**more},capture_output=True,timeout=40)
+    try:   # What the program hands to git is compared as well, but it does not count: there git is compared with git.
+        x,y=ask(GIT),ask(PK,PICKAXE_NO_GIT="1"); alone=y.returncode!=125
+        if not alone:
+            if y.stdout: print("DIFFERENT","printed before it was handed to git",a,flush=True); C["DIFFERENT"]+=1
+            y=ask(PK)
     except subprocess.TimeoutExpired as x:
         C["too slow: "+("git" if x.cmd[0]==GIT else "pickaxe")]+=1
         if x.cmd[0]!=GIT: print("SLOW",a,{k:v for k,v in e.items() if k.startswith("PICKAXE")},flush=True)
         return
-    ok=(x.returncode,x.stdout)==(y.returncode,y.stdout); C["same" if ok else "DIFFERENT"]+=1; C["hits"]+=bool(x.stdout)
+    ok=(x.returncode,x.stdout)==(y.returncode,y.stdout); C["DIFFERENT" if not ok else "same" if alone else "handed to git"]+=1; C["hits"]+=bool(x.stdout) and alone
     if not ok: print("DIFFERENT","in the copy without a graph" if where==PLAIN else "",a,{k:v for k,v in e.items() if k.startswith("PICKAXE_") and k!="PICKAXE_CACHE_DIR"},x.returncode,y.returncode,len(x.stdout),len(y.stdout),y.stderr[-200:],flush=True)
 # The same history as an older git leaves it: no commit-graph and no .rev files, and with it half of the questions.
 PLAIN=plain_copy(GIT,repo,os.path.join(T,"plain"))

@@ -162,6 +162,12 @@ mk A 1700000500; mk B 1700000100 A; mk C 1700000900 B; mk D 1700000050 B; mk E 1
         "printf 'ref:refs/heads/main' > ../c/.git/HEAD; git rev-parse main > ../d/.git/HEAD; echo 'ref: refs/heads/loop' > ../a/.git/refs/heads/loop; echo 'ref: refs/heads/loop' > ../d/.git/refs/heads/x", "r",
         ["-Sfoo", "-Sfoo main -p", "-Sfoo --all --oneline", "-Sfoo -n1 HEAD~1"] + ["! -C ../%s log -Sfoo %s" % (d, how) for d in "abcd" for how in ("-p", "--all --oneline", "-n2 --decorate --stat", "HEAD~1 --oneline", "x --oneline", "loop --oneline")]),
     ("HEAD is a link of the file system", BASE + "rm .git/HEAD; ln -s refs/heads/main .git/HEAD", "r", ["-Sfoo -p", "-Sfoo --decorate --oneline", "-Sfoo HEAD~1 --stat", "-Sfoo --all -n1"]),
+    # Once git has met a submodule it takes the rules that the disk lacks from its index. It meets every one in a commit that it
+    # looks at, also where another file has settled that commit already and the folder of the submodule is new.
+    *[("a rule that only git's index has, and a submodule at %s%s" % (where, ", and a file before it" if more else ""), BASE + "echo '*.txt -diff' > .gitattributes; echo foo > a.txt; echo foo > b.c; git add .; c m0; echo foo >> a.txt; git add .; c m1; echo foo >> b.c; git add b.c; "
+        "git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),%s; c m2; %srm .gitattributes" % (where, more), "r",
+        [look + how for look in ("-Gfoo", "-G^", "-Gfoo --all", "-Gfoo --no-renames") for how in ("", " -n1", " -n2", " -n3 --oneline", " --reverse", " --reverse -n2", " --stat", " -p -n2", " -- a.txt b.c", " -- '*.txt'", " --skip=1 -n1")]) for where in ("mod", "aa/mod", "zz/in/mod", "d/mod", "d/new/mod")
+        for more in ("", "echo foo >> a.txt; git add a.txt; c m3; ")],
     # -- what is printed of the files ---------------------------------------------------------------------------
     ("attributes that change what is printed", BASE + "printf '*.py diff=python\\n*.dat -diff\\n*.nul diff\\n*.own diff=own\\n*.bin binary\\n[attr]made -diff\\nmade.txt made\\nodd.py !diff\\n' > .gitattributes; git config diff.own.xfuncname '^(part .*)$'; "
         "body() { echo \"$1\"; for i in 1 2 3 4 5 6 7 8 9; do echo \"    line $i $2\"; done; }; w() { for f in x.py odd.py x.own; do (body 'class Foo:' $1; body '  def foo(self):' $1; body 'part one' $1; body 'word' $1; echo \"foo $1\") > $f; done; "
