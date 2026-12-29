@@ -108,7 +108,7 @@ pub fn Stake.ask(st: Store, weight: Option<Weight>, all: bool, wanted: u64, limi
                 return Stake { base: std.num.max(s.base, base / 100 * w.part * 5 / std.num.max(wanted, 5)), most: std.num.max(s.most, most), gap: std.num.max(s.gap, most / 200 * (120 - w.part)) }
             }
             // For the first few hits, if they are near. All others are quicker to find on the ways that come after this.
-            Stake { base: std.num.min(std.num.min(s.base, st.sizes.bet * 3), there / 8), most: std.num.min(s.most, std.num.max(there / 4, st.sizes.bet * 2)), gap: s.gap }
+            Stake { base: std.num.min(std.num.min(s.base, st.sizes.bet), there / 8), most: std.num.min(s.most, std.num.max(there / 4, st.sizes.bet * 2)), gap: s.gap }
         },
         .None => if all { Stake.small(st, writes && !limited) } else { Stake { base: packs / 16, most: packs / 2 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) } },
     }

@@ -508,7 +508,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     // enough. So they come first, whatever the text is. They are never enough for whoever wants all hits.
     let asked = way == "newest" || q.reverse
     let stake = if asked { Stake { base: std.u64.MAX / 4, most: 0, gap: 0 } } else { Stake { base: l.work() + std.num.min(st.sizes.glance, 100_000 + st.packed() / 1000), most: 0, gap: 0 } }
-    let narrow = false
+    let within: Option<u64> = .None
     let over = false
     while true {
         // The first few on this core alone: to wake the others would take longer.
@@ -520,10 +520,13 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         if l.waiting >= limit - l.found(finder, shower) { break }
         // Is it worth a look? In a few files the direct way goes on from here, so nothing is lost. Otherwise the filter of
         // the index knows whether the text is a common one.
-        if goes_on { if Budget.of(way, false, mut store) is .Some(b) { narrow = is_narrow(mut r, st, l.commits, tips, question.limits, b.files)? } }
+        if goes_on { if Budget.of(way, false, mut store) is .Some(b) { within = files_within(mut r, st, l.commits, tips, question.limits, b.files)? } }
+        let narrow = within is .Some(_)
         let weight = known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), st.sizes)
         stake = if narrow { Stake.narrow(l.work(), graph.len() == 0, weight, st.packed(), st.sizes) } else { Stake.ask(st, weight, endless, wanted, !question.limits.is_empty(), graph.len() == 0, !store.home.is_empty()) }
         asked = true
+        // All hits in one file: those are hardly near, and the direct way is quicker at the rest.
+        if endless && graph.len() > 0 && within is .Some(n) { if n <= 1 { stake = Stake { base: l.work() + st.sizes.glance, most: 0, gap: 0 }; l.stuck = true } }
         watch.lap(if narrow { "a look at the limits" } else { "asking the filter" })
         // Where even the first commits take long to list, a rare text is better left to the index.
         if stake.now(0, wanted) == 0 || (question.tip_flags.len() > 100 && !narrow && stake.now(0, wanted) < st.sizes.look) { l.stuck = true; break }
@@ -531,7 +534,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     if over || (!l.stuck && l.is_through()) { return if l.end(over, q, question, style, place, st, names, from, finder, shower, mut shows, mut r, mut sink, mut watch)? is .Some(code) { .Done { code } } else { .Nothing } }
     // With an index the other way takes over soon. All hits of -G take it several times as long as those of -S, so there
     // the look may go on for longer. And the direct way is quicker at many hits than this one.
-    let most_hits: u64 = if !endless { std.u64.MAX } else if narrow { ENDLESS / 4 } else if !question.limits.is_empty() { ENDLESS / 2 } else if store.home.is_empty() { std.u64.MAX } else if q.look == .Lines { ENDLESS + 10 } else { ENDLESS / 2 }
+    let most_hits: u64 = if !endless { std.u64.MAX } else if !question.limits.is_empty() { ENDLESS / 4 } else if store.home.is_empty() { std.u64.MAX } else if q.look == .Lines { ENDLESS + 10 } else { ENDLESS / 2 }
     let most_helpers = std.tasks.Tasks.width() - 1
     let least = std.num.min(most_helpers, 2)
     let helpers: u64 = 0
@@ -567,10 +570,10 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     .Nothing
 }
 
-/// Whether there are only a few files under the path limits, at the first commit to start from.
-priv fn is_narrow(mut r: Reader, st: Store, commits: LazyCommits, tips: [Tip], limits: PathSpec, few: u64) -> bool needs { std.sys.Fs } fails { Handoff } {
-    for t in tips { if t.flags == 0 { return few_files(mut r, st, commits.tree(t.commit.to_u64()), limits, few)? is .Some(_) } }
-    false
+/// How many files are under the path limits at the first commit to start from, if they are few.
+priv fn files_within(mut r: Reader, st: Store, commits: LazyCommits, tips: [Tip], limits: PathSpec, few: u64) -> Option<u64> needs { std.sys.Fs } fails { Handoff } {
+    for t in tips { if t.flags == 0 { return if few_files(mut r, st, commits.tree(t.commit.to_u64()), limits, few)? is .Some(ids) { .Some(ids.len() / 20) } else { .None } } }
+    .None
 }
 
 /// Settles commits one after the other on this core alone, until `alone` bytes have been unpacked or `need` hits are there.

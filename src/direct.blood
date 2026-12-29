@@ -64,7 +64,7 @@ pub fn Scale.says(x: Scale, now: SoFar, hits: u64, wanted: u64, all: bool) -> Go
         if now.compared >= COMPARED { each = now.spent / now.compared }
         // The graph may have branches where these files change more often, or less.
         let (left, likely) = (n - std.num.min(now.compared, n), rest * now.compared / std.num.max(now.read, 1))
-        rest = if now.compared < COMPARED || now.read < READ { left } else if left == 0 { likely } else { std.num.min(left, likely) }
+        rest = if now.compared < COMPARED || now.read < READ { left } else if left == 0 { std.num.min(now.compared / 4, likely) } else { std.num.min(left, likely) }
     } else if now.read >= READ { each = now.spent / now.read } else if now.read >= READ_SOME { each += now.searched / now.read }
     // What is done in one go takes little more than half as long as in short stages.
     let ahead = rest * each / 5 * 3
@@ -86,9 +86,12 @@ priv fn LazyCommits.so_far(c: LazyCommits, before: u64, searched: u64) -> SoFar 
 }
 
 /// The first of these commits with so much to search in it that all before it should be done with first, and how much that is, or
-/// `.None`. What is known of a commit is not searched again. A file that is in no pack has to be opened for that, which takes
+/// `.None`. The same when all before it have `most` together, so that what they cost is known before the rest is begun. What is known of a commit is not searched again. A file that is in no pack has to be opened for that, which takes
 /// about as long as to search a small one, so no more than `few` of those are.
-priv fn heavy_one(mut r: Reader, st: Store, h: History, list: [u32], known: Known, much: u64, mut few: u64) -> Option<(u64, u64)> needs { std.sys.Fs } {
+priv fn heavy_one(mut r: Reader, st: Store, h: History, list: [u32], known: Known, much: u64, most: u64, mut few: u64) -> Option<(u64, u64)> needs { std.sys.Fs } {
+    // What a commit found is mostly what the one before it left.
+    let last: (u32, u64) = (NONE, 0)
+    let all: u64 = 0
     for i in 0..list.len() {
         if known.of(h.commits.id(i)) != OPEN { continue }
         let files = h.list_of(i)
@@ -97,12 +100,18 @@ priv fn heavy_one(mut r: Reader, st: Store, h: History, list: [u32], known: Know
             for side in 1u64..3 {
                 let file = nth(files, k * 3 + side)
                 if file == 0 || (file >> BLOB_BITS) == MODE_GITLINK { continue }
-                let id = h.blobs.id((file & BLOB_MASK).to_u64())
-                if st.locate(id) == 0 { if few == 0 { continue }; few -= 1 }
-                sum += r.weigh(st, id)
+                let b = file & BLOB_MASK
+                if b != last.0 {
+                    let id = h.blobs.id(b.to_u64())
+                    if st.locate(id) == 0 { if few == 0 { continue }; few -= 1 }
+                    let weight = r.weigh(st, id)
+                    if side == 1 { last = (b, weight) }
+                    sum += weight
+                } else { sum += last.1 }
             }
         }
-        if sum >= much { return .Some((i, sum)) }
+        if sum >= much || (all > 0 && all + sum > most) { return .Some((i, sum)) }
+        all += sum
     }
     .None
 }
@@ -270,7 +279,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     if !way_is_short && budget is .Some(_) && store.is_there() {
         if known.weigh(mut store, make_probe(q, st.sizes)?, true, st.sizes) is .Some(w) {
             scarce = w.part < RARE && (q.max_count < 0 || known.hits == 0)
-            let (some, of) = commits.share_of(true)
+            let (some, of) = commits.share_of()
             // The graph may have those of other branches as well.
             let all = if commits.total > 0 { std.num.min(commits.total, w.commits) } else { w.commits }
             let each = if known.compared >= COMPARED { known.spent / known.compared } else { 30_000 + bytes / 2 }
@@ -278,7 +287,8 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             let there = if again { w.price() / 3 * 2 } else { w.price() }
             let x = Scale {
                 there: there / 100 * st.sizes.price, before: known.spent - std.num.min(commits.work(), known.spent), size: bytes,
-                commits: all, suspects: if of > 0 { .Some(all * some / of) } else { .None }, each, sure: false,
+                commits: all, // The walk goes round most merges, but about one for every two of these has to be compared to know that.
+                suspects: if of > 0 { .Some(all * some / of / 2 * 3) } else { .None }, each, sure: false,
             }
             // The first look was somewhere else, but it has seen how far apart the hits are. All of them are to be found anew.
             if again && known.spent > 0 {
@@ -388,7 +398,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         // The last hit that is wanted may stand before a file that takes longer to search than all so far. And once it is the
         // turn of that one, the index may know that the text is not in it.
         if at_once {
-            if heavy_one(mut r, st, commits.files, list, finder.known, std.num.max(st.sizes.heavy, finder.work), mut loose) is .Some((n, weight)) {
+            if heavy_one(mut r, st, commits.files, list, finder.known, std.num.max(st.sizes.heavy, finder.work), if scale is .Some(x) && finder.work == 0 { x.there / 8 } else { std.u64.MAX }, mut loose) is .Some((n, weight)) {
                 if n == 0 && scale is .Some(x) { if weight > x.there { known.weighed = true; return .None } }
                 let end = std.num.max(n, 1)
                 if end < list.len() {
