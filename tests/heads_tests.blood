@@ -1,0 +1,159 @@
+/// What git shows after the second `@@`. tools/heads_fuzz compares the same with git's own code.
+namespace pickaxe
+
+/// The text for a line under the rule of a driver, `-` when it is no head and `git` when git has to say.
+priv fn head_of(settings: [u8], version: u32, locale: HeadLocale, driver: str, line: [u8]) -> str {
+    let h = Heads.new(Config.parse(settings), version, locale, true)
+    // The second one is what another core has.
+    let other = h.like()
+    let out = head_in(mut h, driver, line)
+    assert head_in(mut other, driver, line) == out
+    out
+}
+
+priv fn head_in(mut h: Heads, driver: str, line: [u8]) -> str {
+    try {
+        let rule = h.rule(driver)?
+        assert h.rule(driver)? == rule
+        match h.find(rule, line)? {
+            .Some((from, to)) => lossy(line[from..to])
+            .None => "-"
+        }
+    } catch { NeedsGit { .. } => "git" }
+}
+
+priv fn head_for(driver: str, line: [u8]) -> str { head_of(b"", 2098, .Utf8, driver, line) }
+
+test "heads: git's own rule" {
+    assert head_for("default", b"int main(void)\n") == "int main(void)" && head_for("default", b"_x\r\n") == "_x" && head_for("default", b"$a \t\n") == "$$a"
+    for l in ["\n", " int\n", "\tx\n", "{\n", "1\n", "é\n", "#if\n", ""] { assert head_for("default", l) == "-" }
+    // Git cuts first and takes the blanks away after that.
+    let long = "f${" ".repeat(78)}xy\n"
+    assert head_for("default", long) == "f${" ".repeat(78)}x"
+    assert head_for("default", "f${" ".repeat(79)}xy\n") == "f"
+    // Only these are blanks to git.
+    assert head_for("default", b"x\x0b\n") == "x\u{b}"
+}
+
+test "heads: languages" {
+    let yes = [
+        ("ada", "  PROCEDURE Foo is\n", "PROCEDURE Foo is"), ("bash", "  foo () { :; }\n", "foo () { :; }"), ("bibtex", "@book{knuth, x\n", "@book{knuth"),
+        ("cpp", "::A b()\n", "::A b()"), ("csharp", "  public int A(int b)\n", "public int A(int b)"), ("css", "A:hover {\n", "A:hover {"),
+        ("dts", "\t&usb1 {\n", "&usb1 {"), ("elixir", "  defmodule A do\n", "defmodule A do"), ("fortran", "  subroutine x(y)\n", "subroutine x(y)"),
+        ("fountain", "Int. house\n", "Int. house"), ("golang", "func (a b) c() {\n", "func (a b) c() {"), ("html", " <h1>a</h1>\n", "<h1>a</h1>"),
+        ("ini", " [core] ; x\n", " [core]"), ("java", "\tpublic void a() {\n", "public void a() {"), ("kotlin", " fun a() = 1\n", "fun a() = 1"),
+        ("markdown", "  ## A b\n", "  ## A b"), ("matlab", " function a\n", "function a"), ("matlab", "%% a\n", "%% a"), ("objc", "- (int)a:(int)b\n", "- (int)a:(int)b"),
+        ("pascal", "procedure A;\n", "procedure A;"), ("perl", "sub foo {\n", "sub foo {"), ("perl", "sub foo ($$$$) {\n", "($$$$)"), ("perl", "BEGIN { # a\n", "BEGIN"),
+        ("php", "  final class A {\n", "final class A {"), ("python", "    async def a(b):\n", "async def a(b):"), ("r", " a <- function(b) {\n", "a <- function(b) {"),
+        ("ruby", "  def a\n", "def a"), ("rust", "    pub(crate) unsafe fn a<T>(b: T) -> U {\n", "pub(crate) unsafe fn a<T>(b: T) -> U {"), ("scheme", "  (define (a b)\n", "(define (a b)"),
+        ("scheme", "(foo\n", "(foo"), ("swift", "  public func a() {\n", "public func a() {"), ("tex", "\\section{A}\n", "\\section{A}"),
+    ]
+    for (driver, line, text) in yes {
+        assert head_for(driver, line) == text
+        // Where nothing is beyond ASCII, the locale does not matter.
+        for locale in [HeadLocale.Bytes, HeadLocale.Either, HeadLocale.Windows, HeadLocale.Unknown] { assert head_of(b"", 2098, locale, driver, line) == text }
+    }
+    let no = [
+        ("ada", " with procedure x\n"), ("bash", "foo bar\n"), ("cpp", "label:\n"), ("cpp", "  int a;\n"), ("cpp", "{\n"), ("csharp", "  return a(b);\n"), ("css", " a: b;\n"),
+        ("fortran", "! subroutine x\n"), ("golang", "\tx := func() {\n"), ("java", "\treturn a(b\n"), ("java", "    }\n"), ("markdown", "    # a\n"), ("markdown", "#a\n"),
+        ("perl", "sub foo;\n"), ("python", "    x = 1\n"), ("python", "defa b\n"), ("rust", "    let a = 1;\n"), ("rust", "\n"), ("swift", " a()\n"),
+    ]
+    for (driver, line) in no { assert head_for(driver, line) == "-" }
+}
+
+test "heads: releases" {
+    assert head_of(b"", 2049, .Utf8, "ini", b"[a]\n") == "-" && head_of(b"", 2049, .Utf8, "ini", b"a=b\n") == "a=b" && head_of(b"", 2050, .Utf8, "ini", b"a=b\n") == "-"
+    assert head_of(b"", 2049, .Utf8, "bash", b"function a { b; }\n") == "function a {" && head_of(b"", 2050, .Utf8, "bash", b"function a { b; }\n") == "function a { b; }"
+    assert head_of(b"", 2050, .Utf8, "r", b" a = function\n") == "-" && head_of(b"", 2051, .Utf8, "r", b" a = function\n") == "a = function"
+    assert head_of(b"", 2054, .Utf8, "scheme", b"(a\n") == "-" && head_of(b"", 2055, .Utf8, "scheme", b"(a\n") == "(a"
+    assert head_of(b"", 2055, .Utf8, "swift", b" class A\n") == "-" && head_of(b"", 2056, .Utf8, "swift", b" class A\n") == "class A"
+    // Nobody knows what comes after the last one, but what the user wrote stays.
+    assert head_of(b"", HEADS_LAST + 1, .Utf8, "python", b"def a\n") == "git" && head_of(b"", HEADS_LAST + 1, .Utf8, "default", b"def a\n") == "def a"
+    assert head_of(b"local\0diff.x.xfuncname\n^a.*\0", HEADS_LAST + 1, .Utf8, "x", b"abc\n") == "abc"
+}
+
+test "heads: settings" {
+    let own = b"local\0diff.x.xfuncname\n!^ab\n^(a|b)+\0local\0diff.y.textconv\ncat\0local\0diff.python.funcname\n^ *\\(k[a-z]*\\)\0local\0diff.renames\ntrue\0"
+    assert head_of(own, 2098, .Utf8, "x", b"abc\n") == "-" && head_of(own, 2098, .Utf8, "x", b"bac\n") == "a" && head_of(own, 2098, .Utf8, "python", b"  key: def \n") == "key"
+    // A driver without a pattern, and a name that is no driver.
+    assert head_of(own, 2098, .Utf8, "y", b"x y\n") == "x y" && head_of(own, 2098, .Utf8, "z", b"x y\n") == "x y"
+    let usual = b"local\0diff.default.xfuncname\n^=.*\0local\0diff.y.command\ncat\0"
+    assert head_of(usual, 2098, .Utf8, "default", b"= a\n") == "= a" && head_of(usual, 2098, .Utf8, "z", b"= a\n") == "= a" && head_of(usual, 2098, .Utf8, "y", b"= a\n") == "-"
+    // Both keys write to the same place.
+    let twice = b"global\0diff.x.xfuncname\n(a)\0local\0diff.x.funcname\n(a)\0"
+    assert head_of(twice, 2098, .Utf8, "x", b"a\n") == "-" && head_of(twice, 2098, .Utf8, "x", b"(a)\n") == "(a)"
+    // An empty pattern fits everything and shows nothing.
+    assert head_of(b"local\0diff.x.xfuncname\n\0", 2098, .Utf8, "x", b"abc\n") == ""
+    // Git stops at these.
+    for bad in ["!a", "a\n!b", "(", "a{2,1}", "[a"] { assert head_of("local\0diff.x.xfuncname\n$bad\0", 2098, .Utf8, "x", b"a\n") == "git" }
+    assert head_of(b"local\0diff.x.xfuncname\0", 2098, .Utf8, "x", b"a\n") == "git"
+}
+
+test "heads: locales" {
+    let line = "def é():\n"
+    for locale in [HeadLocale.Bytes, HeadLocale.Utf8, HeadLocale.Either, HeadLocale.Windows] { assert head_of(b"", 2098, locale, "python", line) == "def é():" }
+    for locale in [HeadLocale.Mac, HeadLocale.Unknown] {
+        assert head_of(b"", 2098, locale, "python", line) == "git" && head_of(b"", 2098, locale, "python", "é\n") == "-" && head_of(b"", 2098, locale, "default", line) == "def é():"
+    }
+    // A byte that is no character ends the `.*`, but only where there are characters.
+    let broken = b"def a\xe9\n"
+    assert head_of(b"", 2098, .Bytes, "ruby", broken) != "-" && head_of(b"", 2098, .Utf8, "ruby", broken) == "-" && head_of(b"", 2098, .Either, "ruby", broken) == "git"
+    assert head_of(b"", 2098, .Mac, "ruby", b"def a\0\n") == "git" && head_of(b"", 2098, .Utf8, "ruby", b"def a\0\n") == "-"
+    // Where a repeat counts bytes, it is about the last one.
+    assert head_of("local\0diff.x.xfuncname\n^é*b\0", 2098, .Either, "x", b"b\n") == "git"
+    // macOS has operators of its own.
+    assert head_of(b"local\0diff.x.xfuncname\n^\\w+\0", 2098, .Mac, "x", b"b\n") == "git" && head_of(b"local\0diff.x.funcname\n^b\0", 2098, .Mac, "x", b"b\n") == "git"
+    let turkish = Heads.new(Config.parse(b""), 2098, .Either, false)
+    assert head_in(mut turkish, "fortran", b"program a\n") == "git" && head_in(mut turkish, "python", b"def a\n") == "def a"
+
+    assert head_locale_of("en_US.UTF-8") == (HeadLocale.Either, true) && head_locale_of("de_DE.utf8@euro") == (HeadLocale.Either, true) && head_locale_of("tr_TR.UTF-8") == (HeadLocale.Either, false)
+    for name in ["en_US", "de_DE.ISO-8859-1", "/tmp/x.UTF-8", ".UTF-8", "tr_TR"] { assert head_locale_of(name).0 == .Unknown }
+}
+
+/// The first group as `regexec` of glibc has it, or the match.
+priv fn first_group(pattern: [u8], basic: bool, text: [u8]) -> str {
+    let re = Regex.with_group(pattern, false, true, basic) catch { RegexError.Unsupported { .. } => return "refused" }
+    let scratch = re.scratch()
+    let m = re.first_group(mut scratch, text, false)
+    match m.verdict { .Yes => "${m.start}-${m.end}", .No => "-", .Unsure => "unsure" }
+}
+
+test "regex: the first group" {
+    assert first_group(b"a(b|c)*d", false, b"xabcd") == "3-4" && first_group(b"a(b|c)*d", false, b"xad") == "1-3" && first_group(b"(a|ab)(c|bcd)", false, b"abcd") == "0-1"
+    assert first_group(b"(a*)*", false, b"aa") == "0-2" && first_group(b"(a*)+b", false, b"aab") == "0-2" && first_group(b"x(a?)*y", false, b"xay") == "1-2"
+    // glibc forgets that the copies in an interval can be passed over.
+    assert first_group(b"((w )|){0,2}", false, b"w ") == "2-2" && first_group(b"((w ))?", false, b"w ") == "0-2"
+    assert first_group(b" *((a|b)+)$", false, b"  ab") == "2-4" && first_group(b"[ a]*(a.*)", false, b" aab") == "2-4" && first_group("(é|b)+", false, "ébé") == "3-5"
+    // What a set of nodes in glibc says there depends on what it was asked before.
+    assert first_group(b"(a\\b)", false, b"a") == "refused" && first_group(b"(a|^b)c", false, b"bc") == "0-1" && first_group(b"a(^b)", false, b"ab") == "refused"
+    assert first_group(b"a\\bc|\\bd", false, b"xd d") == "3-4"
+}
+
+test "regex: the basic syntax" {
+    assert first_group(b"a\\(b\\|c\\)\\{2\\}", true, b"abc") == "2-3" && first_group(b"(a|b)+?{2}", true, b"(a|b)+?{2}") == "0-10"
+    assert first_group(b"*a\\+", true, b"*aa") == "0-3" && first_group(b"\\(^a\\)$b", true, b"a$b") == "0-1" && first_group(b"a^b$", true, b"a^b") == "0-3"
+    assert first_group(b"^*a", true, b"*a") == "0-2" && first_group(b"\\(*a\\)", true, b"*a") == "0-2" && first_group(b"a\\|b$\\|c", true, b"xb") == "1-2"
+    for bad in ["a**", "a\\)", "\\(a", "\\{1\\}", "a\\{1", "a\\{1\\}*"] { assert first_group(bad, true, b"a") == "refused" }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn heads_again(mut h: Heads, rules: [u32], lines: [str]) -> u64 {
+    let found: u64 = 0
+    for r in rules { for l in lines { if try { h.find(r, l)? is .Some(_) } catch { NeedsGit { .. } => false } { found += 1 } } }
+    found
+}
+
+test "heads: nothing is allocated for a line" {
+    let h = Heads.new(Config.parse(b""), 2098, .Either, true)
+    let rules: Vec<u32> = []
+    for name in ["default", "perl", "cpp", "rust", "java", "bibtex"] { rules.push(h.rule(name)?) }
+    let lines = ["sub foo ($$) {\n", "  fn a() {\n", "int é(void)\n", "@book{a}\n", "\n", "    public void a(int b) {\n"]
+    let first = heads_again_warm(mut h, rules, lines)
+    assert first > 6 && heads_again(mut h, rules, lines) == first
+}
+
+priv fn heads_again_warm(mut h: Heads, rules: [u32], lines: [str]) -> u64 {
+    let found: u64 = 0
+    for r in rules { for l in lines { if try { h.find(r, l)? is .Some(_) } catch { NeedsGit { .. } => false } { found += 1 } } }
+    found
+}
