@@ -418,7 +418,7 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         ok = k == "log.date" || k == "log.decorate" || k == "log.abbrevcommit" || k == "log.showroot" || k == "log.showsignature" || k == "log.follow" || k == "log.mailmap"
     } else if k.starts_with("core.") {
         for name in ["filemode", "bare", "symlinks", "ignorecase", "quotepath", "logallrefupdates", "trustctime", "precomposeunicode", "protecthfs", "protectntfs",
-            "longpaths", "fscache", "fsyncobjectfiles", "ignorestat", "usenanosec", "preloadindex", "commitgraph", "multipackindex", "warnambiguousrefs", "sparsecheckout", "sparsecheckoutcone", "usereplacerefs"] {
+            "longpaths", "fscache", "ignorestat", "usenanosec", "preloadindex", "commitgraph", "multipackindex", "warnambiguousrefs", "sparsecheckout", "sparsecheckoutcone", "usereplacerefs"] {
             if k == "core.$name" && !(name == "logallrefupdates" && w == "always") { let _ = read_flag(k, v)? }
         }
         if k == "core.autocrlf" && w != "input" { let _ = read_flag(k, v)? }
@@ -428,6 +428,13 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         if k == "core.compression" || k == "core.loosecompression" { ok = v == "-1" || (v.len() == 1 && v.byte(0) >= '0' && v.byte(0) <= '9') }
         if k == "core.commentchar" || k == "core.commentstring" { ok = !v.is_empty() && !v.contains("\n") }
         if k == "core.whitespace" { ok = blanks_in_order(v) }
+        // Git has a warning for the old one of these, and for words that it does not know.
+        if k == "core.fsyncobjectfiles" { ok = false }
+        if k == "core.fsyncmethod" { ok = v == "fsync" || v == "writeout-only" || v == "batch" }
+        if k == "core.fsync" {
+            let parts = ["loose-object", "pack", "pack-metadata", "commit-graph", "index", "objects", "reference", "derived-metadata", "committed", "added", "all"]
+            ok = v == "none" || !v.split(",").any({ x => !parts.any({ y => x == y || x == "-$y" }) })
+        }
         if k == "core.checkstat" { ok = w == "default" || w == "minimal" }
         if k == "core.createobject" { ok = v == "rename" || v == "link" }
         if k == "core.disambiguate" { ok = ["none", "commit", "committish", "tree", "treeish", "blob"].any({ x => x == v }) }

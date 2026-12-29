@@ -58,7 +58,7 @@ pub fn Stake.of_all(w: Weight, look: u64) -> Stake {
 /// For a search in a few files. The direct way goes on where the look ends, so nothing is lost with it, but on a long way it
 /// is the quicker one. `spent`: what the first commits have cost already. Without a commit-graph (`slow`) the way is a long one
 /// from the start, because commits have to be unpacked, and there more cores can do that.
-pub fn Stake.narrow(spent: u64, slow: bool, z: Sizes) -> Stake { Stake { base: spent + (if slow { z.look / 5 } else { z.look }), most: z.bet / 4 * 5, gap: z.bet / 4 } }
+pub fn Stake.narrow(spent: u64, slow: bool, z: Sizes) -> Stake { Stake { base: spent + (if slow { z.look / 5 * 3 } else { z.look }), most: z.bet / 4 * 5, gap: z.bet / 4 } }
 
 /// What it may cost to look at the newest commits first: that depends on how much the index would have to
 /// read for this text, or, without one, on what is in the packs. `all`: all hits are wanted. `limited`: only those under
@@ -77,7 +77,7 @@ pub fn Stake.ask(st: Store, mut store: IndexFiles, probe: Probe, all: bool, limi
             if !limited { return Stake.of_all(w, st.sizes.look) }
             // For the first few hits, if they are near. All others are quicker to find on the ways that come after this.
             let s = Stake.of(w, st.sizes.bet)
-            Stake { base: std.num.min(s.base, st.sizes.look), most: std.num.min(s.most, st.sizes.bet * 5), gap: s.gap }
+            Stake { base: std.num.min(s.base, st.sizes.bet * 3), most: std.num.min(s.most, st.sizes.bet * 10), gap: s.gap }
         },
         .None => if all { Stake.small(st, !store.home.is_empty() && !limited) } else { Stake { base: packs / 16, most: packs / 2 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) } },
     }

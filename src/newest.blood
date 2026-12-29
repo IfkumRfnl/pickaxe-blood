@@ -521,7 +521,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         if goes_on { if Budget.of(way, false, mut store) is .Some(b) { narrow = is_narrow(mut r, st, l.commits, tips, question.limits, b.files)? } }
         // Who wants all hits in a few files is better off with the direct way, except for those at the very top.
         if narrow && endless { l.stuck = true }
-        stake = if narrow && endless { stake } else if narrow { Stake.narrow(l.work(), graph.len() == 0, st.sizes) } else { Stake.ask(st, mut store, finder.case.probe, endless, !question.limits.is_empty()) }
+        stake = if narrow && endless { Stake { base: l.work() + st.sizes.glance, most: 0, gap: 0 } } else if narrow { Stake.narrow(l.work(), graph.len() == 0, st.sizes) } else { Stake.ask(st, mut store, finder.case.probe, endless, !question.limits.is_empty()) }
         asked = true
         watch.lap(if narrow { "a look at the limits" } else { "asking the filter" })
         // Where even the first commits take long to list, a rare text is better left to the index.
