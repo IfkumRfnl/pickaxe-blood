@@ -1,0 +1,223 @@
+/// Colours a patch as git does: the lines that went and came, those about files and hunks, and blanks where none should be.
+/// A port of what follows `emit_diff_symbol` in git's diff.c, and of its ws.c.
+///
+/// It is given the patch of one file as it is without colours. A line about the files is one before the first `@@`, and then the
+/// first letter of each line says what it is.
+namespace pickaxe
+
+/// The rules for blanks, from `core.whitespace` and the attribute `whitespace`. The lowest six bits are the width of a tab.
+const TAB_WIDTH: u32 = 63
+const BLANK_AT_EOL: u32 = 64
+const SPACE_BEFORE_TAB: u32 = 128
+const INDENT_WITH_SPACES: u32 = 256
+const CR_AT_EOL: u32 = 512
+const BLANK_AT_EOF: u32 = 1024
+const TAB_IN_INDENT: u32 = 2048
+const INCOMPLETE_LINE: u32 = 4096
+pub const USUAL_BLANKS: u32 = 1224
+
+/// git's names for them, in the order in which it looks for one that begins with a word of the settings.
+const BLANK_NAMES: [str; 8] = ["trailing-space", "space-before-tab", "indent-with-non-tab", "cr-at-eol", "blank-at-eol", "blank-at-eof", "tab-in-indent", "incomplete-line"]
+const BLANK_BITS: [u32; 8] = [1088, 128, 256, 512, 64, 1024, 2048, 4096]
+
+/// In which lines blanks are marked, from `diff.wsErrorHighlight`.
+pub const MARK_NEW: u8 = 1
+pub const MARK_OLD: u8 = 2
+pub const MARK_CONTEXT: u8 = 4
+
+/// What git 2.53 has learned about files that end in the middle of a line.
+priv fn blank_names(version: u64) -> u64 { if version < 2_053 { 7 } else { 8 } }
+
+/// git's `parse_whitespace_rule`, for a value that `blanks_in_order` has let pass.
+pub fn blanks_from(v: str, version: u64) -> u32 {
+    let d: [u8] = v
+    let rules = USUAL_BLANKS
+    let at: u64 = 0
+    loop {
+        while at < d.len() && (d[at] == ',' || pretty_space(d[at])) { at += 1 }
+        let end = std.bytes.find_byte(d, at, d.len(), ',')
+        let off = at < end && d[at] == '-'
+        if off { at += 1 }
+        if at == end { return rules }
+        let word = d[at..end]
+        for k in 0..blank_names(version) {
+            if !starts_with_at(BLANK_NAMES[k], 0, word) { continue }
+            rules = if off { rules & (std.u32.MAX ^ BLANK_BITS[k]) } else { rules | BLANK_BITS[k] }
+            break
+        }
+        if word.starts_with("tabwidth=") {
+            let width = pretty_number(word, 9).value
+            if width > 0 && width < 64 { rules = (rules & (std.u32.MAX ^ TAB_WIDTH)) | width.to_u32() }
+        }
+        at = end
+    }
+}
+
+/// The rules for a file: what its attribute says, else `usual`.
+pub fn blanks_for(attribute: str, usual: u32, version: u64) -> u32 {
+    if attribute == UNSPECIFIED { return usual }
+    if attribute == UNSET { return usual & TAB_WIDTH }
+    if attribute != SET { return blanks_from(attribute, version) }
+    // All that find fault with something, apart from the one that contradicts another.
+    let rules = usual & TAB_WIDTH
+    for k in 0..blank_names(version) { if k != 3 && k != 6 { rules |= BLANK_BITS[k] } }
+    rules
+}
+
+/// git's `parse_ws_error_highlight`; nothing where it would stop.
+pub fn marks_from(v: str) -> Option<u8> {
+    let marks: u8 = 0
+    let at: u64 = 0
+    while at < v.len() {
+        let end = at + (v[at..].find(",") ?? v.len() - at)
+        let word: str = v[at..end].clone()
+        if word == "none" { marks = 0 } else if word == "default" { marks = MARK_NEW } else if word == "all" { marks = MARK_NEW | MARK_OLD | MARK_CONTEXT }
+        else if word == "new" { marks |= MARK_NEW } else if word == "old" { marks |= MARK_OLD } else if word == "context" { marks |= MARK_CONTEXT }
+        else { return .None }
+        at = end + 1
+    }
+    .Some(marks)
+}
+
+/// How many lines at the end have nothing but blanks in them.
+priv fn blank_tail(d: [u8]) -> u64 {
+    let n: u64 = 0
+    let end = d.len()
+    if end == 0 { return 0 }
+    if d[end - 1] == '\n' { end -= 1 }
+    // git does not look at a first line of no more than one byte.
+    while end > 1 {
+        let from: u64 = 0
+        if std.bytes.rfind_byte(d[0..end], '\n') is .Some(at) { from = at + 1 }
+        if d[from..end].any({ c => !pretty_space(c) }) { break }
+        n += 1
+        if from == 0 { break }
+        end = from - 1
+    }
+    n
+}
+
+priv fn count_lines(d: [u8]) -> u64 {
+    let n = std.bytes.count_byte(d, '\n')
+    if d.len() > 0 && d[d.len() - 1] != '\n' { n + 1 } else { n }
+}
+
+/// What a patch is coloured with: the colours, the rules for blanks, where those count, and git's version.
+@derive(Copy)
+pub struct Tint { colours: view Colours, blanks: u32, marks: u8, version: u64 }
+
+/// Appends `patch` in colour. It is about the versions `a` and `b`.
+pub fn Tint.push(t: Tint, patch: [u8], a: [u8], b: [u8], mut out: std.bytes.Bytes) fails { NeedsGit } {
+    let k = t.colours
+    let at: u64 = 0
+    while at < patch.len() && patch[at] != '@' {
+        let end = std.bytes.find_byte(patch, at, patch.len(), '\n')
+        let line = patch[at..end]
+        at = end + 1
+        if line.starts_with("Binary files ") { out.push_bytes(line); out.push_byte('\n'); continue }
+        // A name with a space in it has a tab behind it, which is not coloured.
+        let tab = line.len() > 4 && line[line.len() - 1] == '\t' && (line.starts_with("--- ") || line.starts_with("+++ "))
+        pretty_push_in(mut out, k.meta, if tab { line[0..line.len() - 1] } else { line }, RESET)
+        if tab { out.push_byte('\t') }
+        out.push_byte('\n')
+    }
+    // Where the empty lines begin at the end of both, if there are more of them now.
+    let (a_empty, b_empty): (u64, u64) = (0, 0)
+    if (t.blanks & BLANK_AT_EOF) != 0 && (t.marks & MARK_NEW) != 0 {
+        let (x, y) = (blank_tail(a), blank_tail(b))
+        if y > x { a_empty = count_lines(a) - x + 1; b_empty = count_lines(b) - y + 1 }
+    }
+    let marks = if k.blank.is_empty() { 0 } else { t.marks }
+    let (a_line, b_line): (u64, u64) = (0, 0)
+    let last: u8 = ' '
+    while at < patch.len() {
+        let end = std.bytes.find_byte(patch, at, patch.len(), '\n')
+        let line = patch[at..std.num.min(end + 1, patch.len())]
+        at = end + 1
+        let sign = line[0]
+        if sign == '@' {
+            a_line = pretty_number(line, 4).value
+            b_line = pretty_number(line, std.bytes.find_byte(line, 0, line.len(), '+') + 1).value
+            push_hunk_line(mut out, line, k)?
+            continue
+        }
+        if sign == '\n' {
+            // `diff.suppressBlankEmpty`. Before 2.53 git took it for the end of a file.
+            a_line += 1
+            if t.version >= 2_053 { b_line += 1; last = ' ' } else { last = '\n' }
+            out.push_byte('\n')
+            continue
+        }
+        if sign == '\\' {
+            a_line += 1
+            let kind = if last == '+' { MARK_NEW } else if last == '-' { MARK_OLD } else { MARK_CONTEXT }
+            last = sign
+            pretty_push_in(mut out, if (t.blanks & INCOMPLETE_LINE) != 0 && (t.marks & kind) != 0 { k.blank } else { k.context }, line[0..line.len() - 1], RESET)
+            out.push_byte('\n')
+            continue
+        }
+        last = sign
+        if sign != '+' { a_line += 1 }
+        if sign != '-' { b_line += 1 }
+        let own: view str = if sign == '+' { k.new } else if sign == '-' { k.old } else { k.context }
+        let kind = if sign == '+' { MARK_NEW } else if sign == '-' { MARK_OLD } else { MARK_CONTEXT }
+        if (marks & kind) == 0 { push_line(mut out, line, own); continue }
+        if sign == '+' && b_empty > 0 && a_empty <= a_line && b_empty <= b_line && !line[1..].any({ c => !pretty_space(c) }) { push_line(mut out, line, k.blank); continue }
+        pretty_push_in(mut out, own, line[0..1], RESET)
+        push_with_blanks(mut out, line[1..], t.blanks, own, k.blank)
+    }
+}
+
+/// A line in one colour. A carriage return at its end stays outside.
+priv fn push_line(mut out: std.bytes.Bytes, line: [u8], colour: str) {
+    let end = line.len() - 1
+    let cr = end > 1 && line[end - 1] == '\r'
+    pretty_push_in(mut out, colour, line[0..if cr { end - 1 } else { end }], RESET)
+    out.push_bytes(line[(if cr { end - 1 } else { end })..])
+}
+
+/// A line without its first letter, with the blanks marked that a rule finds fault with: git's `ws_check_emit`.
+priv fn push_with_blanks(mut out: std.bytes.Bytes, line: [u8], rules: u32, own: str, bad: str) {
+    let len = line.len() - 1
+    if (rules & CR_AT_EOL) != 0 && len > 0 && line[len - 1] == '\r' { len -= 1 }
+    let end = len
+    if (rules & BLANK_AT_EOL) != 0 { while end > 0 && pretty_space(line[end - 1]) { end -= 1 } }
+    let done: u64 = 0
+    let i: u64 = 0
+    while i < end {
+        if line[i] == ' ' { i += 1; continue }
+        if line[i] != '\t' { break }
+        if (rules & SPACE_BEFORE_TAB) != 0 && done < i {
+            pretty_push_in(mut out, bad, line[done..i], RESET)
+            out.push_byte('\t')
+        } else if (rules & TAB_IN_INDENT) != 0 {
+            out.push_bytes(line[done..i])
+            pretty_push_in(mut out, bad, line[i..i + 1], RESET)
+        } else { out.push_bytes(line[done..i + 1]) }
+        i += 1
+        done = i
+    }
+    if (rules & INDENT_WITH_SPACES) != 0 && i - done >= (rules & TAB_WIDTH).to_u64() {
+        pretty_push_in(mut out, bad, line[done..i], RESET)
+        done = i
+    }
+    if end > done { pretty_push_in(mut out, own, line[done..end], RESET) }
+    if len > end { pretty_push_in(mut out, bad, line[end..len], RESET) }
+    out.push_bytes(line[len..])
+}
+
+/// `@@ -1,2 +3,4 @@ text`, git's `emit_hunk_header`.
+priv fn push_hunk_line(mut out: std.bytes.Bytes, line: [u8], k: Colours) fails { NeedsGit } {
+    let numbers = std.bytes.find(line, 2, line.len(), b"@@") + 2
+    let end = line.len() - 1
+    // git takes a line break off, and then what stands behind a carriage return one place further on. Whether this text ended with
+    // its line or with half a character is not known here, and that matters when it ends with a carriage return.
+    if end > numbers && line[end - 1] == '\r' { fail NeedsGit { why: "a carriage return behind the @@ of a hunk" } }
+    if line[end - 2] == '\r' { end -= 1 }
+    pretty_push_in(mut out, k.frag, line[0..numbers], RESET)
+    let text = numbers
+    while text < end && (line[text] == ' ' || line[text] == '\t') { text += 1 }
+    if text > numbers { pretty_push_in(mut out, k.context, line[numbers..text], RESET) }
+    if text < end { pretty_push_in(mut out, k.func, line[text..end], RESET) }
+    out.push_bytes(line[end..])
+}

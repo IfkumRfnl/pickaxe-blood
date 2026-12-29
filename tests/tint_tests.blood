@@ -1,0 +1,70 @@
+/// Patches in colour. tools/fuzz compares hundreds of thousands of them with git; these are the rules one by one, with what git 2.98
+/// prints.
+namespace pickaxe
+
+const C: str = "\x1b[m"
+const GREEN: str = "\x1b[32m"
+const BAD: str = "\x1b[41m"
+
+/// The lines of a hunk in colour, with these rules for blanks and marks in these lines.
+priv fn tinted(patch: str, before: str, after: str, blanks: str, marks: str, version: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    let colours = Colours {}
+    let t = Tint { colours, blanks: blanks_from(blanks, version), marks: marks_from(marks) ?? 0, version }
+    try { t.push(patch, before, after, mut out)? } catch { NeedsGit { why } => return "git: $why" }
+    std.text.from_utf8_lossy(out)
+}
+
+test "a patch in colour" {
+    let header: str = "diff --git a/x y b/x y\nindex 1111111..2222222 100644\n--- a/x y\t\n+++ b/x y\t\n"
+    assert tinted("$header@@ -1,2 +1,2 @@ int f()\n one\n-two\r\n+two\n", "one\ntwo\r\n", "one\ntwo\n", "", "default", 2_098)
+        == "\x1b[1mdiff --git a/x y b/x y$C\n\x1b[1mindex 1111111..2222222 100644$C\n\x1b[1m--- a/x y$C\t\n\x1b[1m+++ b/x y$C\t\n\x1b[36m@@ -1,2 +1,2 @@$C $C${""}int f()$C\n one$C\n\x1b[31m-two$C\r\n$GREEN+$C${GREEN}two$C\n"
+    assert tinted("diff --git a/x b/x\nBinary files a/x and b/x differ\n", "", "", "", "default", 2_098) == "\x1b[1mdiff --git a/x b/x$C\nBinary files a/x and b/x differ\n"
+}
+
+test "blanks that should not be there" {
+    let after: str = "one\n \ttwo  \n\tx\r\n        y\n\n \n"
+    let patch: str = "@@ -1,2 +1,6 @@\n one\n-two\n+ \ttwo  \n+\tx\r\n+        y\n+\n+ \n"
+    let start: str = "\x1b[36m@@ -1,2 +1,6 @@$C\n one$C\n\x1b[31m-two$C\n$GREEN+$C$BAD $C\t"
+    assert tinted(patch, "one\ntwo\n", after, "", "default", 2_098)
+        == "$start${GREEN}two$C$BAD  $C\n$GREEN+$C\t${GREEN}x$C$BAD\r$C\n$GREEN+$C$GREEN        y$C\n$BAD+$C\n$BAD+ $C\n"
+    assert tinted(patch, "one\ntwo\n", after, "cr-at-eol,tab-in-indent,-blank-at-eof", "default", 2_098)
+        == "$start${GREEN}two$C$BAD  $C\n$GREEN+$C$BAD\t$C${GREEN}x$C\r\n$GREEN+$C$GREEN        y$C\n$GREEN+$C\n$GREEN+$C$BAD $C\n"
+    assert tinted("@@ -1 +1 @@\n-        y\n+    z\n", "        y\n", "    z\n", "indent,tabwidth=4", "all", 2_098)
+        == "\x1b[36m@@ -1 +1 @@$C\n\x1b[31m-$C$BAD        $C\x1b[31my$C\n$GREEN+$C$BAD    $C${GREEN}z$C\n"
+    assert tinted("@@ -1 +1 @@\n-y \n+z \n", "y \n", "z \n", "", "none", 2_098) == "\x1b[36m@@ -1 +1 @@$C\n\x1b[31m-y $C\n$GREEN+z $C\n"
+}
+
+test "a file that ends in the middle of a line" {
+    let patch: str = "@@ -1 +1 @@\n-y\n\\ No newline at end of file\n+z\n\\ No newline at end of file\n"
+    let start: str = "\x1b[36m@@ -1 +1 @@$C\n\x1b[31m-y$C\n\\ No newline at end of file$C\n$GREEN+$C${GREEN}z$C\n"
+    assert tinted(patch, "y", "z", "", "default", 2_098) == "$start\\ No newline at end of file$C\n"
+    assert tinted(patch, "y", "z", "incomplete-line", "default", 2_098) == "$start$BAD\\ No newline at end of file$C\n"
+    assert tinted(patch, "y", "z", "incomplete-line", "default", 2_052) == "$start\\ No newline at end of file$C\n"
+}
+
+test "text behind the @@" {
+    let grey: str = "\x1b[36m@@ -1 +1 @@$C"
+    assert tinted("@@ -1 +1 @@ a@@ b\n", "", "", "", "none", 2_098) == "$grey ${C}a@@ b$C\n"
+    // git cuts off one byte too many there.
+    assert tinted("@@ -1 +1 @@ ab\rc\n", "", "", "", "none", 2_098) == "$grey ${C}ab\r${C}c\n"
+    assert tinted("@@ -1 +1 @@ ab\r\n", "", "", "", "none", 2_098).starts_with("git: ")
+}
+
+test "rules for blanks, by name and by their first letters" {
+    assert blanks_from("", 2_098) == USUAL_BLANKS && blanks_from(",, ,", 2_098) == USUAL_BLANKS
+    assert blanks_from("-trail", 2_098) == SPACE_BEFORE_TAB | 8
+    assert blanks_from("-blank", 2_098) == USUAL_BLANKS ^ BLANK_AT_EOL
+    assert blanks_from("tab,-s,tabwidth=12", 2_098) == BLANK_AT_EOL | BLANK_AT_EOF | TAB_IN_INDENT | 12
+    // An empty word ends them all.
+    assert blanks_from("-,cr", 2_098) == USUAL_BLANKS
+    assert blanks_from("inc", 2_098) == USUAL_BLANKS | INCOMPLETE_LINE && blanks_from("inc", 2_052) == USUAL_BLANKS
+    assert blanks_for(UNSPECIFIED, 7, 2_098) == 7 && blanks_for(UNSET, CR_AT_EOL | 5, 2_098) == 5
+    assert blanks_for(SET, CR_AT_EOL | 5, 2_098) == BLANK_AT_EOL | BLANK_AT_EOF | SPACE_BEFORE_TAB | INDENT_WITH_SPACES | INCOMPLETE_LINE | 5
+    assert blanks_for("cr", 5, 2_098) == USUAL_BLANKS | CR_AT_EOL
+}
+
+test "where blanks are marked" {
+    assert marks_from("") == .Some(0) && marks_from("default") == .Some(MARK_NEW) && marks_from("all,none,old,new") == .Some(MARK_NEW | MARK_OLD) && marks_from("context,") == .Some(MARK_CONTEXT)
+    for v in ["x", ",new", "New", "old new"] { assert marks_from(v) is .None }
+}

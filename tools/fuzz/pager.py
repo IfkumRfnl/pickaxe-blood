@@ -1,5 +1,8 @@
 """What GIT_PAGER_IN_USE changes: colours, the names of refs and dates with `auto:`, together with the settings that have a say in
-them. A part of the questions of every fuzzer gets some of this. Most of what is drawn has to be answered by the program itself."""
+them. A part of the questions of every fuzzer gets some of this, FUZZ_PAGER=0.9 of them if that is set. Most of what is drawn has
+to be answered by the program itself."""
+import os
+
 from common import pick
 
 IN_USE = [(30, "1"), (12, "true"), (3, "yes"), (3, "ON"), (3, "0"), (2, "false"), (1, ""), (1, "no"), (0.5, "2"), (0.2, "00"), (0.5, "maybe"), (0.2, " 1")]
@@ -53,7 +56,7 @@ def variables(rng):
 
 def some(rng, chance=0.35):
     """(variables, settings): of a pager, now and then only the settings, and mostly nothing."""
-    x = rng.random()
+    x, chance = rng.random(), float(os.environ.get("FUZZ_PAGER", chance))
     if x < chance:
         return variables(rng), settings(rng)
     return ({}, settings(rng)) if x < chance + 0.05 else ({}, [])

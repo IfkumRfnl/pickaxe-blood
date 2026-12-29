@@ -373,7 +373,7 @@ pub fn blanks_in_order(v: str) -> bool {
         let off = from < part.len() && part.byte(from) == '-'
         let name: str = part[from + (if off { 1 } else { 0 })..]
         if name.is_empty() { continue }
-        if name.starts_with("tabwidth=") { if !(name.len() == 10 && name.byte(9) >= '1' && name.byte(9) <= '9') { return false } }
+        if name.starts_with("tabwidth=") { let n = std.num.parse_u64(name[9..]) ?? 0; if n < 1 || n > 63 || name.len() > 11 || name.byte(9) < '1' || name.byte(9) > '9' { return false } }
         let k = rules.find_index({ r => r.starts_with(name) }) ?? rules.len()
         if k == 6 { tabs = !off } else if k == 2 { spaces = !off }
     }
@@ -427,6 +427,8 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         else if k == "diff.algorithm" { ok = w == "myers" || w == "default" || w == "minimal" || w == "patience" || w == "histogram" }
         else if k == "diff.submodule" { ok = v == "short" || v == "log" || v == "diff" }
         else if k == "diff.colormoved" { ok = v == "no" || v == "default" || v == "blocks" || v == "zebra" || v == "dimmed-zebra" || v == "plain" || v == "true" || v == "false" }
+        else if k == "diff.wserrorhighlight" { ok = marks_from(v) is .Some(_) }
+        else if k == "diff.colormovedws" { ok = v == "no" || v == "ignore-space-change" || v == "ignore-space-at-eol" || v == "ignore-all-space" || v == "allow-indentation-change" }
         else if k == "diff.renames" { ok = w == "copies" || w == "copy"; if !ok { let _ = read_flag(k, v)?; ok = true } }
         else if k == "diff.srcprefix" || k == "diff.dstprefix" { ok = !v.starts_with("/") }
         else { ok = k == "diff.relative" || k == "diff.tool" || k == "diff.guitool" || k == "diff.external" }

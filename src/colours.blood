@@ -22,6 +22,11 @@ pub struct Colours {
     pub commit: str = "\x1b[33m"
     pub old: str = "\x1b[31m"
     pub new: str = "\x1b[32m"
+    pub meta: str = "\x1b[1m"
+    pub frag: str = "\x1b[36m"
+    pub func: str = ""
+    pub context: str = ""
+    pub blank: str = "\x1b[41m"
     /// `color.decorate.*`
     pub branch: str = "\x1b[1;32m"
     pub remote: str = "\x1b[1;31m"
@@ -76,6 +81,8 @@ priv fn sequence_of(v: str) -> str fails { Handoff } {
 /// `color.diff.SLOT`, or `diff.color.SLOT`.
 priv fn Colours.set_diff(mut k: Colours, slot: str, v: str) fails { Handoff } {
     if slot == "commit" { k.commit = sequence_of(v)? } else if slot == "old" { k.old = sequence_of(v)? } else if slot == "new" { k.new = sequence_of(v)? }
+    else if slot == "meta" { k.meta = sequence_of(v)? } else if slot == "frag" { k.frag = sequence_of(v)? } else if slot == "func" { k.func = sequence_of(v)? }
+    else if slot == "context" || slot == "plain" { k.context = sequence_of(v)? } else if slot == "whitespace" { k.blank = sequence_of(v)? }
 }
 
 priv fn Colours.set_names(mut k: Colours, slot: str, v: str) fails { Handoff } {

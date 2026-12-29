@@ -1,5 +1,6 @@
 /// The one git attribute that changes a search: `diff`. It says whether a file counts as text or
-/// binary, or goes through a converter before git looks at it. A port of the lookup in attr.c.
+/// binary, or goes through a converter before git looks at it. And `whitespace`, which matters for the
+/// colours of a patch. A port of the lookup in attr.c.
 namespace pickaxe
 
 /// How a path's content is treated.
@@ -263,9 +264,17 @@ pub fn Attributes.about(mut a: Attributes, path: [u8]) -> About needs { std.sys.
     let base = path.len()
     while base > 0 && path[base - 1] != '/' { base -= 1 }
     a.enter(path[0..base])?
-    let v = a.value_of(path, base)
+    let v = a.value_of(path, base, "diff")
     let kind = std.num.min(a.kind_of(v), AS_CONVERTED)
     About { kind, driver: if v == SET || v == UNSET { "" } else if v == UNSPECIFIED { "default" } else { move v } }
+}
+
+/// What `whitespace` says about a path, see `blanks_for`.
+pub fn Attributes.blanks(mut a: Attributes, path: [u8]) -> str needs { std.sys.Fs } fails { Handoff } {
+    let base = path.len()
+    while base > 0 && path[base - 1] != '/' { base -= 1 }
+    a.enter(path[0..base])?
+    a.value_of(path, base, "whitespace")
 }
 
 struct AttrFound { names: Vec<str>, values: Vec<str> }
@@ -306,10 +315,10 @@ priv fn Attributes.expand_from(a: Attributes, f: AttrFile, name: str, mut found:
     false
 }
 
-priv fn Attributes.look_up(a: Attributes, path: [u8], base: u64) -> u8 { a.kind_of(a.value_of(path, base)) }
+priv fn Attributes.look_up(a: Attributes, path: [u8], base: u64) -> u8 { a.kind_of(a.value_of(path, base, "diff")) }
 
-/// The value of `diff` for a path whose last part begins at `base`.
-priv fn Attributes.value_of(a: Attributes, path: [u8], base: u64) -> str {
+/// The value of an attribute for a path whose last part begins at `base`.
+priv fn Attributes.value_of(a: Attributes, path: [u8], base: u64, name: str) -> str {
     let found = AttrFound { names: [], values: [] }
     a.apply(a.info, path, base, mut found)
     let up = base
@@ -321,7 +330,7 @@ priv fn Attributes.value_of(a: Attributes, path: [u8], base: u64) -> str {
     }
     let k = a.below.len()
     while k > 0 { k -= 1; a.apply(a.below[k], path, base, mut found) }
-    let at = found.get("diff")
+    let at = found.get(name)
     if at == std.u64.MAX { UNSPECIFIED.clone() } else { found.values[at].clone() }
 }
 
