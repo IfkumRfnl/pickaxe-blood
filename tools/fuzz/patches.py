@@ -468,7 +468,7 @@ def attributes(rng, languages=True):
         out.append(b"\"with blank*\" -diff")
     for _ in range(rng.choice([0, 0, 1, 2, 4])):
         what = rng.choice([b"* diff=" + rng.choice(list(LINES)).encode(), b"*.txt -diff", b"*.x diff", b"*.n binary", b"src/** -diff", b"*.bin diff", b"*.c !diff", b"src/* diff", b"[attr]made -diff\n*.txt made", b"* diff",
-                           b"*.txt diff=own", b"*.c diff=own", b"* diff=own", b"*.py diff=own", b"*.txt diff=nobody", b"lib/** diff=own2", b"*.c text eol=crlf", b"* whitespace=-trailing-space", b"*.C -text", b"f* diff=cpp",
+                           b"*.txt diff=own", b"*.c diff=own", b"* diff=own", b"*.py diff=own", b"*.txt diff=nobody", b"lib/** diff=own2", b"*.c text eol=crlf", b"* whitespace=-trailing-space", b"* whitespace=trail,space", b"*.c whitespace=cr", b"*.txt whitespace=tabwidth=3,-indent", b"* -whitespace", b"* whitespace", b"*.x whitespace=nope", b"*.py whitespace=tabwidth=0", b"*.C -text", b"f* diff=cpp",
                            b"*.md -diff", b"*.txt diff=default", b"*.x diff=set", b"*.x diff="])
         out.insert(rng.randrange(len(out) + 1), what)
     if rng.random() < 0.5:

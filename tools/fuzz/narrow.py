@@ -148,7 +148,7 @@ class Both:
         this one has it open."""
         env, other = self.program_env(q, index, switches, no_git), None
         if rewriter is not None and index:
-            other = subprocess.Popen(self.o.program + ["log", "-Sno such text", "--all", "--format=%h"], env={**env, **rewriter, "PICKAXE_WAY": "index"}, cwd=self.top, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            other = subprocess.Popen(self.o.program + ["log", "-Sno such text", "--all", "--format=%h"], env={**env, **rewriter, "PICKAXE_WAY": "index", "PICKAXE_NO_GIT": "1"}, cwd=self.top, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             time.sleep(ahead)
         try:
             return run(self.o.program + ["log"] + q.args, env, self.top, self.o.timeout * 2)

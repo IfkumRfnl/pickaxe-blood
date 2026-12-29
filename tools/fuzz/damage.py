@@ -80,6 +80,10 @@ def harm(rng, path):
 def is_right(want, got, before):
     if got.code is None or got.code < 0:
         return False
+    if got.same(want):   # an object that says something else than it did can change git's answer too, before git stops
+        return True
+    if want.code is not None and want.code < 0 and got.code == 128 - want.code:   # git died of a signal, for us as well: as a shell says it
+        return got.out == want.out
     if want.code != 0 and before.code == 0 and not before.out.startswith(got.out):
         return False
     if got.handed is not None:
@@ -98,6 +102,7 @@ def main():
     p.add_argument("--save", default="fuzz-failures")
     p.add_argument("--prints", action="store_true", help="most questions print patches, --stat and the like")
     o = p.parse_args()
+    o.save = os.path.abspath(o.save)   # now: each question is asked in another folder
     git, program, top, count = find_git(o.git), os.path.abspath(o.program), new_scratch("damage-"), collections.Counter()
     seed, end = o.seed, time.time() + o.time
     while time.time() < end:
@@ -144,7 +149,7 @@ def main():
                         count["git does not agree with itself"] += 1
                         continue
                     count["DIFFERENT"] += 1
-                    keep = os.path.join(os.path.abspath(o.save), "damage%d-%d" % (seed, i))
+                    keep = os.path.join(o.save, "damage%d-%d" % (seed, i))
                     shutil.copytree(root, keep, symlinks=True, dirs_exist_ok=True)
                     print("DIFFERENT %s %s %s\n  git     %r\n  program %r" % (keep, quote_all(args), {k: v for k, v in more.items() if k != "PICKAXE_CACHE_DIR"},
                           (want.code, want.out[-150:], want.err[-200:]), (got.code, got.out[-150:], got.err[-200:])), flush=True)

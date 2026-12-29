@@ -24,6 +24,7 @@ LIMITS = [["a"], ["a"], ["b"], ["a/x"], ["a/x"], ["c"], ["a/x", "c"], ["b/d"], [
           [b"\xe9"], [b"b/d2/\xc3\xa9"]]
 GRAPHS = ["none", "none", "none", "none", "none", "", "bloom", "bloom", "bloom", "split", "split-bloom", "split-bloom", "part", "part"]
 START = 1700000000
+WAYS = ["direct", "index", "newest"]    # wide.py asks in others
 
 
 def build(rng, root, git):
@@ -153,9 +154,9 @@ def walk_seed(o, seed, deadline):
         for i in range(o.queries):
             query, want = question(rng, len(repo.commits)), None
             query.args[:0] = prints.some(rng, o.prints)
-            for way in ([o.set["PICKAXE_WAY"]] if "PICKAXE_WAY" in o.set else ["direct", "index", "newest"]):
+            for way in ([o.set["PICKAXE_WAY"]] if "PICKAXE_WAY" in o.set else WAYS):
                 index = rng.random() < 0.5
-                asker.settings = {**settings.next(), "PICKAXE_WAY": way}
+                asker.settings = {**settings.next(), "PICKAXE_WAY": way} if way else {k: v for k, v in settings.next().items() if k != "PICKAXE_WAY"}
                 if index:
                     asker.remember()
                 kind, want, got = check(asker, query, index, True, want)
