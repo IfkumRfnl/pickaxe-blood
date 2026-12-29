@@ -19,7 +19,7 @@ from collections import Counter
 
 import gen_repo
 import prints
-from common import SETTINGS, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run
+from common import SETTINGS, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run, side_job
 from compare import difference, first_difference, same_family
 
 now, numbers = time.time, itertools.count()
@@ -114,16 +114,20 @@ class Both:
                 items = [x for x in items if x[0].lower() != "core.attributesfile"] + [("core.attributesFile", path)]
             items = [(k, order if v == ".order" else v) for k, v in items]
             return {**self.env, **prints.config_variables(items), **q.env}
-        if self.written != (q.settings, q.attributes):
+        if self.written != (q.settings, q.attributes, q.place):
             with open(os.path.join(self.top, ".git/config"), "w") as f:
                 f.write(CONFIG + prints.config_text(q.settings))
-            path = os.path.join(self.top, ".gitattributes")
-            if q.attributes:
-                with open(path, "wb") as f:
+            places = {"work tree": ".gitattributes", "git's index": ".git/index", "info folder": ".git/info/attributes"}
+            for path in places.values():
+                if os.path.exists(os.path.join(self.top, path)):
+                    os.unlink(os.path.join(self.top, path))
+            if q.attributes and q.place == "git's index":   # as after a checkout that left this file out
+                blob = side_job([self.o.git, "hash-object", "-w", "--stdin"], self.env, self.top, q.attributes)[1].decode().strip()
+                side_job([self.o.git, "update-index", "--add", "--cacheinfo", "100644,%s,.gitattributes" % blob], self.env, self.top)
+            elif q.attributes:
+                with open(os.path.join(self.top, places[q.place]), "wb") as f:
                     f.write(q.attributes)
-            elif os.path.exists(path):
-                os.unlink(path)
-            self.written = (list(q.settings), q.attributes)
+            self.written = (list(q.settings), q.attributes, q.place)
         return {**self.env, **q.env}
 
     def git(self, q):

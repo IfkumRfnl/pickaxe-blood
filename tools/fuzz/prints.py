@@ -41,7 +41,7 @@ def just(option):
 
 FORMS = [(26, patch), (13, stat), (5, just(b"--numstat")), (4, just(b"--shortstat")), (4, just(b"--summary")), (4, just(b"--compact-summary")), (3, just(b"--name-only")),
          (3, just(b"--name-status")), (6, just(b"--raw")), (2, just(b"--patch-with-stat")), (2, just(b"--patch-with-raw"))]
-PREFIXES = [b"", b"x/", b"old ", b"a", b"\xc3\xbc/", b"q\"", b"\t", b"very/long/prefix/of/a/folder/"]
+PREFIXES = [b"", b"/", b"/abs/", b"x/", b"old ", b"a", b"\xc3\xbc/", b"q\"", b"\t", b"very/long/prefix/of/a/folder/"]
 
 # What changes the look of those, each with its own chance.
 MANNERS = [
@@ -108,7 +108,7 @@ def some(rng, often=False, stays=0.03):
 
 ALGORITHMS = ["histogram", "patience", "minimal", "myers", "default"]
 SETTINGS = [
-    (2, "diff.noprefix", ["true", "true", "false"]), (2, "diff.mnemonicPrefix", ["true", "true", "false"]), (1.5, "diff.srcPrefix", ["x/", "", "old\t", "q\"", "\u00fc/"]), (1.5, "diff.dstPrefix", ["y/", "", "new "]),
+    (2, "diff.noprefix", ["true", "true", "false"]), (2, "diff.mnemonicPrefix", ["true", "true", "false"]), (1.5, "diff.srcPrefix", ["x/", "/", "/x/", "", "old\t", "q\"", "\u00fc/"]), (1.5, "diff.dstPrefix", ["y/", "/y", "", "new "]),
     (4, "diff.context", ["0", "1", "2", "5", "10", "40", "1k"]), (3, "diff.interHunkContext", ["0", "1", "2", "3", "7", "30"]), (4, "diff.algorithm", ALGORITHMS),
     (2, "diff.renames", ["false", "true", "copies", "copy"]), (2, "diff.renameLimit", ["0", "1", "2", "4", "100"]), (0.7, "diff.relative", ["true", "false"]), (1, "diff.submodule", ["log", "diff", "short"]),
     (1, "diff.wsErrorHighlight", ["all", "none", "old,new"]), (2, "diff.suppressBlankEmpty", ["true", "false"]), (1, "diff.ignoreSubmodules", ["all", "none", "dirty", "untracked"]),
@@ -122,7 +122,17 @@ SETTINGS = [
     (0.3, "color.ui", ["always", "false", "auto"]), (0.3, "color.diff", ["always", "false"]), (0.3, "submodule.recurse", ["true"]), (0.2, "diff.nobodyKnows", ["1"]), (0.3, "log.showSignature", ["false"]),
 ]
 REFUSED = [("diff.context", "-1"), ("diff.context", "x"), ("diff.interHunkContext", "-2"), ("diff.algorithm", "nope"), ("diff.renames", "maybe"), ("diff.statNameWidth", "x"), ("diff.noprefix", "2x"), ("diff.wsErrorHighlight", "x"),
-           ("diff.submodule", "x"), ("core.abbrev", "2"), ("core.abbrev", "x"), ("diff.colorMoved", "x"), ("diff.indentHeuristic", "x"), ("core.bigFileThreshold", "x"), ("diff.suppressBlankEmpty", "x"), ("diff.statGraphWidth", "3x")]
+           ("diff.submodule", "x"), ("core.abbrev", "2"), ("core.abbrev", "x"), ("diff.colorMoved", "x"), ("diff.indentHeuristic", "x"), ("core.bigFileThreshold", "x"), ("diff.suppressBlankEmpty", "x"), ("diff.statGraphWidth", "3x"),
+           # Numbers that begin with a zero, and what is no business of `git log` but ends it all the same.
+           ("diff.context", "010"), ("diff.context", "0x3"), ("diff.context", "+2"), ("diff.context", " 2"), ("diff.interHunkContext", "010"), ("diff.renameLimit", "010"), ("diff.renameLimit", "-5"), ("diff.statGraphWidth", "010"), ("diff.statNameWidth", "-3"),
+           ("core.abbrev", "010"), ("core.abbrev", "0x7"), ("core.bigFileThreshold", "010"), ("core.bigFileThreshold", "1t"), ("core.compression", "99"), ("core.compression", "x"), ("core.looseCompression", "-2"), ("core.packedGitLimit", "1z"),
+           ("core.packedGitWindowSize", "x"), ("core.deltaBaseCacheLimit", "x"), ("core.whitespace", "nope"), ("core.whitespace", "tabwidth=0"), ("core.whitespace", "tabwidth=64"), ("core.whitespace", "tab-in-indent,indent-with-non-tab"), ("core.eol", "x"),
+           ("core.autocrlf", "x"), ("core.safecrlf", "x"), ("core.checkStat", "x"), ("core.quotePath", "x"), ("core.bare", "x"), ("core.fileMode", "x"), ("core.commentChar", ""), ("core.commentChar", "\n"), ("core.createObject", "x"), ("core.fsync", "nope"),
+           ("core.fsyncMethod", "x"), ("core.sharedRepository", "x"), ("core.logAllRefUpdates", "x"), ("core.disambiguate", "x"), ("core.notesRef", "x"), ("core.protectHFS", "x"), ("pack.windowMemory", "x"), ("pack.packSizeLimit", "1z"), ("pack.threads", "x"),
+           ("pack.threads", "-1"), ("pack.compression", "77"), ("pack.indexVersion", "9"), ("pack.readReverseIndex", "x"), ("push.default", "nope"), ("push.gpgSign", "x"), ("color.diff", "x"), ("color.ui", "x"), ("color.diff.new", "nocolor"), ("color.diff.nope", "red"),
+           ("color.decorate.branch", "x y z w"), ("color.pager", "x"), ("log.date", "x"), ("log.decorate", "x"), ("log.diffMerges", "x"), ("log.showRoot", "x"), ("format.pretty", "x"), ("i18n.logOutputEncoding", "x"), ("mailmap.file", "/nowhere"), ("grep.patternType", "x"),
+           ("submodule.recurse", "x"), ("diff.dirstat", "x"), ("diff.wordRegex", "("), ("diff.orderFile", ""), ("diff.external", ""), ("diff.srcPrefix", "a\\b"), ("merge.renames", "x"), ("gc.auto", "x"), ("status.renames", "x"), ("index.threads", "x"), ("feature.manyFiles", "x"),
+           ("extensions.nobodyKnows", "1"), ("attr.tree", "HEAD"), ("attr.tree", "nope"), ("commitGraph.changedPathsVersion", "x"), ("interactive.diffFilter", "x"), ("advice.nope", "x"), ("branch.autoSetupMerge", "x"), ("pager.log", "x"), ("uploadpack.x", "")]
 VARIABLES = [(1.2, "COLUMNS", ["1", "10", "30", "60", "100", "132", "200", "1000", "0", "-5", "x", ""]), (0.6, "GIT_DIFF_OPTS", ["-u0", "-u1", "--unified=5", "-U5", "--unified=0", "nonsense", ""]),
              (0.5, "GIT_EXTERNAL_DIFF", ["/bin/true", "echo", "/nowhere/program", ""]), (1.5, "LC_ALL", ["C", "en_US.UTF-8", "de_DE.ISO-8859-1", "POSIX", ""]), (0.1, "GIT_PAGER_IN_USE", ["true"]), (0.3, "TERM", ["dumb", "xterm"])]
 
@@ -135,7 +145,7 @@ def settings(rng, usual=0.45):
     for _ in range(pick(rng, [(5, 1), (3, 2), (2, 3), (1, 6)])):
         name, values = pick(rng, [(w, (n, v)) for w, n, v in SETTINGS])
         out[name] = rng.choice(values)
-    if rng.random() < 0.015:
+    if rng.random() < 0.05:
         out.update([rng.choice(REFUSED)])
     return list(out.items())
 
@@ -173,13 +183,15 @@ class Question:
     """groups: the options in their order, each a list of arguments; one of them says what to look for. Everything else that the
     answer depends on is here as well: settings, attributes and the environment."""
 
-    def __init__(self, groups, revs=(), paths=(), settings=(), attributes=b"", env=None):
+    def __init__(self, groups, revs=(), paths=(), settings=(), attributes=b"", env=None, place="work tree"):
+        """place: where the attributes are, in the work tree, in git's index alone or in info/attributes."""
+        self.place = place
         self.groups, self.revs, self.paths = [list(g) for g in groups if g], list(revs), list(paths)
         self.settings, self.attributes, self.env = list(settings), attributes, dict(env or {})
 
     def but(self, **changed):
         """The same with something changed."""
-        return Question(**{**{k: getattr(self, k) for k in ("groups", "revs", "paths", "settings", "attributes", "env")}, **changed})
+        return Question(**{**{k: getattr(self, k) for k in ("groups", "revs", "paths", "settings", "attributes", "env", "place")}, **changed})
 
     @property
     def args(self):
@@ -187,17 +199,17 @@ class Question:
 
     def __str__(self):
         more = ["%s=%s" % x for x in self.env.items()] + ["-c %s" % quote_all(["%s=%s" % x]) for x in self.settings]
-        return " ".join(more + ["log"]) + " " + quote_all(self.args) + ("\n  attributes %s" % quote_all([self.attributes]) if self.attributes else "")
+        return " ".join(more + ["log"]) + " " + quote_all(self.args) + ("\n  attributes, in the %s: %s" % (self.place, quote_all([self.attributes])) if self.attributes else "")
 
     def save(self):
         text = lambda x: x.decode("latin-1")
         return {"groups": [[text(a) for a in g] for g in self.groups], "revs": [text(a) for a in self.revs], "paths": [text(a) for a in self.paths],
-                "settings": self.settings, "attributes": text(self.attributes), "env": self.env}
+                "settings": self.settings, "attributes": text(self.attributes), "env": self.env, "place": self.place}
 
     @classmethod
     def load(cls, d):
         data = lambda x: x.encode("latin-1")
-        return cls([[data(a) for a in g] for g in d["groups"]], [data(a) for a in d["revs"]], [data(a) for a in d["paths"]], [tuple(x) for x in d["settings"]], data(d["attributes"]), d["env"])
+        return cls([[data(a) for a in g] for g in d["groups"]], [data(a) for a in d["revs"]], [data(a) for a in d["paths"]], [tuple(x) for x in d["settings"]], data(d["attributes"]), d["env"], d.get("place", "work tree"))
 
 
 def look(rng, letters=b" ae"):

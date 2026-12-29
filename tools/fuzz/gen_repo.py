@@ -88,6 +88,10 @@ ATTRIBUTE_DRIVERS = """[diff "tc"]
 """
 
 
+REVERSED = [(3, "another order"), (3, "two in each other's place"), (1, "backwards"), (2, "past the end"), (1, "one over and over"), (2, "of another pack"), (2, "cut"), (1, "empty"), (1, "more behind it"), (1, "a wrong sum"),
+            (1, "another version"), (1, "another hash"), (1, "another name")]
+
+
 class Store:
     """Objects by id, and the ways to put them on disk."""
 
@@ -131,9 +135,9 @@ class Store:
                 with open(path, "wb") as f:
                     f.write(zlib.compress(b"%s %d\0" % (kind, len(data)) + data, level))
 
-    def write_pack(self, objdir, oids, rng, delta="none", idx_version=2, promisor=False, level=1):
+    def write_pack(self, objdir, oids, rng, delta="none", idx_version=2, promisor=False, level=1, odd_rev=0):
         """A pack and its index. delta: none, ofs (bases first), ref (in any order), mix; chains get as deep as the
-        history of similar objects."""
+        history of similar objects. odd_rev: the chance of a .rev file that is wrong."""
         if not oids:
             return None
         kinds = {b"commit": 1, b"tree": 2, b"blob": 3, b"tag": 4}
@@ -201,7 +205,33 @@ class Store:
             f.write(body)
         with open(name + ".idx", "wb") as f:
             f.write(idx)
+        if idx_version == 2 and rng.random() < 0.7:   # git keeps one since 2.41, and goes without if there is none
+            with open(name + ".rev", "wb") as f:
+                f.write(self.reverse(rows, trailer, pick(rng, REVERSED) if rng.random() < odd_rev else "right", rng))
         return name
+
+    def reverse(self, rows, trailer, how, rng):
+        """The .rev file of a pack: the places in the index in the order of the pack. how: right, or wrong in one way of REVERSED."""
+        order = sorted(range(len(rows)), key=lambda i: rows[i][1])
+        some = rng.randrange(len(order))
+        if how == "another order":
+            rng.shuffle(order)
+        elif how == "two in each other's place":
+            other = rng.randrange(len(order))
+            order[some], order[other] = order[other], order[some]
+        elif how == "backwards":
+            order.reverse()
+        elif how == "past the end":
+            order[some] = rng.choice([len(order), 0x7fffffff, 0xffffffff])
+        elif how == "one over and over":
+            order = [order[some]] * len(order)
+        elif how == "of another pack":   # as large, or not
+            order = (order + [0])[:rng.choice([len(order), len(order) + 1, max(1, len(order) - 1)])]
+            trailer = bytes(len(trailer))
+        head = {"another version": struct.pack(">II", 2, 1), "another hash": struct.pack(">II", 1, 2 if self.algo == "sha1" else 1)}.get(how, struct.pack(">II", 1, 1 if self.algo == "sha1" else 2))
+        data = b"RIDX" + head + struct.pack(">%dI" % len(order), *order) + trailer
+        data += self.new(data).digest()
+        return {"cut": data[:rng.randrange(len(data))], "empty": b"", "more behind it": data + b"\0" * rng.choice([1, 4, 20]), "a wrong sum": data[:-1] + bytes([data[-1] ^ 1]), "another name": b"XDIR" + data[4:]}.get(how, data)
 
 
 def offset_varint(n):
