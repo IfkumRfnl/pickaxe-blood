@@ -70,9 +70,8 @@ pub struct LazyCommits {
     rounds: u64
     steps: u64
     compared: u64
-    /// How many commits the walk has gone by, and from where to where in the graph it can leap over how many that change nothing.
+    /// How many commits the walk has gone by.
     passed: u64
-    leaps: Map<u32, (u32, u32)>
     /// Nobody wants to know more once this many commits have been found to change something.
     most: u64
     too_many: bool
@@ -119,7 +118,7 @@ pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool
     let s = LazyCommits {
         st, limits, first_parent, layers: move layers, total, place: Vec.filled(total / PAGE + 1, []), others: Oids.new(), trees: [], other_place: [],
         from: [], dates: [], parent_at: [], parent_n: [], parents: [], state: [], later: Map.new(), filter,
-        reader: Reader.new(st.sizes.reader(4_000_000)), scouts: [], ahead: 1, reach: st.sizes.ahead, rounds: 0, steps: 0, compared: 0, passed: 0, leaps: Map.new(), most, too_many: false,
+        reader: Reader.new(st.sizes.reader(4_000_000)), scouts: [], ahead: 1, reach: st.sizes.ahead, rounds: 0, steps: 0, compared: 0, passed: 0, most, too_many: false,
         surveyed: false, stages: false, gone: 0, horizon: std.i64.MAX, marks: [], every: 0, sample: [], packs: [], ready: false, helpers: 0, helped: 0, errands: 0, oldest: -1, changed: Map.new(), files: History.new(),
     }
     s.hire(workers)
@@ -509,20 +508,19 @@ pub struct Kept {
     steps: u64
     compared: u64
     passed: u64
-    leaps: Map<u32, (u32, u32)>
     oldest: i64
     changed: Map<u32, (u32, u32)>
     files: History
 }
 
 pub fn LazyCommits.put_away(move s: LazyCommits) -> Kept {
-    let LazyCommits { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, leaps, oldest, changed, files, .. } = move s
-    Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, leaps, oldest, changed, files }
+    let LazyCommits { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, oldest, changed, files, .. } = move s
+    Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, oldest, changed, files }
 }
 
 /// Goes on from there, with the same graph and limits.
 pub fn LazyCommits.take_up(mut s: LazyCommits, move k: Kept) {
-    let Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, leaps, oldest, changed, files } = move k
+    let Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, oldest, changed, files } = move k
     s.place = move place
     s.others = move others
     s.trees = move trees
@@ -543,7 +541,6 @@ pub fn LazyCommits.take_up(mut s: LazyCommits, move k: Kept) {
     s.steps = steps
     s.compared = compared
     s.passed = passed
-    s.leaps = move leaps
     s.oldest = oldest
     s.changed = move changed
     s.files = move files
@@ -556,13 +553,10 @@ pub fn LazyCommits.begin(mut s: LazyCommits, w: Walk, o: WalkOptions) {
 }
 
 /// From this place in the graph along the first parents to the next commit that may change something under the limits, as its filter
-/// has it, or is older than `least`, or has something about it that takes a closer look. Also how many lie between.
-priv fn LazyCommits.leap(mut s: LazyCommits, from: u32, least: i64) -> (u32, u64) {
+/// has it, or is older than `least`, or has something about it that takes a closer look. Also how many lie between. `seen`: the flags
+/// of a walk, which goes no further than to the last commit before one that it has come by already.
+priv fn LazyCommits.leap(s: LazyCommits, from: u32, least: i64, seen: [u8]) -> (u32, u64) {
     let .Some(f) = s.filter else { return (from, 0) }
-    if s.leaps.get_cloned(from) is .Some((to, n)) {
-        let k = s.layer(to.to_u64())
-        if s.layers[k].date(to.to_u64() - s.layers[k].first) >= least { return (to, n.to_u64()) }
-    }
     let at = from.to_u64()
     let n: u64 = 0
     let k = s.layer(at)
@@ -576,14 +570,17 @@ priv fn LazyCommits.leap(mut s: LazyCommits, from: u32, least: i64) -> (u32, u64
         }
         let i = at - g.first
         if !fits || g.date(i) < least || !g.filter_is_sound(i) || f.may_change(g.filter(i)) { break }
-        let p = g.first_parent(i, s.total)
-        if p == NONE { break }
-        at = p.to_u64()
-        n += 1
+        let p = g.first_parent(i, s.total).to_u64()
         // A parent in a layer above its child is not what git writes.
-        if at >= g.first + g.count { break }
+        if p >= g.first + g.count { break }
+        if seen.len() > 0 {
+            let page = s.place[p / PAGE].view_of()
+            let c = if page.len() == 0 { 0 } else { page[p % PAGE].to_u64() }
+            if c > 0 && c <= seen.len() && (seen[c - 1] & SEEN) != 0 { break }
+        }
+        at = p
+        n += 1
     }
-    if n > 8 { s.leaps.insert(from, (at.to_u32(), n.to_u32())) }
     (at.to_u32(), n)
 }
 
@@ -591,10 +588,10 @@ priv fn LazyCommits.leap(mut s: LazyCommits, from: u32, least: i64) -> (u32, u64
 /// limits is passed over: those are nearly all commits of a history, and nobody has to give them a number or ask about their parents.
 pub fn LazyCommits.next(mut s: LazyCommits, mut w: Walk, o: WalkOptions) -> u32 needs { std.sys.Fs } fails { Handoff } {
     let c = w.upcoming()
-    if c == NONE || !w.is_single() || s.filter is .None { return c }
+    if c == NONE || !w.is_single() || s.filter is .None || s.limits.is_empty() { return c }
     let from = s.from[c.to_u64()]
     if from >= OTHER || (s.state[c.to_u64()] & FIRST_KNOWN) == FIRST_DIFFERS { return c }
-    let (to, n) = s.leap(from, o.max_age)
+    let (to, n) = s.leap(from, o.max_age, w.flags)
     if n == 0 { return c }
     s.passed += n
     let next = s.at_position(to)
@@ -779,7 +776,7 @@ priv fn LazyCommits.next_stage(mut s: LazyCommits, c: u64, oldest: i64) -> i64 n
 /// From a commit on to the next one that may change something, and how many lie between.
 priv fn LazyCommits.passes(mut s: LazyCommits, c: u64, least: i64) -> (u64, u64) needs { std.sys.Fs } {
     if s.filter is .None || s.from[c] >= OTHER { return (c, 0) }
-    let (to, n) = s.leap(s.from[c], least)
+    let (to, n) = s.leap(s.from[c], least, [])
     if n == 0 { return (c, 0) }
     let next = s.at_position(to).to_u64()
     // If this fails, the walk will find out by itself when it gets here.

@@ -297,7 +297,8 @@ pub fn Walk.start<S: Commits>(s: S, tips: [Tip], read: [u32], o: WalkOptions) ->
 }
 
 /// Whether one commit is waiting and nothing is excluded. Then all that is still to come are its ancestors, so whatever lies between
-/// it and one of them, and is the same as its first parent, can be left out: nobody will come by there again, or ask about it.
+/// it and one of them, and is the same as its first parent, can be left out: nobody will come by there again, or ask about it. But one
+/// of them may have been here before, where dates run backwards, and there the walk ends.
 @inline
 pub fn Walk.is_single(w: Walk) -> bool { w.heap.len() == 1 && !w.limited }
 
