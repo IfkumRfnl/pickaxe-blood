@@ -20,12 +20,15 @@ def drops():
     who,what=rng.choice(log); w=re.findall(r"\w{4,}",what) or ["fix"]
     return rng.choice([["--author="+re.escape(who)],["--grep="+rng.choice(w)],["--grep="+rng.choice(w),"--invert-grep"],["--grep",rng.choice(w),"-i"],["--committer="+who[:4]],
         ["--diff-filter="+rng.choice("AMDRad")],["--diff-filter=A","--stat"],["--author="+re.escape(who),"-p"]])
+# Starts far back: along first parents, and into what was merged.
+def back(): return "HEAD"+"".join(rng.choice(["~%d"%rng.choice([1,30,200,rng.randint(1,1500)]),"~%d"%rng.randint(1,40),"^2","^2~%d"%rng.randint(1,15),"^"]) for _ in range(rng.choice([1,1,2,3])))
 def q():
     w=rng.choice(words); a=[rng.choice(["-S"+w,"-S"+w,"-S"+w[:4],"-G"+w,"-G"+w[:4]+".*\\(","-G^ *"+w,"-G"+w+".*[0-9]+"])]
     # A look without a limit is one for `| head`.
     a+=[rng.choice(["-n%d"%rng.choice([1,1,2,3,5,5,10,20,60]),"-%d"%rng.randint(1,9)])] if rng.random()<.85 else []
     a+=rng.choice([["--oneline"],["--oneline"],["--format=%H"],[],["--oneline","-p"],["--stat"],["--oneline","--name-only"]])
-    a+=drops() if rng.random()<.45 else rng.choice([[],[],["--skip=%d"%rng.randint(1,40)],["--reverse"],["-i"],["--branches"],["--first-parent"]])
+    a+=drops() if rng.random()<.45 else rng.choice([[],[],["--skip=%d"%rng.randint(1,40)],["--reverse"],["--reverse","--skip=%d"%rng.randint(1,30)],["--reverse","--first-parent"],["-i"],["--branches"],["--first-parent"]])
+    if rng.random()<.3: a.append(back())
     return a+[os.fsdecode(x) for x in prints.some(rng,"--prints" in sys.argv)]+rng.choice([[],[],[],["--",rng.choice(dirs)],["--",rng.choice(files)]])
 def one(k):
     if time.time()>end: return

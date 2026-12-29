@@ -77,6 +77,8 @@ def path():
 
 
 def tip():
+    if rng.random() < 0.15:   # into what was merged long ago
+        return b"HEAD~%d^2~%d" % (rng.randrange(min(len(line), 2000)), rng.randrange(1, 16))
     return rng.choice([b"HEAD", rng.choice(line), rng.choice(commits), b"HEAD~%d" % rng.randrange(min(len(line) - 1, 3000)), rng.choice(refs)])
 
 

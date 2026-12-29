@@ -19,6 +19,7 @@ import argparse
 import os
 import random
 import shutil
+import subprocess
 import sys
 import time
 
@@ -174,12 +175,15 @@ class Pairs:
         """The next version of a file."""
         rng, lines, ended = self.rng, list(f.lines), f.ended
         many = len(lines) > 1000
+        if f.kind == "many" and rng.random() < 0.5:
+            return f.but(lines=self.torn(lines))
         for _ in range(pick(rng, [(5, 1), (3, 2), (2, rng.randint(3, 6)), (0.6 if not many else 4, rng.randint(7, 40))])):
             n = len(lines)
             a = rng.randrange(n + 1)
             k = min(n - a, pick(rng, [(5, 1), (3, 2), (3, rng.randint(3, 8)), (1, rng.randint(9, 40)), (0.5 if many else 0, rng.randint(40, 2000))]))
             what = pick(rng, [(6, "insert"), (6, "delete"), (6, "replace"), (6, "double"), (3, "double elsewhere"), (4, "move"), (3, "swap"), (2.5, "indent"), (3, "blank line"), (4, "spaced"), (2, "end"), (0.7, "cr"),
-                              (0.7, "all"), (0.7, "shuffle"), (0.4, "empty"), (0.5, "nul"), (0.7, "new"), (0.5, "tail blanks"), (1, "block of another"), (0.4, "reverse")])
+                              (0.7, "all"), (0.7, "shuffle"), (0.4, "empty"), (0.5, "nul"), (0.7, "new"), (0.5, "tail blanks"), (1, "block of another"), (0.4, "reverse"),
+                              (0.4, "many blanks"), (0.3, "far right"), (0.5, "double a lot")])
             if what == "insert":
                 lines[a:a] = self.lines(self.like(f), rng.choice([1, 1, 2, 3, 7]))
             elif what == "delete":
@@ -188,6 +192,14 @@ class Pairs:
                 lines[a:a + k] = self.lines(self.like(f), rng.choice([k, k, k + 1, 1]))
             elif what == "double":   # what was added can lie at several places
                 lines[a + k:a + k] = lines[a:a + k] * rng.choice([1, 1, 1, 2, 3])
+            elif what == "double a lot":   # git tries a hundred places for a group and no more
+                k = rng.randint(85, 130)
+                lines[a:a] = (lines[a:a + k] or [b"x"]) * rng.choice([1, 2])
+            elif what == "many blanks":   # and counts twenty blank lines at most
+                lines[a:a] = [rng.choice(BLANKS)] * rng.randint(17, 23)
+            elif what == "far right":   # nor does it look further to the right than column 200
+                step = rng.choice([b" " * rng.randint(196, 204), b"\t" * 25, b"\t" * 24 + b" " * 7])
+                lines[a:a + k] = [step + x for x in lines[a:a + k]]
             elif what == "double elsewhere":
                 b = rng.randrange(n + 1)
                 lines[b:b] = lines[a:a + k]
@@ -233,6 +245,18 @@ class Pairs:
             elif what == "reverse":
                 lines[a:a + 20] = lines[a:a + 20][::-1]
         return f.but(lines=lines, ended=ended)
+
+    def torn(self, lines):
+        """Hundreds of changes with some 20 lines between them that are the same: from 256 on git's search takes the first way that
+        looks good."""
+        rng, out, at = self.rng, [], 0
+        few = len(set(lines[:500])) < 60
+        while at < len(lines):
+            k = rng.choice([1, 5, 15, 19, 20, 21, 22, 25, 40])
+            out += lines[at:at + k]
+            at += k + rng.choice([0, 1, 1, 2, 3])
+            out += [rng.choice(lines) if few or rng.random() < 0.7 else b"new%d" % rng.randrange(99) for _ in range(rng.choice([0, 1, 1, 2, 3]))]
+        return out
 
     def like(self, f):
         return "few" if f.kind in ("nul", "empty") else "numbers" if f.kind == "many" else f.kind
@@ -368,7 +392,7 @@ class History:
 
 
 def build(o, rng, root):
-    """The repository, or None when git would not read it."""
+    """The repository, and what is in it."""
     count = o.commits or pick(rng, [(3, rng.randint(100, 400)), (3, rng.randint(400, 1200)), (1, rng.randint(1200, 3000))])
     h = History(rng, count)
     h.sizes = {}
@@ -380,14 +404,23 @@ def build(o, rng, root):
         with open(os.path.join(top, ".git", name), "w") as f:
             f.write(text)
     marks = os.path.join(root, "marks")
-    fine, _ = side_job([o.git, "fast-import", "--quiet", "--force", "--date-format=raw-permissive", "--export-marks=" + marks], env, top, h.stream(), 300)
-    if not fine:
-        raise RuntimeError("git fast-import fails")
+    r = subprocess.run([o.git, "fast-import", "--quiet", "--force", "--date-format=raw-permissive", "--export-marks=" + marks], env=env, cwd=top, input=h.stream(), capture_output=True)
+    if r.returncode:
+        raise RuntimeError("git fast-import ends with %d: %s" % (r.returncode, r.stderr.decode(errors="replace")[:500]))
     with open(marks) as f:
         ids = dict(x.split() for x in f)
     h.line = [ids[":%d" % (i + 1)].encode() for i in range(count)][::-1]
     if rng.random() < 0.4:   # other chains of differences, each file against its other versions
         side_job([o.git, "repack", "-adfq", "--depth=%d" % rng.choice([1, 5, 50]), "--window=%d" % rng.choice([3, 10])], env, top, b"", 300)
+    if count < 500 and rng.random() < 0.3:   # each object a file of its own
+        packs = os.path.join(top, ".git/objects/pack")
+        aside = [os.path.join(root, n) for n in os.listdir(packs)]
+        for path in aside:
+            shutil.move(os.path.join(packs, os.path.basename(path)), path)
+        for path in aside:
+            if path.endswith(".pack"):
+                with open(path, "rb") as f:
+                    side_job([o.git, "unpack-objects", "-q"], env, top, f.read(), 300)
     if rng.random() < 0.3:
         side_job([o.git, "commit-graph", "write", "--reachable"] + (["--changed-paths"] if rng.random() < 0.5 else []), env, top, b"", 60)
     return h
@@ -401,10 +434,12 @@ def attributes(rng, languages=True):
     for name, (end, _) in LINES.items():
         if name != "default" and rng.random() < 0.85:
             out.append(b"*%s diff=%s" % (end, (name if rng.random() < 0.95 else rng.choice(list(LINES))).encode()))
+    if rng.random() < 0.03:
+        out.append(b"\"with blank*\" -diff")
     for _ in range(rng.choice([0, 0, 1, 2, 4])):
         what = rng.choice([b"* diff=" + rng.choice(list(LINES)).encode(), b"*.txt -diff", b"*.x diff", b"*.n binary", b"src/** -diff", b"*.bin diff", b"*.c !diff", b"src/* diff", b"[attr]made -diff\n*.txt made", b"* diff",
                            b"*.txt diff=own", b"*.c diff=own", b"* diff=own", b"*.py diff=own", b"*.txt diff=nobody", b"lib/** diff=own2", b"*.c text eol=crlf", b"* whitespace=-trailing-space", b"*.C -text", b"f* diff=cpp",
-                           b"*.md -diff", b"\"with blank*\" -diff", b"*.txt diff=default", b"*.x diff=set", b"*.x diff="])
+                           b"*.md -diff", b"*.txt diff=default", b"*.x diff=set", b"*.x diff="])
         out.insert(rng.randrange(len(out) + 1), what)
     if rng.random() < 0.5:
         for driver in ("own", "own2", rng.choice(list(LINES))):

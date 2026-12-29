@@ -13,7 +13,7 @@ import sys
 
 import gen_repo
 import prints
-from common import Settings, base_env, new_scratch
+from common import Settings, base_env, new_scratch, pick
 from compare import Asker, Tally, check, options, run_seeds, save_failure, shrink, summary
 from gen_query import Query
 from graphs import write_graph
@@ -28,7 +28,10 @@ START = 1700000000
 
 def build(rng, root, git):
     """A bare repository with one ref per commit."""
-    s, count = gen_repo.Store("sha1"), rng.randrange(5, 90)
+    # Now and then a long one, mostly along first parents: HEAD~200^2~15 has to lead somewhere.
+    s, count, long = gen_repo.Store("sha1"), rng.randrange(5, 90), rng.random() < 0.12
+    if long:
+        count = rng.randrange(200, 700)
     skew = rng.choice([0, 3, 20, 200])
     paths = PATHS if rng.random() < 0.7 else PATHS[:5]
     # Few values, so that sides agree often and merges are simplified.
@@ -38,7 +41,7 @@ def build(rng, root, git):
         k = 0 if i == 0 or rng.random() < 0.04 else rng.choice([1, 1, 1, 2, 2, 3])
         parents = []
         while len(parents) < min(k, i):
-            q = rng.choice([i - 1, max(0, i - rng.randrange(1, 12)), rng.randrange(i)])
+            q = i - 1 if long and not parents else rng.choice([i - 1, max(0, i - rng.randrange(1, 12)), rng.randrange(i)])
             if q not in parents:
                 parents.append(q)
         files = dict(rng.choice([states[q] for q in parents])) if parents else {}
@@ -71,8 +74,17 @@ def build(rng, root, git):
     return repo
 
 
+def steps(rng, n):
+    """What is put behind a name to go back from it: ~30, ^2~5, and now and then further than there is anything."""
+    out = ""
+    for _ in range(rng.choice([1, 1, 2, 3])):
+        out += pick(rng, [(6, "~%d" % rng.randint(1, max(2, min(400, n)) if rng.random() < 0.3 else 12)), (3, "^2~%d" % rng.randrange(1, 16)), (2, "^2"), (1, "^"), (0.4, "^3"), (0.3, "~0"), (0.3, "^0"), (0.2, "^{commit}~2"), (0.2, "~")])
+    return out
+
+
 def question(rng, n):
-    ref = lambda: "t%d" % rng.choice([n - 1, rng.randrange(n), max(0, n - 1 - rng.randrange(8))])
+    back = 0.3 if rng.random() < 0.5 else 0
+    ref = lambda: ("t%d" % rng.choice([n - 1, rng.randrange(n), max(0, n - 1 - rng.randrange(8))]) if rng.random() < 0.98 else "HEAD") + (steps(rng, n) if rng.random() < back else "")
     since = lambda: START + rng.randrange(n)
     revs = rng.choice([[ref()], [ref()], [ref(), "--not", ref()], [ref(), "^" + ref()], [ref() + ".." + ref()], [ref() + ".." + ref()], [ref(), ref(), "--not", ref(), ref()], ["--all"],
                        ["--all"], ["--all", "--not", ref()], [ref() + ("..." if rng.random() < 0.4 else "..") + ref()], [ref(), "--since=%d" % since()], [ref(), "--until=%d" % since()], ["--all", "--since=%d" % since()],
@@ -83,6 +95,9 @@ def question(rng, n):
     more = []
     for _ in range(rng.choice([0, 0, 1, 1, 2])):
         more += rng.choice([["--reverse"], ["--first-parent"], ["--first-parent"], ["--no-merges"], ["-n%d" % rng.randrange(1, 9)], ["--skip=%d" % rng.randrange(9)]]) if rng.random() < 0.97 else ["-m"]
+    if rng.random() < 0.25:   # the oldest hits of the newest N: with a small N only those are looked at
+        more = ["--reverse", "-n%d" % rng.choice([1, 2, 3, 5, 9, 30, 200, 5000])] + rng.choice([[], [], ["--skip=%d" % rng.choice([1, 3, 20, 300])], ["--first-parent"], ["--no-merges"], ["--merges", "-m"], ["--no-merges", "--first-parent", "--skip=2"]])
+        rng.shuffle(more)
     # Without a number of hits only a small part of the history is looked at newest first.
     if "--reverse" not in more and rng.random() < 0.5:
         more.append("-n%d" % rng.choice([1, 2, 3, 5, 9, 200]))

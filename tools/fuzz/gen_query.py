@@ -143,7 +143,7 @@ class Maker:
     def rev(self):
         rng, repo = self.rng, self.repo
         k = pick(rng, [(5, "HEAD"), (6, "branch"), (3, "tag"), (4, "tilde"), (4, "abbrev"), (2, "full"), (1, "remote"), (5 if self.saves else 1, "ref"), (1, "caret"),
-                       (0.5, "peel"), (0.3, "at"), (0.3, "message"), (0.3, "other"), (0.4, "bad")])
+                       (0.5, "peel"), (0.3, "at"), (0.3, "message"), (0.3, "other"), (0.4, "bad"), (3, "far")])
         if k == "branch" and repo.branches:
             b = rng.choice(repo.branches)
             return b if rng.random() < 0.9 else b"refs/heads/" + b
@@ -155,6 +155,9 @@ class Maker:
             return rng.choice(repo.refs)
         if k == "tilde":
             return rng.choice([b"HEAD", b"main", b"@"]) + b"~%d" % rng.randint(1, max(2, min(30, len(repo.commits) // 6)))
+        if k == "far":   # along first and second parents
+            n = max(2, len(repo.commits) // 2)
+            return rng.choice([b"HEAD", b"main", rng.choice(repo.branches or [b"HEAD"])]) + b"".join(rng.choice([b"~%d" % rng.randint(1, min(n, 200)), b"~%d" % rng.randint(1, 9), b"^2", b"^2~%d" % rng.randint(1, 15), b"^"]) for _ in range(rng.choice([1, 2, 3])))
         if k == "caret":
             return pick(rng, [(8, b"HEAD^"), (2, b"HEAD^2"), (2, b"HEAD^^"), (1, b"main^1~2"), (1, b"HEAD^@"), (1, b"HEAD^!"), (0.5, b"HEAD^-"), (0.3, b"HEAD^3")])
         if k in ("abbrev", "full") and repo.commits:
@@ -307,6 +310,7 @@ class Maker:
         maybe(0.18 if limited else 0.15, lambda: rng.choice([[b"-n", b"%d" % self.few()], [b"-n%d" % self.few()], [b"-%d" % self.few()], [b"--max-count=%d" % self.few()],
                                         [b"--max-count", b"%d" % self.few()]]))
         maybe(0.02, lambda: [b"--skip=%d" % self.few()])
+        maybe(0.03, lambda: [b"--reverse", b"-n%d" % rng.choice([1, 2, 3, 7, 20, 500])], lambda: [b"--skip=%d" % rng.choice([1, 4, 30]), b"-%d" % rng.randint(1, 9), b"--reverse"])
         maybe(0.06, b"--no-merges")
         maybe(0.015, b"--merges", b"--min-parents=2", b"--max-parents=0", b"--no-min-parents")
         maybe(0.09 if limited else 0.05, b"--first-parent")

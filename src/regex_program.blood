@@ -172,7 +172,7 @@ priv fn rx_compile(move p: RxParser, grouped: bool) -> Regex fails { RegexError 
     }
     rx_nodes(mut re, n, p.sets, accepts)
     rx_columns(mut re, p.uses, icase, by_char, accepts)
-    if grouped { re.walk = rx_walk_of(re, n, move place, p.sets, accepts) }
+    if grouped { re.walk = rx_walk_of(re, n, place, p.sets, accepts) }
     for x in re.nodes {
         if !x.end && rx_bit(x.accepts, '\n') { re.facts.can_match_newline = true }
     }
