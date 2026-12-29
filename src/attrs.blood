@@ -234,7 +234,8 @@ pub fn Attributes.driver(a: Attributes, path: u32) -> str {
     if a.of(path) == AS_CONVERTED { a.converts[(a.known[path.to_u64()] - 1 - AS_CONVERTED).to_u64()].clone() } else { "" }
 }
 
-/// What the attribute says about a path: how its files are treated, and the name of the driver if it has one.
+/// What the attribute says about a path: how its files are treated, and the name of the driver. That is `default` when nothing is
+/// said, and empty for `diff` and `-diff`, which have a driver without a name.
 pub struct About { kind: u8, driver: str }
 
 /// The same for a path without a number.
@@ -244,7 +245,7 @@ pub fn Attributes.about(mut a: Attributes, path: [u8]) -> About needs { std.sys.
     a.enter(path[0..base])?
     let v = a.value_of(path, base)
     let kind = std.num.min(a.kind_of(v), AS_CONVERTED)
-    About { kind, driver: if v == SET || v == UNSET || v == UNSPECIFIED { "" } else { move v } }
+    About { kind, driver: if v == SET || v == UNSET { "" } else if v == UNSPECIFIED { "default" } else { move v } }
 }
 
 struct AttrFound { names: Vec<str>, values: Vec<str> }

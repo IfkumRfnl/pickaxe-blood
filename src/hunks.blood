@@ -109,8 +109,8 @@ pub fn Hunker.compare(mut h: Hunker, a: [u8], b: [u8], o: HunkOptions) fails { N
     h.b_len = b.len()
     h.simple = a.len() == 0 || b.len() == 0
     if h.simple {
-        h.gone = hunk_line_count(a)
-        h.come = hunk_line_count(b)
+        h.gone = xdiff_line_count(a)
+        h.come = xdiff_line_count(b)
         return
     }
     if o.context == 0 {
@@ -135,11 +135,11 @@ pub fn Hunker.compare(mut h: Hunker, a: [u8], b: [u8], o: HunkOptions) fails { N
         },
     }
     if h.middle.whole {
-        hunk_push_run(0, h.x.a_starts.len().to_i32() - 1, 0, mut h.a_runs)
-        hunk_push_run(0, h.x.b_starts.len().to_i32() - 1, 0, mut h.b_runs)
+        hunk_push_run(0, h.x.a_lines.to_i32(), 0, mut h.a_runs)
+        hunk_push_run(0, h.x.b_lines.to_i32(), 0, mut h.b_runs)
     } else {
-        let _ = hunk_runs(h.x.a_action, 0, 0, mut h.a_runs)
-        let _ = hunk_runs(h.x.b_action, 0, 0, mut h.b_runs)
+        let _ = hunk_runs(h.x.a_action[0..h.x.a_lines], 0, 0, mut h.a_runs)
+        let _ = hunk_runs(h.x.b_action[0..h.x.b_lines], 0, 0, mut h.b_runs)
     }
     // Here sliding can end in fewer lines.
     if hunk_searches_again(o) { h.slide_both(a_cut, b_cut, o) }
@@ -179,11 +179,6 @@ priv fn hunk_lines_of(runs: [HunkRun], starts: [u32], mut out: Vec<XdiffLine>) {
     for r in runs {
         for i in r.from.to_u64()..r.to.to_u64() { out.push(XdiffLine { from: starts[i], to: starts[i + 1] }) }
     }
-}
-
-priv fn hunk_line_count(d: [u8]) -> u64 {
-    if d.len() == 0 { return 0 }
-    std.bytes.count_byte(d, '\n') + (if d[d.len() - 1] == '\n' { 0 } else { 1 })
 }
 
 @overflow(wrap)
@@ -267,12 +262,12 @@ priv fn hunk_line_start(d: [u8], at: u64) -> u64 {
 }
 
 @inline
-priv fn Hunker.edge(mut h: Hunker, d: [u8], i: i32) -> u64 { hunk_edge(d, h.x.a_starts, mut h.above, mut h.below, i) }
+priv fn Hunker.edge(mut h: Hunker, d: [u8], i: i32) -> u64 { hunk_edge(d, h.x.a_starts[0..h.x.a_lines + 1], mut h.above, mut h.below, i) }
 
 /// Whether two lines of the first file, whose text is `d`, are equal.
 @inline @overflow(wrap)
 priv fn Hunker.same_line(mut h: Hunker, d: [u8], i: i32, j: i32) -> bool {
-    if h.middle.classes && i >= 0 && j >= 0 && i.to_u64() < h.x.a_ids.len() && j.to_u64() < h.x.a_ids.len() {
+    if h.middle.classes && i >= 0 && j >= 0 && i.to_u64() < h.x.a_lines && j.to_u64() < h.x.a_lines {
         return h.x.a_ids[i.to_u64()] == h.x.a_ids[j.to_u64()]
     }
     let i_from = h.edge(d, i)
@@ -561,13 +556,13 @@ priv fn Hunker.print_hunks(
         let a_line = lines_above + (first + a_more).to_i64()
         let b_line = lines_above + (first + b_more).to_i64()
         let before = std.num.min(context, a_line)
-        let a_at = hunk_edge(a, h.x.a_starts, mut h.above, mut h.below, first + a_more)
-        let b_at = hunk_edge(b, h.x.b_starts, mut h.above, mut h.below, first + b_more)
+        let a_at = hunk_edge(a, h.x.a_starts[0..h.x.a_lines + 1], mut h.above, mut h.below, first + a_more)
+        let b_at = hunk_edge(b, h.x.b_starts[0..h.x.b_lines + 1], mut h.above, mut h.below, first + b_more)
         let b_from = hunk_back(b, b_at, before.to_u64())
         let a_from = a_at - (b_at - b_from)
         a_more += gone
         b_more += come
-        let b_stop = hunk_edge(b, h.x.b_starts, mut h.above, mut h.below, last + b_more)
+        let b_stop = hunk_edge(b, h.x.b_starts[0..h.x.b_lines + 1], mut h.above, mut h.below, last + b_more)
         let (b_to, after) = hunk_ahead(b, b_stop, context.to_u64())
         if a_from > looked {
             if hunk_find_head(mut heads, rule, a, looked, a_from)? is .Some((from, to)) {
@@ -599,17 +594,17 @@ priv fn Hunker.print_hunks(
         let b_extra = b_more - come
         while p < i || q < j {
             let now = if p == i { h.b_runs[q].same } else if q == j { h.a_runs[p].same } else { std.num.min(h.a_runs[p].same, h.b_runs[q].same) }
-            let at = hunk_edge(b, h.x.b_starts, mut h.above, mut h.below, now + b_extra)
+            let at = hunk_edge(b, h.x.b_starts[0..h.x.b_lines + 1], mut h.above, mut h.below, now + b_extra)
             used = hunk_text(mut h.page, used, b, shown, at, ' ', o.blank_empty, mut out)
             shown = at
             if p < i && h.a_runs[p].same == now {
-                let from = hunk_edge(a, h.x.a_starts, mut h.above, mut h.below, h.a_runs[p].from)
-                let to = hunk_edge(a, h.x.a_starts, mut h.above, mut h.below, h.a_runs[p].to)
+                let from = hunk_edge(a, h.x.a_starts[0..h.x.a_lines + 1], mut h.above, mut h.below, h.a_runs[p].from)
+                let to = hunk_edge(a, h.x.a_starts[0..h.x.a_lines + 1], mut h.above, mut h.below, h.a_runs[p].to)
                 used = hunk_text(mut h.page, used, a, from, to, '-', false, mut out)
                 p += 1
             }
             if q < j && h.b_runs[q].same == now {
-                shown = hunk_edge(b, h.x.b_starts, mut h.above, mut h.below, h.b_runs[q].to)
+                shown = hunk_edge(b, h.x.b_starts[0..h.x.b_lines + 1], mut h.above, mut h.below, h.b_runs[q].to)
                 used = hunk_text(mut h.page, used, b, at, shown, '+', false, mut out)
                 b_extra += h.b_runs[q].to - h.b_runs[q].from
                 q += 1
