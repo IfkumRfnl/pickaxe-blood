@@ -43,6 +43,8 @@ pub struct Attributes {
     converts: Vec<str>
     binary: Vec<(str, bool)>
     fold: bool
+    /// Git's version, 2098 for 2.98.
+    version: u64
     textconv: bool
     /// Per path number: one more than the answer, 0 while it is not worked out.
     known: Vec<u8>
@@ -56,8 +58,15 @@ const GONE: u8 = 2
 
 priv fn attr_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\r' || c == '\n' }
 
+/// Whether git takes this for the name of an attribute.
+priv fn is_attr_name(name: [u8]) -> bool {
+    if name.is_empty() || name[0] == '-' || starts_with_at(name, 0, b"builtin_") { return false }
+    for c in name { if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { return false } }
+    true
+}
+
 /// Reads one file. Git complains about lines it does not like; then it should do the talking.
-priv fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { Handoff } {
+pub fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { Handoff } {
     let bad = "a .gitattributes line is not understood"
     let f = AttrFile { dir: dir.to_vec(), rules: [] }
     let at: u64 = if starts_with_at(text, 0, b"\xEF\xBB\xBF") { 3 } else { 0 }
@@ -74,15 +83,11 @@ priv fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { 
         let e = i
         while e < end && !attr_blank(text[e]) { e += 1 }
         let name = text[i..e]
-        if starts_with_at(name, 0, b"[attr]") {
-            if !macros { fail Handoff { why: bad } }
+        // With a blank behind it, it is a pattern like any other.
+        if starts_with_at(name, 0, b"[attr]") && name.len() > 6 {
+            if !macros || !is_attr_name(name[6..]) { fail Handoff { why: bad } }
             rule.macro = true
-            i += 6
-            while i < end && attr_blank(text[i]) { i += 1 }
-            e = i
-            while e < end && !attr_blank(text[e]) { e += 1 }
-            if e == i { fail Handoff { why: bad } }
-            rule.text.push_bytes(text[i..e])
+            rule.text.push_bytes(name[6..])
         } else {
             if name[0] == '!' { fail Handoff { why: bad } }
             rule.text.push_bytes(name)
@@ -102,11 +107,7 @@ priv fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { 
             let sign = word[0]
             let from: u64 = if sign == '-' || sign == '!' { 1 } else { 0 }
             let eq = std.bytes.find_byte(word, 0, word.len(), '=')
-            if eq == from || word.len() == from || word[from] == '-' { fail Handoff { why: bad } }
-            for k in from..eq {
-                let c = word[k]
-                if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.') { fail Handoff { why: bad } }
-            }
+            if eq < from || !is_attr_name(word[from..eq]) { fail Handoff { why: bad } }
             // A language without a name is none that anybody means.
             if eq + 1 == word.len() && std.bytes.eq(word[from..eq], b"diff") { fail Handoff { why: bad } }
             if eq < word.len() && std.bytes.eq(word[from..eq], b"whitespace") && !blanks_in_order(lossy(word[eq + 1..])) { fail Handoff { why: bad } }
@@ -118,8 +119,8 @@ priv fn AttrFile.parse(dir: [u8], text: [u8], macros: bool) -> AttrFile fails { 
     f
 }
 
-/// Whether a rule is about this path.
-priv fn AttrFile.applies(f: AttrFile, r: AttrRule, path: [u8], base: u64, fold: bool) -> bool {
+/// Whether a rule is about this path. `version` is git's.
+pub fn AttrFile.applies(f: AttrFile, r: AttrRule, path: [u8], base: u64, fold: bool, version: u64) -> bool {
     let p: [u8] = r.text
     // A pattern for directories only never fits a file.
     if p.len() > 0 && p[p.len() - 1] == '/' { return false }
@@ -136,14 +137,16 @@ priv fn AttrFile.applies(f: AttrFile, r: AttrRule, path: [u8], base: u64, fold: 
     if r.plain == p.len() { return same_text(rest, name, fold) }
     let head = r.plain - std.num.min(r.plain, from)
     if name.len() < head || !same_text(rest[0..head], name[0..head], fold) { return false }
-    wild_match(rest[head..], name[head..], true, fold)
+    // Two stars cross folders only where the name of one begins. Before 2.52 git did not see what is in front of them.
+    let seen = if head > 0 && version >= 2_052 { head - 1 } else { head }
+    wild_match(rest[seen..], name[seen..], true, fold)
 }
 
 pub fn Attributes.open(place_dir: str, repo: Repo, config: Config, textconv: bool) -> Attributes needs { std.sys.Fs, std.sys.Process } fails { Handoff } {
     if config.get("attr.tree") is .Some(_) { fail Handoff { why: "attr.tree is set" } }
     let a = Attributes {
         top: repo.work_tree.clone(), below: [], info: AttrFile { dir: [], rules: [] }, dirs: Names.new(), there: [], files: [], converts: [], binary: [],
-        fold: config.flag("core.ignorecase", false)?, textconv, known: [], files_for_all: [],
+        fold: config.flag("core.ignorecase", false)?, version: config.version, textconv, known: [], files_for_all: [],
     }
     a.below.push(AttrFile.parse(b"", b"[attr]binary -diff -merge -text", true)?)
     for i in 0..config.keys.len() {
@@ -171,12 +174,20 @@ pub fn Attributes.open(place_dir: str, repo: Repo, config: Config, textconv: boo
     a
 }
 
+/// A file of rules, `.None` when it is not there. About one that does not open git has something to say.
+priv fn read_rules(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handoff } {
+    let b = std.bytes.Bytes.new()
+    try { std.sys.Fs.read_into(path, mut b)?; .Some(b.into_vec()) } catch {
+        std.sys.IoError { kind, .. } => { if is_absent(kind) { .None } else { fail Handoff { why: "a file with attributes does not open" } } },
+    }
+}
+
 /// Reads the files that are about the whole repository, once.
 priv fn Attributes.get_ready(mut a: Attributes) needs { std.sys.Fs } fails { Handoff } {
     let files = std.mem.take(mut a.files_for_all)
     for i in 0..files.len() {
         if files[i].is_empty() { continue }
-        let .Some(d) = read_file(files[i]) else { continue }
+        let .Some(d) = read_rules(files[i])? else { continue }
         if i + 1 < files.len() { a.below.push(AttrFile.parse(b"", d, true)?) } else { a.info = AttrFile.parse(b"", d, true)? }
     }
 }
@@ -197,7 +208,9 @@ priv fn Attributes.enter(mut a: Attributes, dir: [u8]) needs { std.sys.Fs } fail
             let over = a.dirs.add(dir[0..up]).0.to_u64()
             if a.there[over] == 0 {
                 let folder = lossy(dir[0..up - 1])
-                let found = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("${a.top}/$folder"))?.kind is .Dir } catch { std.sys.IoError { .. } => false }
+                let found = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("${a.top}/$folder"))?.kind is .Dir } catch {
+                    std.sys.IoError { kind, .. } => { if !is_absent(kind) { fail Handoff { why: "a folder does not open" } }; false },
+                }
                 a.there[over] = if found { THERE } else { GONE }
             }
             if a.there[over] == GONE { a.there[me.to_u64()] = GONE; return }
@@ -206,11 +219,12 @@ priv fn Attributes.enter(mut a: Attributes, dir: [u8]) needs { std.sys.Fs } fail
     let folder = lossy(dir)
     if folder.contains("\u{FFFD}") { fail Handoff { why: "a folder's name is not UTF-8" } }
     let name = "${a.top}/$folder.gitattributes"
-    if read_file(name) is .Some(d) {
-        let kind = try { std.sys.Fs.stat_os(std.path.OsPath.from_str(name))?.kind is .File } catch { std.sys.IoError { .. } => false }
-        if !kind { fail Handoff { why: "a .gitattributes is a link" } }
-        a.files.push(AttrFile.parse(dir, d, dir.len() == 0)?)
+    // git opens no links here, not even one that leads nowhere, and says so.
+    let plain = try { std.sys.Fs.stat_os(std.path.OsPath.from_str(name))?.kind is .File } catch {
+        std.sys.IoError { kind, .. } => { if is_absent(kind) { return }; false },
     }
+    if !plain { fail Handoff { why: "a .gitattributes is no plain file" } }
+    if read_rules(name)? is .Some(d) { a.files.push(AttrFile.parse(dir, d, dir.len() == 0)?) }
 }
 
 /// Works out the answer for paths that have none yet.
@@ -236,6 +250,9 @@ pub fn Attributes.of(a: Attributes, path: u32) -> u8 {
 pub fn Attributes.driver(a: Attributes, path: u32) -> str {
     if a.of(path) == AS_CONVERTED { a.converts[(a.known[path.to_u64()] - 1 - AS_CONVERTED).to_u64()].clone() } else { "" }
 }
+
+/// How the files at a path are treated where nobody converts them: when git finds out which ones moved.
+pub fn Attributes.of_stored(a: Attributes, path: u32) -> u8 { if a.of(path) == AS_CONVERTED { a.told_of(a.driver(path)) } else { a.of(path) } }
 
 /// What the attribute says about a path: how its files are treated, and the name of the driver. That is `default` when nothing is
 /// said, and empty for `diff` and `-diff`, which have a driver without a name.
@@ -313,8 +330,13 @@ priv fn Attributes.kind_of(a: Attributes, v: str) -> u8 {
     if v == UNSET { return AS_BINARY }
     if v == UNSPECIFIED { return AS_AUTO }
     if a.textconv { for i in 0..a.converts.len() { if a.converts[i] == v { return AS_CONVERTED + i.to_u8() } } }
+    a.told_of(v)
+}
+
+/// What the setting for `binary` says about the files of a driver.
+priv fn Attributes.told_of(a: Attributes, driver: str) -> u8 {
     let answer = AS_AUTO
-    for b in a.binary { if b.0 == v { answer = if b.1 { AS_BINARY } else { AS_TEXT } } }
+    for b in a.binary { if b.0 == driver { answer = if b.1 { AS_BINARY } else { AS_TEXT } } }
     answer
 }
 
@@ -322,6 +344,6 @@ priv fn Attributes.apply(a: Attributes, f: AttrFile, path: [u8], base: u64, mut 
     let i = f.rules.len()
     while i > 0 {
         i -= 1
-        if !f.rules[i].macro && f.applies(f.rules[i], path, base, a.fold) { a.fill(f.rules[i], mut found) }
+        if !f.rules[i].macro && f.applies(f.rules[i], path, base, a.fold, a.version) { a.fill(f.rules[i], mut found) }
     }
 }

@@ -316,6 +316,9 @@ test "submodules: only a .gitmodules that is sure to change nothing" {
     assert !plain_modules(b"[[\n")
     assert !plain_modules(b"[submodule \"a\"] ignore = all\n")
     assert !plain_modules(b"[submodule \"a\"]\n\turl = x \\\n")
+    for name in ["", "..", "../a", "a/../b", "a\\..", "a/.."] { assert !plain_modules(std.bytes.of_str("[submodule \"$name\"]\n\tpath = a\n")) }
+    for line in ["url = -x", "path=--upload", "update = !rm", "update = ", "update = Merge", "shallow = perhaps", "fetchRecurseSubmodules = maybe"] { assert !plain_modules(std.bytes.of_str("[submodule \"a\"]\n\t$line\n")) }
+    for line in ["update = none", "Update=rebase", "shallow = true", "fetchRecurseSubmodules = on-demand", "branch = .", "path = a-b", "url = ../a.git", "url ="] { assert plain_modules(std.bytes.of_str("[submodule \"a.b\"]\n\t$line\n")) }
 }
 
 test "printing: the sum does not depend on the pieces" {

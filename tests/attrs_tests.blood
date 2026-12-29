@@ -1,0 +1,20 @@
+/// Rules for files. `tools/fuzz` compares the same with git.
+namespace pickaxe
+
+/// Whether the only rule in a text is about a path, for a version of git. The file with the rule lies in `dir`.
+priv fn rule_fits(dir: str, text: str, path: str, version: u64) -> bool {
+    let f = AttrFile.parse(dir, text, true) catch { Handoff { .. } => return false }
+    let base = path.len()
+    while base > 0 && path.byte(base - 1) != '/' { base -= 1 }
+    f.applies(f.rules[0], path, base, false, version)
+}
+
+test "attributes: two stars behind a part of a name" {
+    for (rule, path) in [("a/gen** -diff", "a/gen/x/f"), ("s**/f -diff", "sub/x/f"), ("/g** -diff", "gen/f")] {
+        assert !rule_fits("", rule, path, 2_052) && rule_fits("", rule, path, 2_051)
+        assert !rule_fits("q/", rule, "q/$path", 2_098) && rule_fits("q/", rule, "q/$path", 2_046)
+    }
+    for (rule, path) in [("a/gen** -diff", "a/gen.c"), ("a/** -diff", "a/b/c"), ("a/**/c -diff", "a/c"), ("**/c -diff", "a/b/c"), ("/** -diff", "a/b"), ("s**/f -diff", "sub/f"), ("a/b* -diff", "a/b")] {
+        assert rule_fits("", rule, path, 2_051) && rule_fits("", rule, path, 2_052)
+    }
+}

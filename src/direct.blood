@@ -348,10 +348,10 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     }
     watch.lap("done")
     if !any {
-        if q.git_does.is_empty() { finder.warn(sink); return .Some(sink.failed) }
+        if q.git_does.is_empty() { finder.warn(mut sink); return .Some(sink.failed) }
         fail Handoff { why: "there is no commit to look at" }
     }
-    finder.warn(sink)
+    finder.warn(mut sink)
     finder.cut(q, mut hits)
     .Some(finish(q, style, place, st, commits.files, 0, move hits, mut shows, mut sink)?)
 }

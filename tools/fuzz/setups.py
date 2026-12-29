@@ -11,7 +11,16 @@ BASE = """
 git init -q -b main r; cd r; mkdir d
 echo foo > b; git add .; c 1; echo foo > d/b; git add .; c 2; echo foo > a; git add .; c 3; echo bar > b; git add .; c 4
 """
+# After this git is known, and that it trusts the repository, so nobody asks it about settings any more.
+KNOWN = "git config --global safe.directory '*'; $PK log -Sfoo > /dev/null; "
 MAILMAP = "echo 'Mapped <m@x> <a@example.com>' > .mailmap; git add .; c map; "
+
+# Trees that git itself does not write: `e NAME ID [MODE]` is an entry, `t` makes a tree of some, and `h TREE` a commit.
+ODD_TREES = r"""
+e() { printf "${3:-100644} $1\0"; printf "$(echo $2 | sed 's/../\\x&/g')"; }; t() { git hash-object -t tree -w --stdin --literally; }
+h() { n=$((n+60)); git update-ref refs/heads/main $(echo odd | GIT_AUTHOR_DATE="$n +0000" GIT_COMMITTER_DATE="$n +0000" git commit-tree $1 -p HEAD); }
+a=$(git rev-parse HEAD:a); b=$(printf 'foo\nfoo\n' | git hash-object -w --stdin)
+"""
 
 
 def few(looks, numbers=(1, 2, 3, 9), more=" --oneline"):
@@ -42,6 +51,8 @@ CASES = [
         ["-Sfoo -n1 --oneline", "-Sfoo -n2 --oneline", "-Sfoo -n3 --oneline", "-Sfoo -n4 --oneline", "-Sfoo -n5 --oneline", "-Gfoo -n2 -p", "-Sfoo -n1 -- b", "PICKAXE_WAY=newest ! -Sfoo -n5 --oneline"]),
     ("a tree is gone behind the last hit", BASE + "for i in 1 2 3 4 5 6; do echo foo$i >> d/b; git add .; c more$i; done; y=$(git rev-parse HEAD~3^{tree}); rm -f .git/objects/$(echo $y | cut -c1-2)/$(echo $y | cut -c3-)", "r",
         ["-Sfoo -n1 --oneline", "-Sfoo -n2 --oneline", "-Sfoo -n3 --oneline", "-Sfoo -n4 --oneline", "-Sfoo -n1 --oneline -- d", "-Sfoo -n3 --oneline -- d"]),
+    ("a submodule with the id of a file", BASE + "git update-index --add --cacheinfo 160000,$(git rev-parse HEAD:a),s; c link; git rm -q --cached a; c gone; git update-index --cacheinfo 100644,$(git rev-parse HEAD:d/b),s; c file", "r",
+        ["-SSubproject", "-SSubproject -n1 -p", "-Gcommit --stat", "-Sfoo --raw", "-Sfoo -p -- s", "-GSub -n1 -- s d"]),
     ("whole folders come and go", BASE + "mkdir -p x/y/z q; for i in $(seq 80); do echo line $i > x/y/f$i; echo other $i > x/y/z/g$i; done; echo foo > x/y/z/zz; git add .; c came; git rm -qr x; c went; echo '*.txt -diff' > .gitattributes; echo foo > q/a.txt; git add .; c attributes; "
         "mkdir w; echo foo > w/a.txt; printf 'foo\\0' > w/b; git add .; c binary; mkdir v; echo foo > v/c; git add .; c plain; git mv v u; c moved; mkdir t; cp u/c t/c; git rm -qr w; git add .; c 'came and went'", "r",
         [look + " -n%d --oneline" % n for look in ("-Sfoo", "-Gfoo", "-Gfoo --no-renames", "-Gfoo -a") for n in (1, 2, 3, 4, 9)] + ["-Sother -n2 --oneline", "-Gother -n1 --name-only", "PICKAXE_HEAVY=1 PICKAXE_WAY=newest ! -Gfoo -n9 --oneline"]),
@@ -57,6 +68,8 @@ mk() { n=$1; d=$((1700000000+$2)); shift 2; b=$(echo "word $n" | git hash-object
     git tag $n $(echo $n | GIT_AUTHOR_DATE="@$d +0000" GIT_COMMITTER_DATE="@$d +0000" git commit-tree $t $p); }
 mk Z 1; mk X 5; mk R 60; mk Q 80 R; mk P2 90 Q; mk M 10 X P2; mk C 120 M; mk B 100 Q; git update-ref HEAD B""", "r",
         ["--first-parent --since=@1700000050 -Sword -n5 --format=%s ^Z B C", "--first-parent --since=@1700000050 -Sword -n5 --format=%s ^Z B C -- f", "--since=@1700000050 -Sword -n5 --format=%s ^Z B C", "--first-parent --since=@1700000050 -Sword --format=%s ^Z B C"]),
+    ("a converter for files that are called binary", BASE + "git config core.autocrlf false; echo '*.csv diff=csv' > .gitattributes; git config diff.csv.binary true; git config diff.csv.textconv 'tr -d \"\\r\" <'; (seq 9; echo foo) | sed 's/$/\\r/' > a.csv; git add .; c 5; "
+        "(seq 7; echo foo; echo new line; echo foot) | sed 's/$/\\r/' > b.csv; git rm -q a.csv; git add .; c 6", "r", ["-S7", "-S7 -n1", "-S7 -n1 --name-status", "-G7 --stat"]),
     ("a mailmap that is a link, and no hit", BASE + "ln -s b .mailmap", "r", ["-Snohit -n1", "-Snohit", "-Sfoo -n1", "-Gnohit -n3"]),
     ("a mailmap that is a folder, and no hit", BASE + "git config mailmap.blob HEAD", "r", ["-Snohit -n1", "-Snohit"]),
     ("the reader goes early", BASE + "for i in $(seq 60); do echo foo >> b; git add .; c more$i; done", "r",
@@ -86,6 +99,7 @@ mk Z 1; mk X 5; mk R 60; mk Q 80 R; mk P2 90 Q; mk M 10 X P2; mk C 120 M; mk B 1
         ["-Sfoo refs/heads/naïve", "-Sfoo refs/heads/naïve~1", "-Sfoo naïve", "-Sfoo refs/heads/naïve --"]),
     ("odd refs", BASE + "git rev-parse HEAD > '.git/refs/heads/main 2'", "r", ["-Sfoo --all", "-Sfoo --branches", "-Sfoo --decorate"]),
     ("odd packed refs", BASE + "echo \"$(git rev-parse HEAD) refs/heads/zz a\" > .git/packed-refs", "r", ["-Sfoo --all", "-Sfoo --decorate"]),
+    ("packed refs that are cut short", BASE + "git tag t HEAD~1; git tag u HEAD~2; git pack-refs --all; truncate -s -3 .git/packed-refs", "r", ["-Sfoo --oneline", "-Sfoo t", "-Sfoo --all --decorate"]),
     ("options as values", BASE, "r", ["-S --decorate --oneline", "--oneline -S --decorate -- a", "-Sfoo --grep --decorate", "-S -h -Sfoo", "-n -1 -Sfoo", "-Sfoo --since -5"]),
     ("worktrees of one second", BASE + "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do git worktree add -q --detach ../w$i; (cd ../w$i; echo foo$i > w$i; git add .; GIT_COMMITTER_DATE='1700009999 +0000' git commit -qm w$i); done", "r",
         ["-Sfoo --all --oneline", "-Sfoo --all -n 3"]),
@@ -191,7 +205,8 @@ mk A 1700000500; mk B 1700000100 A; mk C 1700000900 B; mk D 1700000050 B; mk E 1
         [look + " " + how for look in ("-Gf", "-Sfoo", "-Gf --pickaxe-all") for how in ("-p", "--stat", "--summary --raw", "--compact-summary", "--numstat --shortstat", "--name-status", "-p --no-renames", "-p -n4 --stat --oneline")]),
     ("folders in names of moved files", BASE + "mkdir -p x/y/z x/w; for i in 1 2 3 4; do seq $i 30 > x/y/z/f$i; echo foo >> x/y/z/f$i; done; git add .; c came; git mv x/y/z/f1 x/y/f1; git mv x/y/z/f2 x/w/f2; git mv x/y/z/f3 f3; echo foo >> f3; git add .; c moved; git mv x/y/z x/q; git mv f3 x/y/f3; "
         "echo foo >> x/q/f4; git add .; c again; git mv x/q/f4 x/q/f4.long.name.that.goes.on.and.on.and.does.not.end.before.the.columns.are.all.used; echo foo >> x/q/f4*; git add .; c long; git mv x/q/f4* 'x/q/a b'; echo foo >> 'x/q/a b'; git add .; c blank; git mv 'x/q/a b' $'x/q/\u00fc\\tq\"'; echo foo >> x/q/*q*; git add .; c quoted", "r",
-        ["%s-Sfoo %s" % (before, how) for before in ("", "COLUMNS=40 ! log ", "! -c core.quotePath=false log ", "! -c diff.statNameWidth=12 log ") for how in ("--stat", "--stat=60,20", "--summary --oneline", "--compact-summary", "--name-status", "-p -M100%", "--raw -z", "--numstat -z", "--numstat -M30%", "-p --no-prefix")]),
+        ["%s-Sfoo %s" % (before, how) for before in ("", "COLUMNS=40 ! log ", "! -c core.quotePath=false log ", "! -c diff.statNameWidth=12 log ") for how in ("--stat", "--stat=60,20", "--summary --oneline", "--compact-summary", "--name-status", "-p -M100%", "--raw -z", "--numstat -z", "--numstat -M30%", "-p --no-prefix")]
+        + ["COLUMNS=%s ! log -Sfoo --stat" % v for v in ("2147483647", "2147483648", "4294967336", "-4294967256", "99999999999999999999", "0000000000040", "-40", "+40", "40x", "$'40\\xff'")]),
     ("a folder to be named from", BASE + "mkdir -p d/e; echo foo > d/e/f; echo foo >> a; echo foo >> d/b; git add .; c 5; git config diff.relative true", "r/d", ["-Sfoo -p", "-Sfoo --stat", "-Sfoo --name-only --no-relative", "-Sfoo --raw -n1 -- e", "! -c diff.relative=false log -Sfoo --name-only", "! -c diff.relative=false log -Sfoo -p --relative=d/e"]),
     ("the first commit is not to be shown", BASE + "git config log.showRoot false", "r", ["-Sfoo -p", "-Sfoo --stat", "-Sfoo --root -p", "-Sfoo --reverse -n1 --raw"]),
     ("notes and patches", BASE + "git notes add -m 'a note' HEAD~1; git notes add -m 'another' HEAD~3", "r", ["-Sfoo -p", "-Sfoo --stat --format=%h%n%N", "-Sfoo -p --oneline", "-Sfoo --notes --raw", "-Sfoo -p --no-notes"]),
@@ -201,13 +216,86 @@ mk A 1700000500; mk B 1700000100 A; mk C 1700000900 B; mk D 1700000050 B; mk E 1
     ("rules that lie only in git's index", BASE + "printf 'a -diff\\nd/b diff=python\\n' > .gitattributes; git add .; c rules; rm .gitattributes; echo foo >> a; (echo 'def one():'; seq 9; echo foo) >> d/b; git add a d; c more; sed -i 's/^foo$/foo foo/' d/b; git add d; c last", "r", ["-Sfoo -p", "-Gfoo -p", "-Sfoo --stat", "-Gfoo -n2 -p -a"]),
     ("settings that only make git warn", BASE, "r", ["! -c %s log -Sfoo %s" % (x, how) for x in ("core.fsync=nope", "core.fsync=all,nope", "core.fsync=-all,loose-object", "core.fsyncMethod=x", "core.fsyncMethod=batch", "core.fsyncObjectFiles=true", "core.fsyncObjectFiles=false", "core.fsyncObjectFiles=x", "diff.submodule=x", "diff.dirstat=x",
         "core.whitespace=tabwidth=99", "color.ui=auto") for how in ("--oneline", "-p -n1")] + ["GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%s GIT_CONFIG_VALUE_0=%s ! -Sfoo --oneline" % x for x in (("core.fsyncObjectFiles", "true"), ("core.fsync", "nope"), ("core.fsyncMethod", "x"), ("core.fsync", "none"))]),
-    ("options of git itself, with patches", BASE, "r", ["! -c diff.context=0 log -Sfoo -p", "! -c diff.noprefix log -Sfoo -p", "! --attr-source=HEAD log -Sfoo -p", "! -c diff.context=x log -Sfoo -p", "! -c diff.context=x log -Sfoo", "! -C d log -Sfoo --stat", "! -c core.quotePath=x log -Sfoo --raw", "! -c diff.algorithm=nope log -Sfoo -n1 --name-only"]),
+    ("names that begin with a slash", BASE + ODD_TREES + "h $(e /x/y $a | t); h $(e /x/y $b | t); h $(e /x/y $b 100755 | t); h $(e /z $b 100755 | t); h $(e //z $b | t); h $(printf 'foo\\0' > ../n; e /z $(git hash-object -w ../n) | t)", "r",
+        ["-Sfoo -p --stat --raw --summary", "-Gfoo -p --no-prefix", "-Sfoo -p --no-renames -z", "-Sfoo -p --src-prefix= --no-renames"]),
+    ("trees that are not in order", BASE + ODD_TREES + "h $( (e b $b; e a $a) | t); h $( (e a $b; e b $a) | t); h $( (e b $a; e a $b 100755) | t); h $( (e a $b; e b $b) | t); h $( (e b $b; e a $b) | t)", "r",
+        ["-Sfoo -p --stat --raw --summary", "-Gfoo -p --numstat", "-Sfoo --name-status", "-Sfoo -p --pickaxe-all --raw --stat", "-Sfoo --no-renames --raw"]),
+    ("names with a slash inside", BASE + ODD_TREES + "f=$(e x $a | t); g=$(e x $b | t); h $(e p/q $a | t); h $(e p $f 40000 | t); h $( (e p $g 40000; e p/q $b) | t); h $(e p/q $f 40000 | t); h $(e p/q $g 40000 | t)", "r",
+        ["-Sfoo --raw", "-Gfoo -p --stat -n2", "-Sfoo --oneline", "-Sfoo --raw -- p"]),
+    ("a .gitattributes that does not open", BASE + "cp -r ../r ../s; cp -r ../r ../u; ln -s nowhere .gitattributes; ln -s .gitattributes ../s/d/.gitattributes; mkdir -p ../u/.git/info; ln -s nowhere ../u/.git/info/attributes; mkdir ../u/.gitattributes", ".",
+        ["! -C %s log %s" % (d, how) for d in "rsu" for how in ("-Gfoo", "-Sfoo -p", "-Gfoo --stat -- d", "-Gfoo -n1")]),
+    ("variables that few people know", BASE + "mkdir e; seq 6 > e/x; (seq 6; echo other) > e/y; git add .; c two; mkdir f; (sed 3,4d e/x; echo foo) > f/x; (cat e/x; echo more) > f/z; git rm -qr e; git add .; c moved", "r",
+        [v + " ! log " + how for v in ("GIT_BASENAME_FACTOR=0", "GIT_BASENAME_FACTOR=100", "GIT_REF_STORAGE_FORMAT=files://$PWD/nowhere", "GIT_REF_STORAGE_FORMAT=reftable", "GIT_OBJECT_STORAGE_FORMAT=files://$PWD/nowhere", "GIT_ALLOC_LIMIT=1", "GIT_MMAP_LIMIT=1") for how in ("-S3 --name-status", "-Sfoo --stat", "-Gmore -n1")]),
+    ("two stars behind a part of a name", BASE + "mkdir -p x/gen/y x/genz; for f in x/gen/f x/gen/y/f x/genf x/genz/f; do seq 9 > $f; done; git add .; c came; for f in x/gen/f x/gen/y/f x/genf x/genz/f; do echo foo >> $f; done; echo 'x/gen** -diff' > .gitattributes; echo 'gen/f diff' > x/.gitattributes; git add .; c grew", "r",
+        ["-Gfoo --name-only", "-Sfoo -p", "-Sfoo --numstat", "-Gfoo -- x/gen", "-Gfoo -n1 --oneline -- x/genz"]),
+    ("a blank behind [attr]", BASE + "printf '[attr] own -diff\\n*.own own\\n' > .gitattributes; echo foo > x.own; echo foo > t; git add .; c rules", "r", ["-Gfoo --name-only", "-Gfoo -- t", "-Gfoo -- x.own", "-Sfoo --numstat"]),
+    ("names that no attribute may have", BASE + "for x in '* builtin_x -diff' '[attr]builtin_x -diff' '[attr]a/b -diff' '[attr]-x -diff'; do mkdir s$((++i)); cp -r .git s$i; echo \"$x\" > s$i/.gitattributes; done", "r",
+        ["! -C s%d log %s" % (n, how) for n in (1, 2, 3, 4) for how in ("-Gfoo", "-Sfoo -p", "-Gfoo --stat -- d")]),
+    ("a second HEAD, a branch", BASE + "git update-ref refs/heads/HEAD HEAD~2", "r", ["-Sfoo --oneline", "-Sfoo -n1 -p", "-Sfoo --all --oneline", "-Sfoo --oneline -- d", "-Sfoo main", "-Sfoo HEAD"]),
+    ("a second HEAD, a packed tag", BASE + "git update-ref refs/tags/HEAD HEAD~2; git pack-refs --all; git update-ref refs/remotes/o/HEAD HEAD~1; git pack-refs --all", "r", ["-Sfoo --oneline", "-Sfoo --oneline main"]),
+    ("a packed HEAD of a remote, which is no second one", BASE + "git update-ref refs/remotes/o/HEAD HEAD~1; git pack-refs --all", "r", ["-Sfoo --oneline", "-Sfoo --oneline o"]),
+    ("a second HEAD that leads nowhere", BASE + "git symbolic-ref refs/remotes/HEAD/HEAD refs/remotes/HEAD/gone", "r", ["-Sfoo --oneline", "-Sfoo main --oneline"]),
+    ("a second HEAD and a submodule", BASE + "git update-ref refs/heads/HEAD HEAD~2; git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),m; git commit -qm 5", "r", ["-Sfoo --oneline main", "-Sfoo --oneline --tags"]),
+    ("a remote named like a branch, with a HEAD that leads nowhere", BASE + "git branch o HEAD~1; git symbolic-ref refs/remotes/o/HEAD refs/remotes/o/gone", "r", ["-Sfoo o --oneline", "-Sfoo o~1..main --oneline"]),
+    ("refs below refs/stash", BASE + "git update-ref refs/stash/one HEAD~1; git tag -a -m t t HEAD~2; git update-ref refs/stash/two t", "r", ["-Sfoo --decorate", "-Sfoo --format=%h%d --decorate=full", "-Sfoo --all --oneline"]),
+    ("a branch and a tag called like an id", BASE + "git tag $(git rev-parse HEAD~2) HEAD~3; git pack-refs --all; git update-ref refs/heads/$(git rev-parse HEAD~1) HEAD~3", "r",
+        ["-Sfoo $(git rev-parse HEAD~1) --oneline", "-Sfoo $(git rev-parse HEAD~2)..HEAD --oneline", "-Sfoo $(git rev-parse HEAD~1 HEAD~2) --oneline -- d", "-Sfoo $(git rev-parse HEAD)"]),
+    ("a colour, and a field that takes the room before it", BASE + "git commit -q --allow-empty -m $(printf '\\033[31m'); echo foo >> a; git commit -qam \"$(printf '\\033[31m\\n\\nbody of it')\"", "r",
+        ["-Sfoo --format='%s'" % f for f in ("%C(always,red)%>>(5)%h", "%C(always,red)  %>>(5)%h", " %C(always,red)%>>(5)%h", "%C(always,red)%C(always,bold)%>>(2)%s", "%s%>>(5)%b", "%h   %C(always,#ff0000)%>>(5)%an", "%C(always,red)%>>(5,trunc)%h", "%x20%>>(5)%h", "%>>(3)%h")]
+        + ["-Sfoo -n1 --pretty=format:'%C(always,red)%>>(5)%h' -p"]),
+    ("a number for log.decorate", BASE, "r", ["GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=log.decorate GIT_CONFIG_VALUE_0='%s' ! -Sfoo -n1" % v for v in ("2", "-1", "0x0", "00", " 1", "1k", "1", "0", "x", "")]),
+    ("settings that git stops at", BASE + "git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),m; echo foo >> a; git add a; git commit -qm m", "r", ["GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%s GIT_CONFIG_VALUE_0='%s' ! -Sfoo -p" % kv
+        for kv in (("color.grep.x", "red"), ("color.grep.lineNumber", "red"), ("color.diff.x", "red"), ("index.threads", "x"), ("index.threads", "2"), ("index.threads", "true"))]),
+    ("a .git with an empty commondir", BASE + KNOWN + "mkdir -p s/.git; echo 'ref: refs/heads/main' > s/.git/HEAD; : > s/.git/commondir", "r/s", ["-Sfoo --all", "-Sfoo"]),
+    ("git speaks about its own work", BASE + "git clone -q --bare . b.git", ".", ["GIT_TRACE_BARE=1 ! -C r log -Sfoo", "GIT_TRACE_BARE=1 ! -C r/b.git log -Sfoo", "GIT_TRACE_BARE=0 ! -C r/b.git log -Sfoo -p", "GIT_TRACE_REFS=0 ! -C r log -Sfoo"]),
+    ("submodules that git has something to say about", BASE + "i=0; for x in '../e|url = u' '|url = u' 'a|url = -u' 'a|path = --u' 'a|update = !false' 'a|update = x' 'a|shallow = x' 'a|fetchRecurseSubmodules = x' 'a..b|url = u' 'a|update = none'; do i=$((i+1)); cp -r ../r ../s$i; "
+        "(cd ../s$i; printf '[submodule \"%s\"]\\n\\tpath = m\\n\\t%s\\n' \"${x%%|*}\" \"${x#*|}\" > .gitmodules; echo foo >> a; git add .; git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),m; git commit -qm m); done", ".",
+        ["! -C s%d log %s" % (n, how) for n in range(1, 11) for how in ("-Sfoo", "-Gfoo -p -n1")]),
+    ("a tag that is wrong about what it names", BASE + "git tag -a -m t t HEAD~1; git tag -a -m u u t; git tag -a -m v v HEAD:a; w() { git update-ref refs/tags/$1 $(printf 'object %s\\ntype %s\\ntag %s\\ntagger A <a@example.com> 1 +0000\\n\\nx\\n' $(git rev-parse $3) $2 $1 | git hash-object -t tag -w --stdin --literally); }; w c blob HEAD~2; w e tag HEAD~2; w f commit t; w g commit HEAD:a", "r",
+        ["-Sfoo " + how for how in ("t", "u", "v", "c", "e", "f", "g", "--all", "--tags --oneline", "t..main -p", "c..main")]),
+    ("a submodule without an id", BASE + ODD_TREES + "z=0000000000000000000000000000000000000000; h $( (e a $a; e m $z 160000) | t); h $( (e a $b; e m $z 160000) | t); h $( (e a $b; e m $(git rev-parse HEAD) 160000) | t); h $( (e a $a; e m $z 160000) | t); h $(e a $b | t)", "r",
+        ["-SSubproject -p --stat --raw", "-Sfoo -p --pickaxe-all --summary", "-Gcommit --numstat", "-G. --compact-summary", "-S000 -p --no-renames", "-Gfoo --stat --pickaxe-all -n2"]),
+    ("options of git itself, with patches", BASE, "r", ["! -c diff.context=0 log -Sfoo -p", "! -c diff.noprefix log -Sfoo -p", "! --attr-source=HEAD log -Sfoo -p", "! --attr-source HEAD log -Sfoo -p", "! --no-literal-pathspecs log -Sfoo", "! -c diff.context=x log -Sfoo -p", "! -c diff.context=x log -Sfoo", "! -C d log -Sfoo --stat", "! -c core.quotePath=x log -Sfoo --raw", "! -c diff.algorithm=nope log -Sfoo -n1 --name-only"]),
     ("variables that change a patch", BASE + "seq 30 > a; echo foo >> a; git add .; c 5; sed -i 's/^10$/foo/; s/^19$/foo/' a; git add .; c 6", "r",
         [v + " ! -Sfoo " + how for v in ("GIT_DIFF_OPTS=-u1", "GIT_DIFF_OPTS=--unified=0", "GIT_DIFF_OPTS=-U2", "GIT_DIFF_OPTS=x", "COLUMNS=20", "COLUMNS=0", "COLUMNS=x", "COLUMNS=30000", "LC_ALL=C", "LC_ALL=de_DE.ISO-8859-1") for how in ("-p", "--stat", "-U3 --stat=30", "-p --inter-hunk-context=5")]),
     ("one odd file among many hits", BASE + "echo '*.up diff=up' > .gitattributes; git config diff.up.textconv 'tr a-z A-Z <'; for i in $(seq 40); do echo foo $i >> a; if [ $((i%9)) = 4 ]; then echo foo $i >> x.up; fi; if [ $((i%11)) = 5 ]; then printf \"foo$i\\\\0\\n\" > bin; fi; git add .; c more$i; done", "r",
         ["%s-%sfoo %s" % (before, look, how) for before in ("", "PICKAXE_PRINT=1 ! log ", "PICKAXE_BATCH=1 PICKAXE_NO_INDEX=1 ! log ") for look in "SG" for how in ("-p", "--stat --reverse", "-n20 -p --oneline", "-p -z", "--format= -p", "--pretty=format:%h -p", "-n30 --raw --skip=3")]),
+    # A converter that says something is for git, and by then the newest hits are printed. The files may not grow beyond some size.
+    ("no more room once git has taken over", "git init -q -b main r; cd r; printf '#!/bin/sh\\necho hm >&2\\ncat \"$1\"\\n' > ../conv; chmod +x ../conv; git config diff.up.textconv ../conv; echo '*.up diff=up' > .gitattributes; seq 3000 > x.up; echo foo >> x.up; git add .; c one; for i in $(seq 90); do echo foo >> a; git add .; c c$i; done", "r",
+        ["trap '' XFSZ; ulimit -f %d; %s ! -Sfoo %s > ../out; echo $?; cksum < ../out" % (size, before, how) for size in (12, 28, 32, 100) for before in ("", "PICKAXE_BATCH=1") for how in ("-p", "--stat -p")]),
+    # The newest hit is for git to show. While it does, its `git` packs everything, so the next one is no longer where it was.
+    ("everything is packed while the first hit waits to be printed", "git init -q -b main r; cd r; echo '*.up diff=up' > .gitattributes; git config diff.up.xfuncname '^(a)l.*\\1'; seq 40 > a; seq 40 > x.up; git add .; c base; git repack -adq; sed -i 's/^20$/foo/' a; git add .; c plain; sed -i 's/^20$/foo/' x.up; git add .; c foreign; "
+        "cp -r .git ../kept; mkdir ../bin; printf '#!/bin/sh\\n%s \"$@\"; c=$?\\ncase \"$*\" in *--no-walk*) %s repack -adq >/dev/null 2>&1;; esac\\nexit $c\\n' $(command -v git) $(command -v git) > ../bin/git; chmod +x ../bin/git", "r",
+        ["rm -rf .git; cp -r ../kept .git; $PK log -Sfoo > ../nothing; PATH=../bin:$PATH ! log -Sfoo -p" + how for how in ("", " -- a x.up", " -n1", " -n2", " --stat --oneline")]),
     ("what is said before the options were understood", BASE, "r", ["-Sfoo " + how for how in ("--stat=x", "-U-1", "-Ux", "--unified", "--name-only --name-status", "--name-only -s", "-s --name-only", "--abbrev=x -p", "--stat=0,0,0", "--diff-algorithm=x -p", "--stat --stat-count=0", "-p -s --stat", "-s -p", "--raw -s -p", "--no-patch --stat", "-p --no-stat", "--numstat=3", "-M200% -p", "-U99999999999 -p", "--stat=99999999999",
         "--stat-width=5", "--stat --stat-width=5", "--stat-name-width=3 --stat", "--stat-graph-width=2 --stat", "--shortstat --stat --numstat --summary --raw -p", "--patch-with-raw --patch-with-stat", "--inter-hunk-context=9999999 -p", "--src-prefix= --dst-prefix= -p", "--no-prefix --src-prefix=x/ -p", "--src-prefix=x/ --no-prefix -p", "--no-prefix --default-prefix -p")]),
+    ("settings that git complains about and goes on", BASE, "r", ["GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.%s GIT_CONFIG_VALUE_0='%s' ! -Sfoo -n1" % kv for kv in (("fsyncObjectFiles", "true"), ("fsyncMethod", "batch"), ("fsyncMethod", "x"), ("fsync", "all,-loose"),
+        ("fsync", "none"), ("fsync", "none,all"), ("fsync", "true"), ("fsync", "-"), ("fsync", ", pack,,"), ("fsync", "pack "), ("fsync", ""))]),
+    ("a setting out of use, in more places than one", BASE + "git config --global core.fsyncObjectFiles true; git config core.fsyncObjectFiles false; git mv a e; git mv b f; echo foo >> e; echo foo >> f; git add .; c moved", "r",
+        ["-Sfoo", "-Snohit -n1", "-Sfoo -n0", "-Sfoo -n1 -p", "-Sfoo --stat --word-diff", "-Gfoo -- d", "-Sfoo > /dev/full", "-Sfoo -l1 -M", "! -c diff.renameLimit=1 log -Sfoo --name-only", "-Sfoo --author=A", "-Sfoo nobody", "LC_ALL=de_DE.UTF-8 ! -Sfoo"]),
+    ("another thing called HEAD", BASE + "git update-ref refs/heads/HEAD HEAD~1", "r", ["-Sfoo", "-Sfoo --all", "-Sfoo --branches", "-Sfoo main", "-Sfoo HEAD", "-Sfoo ^HEAD~1 main"]),
+    ("another thing called HEAD, packed", BASE + "git update-ref refs/remotes/HEAD/HEAD HEAD~1; git pack-refs --all", "r", ["-Sfoo", "-Sfoo -n1 -p", "-Sfoo main"]),
+    ("another thing called HEAD, and nobody wants to know", BASE + "git update-ref refs/tags/HEAD HEAD~1; git config core.warnAmbiguousRefs false; mkdir -p .git/refs/remotes/HEAD", "r", ["-Sfoo", "-Sfoo --all --decorate"]),
+    ("a branch called like a commit", BASE + "git update-ref refs/heads/$(git rev-parse HEAD) HEAD~1", "r", ["-Sfoo $(git rev-parse HEAD)", "-Sfoo $(git rev-parse HEAD~1)", "-Sfoo"]),
+    ("symbolic refs that lead nowhere", BASE + "git branch x HEAD~1; git branch y HEAD~2; git pack-refs --all; git symbolic-ref refs/tags/x refs/tags/none; echo 'ref: refs/heads/none' > .git/refs/heads/y", "r", ["-Sfoo x", "-Sfoo y", "-Sfoo --all --decorate", "-Sfoo --branches --format=%h%d"]),
+    ("a ref that does not open, and an older one that is packed", BASE + "git branch x; git pack-refs --all; mkdir -p .git/refs/heads; ln -s x .git/refs/heads/x", "r", ["-Sfoo x", "-Sfoo --all --decorate", "-Sfoo main"]),
+    ("alternates that are not there", BASE + KNOWN + "echo /nowhere/objects > .git/objects/info/alternates", "r", ["-Sfoo", "-Sfoo -n1 -p"]),
+    ("alternates with CRLF", BASE + "git init -q ../b; " + KNOWN + "printf '../../../b/.git/objects\\r\\n' > .git/objects/info/alternates", "r", ["-Sfoo"]),
+    ("a chain of alternates", BASE + "for i in 1 2 3 4 5 6; do git init -q ../b$i; [ $i = 1 ] || echo $PWD/../b$i/.git/objects > ../b$((i-1))/.git/objects/info/alternates; done; " + KNOWN + "echo ../../../b1/.git/objects > .git/objects/info/alternates", "r", ["-Sfoo"]),
+    ("a chain of alternates that is too long", BASE + "for i in 1 2 3 4 5 6 7; do git init -q ../b$i; [ $i = 1 ] || echo $PWD/../b$i/.git/objects > ../b$((i-1))/.git/objects/info/alternates; done; " + KNOWN + "echo ../../../b1/.git/objects > .git/objects/info/alternates", "r", ["-Sfoo"]),
+    ("one alternate under three names", BASE + "git init -q ../b; for i in $(seq 9000); do printf 'blob\\ndata %d\\n%s\\n' ${#i} $i; done | git -C ../b fast-import --quiet; ln -s b ../l; "
+        "for x in b/.git/objects b/.git/objects/ l/.git/objects; do echo ../../../$x >> .git/objects/info/alternates; done", "r", ["-Sfoo --oneline", "-Sfoo --raw"]),
+    ("a .git that does not open", BASE + "ln -s .git d/.git", "r/d", ["-Sfoo"]),
+    ("a .git that shares what is no repository", BASE + "mkdir -p s/.git s/e; echo 'ref: refs/heads/main' > s/.git/HEAD; echo ../e > s/.git/commondir", "r/s", ["-Sfoo --all", "-Sfoo"]),
+    ("a .git with names in capitals", BASE + "mkdir -p s/.git/Objects s/.git/Refs; echo 'ref: refs/heads/main' > s/.git/HEAD", "r/s", ["-Sfoo --all", "-Sfoo"]),
+    ("a file called like a commit is described", BASE + "f=x-1-g$(git rev-parse --short HEAD); echo foo > $f; echo foo > y-gabcd; echo foo > z-gab; git add .; c 5; ln -s $f D", "r", ["-Sfoo $(readlink D)", "-Sfoo y-gabcd", "-Sfoo z-gab", "-Sfoo -- $(readlink D)"]),
+    ("-C and a file", BASE + KNOWN, "r", ["-C a log -Sfoo", "-C d/.. log -Sfoo -n1", "-C nothing log -Sfoo"]),
+    ("a mailmap that is a link", BASE + "echo 'Mapped <a@example.com>' > m; ln -s m .mailmap", "r", ["-Sfoo", "-Sfoo --oneline", "-Sfoo --oneline --no-mailmap", "-Sfoo --no-mailmap --format=%aN"]),
+    ("a mailmap that is a link to nowhere", BASE + "ln -s m .mailmap", "r", ["-Sfoo", "-Sfoo --oneline", "-Sfoo --no-mailmap"]),
+    ("a mailmap that is no file", BASE + "git config mailmap.blob HEAD:d", "r", ["-Sfoo --oneline", "-Sfoo", "-Sfoo --oneline --no-mailmap"]),
+    ("another thing called HEAD, bare", BASE + "git branch x; git update-ref refs/tags/HEAD HEAD~1; cd ..; git clone -q --mirror r b", "b", ["-Sfoo --oneline", "-Sfoo --oneline x", "-Sfoo x", "-Sfoo --no-mailmap x"]),
+    ("variables that lead elsewhere", BASE + "cp -r .git $'../g\\xff'; git reset -q --hard HEAD~1; git init -q ../b", "r",
+        ["GIT_DIR=$'../g\\xff' ! -Sfoo", "GIT_REF_STORAGE_FORMAT=reftable ! -Sfoo", "GIT_REF_STORAGE_FORMAT=files ! -Sfoo", "GIT_OBJECT_STORAGE_FORMAT=files://$PWD/../b/.git/objects ! -Sfoo", "GIT_EXTERNAL_DIFF_TRUST_EXIT_CODE=x ! -Sfoo -p"]),
 ]
 
 HEAD = """set -e

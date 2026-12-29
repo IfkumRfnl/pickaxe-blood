@@ -109,6 +109,9 @@ priv fn Painter.about(mut p: Painter, path: [u8], mode: u32) -> About needs { st
     found
 }
 
+/// The state of a pair that is left out, as nothing about it has changed.
+const UNCHANGED: u8 = 0
+
 /// Pairs the files that moved. Those that came take the place of the pair, and those that went are left out.
 pub fn Painter.pair_up(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) needs { std.sys.Fs } fails { NeedsGit } {
     if s.paired { return }
@@ -142,8 +145,10 @@ pub fn Painter.pair_up(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) n
         x.old_mode = was.old_mode
         x.old = was.old
         x.old_value = was.old_value
-        x.state = 'R'
-        x.score = matches[n].score
+        // In a tree that is not in order a file can go and come at the same path. To git that is a change without a score, or nothing.
+        let stays = std.bytes.eq(s.name(x), s.name(was))
+        x.state = if !stays { 'R' } else if x.old_mode == x.new_mode && std.bytes.eq(x.old, x.new) { UNCHANGED } else { 'M' }
+        x.score = if stays { 0 } else { matches[n].score }
         // Each has said that it knows all about the side where it had no file.
         x.known = (x.known & (NEW_COUNTED | NEW_BINARY)) | (was.known & (OLD_COUNTED | OLD_BINARY)) | ((x.known | was.known) & HOPELESS)
         s.rows[come_at[n]] = x
@@ -152,6 +157,7 @@ pub fn Painter.pair_up(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) n
     let n: u64 = 0
     for i in 0..s.rows.len() {
         if n < gone_at.len() && gone_at[n] == i { n += 1; if used[n - 1] { continue } }
+        if s.rows[i].state == UNCHANGED { continue }
         kept.push(s.rows[i])
     }
     s.rows = move kept
@@ -285,7 +291,8 @@ priv fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x:
     let old_about = p.about(s.old_name(x), x.old_mode)?
     let new_about = if x.state == 'R' || x.old_mode == 0 { p.about(s.name(x), x.new_mode)? } else if is_regular(x.new_mode) == is_regular(x.old_mode) { old_about.clone() } else { p.about(s.name(x), x.new_mode)? }
     if old_about.kind == AS_CONVERTED || new_about.kind == AS_CONVERTED { fail NeedsGit { why: "a file that is converted" } }
-    let same = std.bytes.eq(x.old, x.new)
+    // Where there is no file the id is null, and a broken tree can have that for a file as well.
+    let same = x.old_mode != 0 && x.new_mode != 0 && std.bytes.eq(x.old, x.new)
     // Whether git takes a side for binary: known, or to be found out.
     let old_binary = old_about.kind == AS_BINARY || (old_about.kind == AS_AUTO && (x.known & OLD_BINARY) != 0)
     let new_binary = new_about.kind == AS_BINARY || (new_about.kind == AS_AUTO && (x.known & NEW_BINARY) != 0)
@@ -394,8 +401,10 @@ priv fn read_for_rename(mut r: Reader, st: Store, f: RenameFile, want: RenameWan
     }
     if want == .Size { return r.size_of(st, f.oid)? }
     let slot = r.load_oid(st, f.oid)?
-    out.push_bytes(r.data[slot])
     let n = r.data[slot].len()
+    // git has taken this for text by now in spite of its size, and goes by that when it prints.
+    if n > BIG_FILE && f.text == .Auto && !begins_binary(r.data[slot]) { fail Handoff { why: "a very large text among files that may have moved" } }
+    out.push_bytes(r.data[slot])
     r.tidy()
     n
 }
@@ -497,6 +506,8 @@ priv fn Painter.paint_counts(mut p: Painter, s: Sheet, x: Row, binary: bool, com
     out.stats.add(from, if p.shape.stat { p.shape.version } else { std.u64.MAX }, binary, come, gone)?
 }
 
+priv fn after_slash(name: [u8]) -> [u8] { if name.len() > 0 && name[0] == '/' { name[1..] } else { name } }
+
 /// The patch of a pair. `half`: of a file that turns into something else only the old side, 1, or the new one, 2.
 priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8], b: [u8], how: u8, rule: u32, compared: bool, half: u8, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { NeedsGit } {
     let start = out.len()
@@ -506,10 +517,14 @@ priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8]
     let nobody: [u8; 20] = [0; 20]
     let old: [u8; 20] = if old_mode == 0 { nobody } else { x.old }
     let new: [u8; 20] = if new_mode == 0 { nobody } else { x.new }
+    // git leaves out a slash at the beginning, which only a broken tree has. What still begins with one it takes for no file.
+    let old_name = after_slash(s.old_name(x))
+    let new_name = after_slash(s.name(x))
+    if (p.shape.before.len() == 0 && starts_with_at(old_name, 0, b"/")) || (p.shape.after.len() == 0 && starts_with_at(new_name, 0, b"/")) { fail NeedsGit { why: "a name begins with slashes" } }
     out.push_str("diff --git ")
-    push_two_quoted(mut out, p.shape.before, s.old_name(x), high)
+    push_two_quoted(mut out, p.shape.before, old_name, high)
     out.push_byte(' ')
-    push_two_quoted(mut out, p.shape.after, s.name(x), high)
+    push_two_quoted(mut out, p.shape.after, new_name, high)
     out.push_byte('\n')
     // Without any of these lines there has to be something to say about the content.
     let must = true
@@ -541,16 +556,16 @@ priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8]
         if old_mode == new_mode { out.push_byte(' '); push_mode(mut out, old_mode) }
         out.push_byte('\n')
     }
-    let content = how == AS_BYTES || (how == AS_LINES && !std.bytes.eq(old, new) && a.len() + b.len() > 0)
+    let content = how == AS_BYTES || (how == AS_LINES && !(old_mode != 0 && new_mode != 0 && std.bytes.eq(old, new)) && a.len() + b.len() > 0)
     if !content { if !must { out.truncate(start) }; return }
     let from = out.len()
     out.push_str(if how == AS_BYTES { "Binary files " } else { "--- " })
     let named = out.len()
-    if old_mode == 0 { out.push_str("/dev/null") } else { push_two_quoted(mut out, p.shape.before, s.old_name(x), high) }
+    if old_mode == 0 { out.push_str("/dev/null") } else { push_two_quoted(mut out, p.shape.before, old_name, high) }
     if how == AS_LINES && std.bytes.find_byte(out.view_of(), named, out.len(), ' ') < out.len() { out.push_byte('\t') }
     out.push_str(if how == AS_BYTES { " and " } else { "\n+++ " })
     named = out.len()
-    if new_mode == 0 { out.push_str("/dev/null") } else { push_two_quoted(mut out, p.shape.after, s.name(x), high) }
+    if new_mode == 0 { out.push_str("/dev/null") } else { push_two_quoted(mut out, p.shape.after, new_name, high) }
     if how == AS_LINES && std.bytes.find_byte(out.view_of(), named, out.len(), ' ') < out.len() { out.push_byte('\t') }
     if how == AS_BYTES { out.push_str(" differ\n"); return }
     out.push_byte('\n')

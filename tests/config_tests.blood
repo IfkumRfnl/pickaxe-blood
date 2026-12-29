@@ -152,3 +152,12 @@ test "colours" {
     for v in ["", "red", "yellow bold", "brightblue", "#ff0010 ul", "normal 200 nobold no-dim", "Reset RED", "-1 7 blink"] { assert is_colour(v) }
     for v in ["junk", "red green blue", "256", "#ff00", "bright", "Bold", "red,bold"] { assert !is_colour(v) }
 }
+
+test "config: git refuses a width or a context beyond 31 bits" {
+    for x in [("0", true), ("40", true), ("1k", true), ("2047M", true), ("2048m", false), ("2g", false), ("9999999k", false), ("010", false), ("-1", false), ("3x", false)] {
+        for key in ["diff.context", "diff.interhunkcontext", "diff.statnamewidth", "diff.statgraphwidth"] {
+            let c = Config.parse(std.bytes.of_str("local\0$key\n${x.0}\0"))
+            assert ((try c.refuse_special()) is .Ok(_)) == x.1
+        }
+    }
+}

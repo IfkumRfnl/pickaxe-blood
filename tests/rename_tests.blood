@@ -143,3 +143,12 @@ test "rename: a failed read is passed on, and the buffers stay fit for use" {
         assert lost || found[0].score == 60000
     }
 }
+
+test "only the first 8000 bytes say whether a file that git has unpacked is binary" {
+    let d: Vec<u8> = Vec.filled(9000, 'a')
+    d[8000] = 0
+    assert !begins_binary(d)
+    d[7999] = 0
+    assert begins_binary(d)
+    assert !begins_binary([])
+}
