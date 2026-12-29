@@ -10,6 +10,7 @@ import os
 import random
 import shutil
 import sys
+import time
 
 import gen_repo
 import prints
@@ -152,6 +153,8 @@ def walk_seed(o, seed, deadline):
         tally["repositories"] += 1
         settings = Settings(random.Random("settings%d" % seed), o.set)
         for i in range(o.queries):
+            if deadline and time.time() > deadline:
+                break
             query, want = question(rng, len(repo.commits)), None
             query.args[:0] = prints.some(rng, o.prints)
             for way in ([o.set["PICKAXE_WAY"]] if "PICKAXE_WAY" in o.set else WAYS):
