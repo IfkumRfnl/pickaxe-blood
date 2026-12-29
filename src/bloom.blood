@@ -89,3 +89,13 @@ pub fn PathFilter.may_change(f: PathFilter, filter: [u8]) -> bool {
     }
     false
 }
+
+/// The same for a commit of this layer, whose filters are of the same kind. Also true when the filter is not where it should be.
+@inline
+pub fn GraphLayer.filter_may_change(g: GraphLayer, i: u64, f: PathFilter) -> bool {
+    let at = g.filter_ends + i * 4
+    let from: u64 = if i == 0 { 0 } else { std.bytes.load_u32_be(g.data, at - 4).to_u64() }
+    let to = std.bytes.load_u32_be(g.data, at).to_u64()
+    if from >= to || to > g.filters_end - g.filters - 12 { return true }
+    f.may_change(g.data[g.filters + 12 + from..g.filters + 12 + to])
+}
