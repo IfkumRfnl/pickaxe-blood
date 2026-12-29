@@ -499,8 +499,10 @@ struct Finder {
     known: Known
     /// How much was unpacked to search the files.
     work: u64
-    /// Whether the rules in git's index have been asked about, and up to which file nothing is a submodule.
+    /// Whether all attributes that git's index has are on the disk as well, or some are not, once that has been asked; and up to
+    /// which file nothing is a submodule.
     ruled: bool
+    lacking: bool
     unlinked: u64
 }
 
@@ -518,7 +520,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
-        whole_records: Records.new(), keep: 0, pending: [], asked: [], last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, unlinked: 0,
+        whole_records: Records.new(), keep: 0, pending: [], asked: [], last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0,
         writer: Writer.new(dir, if keeps { part_file(dir) } else { "" }, sizes),
     }
 }
@@ -1109,12 +1111,21 @@ pub fn Finder.mind_rules(mut f: Finder, st: Store, h: History, repo: Repo) needs
         f.unlinked = h.links.size()
         if std.bytes.find_byte(h.links.d, from, h.links.size(), 1) == h.links.size() { return }
     }
-    f.ruled = true
-    let .Some(list) = index_rules("${repo.git_dir}/index") else { fail Handoff { why: "what git has staged does not read" } }
-    for dir in list {
-        let folder = lossy(dir)
-        if folder.contains("\u{FFFD}") || !path_exists("${repo.work_tree}/$folder.gitattributes") { fail Handoff { why: "a .gitattributes is missing" } }
-    }
+    if f.lacks_rules(repo) { fail Handoff { why: "a .gitattributes is missing" } }
+}
+
+/// Whether git's index has attributes that the disk has not, or cannot be read. If not, nobody has to ask again.
+pub fn Finder.lacks_rules(mut f: Finder, repo: Repo) -> bool needs { std.sys.Fs } {
+    if f.ruled || repo.work_tree.is_empty() { return false }
+    if f.lacking { return true }
+    f.lacking = if index_rules("${repo.git_dir}/index") is .Some(list) {
+        list.any { dir =>
+            let folder = lossy(dir)
+            folder.contains("\u{FFFD}") || !path_exists("${repo.work_tree}/$folder.gitattributes")
+        }
+    } else { true }
+    f.ruled = !f.lacking
+    f.lacking
 }
 
 /// Whether every line is empty, a comment, a section or a simple setting that is not `ignore`, and git has nothing to say about it: a

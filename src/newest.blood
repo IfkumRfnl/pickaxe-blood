@@ -652,6 +652,17 @@ priv fn Newest.deliver(
     mut l: Newest, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut finder: Finder, mut shower: Option<Shower>, mut shows: Shows, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
 ) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     finder.mind_rules(st, l.commits.files, place.repo)?
+    if st.has_folded() && finder.lacks_rules(place.repo) {
+        // A submodule may have come in a folder that nobody has opened.
+        for i in l.told..l.front.at {
+            if l.front.state[i] == MISS { continue }
+            let trees = trees_of(l.commits, l.queue[i])
+            let all = TreeDiffs.new()
+            diff_trees(mut l.looker.judge.reader, st, mut l.looker.walker, if trees.len() > 20 { .Some(trees[20..40]) } else { .None }, trees[0..20], question.limits, mut all)?
+            l.looker.judge.reader.tidy()
+        }
+        finder.mind_rules(st, l.commits.files, place.repo)?
+    }
     let list: Vec<u32> = []
     let at: Vec<u64> = []
     let hard = false
