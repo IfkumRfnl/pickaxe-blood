@@ -120,7 +120,7 @@ def question(rng, n):
 def early_reader(asker, query, want, rng, count):
     """What a reader has got when it goes, or None when all is well."""
     argv, cwd = asker.command(asker.o.program, query, True)
-    env = asker.program_env(count % 2 == 0, False)
+    env = asker.program_env(count % 2 == 0, False, query=query)
     p = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, restore_signals=True)
     got = b"".join(p.stdout.readline() for _ in range(count))
     p.stdout.close()
