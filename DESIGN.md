@@ -685,7 +685,7 @@ The switches found another fault at once, older than all of this: when the direc
 
 ## Differences from the original
 
-- **No pager and no colours of its own.** On a terminal the output is plain, as it is through a pipe.
+- **No pager and no colours of its own.** On a terminal the output is plain, as it is through a pipe, and without the names of branches that git adds there. The table of `--stat` is as wide as `COLUMNS` says, or 80, because nothing here asks the terminal. The shell function in the README passes the width on.
 - **A repository that lacks objects.** git stops with an error as soon as it wants a missing one. The same goes for one that is damaged. Here the search goes on if nothing needs it, or if the index has seen it before, and may have printed more than git when it stops.
 - **Complaints about `.gitattributes`.** git warns on stderr about a line it does not like in any such file next to a changed file. Here only the files that could change the answer are read, and if one of those has such a line, git takes over.
 - **A `.gitattributes` that only git's index has.** Once git has met a commit that changes a submodule, it takes attributes from its index as well. If the file in the top folder is missing on the disk, git takes over; that one is missing in a folder further down is not noticed, because every search would have to read the whole index for that.
