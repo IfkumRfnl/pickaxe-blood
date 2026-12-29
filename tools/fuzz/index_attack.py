@@ -102,7 +102,7 @@ class Attack:
             other = None
             if kw:   # git needs to write too for some answers (--remerge-diff, textconv): failing as git then does is right as well
                 argv, cwd = self.asker.command([self.o.git], q)
-                other = run(argv, self.asker.env, cwd, self.o.timeout, **kw)
+                other = run(argv, {**self.asker.env, **q.env}, cwd, self.o.timeout, **kw)
             self.asker.settings = self.settings.next()
             self.asker.before = None
             if index and not cache and not kw:
@@ -587,7 +587,7 @@ class Attack:
         self.asker.before = None
         for q in batch:
             self.asker.settings = self.settings.next()
-            env = self.asker.program_env(True)
+            env = self.asker.program_env(True, query=q)
             argv, cwd = self.asker.command(self.o.program, q, True)
             started.append(start(argv, env, cwd))
         if disturb:
@@ -656,7 +656,7 @@ class Attack:
             shutil.rmtree(self.cache, ignore_errors=True)
             q = self.rng.choice(self.queries)
             argv, cwd = self.asker.command(self.o.program, q, True)
-            run(argv, self.asker.program_env(True), cwd, 0.002 * (i + 1))
+            run(argv, self.asker.program_env(True, query=q), cwd, 0.002 * (i + 1))
             self.ask("after being killed", some=2)
 
     def go(self, deadline):
