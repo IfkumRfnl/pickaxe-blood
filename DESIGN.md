@@ -902,7 +902,7 @@ To run it again: `patches.py`, `history.py`, `compare.py`, `index_attack.py`, `w
 
 ### In a pager, compared
 
-A part of the questions of `compare.py`, `few.py`, `patches.py` and `history.py` has `GIT_PAGER_IN_USE` with some value, a `TERM` or none, settings from `color.*`, `log.decorate`, `log.date`, `core.whitespace` and `diff.wsErrorHighlight`, attributes for blanks, and formats that switch between colours (`tools/fuzz/pager.py`). `FUZZ_PAGER=0.9` makes that nearly all of them. @@ALL@@ comparisons with git 2.98, 2.56.1 and 2.46.0, @@COLOUR@@ of them with an answer in colour from here, had one difference, and that was older: `--stat` with two columns for the names, where git before 2.55 prints memory that is not its own.
+A part of the questions of `compare.py`, `few.py`, `patches.py` and `history.py` has `GIT_PAGER_IN_USE` with some value, a `TERM` or none, settings from `color.*`, `log.decorate`, `log.date`, `core.whitespace` and `diff.wsErrorHighlight`, attributes for blanks, and formats that switch between colours (`tools/fuzz/pager.py`). `FUZZ_PAGER=0.9` makes that nearly all of them. 229,000 comparisons with git 2.98, 2.56.1 and 2.46.0, 93,000 of them answered here and 17,000 of those in colour, had one difference, and that was older: `--stat` with two columns for the names, where git before 2.55 prints memory that is not its own.
 
 Eleven mistakes were planted, one at a time. Eight were found within 75 seconds of asking. For the other three the questions had to become sharper first: a format with colours that another option had replaced, one setting under both of its names, an attribute beside the setting whose place it takes.
 
