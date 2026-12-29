@@ -19,6 +19,7 @@ import sys
 import time
 
 import gen_repo
+import prints
 from common import Settings, base_env, new_scratch, pick
 from compare import Asker, Tally, check, options, run_seeds, save_failure, shrink, summary
 from gen_query import Query
@@ -281,6 +282,8 @@ def shape_seed(o, seed, deadline):
             asker.program(Query([b"-Sno such text", tip.encode()]), True)
         for i in range(o.queries):
             (query, shows), want = question(rng, repo), None
+            more = prints.some(rng, o.prints)
+            query.args[:0], shows = more, shows or bool(more)
             for way in rng.sample(WAYS, 5) if "PICKAXE_WAY" not in o.set else [o.set["PICKAXE_WAY"]]:
                 index = rng.choice([None, "full", "stale"])
                 no_git = not shows and rng.random() < 0.85

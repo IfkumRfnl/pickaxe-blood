@@ -134,6 +134,58 @@ mk A 1700000500; mk B 1700000100 A; mk C 1700000900 B; mk D 1700000050 B; mk E 1
         "%s -n%d %s %s" % (look, n, how, rest) for look in ("-Sfoo", "-Gfoo") for n in (1, 3, 9) for how in ("-p", "--stat", "--name-only") for rest in ("a", "d", "HEAD d b", "main -- a")]),
     ("the reader goes, and there is no other hit", BASE + "for i in $(seq 40); do echo x$i > x; git add .; c more$i; done", "r",
         ["-Sbar --oneline | head -1; echo ${PIPESTATUS[0]}", "PICKAXE_BATCH=1 ! -Sbar --oneline | head -1; echo ${PIPESTATUS[0]}"]),
+    # -- what is printed of the files ---------------------------------------------------------------------------
+    ("attributes that change what is printed", BASE + "printf '*.py diff=python\\n*.dat -diff\\n*.nul diff\\n*.own diff=own\\n*.bin binary\\n[attr]made -diff\\nmade.txt made\\nodd.py !diff\\n' > .gitattributes; git config diff.own.xfuncname '^(part .*)$'; "
+        "body() { echo \"$1\"; for i in 1 2 3 4 5 6 7 8 9; do echo \"    line $i $2\"; done; }; w() { for f in x.py odd.py x.own; do (body 'class Foo:' $1; body '  def foo(self):' $1; body 'part one' $1; body 'word' $1; echo \"foo $1\") > $f; done; "
+        "echo foo $1 > x.dat; printf \"foo $1\\\\0\\n\" > x.nul; printf \"foo $1\\\\0\\n\" > x.bin; echo foo $1 > made.txt; printf \"foo $1\\\\0\\n\" > plain; git add .; c w$1; }; w 1; w 2; sed -i 's/line 5 2/line five/; s/^foo 2/foo foo/' x.py odd.py x.own; git add .; c few", "r",
+        [look + " " + how for look in ("-Sfoo", "-Gfoo", "-Gfoo -a") for how in ("-p", "--stat", "--numstat", "-p -a", "-U1 --raw --stat --oneline", "--compact-summary -n2", "-p --pickaxe-all -n1", "-p --no-textconv --binary", "-p -n3 -- '*.py' '*.dat'")]),
+    ("a converter for one of the changed files", BASE + "echo '*.up diff=up' > .gitattributes; git config diff.up.textconv 'tr a-z A-Z <'; for i in 1 2 3; do echo foo $i >> x.up; echo foo $i >> y; echo bar $i >> z.up; git add .; c more$i; done; echo foo >> y; git add .; c 'only y'; echo foo > n.up; git add .; c n", "r",
+        [look + " " + how for look in ("-Sfoo", "-Gfoo", "-SFOO", "-Sfoo --pickaxe-all") for how in ("-p", "-n1 -p", "-n2 -p", "--stat", "--numstat --oneline", "-p --no-textconv", "-p --textconv", "--raw", "--patch-with-stat -n3", "-p -- y")]),
+    ("a converter that fails when it is printed", BASE + "echo '*.up diff=up' > .gitattributes; echo foo > x.up; echo foo > y; git add .; c both; echo foo >> y; git add .; c y; git config diff.up.textconv 'false'", "r",
+        ["-Sfoo -n1 -p", "-Sfoo -p", "-Sfoo --stat", "-Sfoo --raw", "-Gfoo -p --no-textconv", "-Sfoo -p -- y"]),
+    ("submodules, as logs and as they are", BASE + "cd ..; git init -q -b main sup; cd sup; git -c protocol.file.allow=always submodule -q add ../r s; echo foo > f; git add .; c 1; cd s; git checkout -q HEAD~1; cd ..; echo foo >> f; git add .; c 2; cd s; git checkout -q main; cd ..; git add .; c 3; git rm -q s; echo foo > s; git add .; c 4", "sup",
+        ["%s%s %s" % (before, look, how) for before in ("", "! -c diff.submodule=log log ", "! -c diff.submodule=diff log ", "! -c diff.submodule=short log ", "! -c diff.ignoreSubmodules=all log ") for look in ("-SSubproject", "-Gf --pickaxe-all") for how in ("-p", "--stat", "--raw --summary --oneline", "--submodule=log -p")]),
+    ("a program that shows the changes", BASE + "printf '#!/bin/sh\\necho external $1 $# $4 $7\\n' > ../ext; chmod +x ../ext; echo 'd/* diff=ext' > .gitattributes; echo foo >> d/b; echo foo >> a; git add .; c 5; git config diff.ext.command ../ext", "r",
+        ["%s-Sfoo %s" % (before, how) for before in ("", "GIT_EXTERNAL_DIFF=../ext ! log ", "GIT_EXTERNAL_DIFF=/nowhere/x ! log ", "! -c diff.external=../ext log ", "GIT_EXTERNAL_DIFF= ! log ") for how in ("-p", "-p --ext-diff", "--stat --ext-diff", "-n1 -p --no-ext-diff", "--raw --ext-diff --oneline")]),
+    # -S and --pickaxe-all are content with the first file that matters. What is behind it only the patch needs.
+    ("a file is gone that only the patch needs", BASE + "echo foo > a1; echo one > z; echo '*.no -diff' > .gitattributes; echo gone2 > z.no; git add .; c came; echo foo >> a1; echo two > z; echo gone3 > z.no; git add .; c went; echo foo >> a1; git add .; c after; "
+        "for x in HEAD~1:z HEAD~2:z.no; do x=$(git rev-parse $x); rm -f .git/objects/$(echo $x | cut -c1-2)/$(echo $x | cut -c3-); done", "r",
+        [look + " " + how for look in ("-Sfoo", "-Sfoo --pickaxe-all", "-Gfoo", "-Gfoo --pickaxe-all", "-Sfoo --pickaxe-all -- a1 z.no") for how in ("-p", "-n1 -p", "-n2 -p --oneline", "--stat", "--raw", "--name-only", "--numstat -n2", "-p -a")]),
+    ("a moved file whose text is gone, and one that is only made executable", BASE + "echo foo > a1; seq 30 > m; echo foo > k; git add .; c came; echo foo >> a1; git mv m n; git add .; c moved; echo foo >> a1; chmod +x n; git add .; c mode; echo foo >> a1; git add .; c after; "
+        "x=$(git rev-parse HEAD:n); rm -f .git/objects/$(echo $x | cut -c1-2)/$(echo $x | cut -c3-)", "r",
+        ["-Sfoo --pickaxe-all " + how for how in ("-p -n3", "--stat -n3", "--raw -n3", "--summary -n3", "--numstat -n3 --oneline", "-p --no-renames", "-p -n1", "-p --full-index -n3")]),
+    # Numbers whose names as files begin with the same 7, 8, 9 and 10 digits.
+    ("names of files that begin alike", BASE + "for k in 4827 3525 33713 737116; do echo $k > n$k; done; git add .; c ones; for x in '4827 11742' '3525 40728' '33713 170653' '737116 814346'; do set -- $x; echo $2 > n$1; done; git add .; c others; echo 11742 > n737116; git add .; c mixed", "r",
+        [look + " " + how for look in ("-G^", "-S1 -n1") for how in ("-p", "--raw", "-p --abbrev=5", "--raw --abbrev=8", "-p --abbrev=10 --raw", "-p --full-index", "--raw --no-abbrev", "-p --no-abbrev", "--raw --abbrev=40 -p --oneline")]
+        + ["! -c core.abbrev=%s log -G^ -p --raw" % n for n in (4, 7, 9, 40, "no", "auto")]),
+    ("names of files that begin alike, packed", BASE + "for x in '4827 11742' '3525 40728' '33713 170653' '737116 814346'; do set -- $x; echo $1 > n; git add .; c $1; echo $2 > n; git add .; c $2; done; git repack -adq; echo 4827 > n; git add .; c again; git multi-pack-index write; echo 814346 > n; git add .; c last; git repack -dq", "r",
+        ["-G^ -p", "-G^ --raw", "-G^ -p -n1", "-G^ -n3 --raw --abbrev=4", "-S1 -p --oneline"]),
+    ("a big file", BASE + "seq 300000 > big; git add .; c came; sed -i 's/^150000$/foo/; s/^299999$/bar foo/' big; git add .; c two; seq 299998 -1 1 > back; echo foo >> back; git add .; c back; tac back > b2; mv b2 back; git add .; c turned; echo foo >> d/b; git add .; c small", "r",
+        [look + " " + how for look in ("-Sfoo", "-Gfoo") for how in ("-p", "-U0", "--stat", "-n2 -p", "-p --histogram", "--numstat --raw", "-n3 -U100000", "-p --minimal -- big")] + ["! -c core.bigFileThreshold=%s log -Sfoo %s" % (n, how) for n in ("1m", "100", "3m") for how in ("-p", "--stat", "--numstat -a")]),
+    ("the reader goes in the middle of a large patch", BASE + "seq 100000 > big; echo foo >> big; git add .; c came; for i in $(seq 9); do sed -i \"s/^\\(.*\\)$i\\$/\\1 $i foo/\" big; git add .; c c$i; done", "r",
+        ["-Sfoo -p | head -c %d | cksum" % n for n in (1, 100, 70000, 1000000, 5000000)] + ["-Sfoo -p -n1 | head -3", "-Gfoo --stat -p --oneline | head -c 200000 | cksum", "-Sfoo -p --reverse | head -c 300000 | cksum", "-Sfoo --raw | head -1", "-Sfoo -n9 -p | tail -c 1000"]),
+    ("a disk without room for a patch", BASE + "seq 100000 > big; echo foo >> big; git add .; c came; for i in 1 2 3; do sed -i \"s/^\\(.*\\)$i\\$/\\1 $i foo/\" big; git add .; c c$i; done", "r",
+        ["-Sfoo %s > /dev/full" % how for how in ("-p", "--stat", "-n1 -p", "-n1 --raw", "--name-only --format=", "-p -n1 -- d", "--numstat -p --oneline")] + ["-Sfoo -n1 -p >&-"]),
+    ("files that change their kind, printed", BASE + "rm b; ln -s foo b; git add .; c link; rm b; mkdir b; echo foo > b/x; echo y > b/y; git add .; c folder; git rm -qr b; echo foo > b; git add .; c file; chmod +x b; git add .; c mode; rm b; ln -s foofoo b; git add .; c l2; ln -sfn foo b; git add .; c l3; "
+        "git update-index --add --cacheinfo 160000,$(git rev-parse HEAD),s; git commit -qm sub; git update-index --cacheinfo 160000,$(git rev-parse HEAD),s; git commit -qm sub2; git rm -q --cached s; echo foo > s; git add s; git commit -qm sub3; chmod +x s; echo foo >> s; git add s; git commit -qm both; git mv s t; chmod -x t; git add t; git commit -qm 'move and mode'", "r",
+        [look + " " + how for look in ("-Gf", "-Sfoo", "-Gf --pickaxe-all") for how in ("-p", "--stat", "--summary --raw", "--compact-summary", "--numstat --shortstat", "--name-status", "-p --no-renames", "-p -n4 --stat --oneline")]),
+    ("folders in names of moved files", BASE + "mkdir -p x/y/z x/w; for i in 1 2 3 4; do seq $i 30 > x/y/z/f$i; echo foo >> x/y/z/f$i; done; git add .; c came; git mv x/y/z/f1 x/y/f1; git mv x/y/z/f2 x/w/f2; git mv x/y/z/f3 f3; echo foo >> f3; git add .; c moved; git mv x/y/z x/q; git mv f3 x/y/f3; "
+        "echo foo >> x/q/f4; git add .; c again; git mv x/q/f4 x/q/f4.long.name.that.goes.on.and.on.and.does.not.end.before.the.columns.are.all.used; echo foo >> x/q/f4*; git add .; c long; git mv x/q/f4* 'x/q/a b'; echo foo >> 'x/q/a b'; git add .; c blank; git mv 'x/q/a b' $'x/q/\u00fc\\tq\"'; echo foo >> x/q/*q*; git add .; c quoted", "r",
+        ["%s-Sfoo %s" % (before, how) for before in ("", "COLUMNS=40 ! log ", "! -c core.quotePath=false log ", "! -c diff.statNameWidth=12 log ") for how in ("--stat", "--stat=60,20", "--summary --oneline", "--compact-summary", "--name-status", "-p -M100%", "--raw -z", "--numstat -z", "--numstat -M30%", "-p --no-prefix")]),
+    ("a folder to be named from", BASE + "mkdir -p d/e; echo foo > d/e/f; echo foo >> a; echo foo >> d/b; git add .; c 5; git config diff.relative true", "r/d", ["-Sfoo -p", "-Sfoo --stat", "-Sfoo --name-only --no-relative", "-Sfoo --raw -n1 -- e", "! -c diff.relative=false log -Sfoo --name-only", "! -c diff.relative=false log -Sfoo -p --relative=d/e"]),
+    ("the first commit is not to be shown", BASE + "git config log.showRoot false", "r", ["-Sfoo -p", "-Sfoo --stat", "-Sfoo --root -p", "-Sfoo --reverse -n1 --raw"]),
+    ("notes and patches", BASE + "git notes add -m 'a note' HEAD~1; git notes add -m 'another' HEAD~3", "r", ["-Sfoo -p", "-Sfoo --stat --format=%h%n%N", "-Sfoo -p --oneline", "-Sfoo --notes --raw", "-Sfoo -p --no-notes"]),
+    ("an order for the files", BASE + "for f in z y x; do echo foo > $f; done; git add .; c many; printf 'x\\nd/*\\n*z*\\n' > ../order; git config diff.orderFile ../order", "r", ["-Sfoo -p", "-Sfoo --stat", "-Sfoo --name-only -O/dev/null", "! -c diff.orderFile=/nowhere/x log -Sfoo -p", "! -c diff.orderFile= log -Sfoo --raw"]),
+    ("a merge with a patch", BASE + "git checkout -q -b side HEAD~2; echo foo >> d/b; git add .; c side; git checkout -q main; git merge -q side -m merged; echo foo >> d/b; git add .; c 6", "r",
+        ["-Sfoo -p " + how for how in ("", "-m", "-c", "--cc", "--first-parent", "--first-parent --stat", "--diff-merges=off", "--diff-merges=on --raw", "-m --first-parent", "--no-merges --stat", "--remerge-diff")] + ["! -c log.diffMerges=first-parent log -Sfoo -p", "! -c log.diffMerges=combined log -Sfoo -m --stat"]),
+    ("rules that lie only in git's index", BASE + "printf 'a -diff\\nd/b diff=python\\n' > .gitattributes; git add .; c rules; rm .gitattributes; echo foo >> a; (echo 'def one():'; seq 9; echo foo) >> d/b; git add a d; c more; sed -i 's/^foo$/foo foo/' d/b; git add d; c last", "r", ["-Sfoo -p", "-Gfoo -p", "-Sfoo --stat", "-Gfoo -n2 -p -a"]),
+    ("options of git itself, with patches", BASE, "r", ["! -c diff.context=0 log -Sfoo -p", "! -c diff.noprefix log -Sfoo -p", "! --attr-source=HEAD log -Sfoo -p", "! -c diff.context=x log -Sfoo -p", "! -c diff.context=x log -Sfoo", "! -C d log -Sfoo --stat", "! -c core.quotePath=x log -Sfoo --raw", "! -c diff.algorithm=nope log -Sfoo -n1 --name-only"]),
+    ("variables that change a patch", BASE + "seq 30 > a; echo foo >> a; git add .; c 5; sed -i 's/^10$/foo/; s/^19$/foo/' a; git add .; c 6", "r",
+        [v + " ! -Sfoo " + how for v in ("GIT_DIFF_OPTS=-u1", "GIT_DIFF_OPTS=--unified=0", "GIT_DIFF_OPTS=-U2", "GIT_DIFF_OPTS=x", "COLUMNS=20", "COLUMNS=0", "COLUMNS=x", "COLUMNS=30000", "LC_ALL=C", "LC_ALL=de_DE.ISO-8859-1") for how in ("-p", "--stat", "-U3 --stat=30", "-p --inter-hunk-context=5")]),
+    ("one odd file among many hits", BASE + "echo '*.up diff=up' > .gitattributes; git config diff.up.textconv 'tr a-z A-Z <'; for i in $(seq 40); do echo foo $i >> a; if [ $((i%9)) = 4 ]; then echo foo $i >> x.up; fi; if [ $((i%11)) = 5 ]; then printf \"foo$i\\\\0\\n\" > bin; fi; git add .; c more$i; done", "r",
+        ["%s-%sfoo %s" % (before, look, how) for before in ("", "PICKAXE_PRINT=1 ! log ", "PICKAXE_BATCH=1 PICKAXE_NO_INDEX=1 ! log ") for look in "SG" for how in ("-p", "--stat --reverse", "-n20 -p --oneline", "-p -z", "--format= -p", "--pretty=format:%h -p", "-n30 --raw --skip=3")]),
+    ("what is said before the options were understood", BASE, "r", ["-Sfoo " + how for how in ("--stat=x", "-U-1", "-Ux", "--unified", "--name-only --name-status", "--name-only -s", "-s --name-only", "--abbrev=x -p", "--stat=0,0,0", "--diff-algorithm=x -p", "--stat --stat-count=0", "-p -s --stat", "-s -p", "--raw -s -p", "--no-patch --stat", "-p --no-stat", "--numstat=3", "-M200% -p", "-U99999999999 -p", "--stat=99999999999",
+        "--stat-width=5", "--stat --stat-width=5", "--stat-name-width=3 --stat", "--stat-graph-width=2 --stat", "--shortstat --stat --numstat --summary --raw -p", "--patch-with-raw --patch-with-stat", "--inter-hunk-context=9999999 -p", "--src-prefix= --dst-prefix= -p", "--no-prefix --src-prefix=x/ -p", "--src-prefix=x/ --no-prefix -p", "--no-prefix --default-prefix -p")]),
 ]
 
 HEAD = """set -e
@@ -147,6 +199,7 @@ def main():
     p.add_argument("--program", required=True)
     p.add_argument("--git", required=True)
     p.add_argument("--only")
+    p.add_argument("--show", action="store_true", help="only say what git answers, to see whether a case is what it should be")
     o = p.parse_args()
     program, git = os.path.abspath(o.program), os.path.abspath(o.git)
     failed = compared = handed = 0
@@ -162,12 +215,15 @@ def main():
             sys.exit("%s: the setup fails: %s" % (name, r.stderr.decode(errors="replace")))
         for cmd in commands:
             before, words = cmd.split("!", 1) if "!" in cmd else ("", " " + cmd)
-            log = "" if name.startswith("git's own") else " log"
+            log = "" if "log" in words.split() else " log"   # options of git itself stand before it
 
             def ask(prog, more):
                 r = subprocess.run(["bash", "-c", "%s %s%s%s" % (before, prog, log, words)], cwd=os.path.join(top, where), env=dict(env, **more), capture_output=True)
                 return r.returncode, r.stdout, r.stderr
             want = ask(git, {})
+            if o.show:
+                print("== %s: %s\n%s%sexit %d" % (name, cmd, want[1].decode(errors="replace"), want[2].decode(errors="replace"), want[0]))
+                continue
             for more in ({}, {}, {"PICKAXE_NO_INDEX": "1"}, {"PICKAXE_WAY": "newest", "PICKAXE_LOOK": "1", "PICKAXE_HEAVY": "1"}):
                 got = ask(program, more)
                 compared += 1
