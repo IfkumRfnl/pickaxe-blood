@@ -419,7 +419,7 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         else { ok = k.ends_with(".textconv") || k.ends_with(".command") || k.ends_with(".xfuncname") || k.ends_with(".funcname") || k.ends_with(".wordregex") }
     } else if k.starts_with("diff.") {
         if k == "diff.noprefix" || k == "diff.mnemonicprefix" || k == "diff.indentheuristic" || k == "diff.trustexitcode" || k == "diff.autorefreshindex" || k == "diff.suppressblankempty" { let _ = read_flag(k, v)? }
-        else if k == "diff.context" || k == "diff.interhunkcontext" || k == "diff.statgraphwidth" || k == "diff.statnamewidth" || k == "diff.renamelimit" { ok = is_size(v) && v.len() < 9 }
+        else if k == "diff.context" || k == "diff.interhunkcontext" || k == "diff.statgraphwidth" || k == "diff.statnamewidth" || k == "diff.renamelimit" { ok = is_size(v) && v.len() < 9 && size_value(v) < 1 << 31 }
         else if k == "diff.algorithm" { ok = w == "myers" || w == "default" || w == "minimal" || w == "patience" || w == "histogram" }
         else if k == "diff.submodule" { ok = v == "short" || v == "log" || v == "diff" }
         else if k == "diff.colormoved" { ok = v == "no" || v == "default" || v == "blocks" || v == "zebra" || v == "dimmed-zebra" || v == "plain" || v == "true" || v == "false" }
