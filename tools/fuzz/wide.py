@@ -4,7 +4,7 @@ often they change, how rare the text is, how many hits are wanted, and on whethe
 
     wide.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N] [--prints]
 
-Each question is asked as usual twice, with other sizes, and once with PICKAXE_WAY=direct. One in four is asked once more by a
+Each question is asked as usual twice, with other sizes, and once with PICKAXE_WAY=direct. One in two is asked once more, often with -p or --stat, by a
 reader that goes after some lines: what it got by then has to be the beginning of git's answer. Saved differences: compare.py replay.
 """
 import os
@@ -107,7 +107,7 @@ def question(rng, n):
     look = pick(rng, [(4, "-Sfoo"), (3, "-Gfoo"), (3, "-Sbar"), (2, "-Gbar"), (2, "-Srare"), (1, "-Grare"), (1, "-Snot there"), (1, "-G."), (1, "-Gfoo.*foo"), (1, "-S}"), (0.5, "-S7")])
     limit = rng.choice([[rng.choice(folders)], [rng.choice(folders)], [rng.choice(folders)], rng.sample(folders, min(2, len(folders))), [rng.choice(busy)], rng.sample(busy, min(len(busy), 3)), ["d%d" % rng.randrange(5)], [rng.choice(folders) + "/f1*"], ["*f3"], ["d1", "top"],
                         [rng.choice(folders), ":!" + rng.choice(busy)]])
-    more = [] if rng.random() < 0.4 else ["-n%d" % rng.choice([1, 1, 2, 3, 5, 10, 20, 21, 50, 100, 300])]
+    more = [] if rng.random() < 0.55 else ["-n%d" % rng.choice([1, 1, 2, 3, 5, 10, 20, 21, 50, 100, 300])]
     for chance, option in ((0.12, ["--reverse"]), (0.08, ["--first-parent"]), (0.08, ["--no-merges"]), (0.06, ["--skip=%d" % rng.choice([1, 5, 40])]), (0.06, ["--no-renames"]), (0.05, ["--full-diff"]), (0.04, ["--full-history"]),
                            (0.08, ["--since=%d" % (START + rng.randrange(count) * 10)]), (0.05, ["--until=%d" % (START + rng.randrange(count) * 10)])):
         if rng.random() < chance:
@@ -137,15 +137,16 @@ def wide_seed(o, seed, deadline):
     try:
         repo = build(random.Random("walk%d" % seed), root, o.git)
         asker, settings = Asker(o, repo), Settings(random.Random("early settings%d" % seed), o.set)
-        for _ in range(o.queries // 4):
+        for _ in range(o.queries // 2):
             query = question(rng, len(repo.commits))
+            query.args[:0] = rng.choice([[], [], [b"-p"], [b"--stat"], [b"-p", b"--stat"], [b"--name-only"]])
             want = asker.git(query)
             if want.code or not want.out:
                 continue
             asker.settings = {**{k: v for k, v in settings.next().items() if k != "PICKAXE_WAY"}, **(middle(rng) if rng.random() < 0.5 else {})}
             tally["compared"] += 1
             tally["native"] += 1
-            if report := early_reader(asker, query, want, rng, rng.choice([1, 2, 5, 10, 20, 40])):
+            if report := early_reader(asker, query, want, rng, rng.choice([1, 2, 5, 10, 20, 40, 100, 400])):
                 tally["different"] += 1
                 tally["different", "early reader"] += 1
                 reports.append(report)

@@ -86,7 +86,7 @@ SETTINGS = {
     # they share it. "newest" above lets it go on to the end, and with small numbers here it ends in the middle.
     "PICKAXE_LOOK": _some("1", "600", "3000", "20000"),
     "PICKAXE_GLANCE": _some("1", "600", "3000", "20000", "100000"),
-    "PICKAXE_HEAVY": _some("1", "1500", "10000"),
+    "PICKAXE_HEAVY": _some("1", "300", "1500", "10000", "50000", "200000"),
     # What it may always try. With little it gives up in the middle, and the other ways have to go on from there.
     "PICKAXE_BET": _some("1", "3000", "20000", "100000"),
     # How long the commit in front may be with a helper before it is settled twice, and how many helpers there are.
@@ -121,6 +121,8 @@ def middle(rng):
     price at which the direct way gives up early, late or at any moment between. It takes an index that is there."""
     out = {"PICKAXE_PRICE": rng.choice(["1", "1", "10", "50", "100", "300", "3000"]), "PICKAXE_STAGE": str(rng.choice([1, 3, 8, 20, 50])), "PICKAXE_PAUSE": str(rng.choice([1, 4, 20, 50])), "PICKAXE_ROW": str(rng.choice([1, 3, 20, 50]))}
     out.update(rng.choice([{}, {"PICKAXE_GLANCE": "1", "PICKAXE_LOOK": "1", "PICKAXE_BET": "1"}, {"PICKAXE_GLANCE": "600", "PICKAXE_LOOK": "600", "PICKAXE_BET": "3000"}, {"PICKAXE_GLANCE": "20000", "PICKAXE_LOOK": "1", "PICKAXE_BET": "1"}]))
+    if rng.random() < 0.6:   # and a stage ends before a commit that has so much in it
+        out["PICKAXE_HEAVY"] = rng.choice(["1", "300", "3000", "20000", "60000", "200000"])
     return out
 
 

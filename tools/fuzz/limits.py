@@ -42,7 +42,7 @@ ways = {"direct": {"PICKAXE_WAY": "direct", "PICKAXE_NO_INDEX": "1"}, "far": {"P
         # A glance that ends before, at or behind the first hits, after which the direct way goes on.
         "glance": {"PICKAXE_GLANCE": "30000", "PICKAXE_LOOK": "1", "PICKAXE_BET": "1"},
         # The look, then the direct way for some stages, then the index for the rest.
-        "early": {"PICKAXE_PRICE": "1", "PICKAXE_STAGE": "20", "PICKAXE_PAUSE": "5", "PICKAXE_GLANCE": "1", "PICKAXE_LOOK": "1", "PICKAXE_BET": "1"}, "late": {"PICKAXE_PRICE": "100", "PICKAXE_STAGE": "50", "PICKAXE_PAUSE": "20"},
+        "early": {"PICKAXE_PRICE": "1", "PICKAXE_STAGE": "20", "PICKAXE_PAUSE": "5", "PICKAXE_GLANCE": "1", "PICKAXE_LOOK": "1", "PICKAXE_BET": "1"}, "late": {"PICKAXE_PRICE": "100", "PICKAXE_STAGE": "50", "PICKAXE_PAUSE": "20", "PICKAXE_HEAVY": "50000"},
         "never": {"PICKAXE_PRICE": "1000000", "PICKAXE_STAGE": "50"}}
 if o.few_hits and o.ways == p.get_default("ways"):
     o.ways = "default,newest,heavy,impatient,brief,tiny,glance,early,late,never"
