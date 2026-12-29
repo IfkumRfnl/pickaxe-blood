@@ -319,6 +319,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         let .Some(x) = Index.load(store.dir, st.sizes, store.names, files, workers) else { fail Handoff { why: INDEX_DAMAGED } }
         loaded = move x
         watch.lap("index")
+        st.is_heard()?
         if !question.limits.is_empty() {
             let much: u64 = 0
             for b in loaded.index.ask(make_probe(q, st.sizes)?.texts())? { much += b.1.text.to_u64() }
@@ -359,8 +360,10 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         let (_, wide) = walk_commits(h, tips, read, walk, [])
         let passes = wide.asked.clone()
         passes.sort()
+        st.is_heard()?
         index.rest(mut h, mut records, workers)?
         while true {
+            st.is_heard()?
             h.need_pairs(st, passes, near, workers)?
             let known: Vec<bool> = Vec.filled(h.len(), false)
             for c in passes { known[c.to_u64()] = true }
@@ -370,8 +373,10 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
                 for n in 0..ps.len() / 4 { let p = nth(ps, n); if !known[p.to_u64()] { known[p.to_u64()] = true; edge.push(p) } }
             }
             edge.sort()
+            st.is_heard()?
             let edges = h.edge_sums(st, edge, limits)?
             let sums = path_sums(h, passes, edges, covered(h, limits)?)
+            st.is_heard()?
             let (list, w) = walk_commits(h, tips, read, walk, sums)
             let more = false
             let within: Vec<bool> = Vec.filled(h.len(), false)

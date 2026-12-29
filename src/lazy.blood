@@ -360,7 +360,7 @@ pub fn LazyCommits.take_commits(mut s: LazyCommits) {
 /// Compares everything ahead of the walk: the whole line of first parents in one go, then in the
 /// same way the branches that the merges on it lead to, and so on. `starts` are the commits that wait
 /// for their turn, the next one first.
-priv fn LazyCommits.survey(mut s: LazyCommits, move starts: Vec<u32>, oldest: i64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+priv fn LazyCommits.survey(mut s: LazyCommits, move starts: Vec<u32>, oldest: i64) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     if s.total == 0 && !s.ready { s.read_far(s.date(starts[0].to_u64()), oldest) }
     s.ready = false
     let line: Vec<u32> = []
@@ -401,7 +401,7 @@ priv fn LazyCommits.survey(mut s: LazyCommits, move starts: Vec<u32>, oldest: i6
 
 /// Compares these commits with their first parents, which have been read. Answers those for which it
 /// took a look at the trees.
-priv fn LazyCommits.compare_line(mut s: LazyCommits, line: [u32]) -> Vec<Task> needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+priv fn LazyCommits.compare_line(mut s: LazyCommits, line: [u32]) -> Vec<Task> needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let all: Vec<Task> = []
     if line.len() == 0 { return all }
     let next = std.sync.Atomic.new(0u64)
@@ -412,13 +412,15 @@ priv fn LazyCommits.compare_line(mut s: LazyCommits, line: [u32]) -> Vec<Task> n
     std.tasks.par_for_chunks_mut(mut scouts[0..busy], 1) { _, mut one =>
         while differ.load(.Relaxed) <= s.most {
             let from = next.fetch_add(step, .Relaxed)
-            if from >= line.len() { break }
+            // This may take long, and whoever read the hits so far may have gone.
+            if from >= line.len() || (try s.st.is_heard()) is .Err(_) { break }
             let n: u64 = 0
             for i in from..std.num.min(from + step, line.len()) { if one[0].look_at(s, line[i].to_u64()) { n += 1 } }
             let _ = differ.fetch_add(n, .Relaxed)
         }
     }
     s.scouts = move scouts
+    s.st.is_heard()?
     if differ.load(.Relaxed) > s.most { s.too_many = true; return all }
     for k in 0..busy {
         let tasks = std.mem.take(mut s.scouts[k].tasks)
@@ -623,7 +625,7 @@ pub fn LazyCommits.next(mut s: LazyCommits, mut w: Walk, o: WalkOptions) -> u32 
 }
 
 /// Gets ready for the walk's next step, which is about `c`.
-pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u64, crew: Option<view Crew>) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u64, crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let count = s.parent_count(c)
     s.passed += 1
     if s.limits.is_empty() {
@@ -807,7 +809,7 @@ priv fn LazyCommits.passes(mut s: LazyCommits, c: u64, least: i64) -> (u64, u64)
 
 /// Follows first parents from `c` on, which is where the walk is most likely to go, and compares
 /// the commits on the way.
-priv fn LazyCommits.look_ahead(mut s: LazyCommits, w: Walk, c: u64, crew: Option<view Crew>) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+priv fn LazyCommits.look_ahead(mut s: LazyCommits, w: Walk, c: u64, crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let oldest = s.oldest
     s.rounds += 1
     if s.goes_far(c) {
@@ -863,7 +865,7 @@ priv fn LazyCommits.look_ahead(mut s: LazyCommits, w: Walk, c: u64, crew: Option
 
 /// Merges that differ from their first parent often got the files from another. Compares those among
 /// the tasks that are done.
-priv fn LazyCommits.compare_merges(mut s: LazyCommits, tasks: [Task], crew: Option<view Crew>) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+priv fn LazyCommits.compare_merges(mut s: LazyCommits, tasks: [Task], crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     if s.first_parent { return }
     let merges: Vec<Task> = []
     let trees: Vec<u8> = []
@@ -882,7 +884,7 @@ priv fn LazyCommits.compare_merges(mut s: LazyCommits, tasks: [Task], crew: Opti
 }
 
 /// Does these tasks on all cores, or with a crew.
-priv fn LazyCommits.compare(mut s: LazyCommits, tasks: [Task], trees: [u8], crew: Option<view Crew>) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+priv fn LazyCommits.compare(mut s: LazyCommits, tasks: [Task], trees: [u8], crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     s.compared += tasks.len()
     if tasks.len() == 0 { return }
     if crew is .Some(c) { if s.helpers > 0 && tasks.len() > 4 { return s.compare_with(c, tasks, trees)? } }
@@ -894,13 +896,14 @@ priv fn LazyCommits.compare(mut s: LazyCommits, tasks: [Task], trees: [u8], crew
     std.tasks.par_for_chunks_mut(mut scouts[0..busy], 1) { _, mut one =>
         while one[0].trouble is .None {
             let from = next.fetch_add(step, .Relaxed)
-            if from >= tasks.len() { break }
+            if from >= tasks.len() || (try s.st.is_heard()) is .Err(_) { break }
             for i in from..std.num.min(from + step, tasks.len()) {
                 if (try one[0].compare(s.st, s.limits, tasks[i], i.to_u32(), trees)) is .Err(e) { one[0].trouble = .Some(e); break }
             }
         }
     }
     s.scouts = move scouts
+    s.st.is_heard()?
     for k in 0..busy { s.take_from(k, tasks)? }
 }
 

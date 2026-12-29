@@ -136,13 +136,13 @@ const HELP: u64 = 3_000_000
 priv fn Newest.is_in_work(l: Newest, i: u64) -> bool { i < l.sent && i < l.tried.len() && i < l.queue.len() && l.front.state[i] == OPEN && l.tried[i].ticket != 0 && !l.tried[i].back }
 
 /// Goes on with the walk until so many commits wait, or so much has been unpacked in all.
-priv fn Newest.fill(mut l: Newest, want: u64, most: u64, skip: i64, crew: Option<view Crew>) needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn Newest.fill(mut l: Newest, want: u64, most: u64, skip: i64, crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } {
     while l.queue.len() < want && !l.ended && !l.broken && l.work() <= most { l.walk_on(skip, crew) }
     while l.front.state.len() < l.queue.len() { l.front.state.push(OPEN) }
 }
 
 /// Goes on with the walk by one step.
-priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } {
     l.steps += 1
     // Comparing ahead of the walk is a bet as well: a part of what it has done so far, and nothing where nobody helps.
     l.commits.reach = if l.commits.helpers == 0 { 1 } else { std.num.clamp(l.steps / 64, 1, l.commits.st.sizes.ahead) }
@@ -526,8 +526,12 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         stake = if narrow { Stake.narrow(l.work(), graph.len() == 0, weight, st.packed(), st.sizes) } else { Stake.ask(st, weight, endless, wanted, !question.limits.is_empty(), graph.len() == 0, !store.home.is_empty()) }
         asked = true
         // All hits: where the history is short the direct way is through before this look has found the first few in one file. And with
-        // many branches it has to compare one commit after the other before it gets anywhere, which the direct way does on all cores.
-        if endless && graph.len() > 0 && (question.tip_flags.len() > 100 || l.commits.total < st.sizes.long) && within is .Some(n) { if n <= 1 || question.tip_flags.len() > 100 { stake = Stake { base: l.work() + st.sizes.glance, most: 0, gap: 0 }; l.stuck = true } }
+        // many branches it has to compare one commit after the other before it gets anywhere, which the direct way does on all cores,
+        // so it only looks at the first few milliseconds of them.
+        if endless && graph.len() > 0 && within is .Some(n) {
+            if question.tip_flags.len() > 100 { stake = Stake { base: l.work() + st.sizes.look * 2, most: 0, gap: 0 } }
+            else if n <= 1 && l.commits.total < st.sizes.long { stake = Stake { base: l.work() + st.sizes.glance, most: 0, gap: 0 }; l.stuck = true }
+        }
         watch.lap(if narrow { "a look at the limits" } else { "asking the filter" })
         // Where even the first commits take long to list, a rare text is better left to the index.
         if stake.now(0, wanted) == 0 || (question.tip_flags.len() > 100 && !narrow && stake.now(0, wanted) < st.sizes.look) { l.stuck = true; break }
@@ -580,7 +584,7 @@ priv fn files_within(mut r: Reader, st: Store, commits: LazyCommits, tips: [Tip]
 }
 
 /// Settles commits one after the other on this core alone, until `alone` bytes have been unpacked or `need` hits are there.
-priv fn Newest.begin(mut l: Newest, st: Store, limits: PathSpec, stake: Stake, alone: u64, wanted: u64, need: u64, skip: i64) needs { std.sys.Fs, std.tasks.Tasks } {
+priv fn Newest.begin(mut l: Newest, st: Store, limits: PathSpec, stake: Stake, alone: u64, wanted: u64, need: u64, skip: i64) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } {
     while l.front.hits < need {
         let spent = l.work()
         if spent >= alone { break }
