@@ -13,8 +13,9 @@ pub const OBJECT_MISSING: str = "an object is missing"
 
 pub struct Store {
     packs: Vec<PackView>
-    /// Object directories: the repository's own, then its alternates.
+    /// Object directories: the repository's own, then its alternates; and what is known about them.
     dirs: Vec<str>
+    places: Vec<ObjectDir>
     sizes: Sizes
     /// Set when nobody wants to know any more what is being read. Every reader then gives up at its next
     /// object, so that a thread with a large file does not keep all others waiting.
@@ -25,7 +26,7 @@ pub struct Store {
     talking: std.sync.Atomic<bool>
 }
 
-pub fn Store.new(move packs: Vec<PackView>, dirs: [str], sizes: Sizes, signals: view std.sync.Shared<Signals>) -> Store { Store { packs: move packs, dirs: dirs.to_vec(), sizes, halt: std.sync.Atomic.new(false), signals, talking: std.sync.Atomic.new(false) } }
+pub fn Store.new(move packs: Vec<PackView>, places: [ObjectDir], sizes: Sizes, signals: view std.sync.Shared<Signals>) -> Store { Store { packs: move packs, dirs: [d.path.clone() for d in places], places: places.to_vec(), sizes, halt: std.sync.Atomic.new(false), signals, talking: std.sync.Atomic.new(false) } }
 
 pub const HALTED: str = "nobody wants to know"
 

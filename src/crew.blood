@@ -79,7 +79,7 @@ linear struct Kit {
     looker: Looker
     limits: PathSpec
     packs: Vec<str>
-    dirs: Vec<str>
+    places: Vec<ObjectDir>
     sizes: Sizes
     signals: std.sync.Shared<Signals>
     jobs: std.sync.Shared<std.sync.Channel<Job>>
@@ -142,7 +142,7 @@ pub fn Crew.hire(c: Crew, st: Store, limits: PathSpec, move looker: Looker) -> b
     let own = std.sync.Channel.new<std.sys.Thread<()>>(0)
     let hand = own.sink()
     let kit = Kit {
-        looker: move looker, limits: limits.clone(), packs: c.packs.clone(), dirs: st.dirs.clone(), sizes: st.sizes, signals: std.sync.Shared.share(st.signals), jobs: c.jobs.share(), errands: c.errands.share(), paints: c.paints.share(),
+        looker: move looker, limits: limits.clone(), packs: c.packs.clone(), places: st.places.clone(), sizes: st.sizes, signals: std.sync.Shared.share(st.signals), jobs: c.jobs.share(), errands: c.errands.share(), paints: c.paints.share(),
         notes: c.notes.sink(), reports: c.reports.sink(), own: move own,
     }
     let made = std.sys.Thread.spawn(move kit) { move k => k.help() }
@@ -190,7 +190,7 @@ priv fn Kit.work(mut k: Kit, mut maps: Vec<std.ReadMap>) needs { std.sys.Fs } fa
     } }
     let packs: Vec<PackView> = []
     for i in 0..k.packs.len() { packs.push(PackView.open(maps[i * 2].view_of(), maps[i * 2 + 1].view_of())?) }
-    let st = Store.new(move packs, k.dirs, k.sizes, k.signals)
+    let st = Store.new(move packs, k.places, k.sizes, k.signals)
     let scout = Scout.new(k.sizes.reader(5_000_000))
     scout.reader.helps = true
     while !st.is_dismissed() {

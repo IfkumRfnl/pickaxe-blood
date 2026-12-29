@@ -447,26 +447,26 @@ priv fn may_look(q: Query, question: Question, way: str) -> bool {
 }
 
 /// Answers a question from the newest commits, if there are enough hits among them.
-/// Then `sink` may have the first ones already, and `known` what was found out about them. `few`: under how many
-/// files the direct way is tried next, or 0 if it is not.
-pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, graph: [GraphLayer], few: u64, mut r: Reader, mut sink: Sink, mut known: Known, mut shows: Shows) -> Looked
+/// Then `sink` may have the first ones already, and `known` what was found out about them. `goes_on`: the direct
+/// way comes next.
+pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut store: IndexFiles, graph: [GraphLayer], goes_on: bool, mut r: Reader, mut sink: Sink, mut known: Known, mut shows: Shows) -> Looked
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
     if !may_look(q, question, way) { return .Nothing }
     if q.max_count < 0 && (way != "" || !q.git_does.is_empty()) { return .Nothing }
     // With an index the other way begins with the newest commits as well, and in most repositories it gets there at once.
     // Not so under path limits: there it needs to know which files all commits on the way change.
-    if q.max_count < 0 && question.limits.is_empty() && !store.home.is_empty() && st.packed() < st.sizes.vast && path_exists("${store.dir}/head") { return .Nothing }
+    if q.max_count < 0 && question.limits.is_empty() && !store.home.is_empty() && st.packed() < st.sizes.vast && store.is_there() { return .Nothing }
     let crew = Crew.new(["${st.dirs[from[k]]}/pack/${names[k]}" for k in 0..names.len()])
     // It takes about as long to start git as to find the first hits, so it starts now.
     shows.get_ready(q, style, place)
-    let answer = try look_with(crew, way, q, question, style, place, st, names, from, store, graph, few, mut r, mut sink, mut known, mut shows)
+    let answer = try look_with(crew, way, q, question, style, place, st, names, from, mut store, graph, goes_on, mut r, mut sink, mut known, mut shows)
     // The answer is out. Helpers that are still busy, or waiting for a turn, hold nobody up any more.
     crew.dismiss(st)
     match move answer { .Ok(x) => x, .Err(e) => fail e }
 }
 
-priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, graph: [GraphLayer], few: u64, mut r: Reader, mut sink: Sink, mut known: Known, mut shows: Shows) -> Looked
+priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut store: IndexFiles, graph: [GraphLayer], goes_on: bool, mut r: Reader, mut sink: Sink, mut known: Known, mut shows: Shows) -> Looked
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let watch = Stopwatch.start()
     let o = question.walk
@@ -474,7 +474,8 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let (tips, read) = commits.take_tips(question)?
     if q.max_count == 0 { return .Done { code: 0 } }
     refuse_ways(q, place)?
-    let finder = Finder.new(q, place, Records.new(), std.u64.MAX, st.sizes, if store.home.is_empty() { "" } else { store.dir }, false)?
+    if q.textconv && has_converters(place.config) { store.find() }
+    let finder = Finder.new(q, place, Records.new(), std.u64.MAX, st.sizes, store.dir, false)?
     if finder.case.options.loose { return .Nothing }
     finder.exact = true
     finder.case.options.attrs = (try Attributes.open(place.dir, place.repo, place.config, q.textconv)).ok()
@@ -515,8 +516,8 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         if l.waiting >= limit - l.found(finder, shower) { break }
         // Is it worth a look? In a few files the direct way goes on from here, so nothing is lost. Otherwise the filter of
         // the index knows whether the text is a common one.
-        narrow = few > 0 && is_narrow(mut r, st, l.commits, tips, question.limits, few)?
-        stake = if narrow { Stake.narrow(l.work(), st.sizes) } else { Stake.ask(st, store, finder.case.probe, endless, !question.limits.is_empty()) }
+        if goes_on { if Budget.of(way, false, mut store) is .Some(b) { narrow = is_narrow(mut r, st, l.commits, tips, question.limits, b.files)? } }
+        stake = if narrow { Stake.narrow(l.work(), st.sizes) } else { Stake.ask(st, mut store, finder.case.probe, endless, !question.limits.is_empty()) }
         asked = true
         watch.lap(if narrow { "a look at the limits" } else { "asking the filter" })
         // Where even the first commits take long to list, a rare text is better left to the index.
@@ -545,12 +546,12 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     }
     // With an index the search that follows writes down what it finds out, so it looks at everything itself. The direct way
     // writes nothing.
-    if store.home.is_empty() || few > 0 { for i in 0..l.queue.len() { let s = l.front.state[i]; if s == MISS || s == HIT { known.note(l.commits.id(l.queue[i].to_u64()), s) } } }
+    if store.home.is_empty() || goes_on { for i in 0..l.queue.len() { let s = l.front.state[i]; if s == MISS || s == HIT { known.note(l.commits.id(l.queue[i].to_u64()), s) } } }
     if shower is .Some(s) { known.painted = s.past.clone() }
     // Those hits that are certain can be shown while the others are looked for.
     if l.hits.len() > 0 && !l.broken { shows.begin(st.sizes) }
     watch.lap("nothing yet")
-    if few > 0 && !l.broken && q.git_does.is_empty() && !q.reverse {
+    if goes_on && !l.broken && q.git_does.is_empty() && !q.reverse {
         let used = if l.told < l.places.len() { l.places[l.told].to_u64() } else { l.used }
         let Newest { commits, walk, .. } = move l
         return .Begun { start: Start { commits: commits.put_away(), walk: move walk, used, shower: move shower, needed: finder.needed } }
@@ -572,7 +573,8 @@ priv fn Newest.begin(mut l: Newest, st: Store, limits: PathSpec, stake: Stake, a
         l.fill(l.front.at + 1, alone, skip, .None)
         if l.front.at >= l.queue.len() { break }
         let c = l.queue[l.front.at]
-        // One that was begun may take longer than that.
+        // One that was begun may take longer than that. `alone` is never more than the stake, but that was asked for with
+        // all hits so far, and here only those count that nobody has delivered yet.
         let room = std.num.min(std.num.max(stake.now(l.front.hits, wanted), alone) - spent, st.sizes.heavy)
         let trees = trees_of(l.commits, c)
         let got = l.looker.settle(st, limits, trees, l.commits.files_of(c), room)

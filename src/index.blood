@@ -138,19 +138,70 @@ priv fn unhex64(s: str) -> Option<u64> {
     .Some(x)
 }
 
-/// One index for all worktrees of a repository.
-pub fn index_dir(home: str, repo: Repo) -> str needs { std.sys.Fs } {
-    let real = try { std.sys.Fs.resolve(repo.common_dir)? } catch { std.sys.IoError { .. } => repo.common_dir.clone() }
-    "$home/${hex64(std.hash.wyhash(real, 7))}"
+/// The index of a repository on the disk. Many searches end without it, so nothing of it is touched before it is wanted,
+/// and what was opened to ask how common a text is stays open for the search.
+pub linear struct IndexFiles {
+    /// The folder of all indexes, or empty when there is to be none.
+    home: str
+    /// The folder of this one, once `find` was asked for it.
+    dir: str
+    common_dir: str
+    /// `common_dir` is spelled as the system spells it, without links.
+    real: bool
+    /// What the file `head` holds, once somebody wanted to know.
+    head: Option<Vec<u8>>
+    /// The files that it names, and their maps, once they are open.
+    opened: bool
+    names: Vec<str>
+    maps: Vec<std.ReadMap>
+}
+
+pub fn IndexFiles.new(home: str, repo: Repo) -> IndexFiles {
+    let real = repo.common_dir == repo.git_dir && repo.seen.any { x => x.0 == repo.git_dir && (x.1.kind is .Dir) }
+    IndexFiles { home: home.clone(), dir: "", common_dir: repo.common_dir.clone(), real, head: .None, opened: false, names: [], maps: Vec.new_linear<std.ReadMap>() }
+}
+
+/// Works out the folder: one for all worktrees of a repository.
+pub fn IndexFiles.find(mut s: IndexFiles) needs { std.sys.Fs } {
+    if s.home.is_empty() || !s.dir.is_empty() { return }
+    let real = if !s.real { try { std.sys.Fs.resolve(s.common_dir)? } catch { std.sys.IoError { .. } => s.common_dir.clone() } }
+        else if std.os.target() is .Windows { s.common_dir.replace("/", "\\") } else { s.common_dir.clone() }
+    s.dir = "${s.home}/${hex64(std.hash.wyhash(real, 7))}"
+}
+
+/// Whether there is an index.
+pub fn IndexFiles.is_there(mut s: IndexFiles) -> bool needs { std.sys.Fs } {
+    if s.home.is_empty() { return false }
+    s.find()
+    if s.head is .None { s.head = .Some(read_file("${s.dir}/head") ?? []) }
+    if s.head is .Some(d) { d.len() > 0 } else { false }
+}
+
+/// Maps its files.
+pub fn IndexFiles.open(mut s: IndexFiles, z: Sizes) needs { std.sys.Fs } {
+    if s.opened || !s.is_there() { return }
+    s.opened = true
+    let head = std.mem.replace(mut s.head, .None) ?? []
+    s.names = map_index(s.dir, head, z, mut s.maps)
+    s.head = .Some(move head)
+}
+
+/// The same index for somebody else, with nothing opened.
+pub fn IndexFiles.twin(s: IndexFiles) -> IndexFiles {
+    IndexFiles { home: s.home.clone(), dir: s.dir.clone(), common_dir: s.common_dir.clone(), real: s.real, head: s.head.clone(), opened: false, names: [], maps: Vec.new_linear<std.ReadMap>() }
+}
+
+pub fn IndexFiles.release(move s: IndexFiles) {
+    let IndexFiles { maps, .. } = move s
+    Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
 }
 
 /// `History.done` was worked out for one `Sizes.crowd`, and says nothing about another.
 priv fn head_line(z: Sizes) -> str { if z.crowd == Sizes.usual().crowd { HEAD.clone() } else { "$HEAD crowd ${z.crowd}" } }
 
-/// Maps the files that `head` names, in order; none at all when anything is off.
-pub fn map_index(dir: str, z: Sizes, mut maps: Vec<std.ReadMap>) -> Vec<str> needs { std.sys.Fs } {
+/// Maps the files that `head` names, in order; none at all when anything is off. `d` is what is in it.
+priv fn map_index(dir: str, d: [u8], z: Sizes, mut maps: Vec<std.ReadMap>) -> Vec<str> needs { std.sys.Fs } {
     let names: Vec<str> = []
-    let .Some(d) = read_file("$dir/head") else { return names }
     let end = d.len()
     if end < 18 || d[end - 1] != '\n' { return names }
     let body = d[0..end - 17]
