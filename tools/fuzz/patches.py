@@ -19,6 +19,7 @@ import argparse
 import os
 import random
 import shutil
+import subprocess
 import sys
 import time
 
@@ -391,7 +392,7 @@ class History:
 
 
 def build(o, rng, root):
-    """The repository, or None when git would not read it."""
+    """The repository, and what is in it."""
     count = o.commits or pick(rng, [(3, rng.randint(100, 400)), (3, rng.randint(400, 1200)), (1, rng.randint(1200, 3000))])
     h = History(rng, count)
     h.sizes = {}
@@ -403,9 +404,9 @@ def build(o, rng, root):
         with open(os.path.join(top, ".git", name), "w") as f:
             f.write(text)
     marks = os.path.join(root, "marks")
-    fine, _ = side_job([o.git, "fast-import", "--quiet", "--force", "--date-format=raw-permissive", "--export-marks=" + marks], env, top, h.stream(), 300)
-    if not fine:
-        raise RuntimeError("git fast-import fails")
+    r = subprocess.run([o.git, "fast-import", "--quiet", "--force", "--date-format=raw-permissive", "--export-marks=" + marks], env=env, cwd=top, input=h.stream(), capture_output=True)
+    if r.returncode:
+        raise RuntimeError("git fast-import ends with %d: %s" % (r.returncode, r.stderr.decode(errors="replace")[:500]))
     with open(marks) as f:
         ids = dict(x.split() for x in f)
     h.line = [ids[":%d" % (i + 1)].encode() for i in range(count)][::-1]
