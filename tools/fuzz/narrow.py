@@ -5,6 +5,7 @@ of two commits, kept in a folder with everything that is needed to ask again.
 import difflib
 import itertools
 import json
+import multiprocessing
 import os
 import random
 import re
@@ -43,6 +44,7 @@ def options(p):
     p.add_argument("--reasons", type=int, default=25)
     p.add_argument("--timeout", type=float, default=90, help="seconds for git; the program gets twice that")
     p.add_argument("--no-stderr", dest="stderr", action="store_false")
+    p.add_argument("--busy", type=int, default=0, metavar="N", help="so many programs beside it that compute for a while and rest for a while: cores that come late find other mistakes")
 
 
 def ready(o, mode):
@@ -55,6 +57,21 @@ def ready(o, mode):
     if o.seeds == "0:1000000000" and not o.time:
         o.time = 60
     return o
+
+
+def compute(seed):
+    rng = random.Random(seed)
+    while True:
+        end = now() + rng.choice([0.01, 0.1, 1])
+        while now() < end:
+            pass
+        time.sleep(rng.choice([0, 0.02, 0.2, 1]))
+
+
+def beside(o):
+    """Starts the other programs. They end with this one."""
+    for n in range(o.busy):
+        multiprocessing.Process(target=compute, args=(n,), daemon=True).start()
 
 
 class Both:
@@ -226,6 +243,7 @@ class Narrow:
     def __init__(self, both, q, index, switches, no_git, kind, want, got):
         self.both, self.q, self.index, self.switches, self.no_git, self.kind = both, q, index, dict(switches), no_git, kind
         self.want, self.got = want, got
+        self.tries = 1    # how often to ask before a question counts as answered well: more when it goes wrong only now and then
         self.stop = now() + both.o.shrink
         self.notes = []
         self.first = str(q)
@@ -237,9 +255,13 @@ class Narrow:
         want = both.git(q)
         if want.code is None:
             return None, want, None
-        got = both.program(q, index, self.switches, self.no_git)
+        for _ in range(self.tries):
+            got = both.program(q, index, self.switches, self.no_git)
+            kind = difference(want, got, both.o.stderr)
+            if kind or now() > self.stop:
+                break
         both.called()
-        return difference(want, got, both.o.stderr), want, got
+        return kind, want, got
 
     def differs(self, q, both=None, index=None):
         if now() > self.stop:
@@ -435,8 +457,13 @@ class Narrow:
 
     def report(self, label):
         both, small = self.both, None
-        if both.o.shrink and not any(self.differs(self.q) for _ in range(4)):
-            self.notes.append("not every time")
+        wrong = sum(self.differs(self.q) for _ in range(6)) if both.o.shrink else 0
+        if 0 < wrong < 6:
+            self.notes.append("not every time: %d of 6" % wrong)
+            self.tries = 24 // wrong
+            self.stop += both.o.shrink
+        if both.o.shrink and not wrong:
+            self.notes.append("not again in 6 times")
         elif both.o.shrink:
             if self.index and self.differs(self.q, index=False):
                 self.index = False
@@ -490,7 +517,7 @@ class Narrow:
         if self.kind == "stdout":
             out.append("  " + first_difference(self.want.out, self.got.out))
         else:
-            out.append("  exit %s and %s; stderr %r and %r" % (self.want.code, self.got.code, self.want.err[-300:], self.got.err[-300:]))
+            out.append("  exit %s and %s; stderr %r and %r" % (self.want.code, self.got.code, self.want.err[-300:], self.got.err[:300]))
         return "\n".join(out + ["  again: bash %s/repro.sh   or: --replay %s" % (folder, folder)])
 
 

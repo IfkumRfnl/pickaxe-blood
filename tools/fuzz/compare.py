@@ -138,6 +138,8 @@ def difference(want, got, compare_stderr=True):
         # The same, but later on the object was needed: git has said less by then, and the program stops with an error as well.
         difference.lacking += 1
         return None
+    if b"blood trap: " in got.err:
+        return "trap"
     if got.out != want.out:
         return "stdout"
     # A git that dies of a signal while it runs for the program is reported the way shells do.
@@ -319,7 +321,7 @@ def save_failure(o, asker, query, original, index, no_git, kind, want, got, labe
     detail = ""
     if kind == "stdout":
         detail = first_difference(want.out, got.out)
-    elif kind in ("exit", "stderr") or kind.startswith(("crash", "timeout")):
+    elif kind in ("exit", "stderr", "trap") or kind.startswith(("crash", "timeout")):
         detail = "exit %s and %s; stderr %r and %r" % (want.code, got.code, want.err[-200:], got.err[-200:])
     return "DIFFERENCE %s [%s] %s\n  %s\n  %s\n  again: bash %s/repro.sh   or: compare.py replay --program P %s" % (
         label, kind, ", ".join(asker.repo.features), line, detail, d, d)

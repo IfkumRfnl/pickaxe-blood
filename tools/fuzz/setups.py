@@ -162,6 +162,12 @@ mk A 1700000500; mk B 1700000100 A; mk C 1700000900 B; mk D 1700000050 B; mk E 1
         ["-G^ -p", "-G^ --raw", "-G^ -p -n1", "-G^ -n3 --raw --abbrev=4", "-S1 -p --oneline"]),
     ("a big file", BASE + "seq 300000 > big; git add .; c came; sed -i 's/^150000$/foo/; s/^299999$/bar foo/' big; git add .; c two; seq 299998 -1 1 > back; echo foo >> back; git add .; c back; tac back > b2; mv b2 back; git add .; c turned; echo foo >> d/b; git add .; c small", "r",
         [look + " " + how for look in ("-Sfoo", "-Gfoo") for how in ("-p", "-U0", "--stat", "-n2 -p", "-p --histogram", "--numstat --raw", "-n3 -U100000", "-p --minimal -- big")] + ["! -c core.bigFileThreshold=%s log -Sfoo %s" % (n, how) for n in ("1m", "100", "3m") for how in ("-p", "--stat", "--numstat -a")]),
+    # Cores that share the painting of one hit: whoever puts the parts together must not begin while another still has one. That is a
+    # matter of time, so it is asked often, at the usual sizes as well.
+    ("a hit of forty large files, painted by several", BASE + "for i in $(seq 40); do seq $i $((i+15000)) > f$i; done; git add .; c came; for i in $(seq 40); do echo foo >> f$i; done; git add .; c grew", "r",
+        [x + "log -Sfoo -n1 " + how for x in ("! ", "PICKAXE_CANVAS=1 PICKAXE_LOOK=1 PICKAXE_PATIENCE=1 ! ") for how in ("-p", "--stat", "--numstat --oneline")] * 7),
+    ("a hit of forty small files, painted by several", BASE + "for i in $(seq 40); do seq $i $((i+20)) > f$i; done; git add .; c came; for i in $(seq 40); do echo foo >> f$i; done; git add .; c grew", "r",
+        [x + " ! -Sfoo " + how for x in ("PICKAXE_CANVAS=300 PICKAXE_LOOK=600", "PICKAXE_CANVAS=1 PICKAXE_LOOK=1", "PICKAXE_CANVAS=1 PICKAXE_LOOK=1 PICKAXE_PATIENCE=1 BLOOD_THREADS=9", "PICKAXE_CANVAS=5000 PICKAXE_LOOK=1 PICKAXE_BATCH=1 PICKAXE_VAST=1 BLOOD_THREADS=2") for how in ("-n1 -p", "-p", "--raw")] * 10),
     ("the reader goes in the middle of a large patch", BASE + "seq 100000 > big; echo foo >> big; git add .; c came; for i in $(seq 9); do sed -i \"s/^\\(.*\\)$i\\$/\\1 $i foo/\" big; git add .; c c$i; done", "r",
         ["-Sfoo -p | head -c %d | cksum" % n for n in (1, 100, 70000, 1000000, 5000000)] + ["-Sfoo -p -n1 | head -3", "-Gfoo --stat -p --oneline | head -c 200000 | cksum", "-Sfoo -p --reverse | head -c 300000 | cksum", "-Sfoo --raw | head -1", "-Sfoo -n9 -p | tail -c 1000"]),
     ("a disk without room for a patch", BASE + "seq 100000 > big; echo foo >> big; git add .; c came; for i in 1 2 3; do sed -i \"s/^\\(.*\\)$i\\$/\\1 $i foo/\" big; git add .; c c$i; done", "r",

@@ -195,6 +195,7 @@ def main():
             o.seeds = "%d:%d" % (o.first, parts)
             print("history: %d commits of the first parents in %d parts" % (len(o.line), parts), flush=True)
         o.job = history_seed
+        narrow.beside(o)
         return narrow.summary(o, run_seeds(o))
     finally:
         shutil.rmtree(o.scratch, ignore_errors=True)

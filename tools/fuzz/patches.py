@@ -480,6 +480,7 @@ def main():
         o.seeds = "%d:1000000000000" % o.seed
     o.job, o.scratch = patch_seed, new_scratch("patches-")
     try:
+        narrow.beside(o)
         return narrow.summary(o, run_seeds(o))
     finally:
         shutil.rmtree(o.scratch, ignore_errors=True)
