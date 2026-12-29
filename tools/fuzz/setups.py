@@ -64,6 +64,8 @@ mk() { n=$1; d=$((1700000000+$2)); shift 2; b=$(echo "word $n" | git hash-object
     git tag $n $(echo $n | GIT_AUTHOR_DATE="@$d +0000" GIT_COMMITTER_DATE="@$d +0000" git commit-tree $t $p); }
 mk Z 1; mk X 5; mk R 60; mk Q 80 R; mk P2 90 Q; mk M 10 X P2; mk C 120 M; mk B 100 Q; git update-ref HEAD B""", "r",
         ["--first-parent --since=@1700000050 -Sword -n5 --format=%s ^Z B C", "--first-parent --since=@1700000050 -Sword -n5 --format=%s ^Z B C -- f", "--since=@1700000050 -Sword -n5 --format=%s ^Z B C", "--first-parent --since=@1700000050 -Sword --format=%s ^Z B C"]),
+    ("a converter for files that are called binary", BASE + "git config core.autocrlf false; echo '*.csv diff=csv' > .gitattributes; git config diff.csv.binary true; git config diff.csv.textconv 'tr -d \"\\r\" <'; (seq 9; echo foo) | sed 's/$/\\r/' > a.csv; git add .; c 5; "
+        "(seq 7; echo foo; echo new line; echo foot) | sed 's/$/\\r/' > b.csv; git rm -q a.csv; git add .; c 6", "r", ["-S7", "-S7 -n1", "-S7 -n1 --name-status", "-G7 --stat"]),
     ("a mailmap that is a link, and no hit", BASE + "ln -s b .mailmap", "r", ["-Snohit -n1", "-Snohit", "-Sfoo -n1", "-Gnohit -n3"]),
     ("a mailmap that is a folder, and no hit", BASE + "git config mailmap.blob HEAD", "r", ["-Snohit -n1", "-Snohit"]),
     ("the reader goes early", BASE + "for i in $(seq 60); do echo foo >> b; git add .; c more$i; done", "r",
