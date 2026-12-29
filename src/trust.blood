@@ -68,7 +68,7 @@ pub fn Standing.of(repo: Repo, git: Git, safe: [Option<str>], own: Option<std.sy
     }
     let .Some(c) = own else { return Standing.none() }
     put(mut b, "${c.dev} ${c.inode} ${c.inode_hi} ${c.changed.ns}")
-    Standing { id: "${hex64(std.hash.wyhash(b, 11))}${hex64(std.hash.wyhash(b, 12))}", times }
+    Standing { id: "${hex64(checksum(b, 11))}${hex64(checksum(b, 12))}", times }
 }
 
 priv fn read_trust(home: str) -> Vec<str> needs { std.sys.Fs } {
