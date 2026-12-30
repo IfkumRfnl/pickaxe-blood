@@ -791,32 +791,32 @@ And with two or four other programs that keep a core busy (`BUSY=4`), the median
 
 | Repository | Search | Busy | `-p` | `--stat` | `--name-only` | `-p --stat` |
 |---|---|---|---|---|---|---|
-| express | common, `-S`, `-n1` | 2 | 5.3 ms / 4.2 ms / 3.6 ms | 5.4 ms / 4.0 ms / 4.0 ms | 3.8 ms / 3.5 ms / 3.3 ms | 5.8 ms / 4.1 ms / 3.9 ms |
-| express | common, `-S`, `-n1` | 4 | 8.0 ms / 7.0 ms / 6.9 ms | 3.9 ms / 3.0 ms / 2.9 ms | 3.3 ms / 2.7 ms / 2.7 ms | 4.5 ms / 3.0 ms / 3.0 ms |
-| express | common, `-S`, `-n5` | 2 | 9.5 ms / 5.8 ms / 5.6 ms | 9.2 ms / 6.0 ms / 5.7 ms | 9.5 ms / 6.0 ms / 6.1 ms | 12 ms / 6.5 ms / 5.8 ms |
-| express | common, `-S`, `-n5` | 4 | 8.9 ms / 4.9 ms / 4.9 ms | 8.8 ms / 5.2 ms / 4.8 ms | 7.9 ms / 4.6 ms / 4.7 ms | 10 ms / 5.2 ms / 5.1 ms |
-| express | common, `-S`, `-n20` | 2 | 27 ms / 18 ms / 17 ms | 26 ms / 16 ms / 16 ms | 23 ms / 14 ms / 16 ms | 28 ms / 16 ms / 16 ms |
-| express | common, `-S`, `-n20` | 4 | 52 ms / 26 ms / 28 ms | 25 ms / 26 ms / 24 ms | 23 ms / 23 ms / 22 ms | 27 ms / 25 ms / 28 ms |
-| express | common, `-G`, `-n1` | 2 | 5.1 ms / 3.7 ms / 3.9 ms | 4.5 ms / 3.4 ms / 3.5 ms | 4.5 ms / 3.5 ms / 3.7 ms | 5.9 ms / 3.9 ms / 3.6 ms |
-| express | common, `-G`, `-n1` | 4 | 5.0 ms / 3.4 ms / 3.5 ms | 4.5 ms / 3.2 ms / 3.2 ms | 3.8 ms / 3.1 ms / 3.1 ms | 5.1 ms / 3.2 ms / 3.1 ms |
-| express | common, `-G`, `-n5` | 2 | 9.5 ms / 5.4 ms / 5.6 ms | 8.8 ms / 5.2 ms / 5.4 ms | 8.1 ms / 5.0 ms / 5.2 ms | 10 ms / 5.7 ms / 5.8 ms |
-| express | common, `-G`, `-n5` | 4 | 9.3 ms / 5.4 ms / 5.5 ms | 9.0 ms / 5.2 ms / 5.3 ms | 8.6 ms / 5.2 ms / 5.2 ms | 10 ms / 5.3 ms / 5.3 ms |
-| express | common, `-G`, `-n20` | 2 | 33 ms / 17 ms / 16 ms | 31 ms / 15 ms / 15 ms | 31 ms / 18 ms / 16 ms | 41 ms / 19 ms / 20 ms |
-| express | common, `-G`, `-n20` | 4 | 36 ms / 23 ms / 22 ms | 31 ms / 26 ms / 28 ms | 29 ms / 19 ms / 28 ms | 34 ms / 27 ms / 24 ms |
-| git | common, `-S`, `-n1` | 2 | 29 ms / 12 ms / 13 ms | 27 ms / 11 ms / 12 ms | 16 ms / 8.2 ms / 8.0 ms | 38 ms / 13 ms / 12 ms |
-| git | common, `-S`, `-n1` | 4 | 21 ms / 9.3 ms / 9.0 ms | 22 ms / 9.9 ms / 8.6 ms | 15 ms / 7.0 ms / 7.3 ms | 36 ms / 11 ms / 11 ms |
-| git | common, `-S`, `-n5` | 2 | 96 ms / 41 ms / 40 ms | 91 ms / 35 ms / 39 ms | 52 ms / 25 ms / 23 ms | 132 ms / 41 ms / 44 ms |
-| git | common, `-S`, `-n5` | 4 | 100 ms / 54 ms / 55 ms | 88 ms / 50 ms / 56 ms | 49 ms / 33 ms / 31 ms | 140 ms / 59 ms / 61 ms |
-| git | common, `-S`, `-n20` | 2 | 243 ms / 89 ms / 83 ms | 224 ms / 74 ms / 69 ms | 107 ms / 44 ms / 47 ms | 354 ms / 86 ms / 79 ms |
-| git | common, `-S`, `-n20` | 4 | 308 ms / 106 ms / 116 ms | 334 ms / 89 ms / 114 ms | 118 ms / 61 ms / 60 ms | 416 ms / 105 ms / 108 ms |
-| git | common, `-G`, `-n1` | 2 | 6.6 ms / 5.4 ms / 5.0 ms | 6.7 ms / 4.6 ms / 4.6 ms | 6.2 ms / 4.3 ms / 4.3 ms | 7.1 ms / 4.6 ms / 4.9 ms |
-| git | common, `-G`, `-n1` | 4 | 14 ms / 6.8 ms / 8.0 ms | 14 ms / 6.1 ms / 8.0 ms | 14 ms / 9.7 ms / 12 ms | 4.9 ms / 3.4 ms / 3.5 ms |
-| git | common, `-G`, `-n5` | 2 | 87 ms / 42 ms / 46 ms | 88 ms / 37 ms / 38 ms | 56 ms / 42 ms / 36 ms | 118 ms / 39 ms / 41 ms |
-| git | common, `-G`, `-n5` | 4 | 87 ms / 49 ms / 49 ms | 89 ms / 46 ms / 48 ms | 57 ms / 49 ms / 48 ms | 117 ms / 48 ms / 48 ms |
-| git | common, `-G`, `-n20` | 2 | 303 ms / 88 ms / 98 ms | 278 ms / 77 ms / 82 ms | 168 ms / 76 ms / 80 ms | 416 ms / 88 ms / 88 ms |
-| git | common, `-G`, `-n20` | 4 | 393 ms / 130 ms / 124 ms | 376 ms / 98 ms / 104 ms | 258 ms / 111 ms / 122 ms | 554 ms / 113 ms / 131 ms |
+| express | common, `-S`, `-n1` | 2 | 5.5 ms / 4.3 ms / 3.5 ms | 5.2 ms / 3.6 ms / 3.9 ms | 3.7 ms / 3.2 ms / 3.3 ms | 5.3 ms / 3.7 ms / 3.5 ms |
+| express | common, `-S`, `-n1` | 4 | 4.2 ms / 3.0 ms / 3.0 ms | 4.0 ms / 2.9 ms / 3.0 ms | 3.3 ms / 2.8 ms / 2.7 ms | 4.9 ms / 3.3 ms / 3.3 ms |
+| express | common, `-S`, `-n5` | 2 | 11 ms / 5.7 ms / 5.8 ms | 9.2 ms / 5.3 ms / 5.3 ms | 8.4 ms / 4.8 ms / 5.0 ms | 10 ms / 5.5 ms / 5.6 ms |
+| express | common, `-S`, `-n5` | 4 | 9.2 ms / 5.2 ms / 5.2 ms | 8.9 ms / 4.9 ms / 5.0 ms | 8.1 ms / 4.7 ms / 4.8 ms | 10 ms / 5.3 ms / 5.4 ms |
+| express | common, `-S`, `-n20` | 2 | 26 ms / 16 ms / 16 ms | 27 ms / 19 ms / 16 ms | 24 ms / 16 ms / 16 ms | 29 ms / 19 ms / 18 ms |
+| express | common, `-S`, `-n20` | 4 | 25 ms / 25 ms / 20 ms | 25 ms / 23 ms / 28 ms | 23 ms / 21 ms / 28 ms | 27 ms / 23 ms / 27 ms |
+| express | common, `-G`, `-n1` | 2 | 5.3 ms / 3.8 ms / 3.6 ms | 5.1 ms / 3.9 ms / 3.6 ms | 4.3 ms / 3.8 ms / 3.6 ms | 5.8 ms / 3.7 ms / 3.8 ms |
+| express | common, `-G`, `-n1` | 4 | 4.5 ms / 3.1 ms / 3.1 ms | 4.3 ms / 2.9 ms / 2.9 ms | 3.8 ms / 2.9 ms / 2.9 ms | 5.0 ms / 3.0 ms / 3.0 ms |
+| express | common, `-G`, `-n5` | 2 | 11 ms / 6.2 ms / 7.0 ms | 10 ms / 6.0 ms / 5.9 ms | 9.0 ms / 5.6 ms / 5.9 ms | 10 ms / 6.5 ms / 6.2 ms |
+| express | common, `-G`, `-n5` | 4 | 9.1 ms / 5.3 ms / 5.2 ms | 9.0 ms / 5.2 ms / 5.2 ms | 8.2 ms / 5.2 ms / 5.2 ms | 10 ms / 5.4 ms / 5.5 ms |
+| express | common, `-G`, `-n20` | 2 | 33 ms / 17 ms / 17 ms | 31 ms / 17 ms / 16 ms | 30 ms / 17 ms / 15 ms | 35 ms / 16 ms / 17 ms |
+| express | common, `-G`, `-n20` | 4 | 31 ms / 25 ms / 28 ms | 31 ms / 23 ms / 25 ms | 29 ms / 19 ms / 28 ms | 33 ms / 22 ms / 27 ms |
+| git | common, `-S`, `-n1` | 2 | 26 ms / 11 ms / 11 ms | 25 ms / 10 ms / 10 ms | 15 ms / 7.0 ms / 7.2 ms | 36 ms / 11 ms / 11 ms |
+| git | common, `-S`, `-n1` | 4 | 28 ms / 11 ms / 11 ms | 25 ms / 10 ms / 10 ms | 15 ms / 7.1 ms / 7.5 ms | 36 ms / 11 ms / 11 ms |
+| git | common, `-S`, `-n5` | 2 | 90 ms / 34 ms / 36 ms | 89 ms / 40 ms / 30 ms | 50 ms / 21 ms / 24 ms | 129 ms / 39 ms / 40 ms |
+| git | common, `-S`, `-n5` | 4 | 103 ms / 52 ms / 60 ms | 91 ms / 55 ms / 59 ms | 45 ms / 30 ms / 31 ms | 129 ms / 61 ms / 64 ms |
+| git | common, `-S`, `-n20` | 2 | 244 ms / 80 ms / 79 ms | 219 ms / 70 ms / 69 ms | 107 ms / 43 ms / 44 ms | 371 ms / 89 ms / 79 ms |
+| git | common, `-S`, `-n20` | 4 | 270 ms / 117 ms / 123 ms | 238 ms / 101 ms / 112 ms | 113 ms / 57 ms / 61 ms | 437 ms / 109 ms / 114 ms |
+| git | common, `-G`, `-n1` | 2 | 8.7 ms / 5.6 ms / 6.0 ms | 6.4 ms / 4.8 ms / 5.1 ms | 6.1 ms / 4.6 ms / 4.8 ms | 7.0 ms / 4.7 ms / 4.8 ms |
+| git | common, `-G`, `-n1` | 4 | 20 ms / 13 ms / 12 ms | 13 ms / 7.7 ms / 12 ms | 10 ms / 7.3 ms / 7.4 ms | 11 ms / 7.5 ms / 7.5 ms |
+| git | common, `-G`, `-n5` | 2 | 88 ms / 38 ms / 40 ms | 88 ms / 37 ms / 37 ms | 56 ms / 35 ms / 37 ms | 116 ms / 39 ms / 39 ms |
+| git | common, `-G`, `-n5` | 4 | 92 ms / 53 ms / 53 ms | 88 ms / 54 ms / 48 ms | 56 ms / 49 ms / 48 ms | 127 ms / 50 ms / 49 ms |
+| git | common, `-G`, `-n20` | 2 | 292 ms / 85 ms / 80 ms | 316 ms / 93 ms / 82 ms | 171 ms / 82 ms / 80 ms | 415 ms / 98 ms / 90 ms |
+| git | common, `-G`, `-n20` | 4 | 352 ms / 108 ms / 114 ms | 365 ms / 107 ms / 112 ms | 278 ms / 108 ms / 110 ms | 569 ms / 120 ms / 129 ms |
 
-With four of them git is level for `-S -n20` in express (23 to 27 ms against 22 to 28, apart from `-p`) and close behind for `-G -n20`. It loses the other rows.
+With two of them git wins nothing. With four it is ahead or level in three cells, all of them `-S -n20` in express with an index: 23 to 27 ms against 27 and 28. It loses the others.
 
 **What stays with git,** wholly: word diffs, `-W`, `--binary`, `--dirstat`, options that drop hits (`--author`, `--diff-filter`), patches in colour with `diff.colorMoved`, merges shown against several parents, a converter that has something to say, `diff.NAME.algorithm`. For one commit alone: files whose converter fails, submodules shown as logs, files of more than 1 GB, and what depends on a locale that is not known.
 
