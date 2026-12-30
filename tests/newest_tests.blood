@@ -86,9 +86,9 @@ test "stake: in a few files a rare text gets less of a look, and without a hit n
     for slow in [false, true] {
         for found in 0u64..5 {
             let s = Stake.narrow(1000, slow, .Some(common), 150_000_000, z)
-            assert s.now(found, 5) <= common.worth(z) + 1000 && s.now(found + 1, 5) >= s.now(found, 5)
+            assert s.now(found, 5) <= common.worth() + 1000 && s.now(found + 1, 5) >= s.now(found, 5)
         }
-        assert Stake.narrow(1000, slow, .Some(common), 150_000_000, z).now(0, 5) <= common.price() / 2
+        assert Stake.narrow(1000, slow, .Some(common), 150_000_000, z).now(0, 5) <= common.price(200) / 2
     }
     // Without a graph the look is worth more, and where there is no index as well.
     assert Stake.narrow(0, true, .None, 150_000_000, z).now(0, 5) > Stake.narrow(0, false, .None, 150_000_000, z).now(0, 5)
@@ -98,8 +98,37 @@ test "stake: in a few files a rare text gets less of a look, and without a hit n
 /// So many commits to read, and to compare where there are filters.
 priv fn ahead(read: u64, compared: Option<u64>) -> Ahead { Ahead { read, compared } }
 
+priv fn scale_with(there: u64, size: u64, commits: u64, each: u64, sure: bool) -> Scale {
+    Scale { there, weight: Weight { some: 0, total: 0, tables: 0, commits, gaps: 0, part: 99 }, percent: 100, before: 0, size, commits, each, sure }
+}
+
+test "scale: what the index costs goes by the number of versions that are likely" {
+    let w = Weight { some: 2_100_000_000, total: 2_200_000_000, tables: 20_000_000, commits: 48_000, gaps: 0, part: 99 }
+    // One version lies in few of the blocks, a thousand in all of them.
+    assert w.price(1) < 45_000_000 && w.price(3) > w.price(1) && w.price(300) > w.price(30) && w.price(2_000) == w.price(100_000) && w.price(300) > 120_000_000
+    assert Weight { some: 0, ..w }.price(1) == Weight { some: 0, ..w }.price(300)
+    let x = Scale { weight: w, ..scale_with(0, 10_000, 48_000, 40_000, false) }
+    let now = SoFar { spent: 0, searched: 0, compared: 0, read: 1000, slow: false, ahead: ahead(24_000, .None) }
+    // Ten in the first thousand commits, or none so far.
+    assert x.at(now, 10).there == w.price(275) && x.at(now, 0).there == w.price(25)
+    // The filters know that there are no more.
+    assert x.at(SoFar { ahead: ahead(24_000, .Some(3)), ..now }, 10).there == w.price(13)
+}
+
+test "stretch: a few commits are compared before the index is there, and thousands are not" {
+    let brew = Weight { some: 412_000_000, total: 412_000_000, tables: 21_000_000, commits: 55_000, gaps: 0, part: 99 }
+    let rare = Weight { some: 4_000_000, ..brew }
+    assert brew.room_for(5, 100) is .Some(_) && brew.room_for(500, 100) is .Some(_) && brew.room_for(2_000, 100) is .None
+    // The index knows at once that hardly any block holds it.
+    assert rare.room_for(100, 100) is .Some(_) && rare.room_for(500, 100) is .None
+    // In a small repository it is there at once.
+    let express = Weight { some: 19_000_000, total: 19_000_000, tables: 1_000_000, commits: 6_000, gaps: 0, part: 99 }
+    assert express.room_for(20, 100) is .Some(_) && express.room_for(200, 100) is .None
+    assert brew.room_for(500, 1) is .None && brew.room_for(2_000, 10_000) is .Some(_)
+}
+
 test "scale: the direct way goes on while it is the shorter one, or the hits are near" {
-    let way = Scale { there: 60_000_000, before: 0, size: 10_000, commits: 50_000, each: 40_000, sure: false }
+    let way = scale_with(60_000_000, 10_000, 50_000, 40_000, false)
     let far = SoFar { spent: 12_000_000, searched: 0, compared: 1000, read: 2000, slow: true, ahead: ahead(48_000, .None) }
     // For one hit half of what the index costs may be spent, 30 of 60.
     assert way.says(far, 0, 1, false) is .On
@@ -117,7 +146,7 @@ test "scale: the direct way goes on while it is the shorter one, or the hits are
 }
 
 test "scale: in a short history large files say early that the way is a long one" {
-    let way = Scale { there: 5_500_000, before: 0, size: 3_000, commits: 2_200, each: 30_000, sure: true }
+    let way = scale_with(5_500_000, 3_000, 2_200, 30_000, true)
     let now = SoFar { spent: 630_000, searched: 500_000, compared: 15, read: 17, slow: false, ahead: ahead(2_183, .None) }
     assert way.says(now, 2, 5, false) is .On
     assert way.says(now, 0, 0, false) is .Back
@@ -126,10 +155,15 @@ test "scale: in a short history large files say early that the way is a long one
 }
 
 test "scale: with filters it is known beforehand how much there is to do" {
-    let file = Scale { there: 40_000_000, before: 0, size: 20_000, commits: 80_000, each: 40_000, sure: false }
+    let file = scale_with(40_000_000, 20_000, 80_000, 40_000, false)
     let start = SoFar { spent: 0, searched: 0, compared: 0, read: 1, slow: false, ahead: ahead(40_000, .Some(300)) }
     assert file.says(start, 0, 5, false) is .ToTheEnd
-    assert file.says(SoFar { ahead: ahead(40_000, .Some(3_000)), ..start }, 0, 0, false) is .Back
+    assert file.says(SoFar { ahead: ahead(40_000, .Some(9_000)), ..start }, 0, 0, false) is .Back
+    // Where that is not far off, a short stage tells what one of them costs here.
+    let near = SoFar { ahead: ahead(40_000, .Some(3_000)), ..start }
+    assert file.says(near, 0, 0, false) is .On
+    assert file.says(SoFar { spent: 1_000_000, compared: 100, ..near }, 0, 0, false) is .ToTheEnd
+    assert file.says(SoFar { spent: 4_000_000, compared: 100, ..near }, 0, 0, false) is .Back
     // To go by a very long history takes its time, even if nothing in it counts.
     assert file.says(SoFar { ahead: ahead(700_000, .Some(0)), ..start }, 0, 0, false) is .Back
     // What was guessed to be the shorter way once is not left for a guess that is a little off.
@@ -171,6 +205,27 @@ priv fn found_in(hits: [(u32, i32)]) -> Vec<BlockDone> {
     let d = BlockDone.new()
     for h in hits { d.hits.push(Hit { blob: h.0, count: h.1, sum: 0, unsure: false }) }
     [move d]
+}
+
+test "hits: many matches in one version are one hit" {
+    // Two versions: what went and what came of each, one after the other.
+    let k = Block { text: b"  a\n b c d\n \n    \n".to_vec(), entries: [7, 0, 4, 0, 9, 11, 13, 0] }
+    let spaces = BlockDone.new()
+    spaces.take(k, .Text { needle: Needle.new(b" ", false) })
+    assert spaces.hits.len() == 2 && spaces.hits[0].blob == 7 && spaces.hits[0].count == 1 && spaces.hits[1].blob == 9 && spaces.hits[1].count == 3
+    // One that comes and goes as often is met all the same.
+    let ends = BlockDone.new()
+    ends.take(k, .Text { needle: Needle.new(b"\n", false) })
+    assert ends.hits.len() == 2 && ends.hits[0].count == 0 && ends.hits[1].count == 0
+    let .Ok(re) = try Regex.compile(b" ", false, false) else { assert false; return }
+    let matches = BlockDone.new()
+    matches.take(k, .Matches { re })
+    assert matches.hits.len() == 2 && matches.hits[0].count == 1 && matches.hits[1].count == 3
+    // So many that they do not fit in one number any more.
+    let many: Vec<Hit> = [Hit { blob: 7, count: HIT_MOST, sum: 1, unsure: false }]
+    add_hit(mut many, 7, 2, 5, false)
+    add_hit(mut many, 7, -1, 6, true)
+    assert many.len() == 2 && many[1].count == 1 && many[1].sum == 11 && many[1].unsure && !many[0].unsure
 }
 
 test "counts: what is read bit by bit adds up to the same" {

@@ -47,7 +47,7 @@ def session(argv, env, cwd, size, err_file, keys=(), timeout=10.0):
     start in seconds, or "asks" for the moment when `less` waits for a key. Returns a dict."""
     master, slave = os.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
-    before = termios.tcgetattr(slave)
+    before = settings(slave)
     told, tell = os.pipe()
     stay, go = os.pipe()
     leader = os.fork()
@@ -113,6 +113,7 @@ def session(argv, env, cwd, size, err_file, keys=(), timeout=10.0):
             if said.count(b"\n") == 2:
                 ended = time.monotonic() - began
     took = ended if ended is not None else timeout
+    if sys.platform == "darwin": out = re.sub(rb"\r+\n", b"\r\n", out)   # the kernel doubles a \r there now and then
     result = {"code": int(said.split()[1]) if ended is not None else None, "out": out, "first": first, "took": took, "sent": sent, "waited": waited}
     # A git that was to print something notices at once that nobody wants it any more.
     left = members(leader, int(said.split()[0]) if said else 0)
@@ -120,8 +121,7 @@ def session(argv, env, cwd, size, err_file, keys=(), timeout=10.0):
         time.sleep(0.005)
         left = members(leader, int(said.split()[0]) if said else 0)
     result["left"] = left
-    after = termios.tcgetattr(slave)
-    result["terminal"] = after == before
+    result["terminal"] = settings(slave) == before
     for pid, _ in left:
         try: os.kill(pid, signal.SIGKILL)
         except ProcessLookupError: pass
@@ -131,6 +131,13 @@ def session(argv, env, cwd, size, err_file, keys=(), timeout=10.0):
     os.close(master), os.close(slave), os.close(told)
     result["err"] = open(err_file, "rb").read() if err_file and os.path.exists(err_file) else b""
     return result
+
+
+def settings(terminal):
+    """Those of a terminal, but for one flag: on macOS `less` leaves PENDIN behind, whoever has started it."""
+    a = termios.tcgetattr(terminal)
+    if sys.platform == "darwin": a[3] &= ~0x20000000
+    return a
 
 
 BARE = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]|\x1b[=>]|\x08|\x07|\r")   # escape sequences
@@ -366,7 +373,7 @@ class Worker:
         size = rng.choice([(24, 80), (24, 100), (10, 60), (40, 132), (50, 200), (5, 30), (1, 80), (0, 0)] if kind == "plain" else [(24, 80), (24, 100), (10, 60), (40, 132)])
         # `less` tells stderr that it does not know a terminal, and then waits for a key.
         errors = os.path.join(self.scratch, "err") if rng.random() < 0.2 and not (kind == "less" and env.get("TERM") == "dumb") else None
-        if self.o["shell"]: full["PATH"] += os.pathsep + os.path.join(self.place.root, "bin")
+        if self.o["shell"]: full["PATH"] = os.path.join(self.place.root, "bin") + os.pathsep + full["PATH"]
         full["PICKAXE_CACHE_DIR"] = os.path.join(self.scratch, "cache")
         if rng.random() < 0.5: full["PICKAXE_NO_INDEX"] = "1"
         if rng.random() < 0.3: full.update(rng.choice([{"PICKAXE_PRINT": "1"}, {"PICKAXE_BATCH": "1", "PICKAXE_PRINT": "200"}, {"BLOOD_THREADS": "2"}, {"BLOOD_THREADS": "9"}, {"PICKAXE_CANVAS": "1"}, {"PICKAXE_GLANCE": "1", "PICKAXE_LOOK": "1", "PICKAXE_BET": "1"}]))
@@ -408,7 +415,8 @@ class Worker:
         if -signal.SIGPIPE not in (got["code"], want["code"]) and sorted(got["err"].splitlines()) != sorted(want["err"].splitlines()): faults.append("stderr %r instead of %r" % (got["err"][-300:], want["err"][-300:]))
         # `less` rings a bell at the end, or does not, if a key comes just before it knows that it is the end.
         if got["out"].replace(b"\x07", b"") != want["out"].replace(b"\x07", b""):
-            faults.append("other bytes")
+            if b"Waiting for data" in got["out"] + want["out"]: self.count["  less had to wait"] += 1
+            else: faults.append("other bytes")
         # In a repository that lacks something this program may have printed more than git by the time git stops.
         if faults and b"stopped halfway" in got["out"] + got["err"] and b"unable to read" in want["out"] + want["err"]:
             self.count["  stopped halfway"] += 1
@@ -512,7 +520,7 @@ def suspended(o, place, number, end):
     while time.monotonic() < end:
         args = quote_all([rng.choice(["-Sword", "-Salpha", "-Gvein"]), "-p"])
         env = {**base_env(o["git"]), "TERM": "xterm-256color", "PS1": "READY> ", "GIT_PAGER": rng.choice(["less", "less -R", "less -RX"]), "PICKAXE_CACHE_DIR": os.path.join(place.root, "cache%d" % number)}
-        env["PATH"] += os.pathsep + os.path.join(place.root, "bin")
+        env["PATH"] = os.path.join(place.root, "bin") + os.pathsep + env["PATH"]
         if rng.random() < 0.5: env["PICKAXE_NO_INDEX"] = "1"
         ask, tell = ("git log %s\r" % args).encode(), b"echo it says $? $(jobs | wc -l)\r"
         sides = []

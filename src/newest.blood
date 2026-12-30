@@ -441,12 +441,17 @@ priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stak
 /// How much has been unpacked.
 priv fn Newest.work(l: Newest) -> u64 { l.commits.work() + l.steps * 256 + l.lent + l.looker.judge.reader.work - l.looker.painting }
 
+/// Whether all hits in a stretch of the history are wanted.
+priv fn is_whole(q: Query, question: Question) -> bool { q.max_count < 0 && question.is_stretch() && question.limits.is_empty() }
+
 /// Whether a search is one that a first look can answer.
 priv fn may_look(q: Query, question: Question, way: str) -> bool {
     // Options that drop hits need git to say when there are enough. With `--reverse -n5` git only looks at the newest five
     // commits, so that is no more than a look. Without a limit it needs all of them before it prints the first.
     if q.reverse && (q.max_count <= 0 || q.max_count > 256 || !q.git_does.is_empty()) { return false }
-    (way.is_empty() || way == "newest") && !q.git_drops && (q.max_count > 0 || q.git_does.is_empty()) && question.bases_of.len() == 0 && question.tip_flags.len() > 0 && !(q.full_diff && !question.limits.is_empty())
+    // A stretch of the history is looked through to its end, and then all hits are there for git to show or to drop.
+    let whole = is_whole(q, question)
+    (way.is_empty() || way == "newest") && (whole || !q.git_drops) && (whole || q.max_count > 0 || q.git_does.is_empty()) && question.bases_of.len() == 0 && question.tip_flags.len() > 0 && !(q.full_diff && !question.limits.is_empty())
 }
 
 /// Answers a question from the newest commits, if there are enough hits among them.
@@ -456,13 +461,14 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
     if !may_look(q, question, way) { return .Nothing }
-    if q.max_count < 0 && (way != "" || !q.git_does.is_empty()) { return .Nothing }
+    if q.max_count < 0 && (way != "" || (!q.git_does.is_empty() && !is_whole(q, question))) { return .Nothing }
     // With an index the other way begins with the newest commits as well, and in most repositories it gets there at once.
     // Not so under path limits: there it needs to know which files all commits on the way change.
-    if q.max_count < 0 && question.limits.is_empty() && !store.home.is_empty() && st.packed() < st.sizes.vast && store.is_there() { return .Nothing }
+    // And not so in `main..branch` either, which may be through before the index is there.
+    if q.max_count < 0 && question.limits.is_empty() && !question.is_stretch() && !store.home.is_empty() && st.packed() < st.sizes.vast && store.is_there() { return .Nothing }
     let crew = Crew.new(["${st.dirs[from[k]]}/pack/${names[k]}" for k in 0..names.len()])
     // It takes about as long to start git as to find the first hits, so it starts now.
-    shows.get_ready(q, style, place)
+    if q.max_count >= 0 { shows.get_ready(q, style, place) }
     let answer = try look_with(crew, way, q, question, style, place, st, names, from, mut store, graph, goes_on, mut r, mut sink, mut known, mut shows)
     // The answer is out. Helpers that are still busy, or waiting for a turn, hold nobody up any more.
     crew.dismiss(st)
@@ -507,12 +513,14 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     // To ask the index how common the text is takes about as long as to settle a few small commits, and often those are
     // enough. So they come first, whatever the text is. They are never enough for whoever wants all hits.
     let asked = way == "newest" || q.reverse
+    let stretch = question.is_stretch()
     let stake = if asked { Stake { base: std.u64.MAX / 4, most: 0, gap: 0 } } else { Stake { base: l.work() + std.num.min(st.sizes.glance, 100_000 + st.packed() / 1000), most: 0, gap: 0 } }
     let within: Option<u64> = .None
     let over = false
+    let short = false
     while true {
         // The first few on this core alone: to wake the others would take longer.
-        if asked || !endless { l.begin(st, question.limits, stake, std.num.min(if asked { if endless && !question.limits.is_empty() { l.work() + st.sizes.glance } else { st.sizes.look } } else { std.u64.MAX }, stake.now(l.found(finder, shower), wanted)), wanted, limit - l.found(finder, shower), q.skip) }
+        if asked || !endless || stretch { l.begin(st, question.limits, stake, std.num.min(if asked { if endless && !question.limits.is_empty() { l.work() + st.sizes.glance } else { st.sizes.look } } else { std.u64.MAX }, stake.now(l.found(finder, shower), wanted)), wanted, limit - l.found(finder, shower), q.skip) }
         watch.lap("first commits")
         over = l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)?
         if over || l.stuck || asked || l.is_through() { break }
@@ -525,6 +533,16 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         let weight = known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), st.sizes)
         stake = if narrow { Stake.narrow(l.work(), graph.len() == 0, weight, st.packed(), st.sizes) } else { Stake.ask(st, weight, endless, wanted, !question.limits.is_empty(), graph.len() == 0, !store.home.is_empty()) }
         asked = true
+        // A stretch of the history whose commits are compared for less than the index costs. Where something is excluded, all of them are
+        // known as soon as the first is.
+        if stretch && question.limits.is_empty() { if weight is .Some(w) {
+            let there = w.price_of_all(1_000) / 100 * st.sizes.price
+            l.fill(l.front.at + there / EACH + 1, l.work() + there / 16, q.skip, .None)
+            if l.ended && !l.broken { if w.room_for(l.queue.len() - l.front.at, st.sizes.price) is .Some(room) {
+                stake = Stake { base: std.num.max(stake.base, l.work() + room), most: stake.most, gap: stake.gap }
+                short = true
+            } }
+        } }
         // All hits: where the history is short the direct way is through before this look has found the first few in one file. And with
         // many branches it has to compare one commit after the other before it gets anywhere, which the direct way does on all cores,
         // so it only looks at the first few milliseconds of them.
@@ -539,7 +557,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     if over || (!l.stuck && l.is_through()) { return if l.end(over, q, question, style, place, st, names, from, finder, shower, mut shows, mut r, mut sink, mut watch)? is .Some(code) { .Done { code } } else { .Nothing } }
     // With an index the other way takes over soon. All hits of -G take it several times as long as those of -S, so there
     // the look may go on for longer. And the direct way is quicker at many hits than this one.
-    let most_hits: u64 = if !endless { std.u64.MAX } else if !question.limits.is_empty() { ENDLESS / 4 } else if store.home.is_empty() { std.u64.MAX } else if q.look == .Lines { ENDLESS + 10 } else { ENDLESS / 2 }
+    let most_hits: u64 = if !endless || short { std.u64.MAX } else if !question.limits.is_empty() { ENDLESS / 4 } else if store.home.is_empty() { std.u64.MAX } else if q.look == .Lines { ENDLESS + 10 } else { ENDLESS / 2 }
     let most_helpers = std.tasks.Tasks.width() - 1
     // Where filters leave few commits to compare, what is done for them hangs together: one tree is unpacked from the one before. Others
     // would have to unpack the same again, and slow this one down, until there is a lot to do.
@@ -637,15 +655,18 @@ priv fn Newest.end(
 ) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     if !over && l.broken { return .None }
     // Nothing to show, but git should still get to complain about its options.
-    if !q.git_does.is_empty() && l.hits.len() == 0 { return .None }
+    let (none, any) = (l.hits.len() == 0, if l.queue.len() > 0 { l.queue[0] } else { NONE })
+    if !q.git_does.is_empty() && none && (q.max_count >= 0 || any == NONE) { return .None }
     // Without a hit there may still be something to say about names and formats.
     if q.git_does.is_empty() && shower is .None { let _ = Shower.new(q, style, place, st, names, from, question.refs, [], mut r)? }
     watch.lap("done")
     finder.warn(mut sink)
     if q.git_does.is_empty() { return .Some(sink.failed) }
     let hits = std.mem.take(mut l.hits)
+    let found = [i.to_u32() for i in 0..hits.len()]
+    if none { hits.push(any) }
     l.commits.show_only(hits, false)?
-    .Some(finish(q, style, place, st, l.commits.files, 0, [i.to_u32() for i in 0..hits.len()], mut shows, mut sink)?)
+    .Some(finish(q, style, place, st, l.commits.files, 0, move found, mut shows, mut sink)?)
 }
 
 /// Whether there is nothing more to look at, or something that only the other way can deal with.
@@ -681,7 +702,7 @@ priv fn Newest.deliver(
     for i in l.told..l.front.at {
         if l.front.state[i] == HARD {
             // To ask git takes longer than a small look may.
-            if q.max_count < 0 { l.stuck = true; l.front.at = i; break }
+            if q.max_count < 0 && !is_whole(q, question) { l.stuck = true; l.front.at = i; break }
             hard = true
         }
         if l.front.state[i] != MISS { list.push(l.queue[i]); at.push(i) }

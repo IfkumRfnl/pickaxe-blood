@@ -89,6 +89,14 @@ priv fn git_can_finish(a: str) -> bool {
     false
 }
 
+/// Those that say how the pattern of `--grep` or `--author` is read. Without one of these they say nothing.
+priv fn is_about_messages(a: str) -> bool {
+    ["-E", "-F", "-P", "--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "--all-match", "--invert-grep"].any { exact => a == exact }
+}
+
+/// Those that say what a patch looks like and nothing of anything else.
+priv fn is_about_patches(a: str) -> bool { a == "-W" || a == "--function-context" || a == "--word-diff" }
+
 /// Those of them that only say what is shown of a hit. All others may make git drop some.
 priv fn only_shows(a: str) -> bool {
     ["-p", "-u", "--patch", "--stat", "--shortstat", "--numstat", "--summary", "--compact-summary", "--name-only", "--name-status", "--raw", "--patch-with-stat", "--patch-with-raw", "-s", "--no-patch"].any { exact => a == exact }
@@ -101,6 +109,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     let drops = false
     let negated = false
     let by_message = false
+    let (about_messages, about_patches) = ("", "")
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
@@ -179,12 +188,19 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
             }
             let taken = try { style.option(one)? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }
             if !taken {
+                if is_about_messages(one) || is_about_patches(one) {
+                    if is_about_patches(one) { about_patches = one } else { about_messages = one }
+                    for k in first..i + 1 { q.show_args.push(args[k].clone()) }
+                    q.before_options = q.revs.len()
+                    i += 1
+                    continue
+                }
                 if one == "--full-diff" { q.full_diff = true }
                 if one.starts_with("-M") || one.starts_with("--find-renames") { q.renames = .Some(true) }
                 if !only_shows(one) { drops = true }
                 let ours = q.shape.option(one)
                 if !ours && one != "--full-diff" && !git_can_finish(one) { fail Handoff { why: "the option $a is not done here" } }
-                if one.starts_with("--author=") || one.starts_with("--committer=") || one.starts_with("--grep=") || one == "--invert-grep" { by_message = true }
+                if one.starts_with("--author=") || one.starts_with("--committer=") || one.starts_with("--grep=") { by_message = true }
                 if !ours && one != "--full-diff" && q.git_does.is_empty() { q.git_does = one }
             }
         }
@@ -196,6 +212,8 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     q.shape.colours = style.colours.clone()
     q.shape.nul = style.nul
     q.shape.settle()?
+    if by_message && !about_messages.is_empty() { drops = true; if q.git_does.is_empty() { q.git_does = about_messages } }
+    if q.shape.patch && !about_patches.is_empty() { drops = true; if q.git_does.is_empty() { q.git_does = about_patches } }
     q.git_colours = q.git_does.is_empty() && q.shape.patch && q.shape.moved && style.colours.are_on()
     // Whatever git is to print, it looks at the files of each commit once more by its own rules.
     q.git_drops = drops && !q.git_does.is_empty()

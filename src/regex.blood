@@ -410,11 +410,14 @@ pub fn Regex.matches(re: Regex, mut scratch: RegexScratch, text: [u8]) -> RegexV
 /// What can be said of a line that locales see in different ways, newline included.
 priv fn rx_settle(re: Regex, mut scratch: RegexScratch, line: [u8]) -> RegexVerdict {
     if re.facts.odd_case && rx_odd_case(line, 0, line.len()) < line.len() { return .Unsure }
-    let mac = re.facts.wary_of_nul
-    // Up to here the library of macOS comes for certain.
-    let whole = !mac || re.doubt == .Mac && std.bytes.find_byte(line, 0, line.len(), 0) == line.len() && (try std.text.from_utf8_slice(line)) is .Ok(_)
+    // The library of macOS reads on behind a match, for a longer one, and at a byte that is no character it gives up and finds nothing.
+    if re.facts.wary_of_nul {
+        if re.doubt != .Mac || std.bytes.find_byte(line, 0, line.len(), 0) < line.len() || (try std.text.from_utf8_slice(line)) is .Err(_) { return .Unsure }
+        // Without regard to the case the dotted capital I is an `i` there, and the sign for kelvin a `k`.
+        if re.icase && (std.bytes.find(line, 0, line.len(), b"\xc4\xb0") < line.len() || std.bytes.find(line, 0, line.len(), b"\xe2\x84\xaa") < line.len()) { return .Unsure }
+    }
     if re.doubt == .Letters && !re.facts.ctype_matters && !line.any({ b => b == 0xdd || b == 0xfd }) { return rx_matches(re, mut scratch, line) }
-    if whole && re.twin.len() > 0 {
+    if re.twin.len() > 0 {
         let as_text = rx_matches(re, mut scratch, line)
         if scratch.twin.is_empty() { scratch.twin.push(re.twin[0].scratch()) }
         if as_text != .Unsure && rx_matches(re.twin[0], mut scratch.twin[0], line) == as_text { return as_text }
@@ -425,13 +428,11 @@ priv fn rx_settle(re: Regex, mut scratch: RegexScratch, line: [u8]) -> RegexVerd
     let at: u64 = 0
     while at < line.len() {
         let end = std.bytes.find_non_ascii(line, at, line.len())
-        if mac { end = std.bytes.find_byte(line, at, end, 0) }
         let from = if at == 0 { 0 } else if re.ctype { at + 2 } else { at + 1 }
         if from < end {
             let left = if at == 0 { RX_AT_NEWLINE | RX_AT_BEGBUF } else { rx_context(re, line[from - 1].to_u64()) }
             if rx_search(re, mut scratch.any, mut scratch.seen, mut scratch.round, line, from, end, left).verdict == .Yes { return .Yes }
         }
-        if !whole { break }
         at = end
         while at < line.len() && line[at] >= 128 { at += 1 }
     }
@@ -717,7 +718,7 @@ pub enum RegexDoubt {
     Narrow
     /// Bytes, but nobody knows which of them are letters.
     Letters
-    /// Either, in another library, which ends its search at a byte that is no character. And `$` matches before a NUL.
+    /// Either, in another library, which finds nothing in a line with a byte that is no character. And `$` matches before a NUL.
     Mac
     /// That library, and any characters.
     MacAny

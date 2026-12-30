@@ -189,6 +189,9 @@ pub struct Question {
     walk: WalkOptions
 }
 
+/// Whether this is about a stretch of the history that has an end: something is excluded, or all before some day.
+pub fn Question.is_stretch(x: Question) -> bool { x.walk.max_age != -1 || x.tip_flags.any { f => (f & UNINTERESTING) != 0 } }
+
 /// Whether a name leads back over so many commits that the commit-graph is worth opening for it.
 priv fn goes_far(name: str) -> bool {
     for i in 0..name.len() { if name.byte(i) == '~' && i + 2 < name.len() && name.byte(i + 1) >= '1' && name.byte(i + 1) <= '9' && name.byte(i + 2) >= '0' && name.byte(i + 2) <= '9' { return true } }
@@ -319,7 +322,8 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     if question.bases_of.len() > 0 && !question.limits.is_empty() { fail Handoff { why: "a symmetric range with path limits" } }
     let loaded = Loaded { index: Index.none(store.dir, st.sizes), history: History.new(), records: Records.new() }
     if files.len() > 0 {
-        st.is_still_heard()?
+        // Whoever reads with `| head` may have enough by now.
+        if q.max_count < 0 && known.hits >= ENDLESS / 4 { st.is_still_heard()? } else { st.is_heard()? }
         let .Some(x) = Index.load(store.dir, st.sizes, store.names, files, workers) else { fail Handoff { why: INDEX_DAMAGED } }
         loaded = move x
         watch.lap("index")
@@ -1067,6 +1071,7 @@ pub fn make_probe(q: Query, sizes: Sizes) -> Probe needs { std.sys.Env } fails {
     let mac = std.os.target() is .MacOs
     // From the first byte on that is no character macOS finds nothing more in a whole file.
     if mac && q.look != .Lines { fail Handoff { why: "--pickaxe-regex on macOS" } }
+    if mac && !is_utf8_or_bytes(locale_name()) && text.any({ c => c >= 128 }) { fail Handoff { why: "a pattern that may be no text in the locale of macOS" } }
     if mac && !plain_operators(text) { fail Handoff { why: "a regular expression that macOS reads in its own way" } }
     let (characters, _) = head_locale()
     let certain = characters == .Bytes || characters == .Utf8

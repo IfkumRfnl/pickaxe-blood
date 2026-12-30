@@ -317,9 +317,12 @@ test "regex: what both readings of a line agree about is certain" {
     // Is it a letter? For macOS nobody knows. For glibc the two readings differ.
     assert doubted("[[:alpha:]]", false, .Mac, "\u{e9}\n") == "Unsure" && doubted("[[:alpha:]]", false, .Either, "\u{e9}\n") == "Unsure"
     assert doubted("[[:alpha:]]", false, .Mac, "\u{4e2d}, abc\n") == "Yes"
-    // There the search ends at a byte that is no character, and a NUL is an end.
-    assert doubted("a.*b", false, .Mac, b"a \xff b\n") == "Unsure" && doubted("a.*b", false, .Mac, b"a c b \xff\n") == "Yes"
-    assert doubted("b", false, .MacAny, b"\xe9 abab\n") == "Unsure" && doubted("b.", false, .MacAny, b"abab \xe9\n") == "Yes"
+    // There a byte that is no character spoils the whole line, even behind a match, and a NUL is an end.
+    assert doubted("a.*b", false, .Mac, b"a \xff b\n") == "Unsure" && doubted("a.*b", false, .Mac, b"a c b \xff\n") == "Unsure"
+    assert doubted("..", false, .Mac, b"foo\xed\xa0\x80bar\n") == "Unsure" && doubted("..", false, .Mac, "foo\u{e9}bar\n") == "Yes"
+    assert doubted("b", false, .MacAny, b"\xe9 abab\n") == "Unsure" && doubted("b.", false, .MacAny, b"abab \xe9\n") == "Unsure"
+    // And the capital I with a dot is an `i` in small letters.
+    assert doubted("[i]", true, .Mac, "\u{130}\n") == "Unsure" && doubted("[k]", true, .Mac, "\u{212a}\n") == "Unsure" && doubted("[i]", false, .Mac, "\u{130}\n") == "No"
     assert doubted("^b", false, .Mac, b"a\x00b\n") == "Unsure"
 }
 
@@ -424,10 +427,17 @@ priv fn stops_at_one(more: Vec<str>) -> bool fails { Handoff, Unsupported } {
 
 test "-n: a hit is only enough when git will not leave it out" {
     for a in ["--oneline", "-p", "--stat", "--skip=2", "--name-only", "--find-renames=90", "--full-index", "-U0", "--pickaxe-all"] { assert stops_at_one([a.clone()])? }
-    for a in ["--author=A", "--committer=C", "--grep=x", "--diff-filter=A", "--invert-grep", "--reverse"] {
+    for a in ["--author=A", "--committer=C", "--grep=x", "--diff-filter=A", "--reverse"] {
         assert !stops_at_one([a.clone()])?
         assert !stops_at_one([a.clone(), "--format=%h"])?
     }
+    // How a pattern for messages is read says nothing where there is none.
+    for a in ["--invert-grep", "-E", "-F", "-P", "--all-match", "--perl-regexp"] {
+        assert stops_at_one([a.clone(), "-p"])?
+        assert !stops_at_one([a.clone(), "--grep=x"])? && !stops_at_one(["--author=A", a.clone()])?
+    }
+    // And what is about patches says nothing where none is shown.
+    assert stops_at_one(["-W", "--stat"])? && !stops_at_one(["-W", "-p"])? && !stops_at_one(["-p", "--word-diff"])?
     assert !stops_at_one(["--stat", "--author", "A"])?
     assert !stops_at_one(["--diff-filter", "A", "-p"])?
 }

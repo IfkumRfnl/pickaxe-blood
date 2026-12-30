@@ -24,8 +24,11 @@ const NO_INDEX: Budget = Budget { files: 512, part: 4, commits: 24_000, compared
 /// a byte and look at it. From the hits so far it is guessed how far away the last one is that is wanted.
 @derive(Copy)
 struct Scale {
-    /// What the other way costs.
+    /// What the other way costs, as far as it is known how many versions there are, and what the index says about that: so many percent
+    /// of its price.
     there: u64
+    weight: Weight
+    percent: u64
     /// What the first look has unpacked apart from commits and trees, and how large a file is.
     before: u64
     size: u64
@@ -69,8 +72,13 @@ pub fn Scale.says(x: Scale, now: SoFar, hits: u64, wanted: u64, all: bool) -> Go
         if now.read >= READ { each = now.spent / now.read } else if now.read >= READ_SOME { each += now.searched / now.read }
         now.ahead.read * each / 5 * 3
     }
-    // What is done in one go is quicker still: every core works on trees that it has unpacked already.
-    if ahead <= x.there / 3 * (if x.sure { 7 } else { 5 }) { return .ToTheEnd }
+    // What is done in one go is quicker still where the filters have told which commits to compare: every core works on trees that it
+    // has unpacked already.
+    let most = if now.ahead.compared is .Some(_) { x.there / 5 * 7 } else { x.there }
+    if ahead <= (if x.sure { most / 2 * 3 } else { most }) { return .ToTheEnd }
+    // What a commit costs is not known before some have been compared, and it may be a third of what is feared.
+    let gone_by = now.ahead.read * PASSED
+    if now.compared < COMPARED && now.ahead.compared is .Some(_) && gone_by + (ahead - gone_by) / 3 <= most { return .On }
     if hits >= wanted { return .Back }
     // The more hits are missing the further away is the last one. Whoever wants them all gets the first ones sooner by going on,
     // and the others later.
@@ -78,6 +86,14 @@ pub fn Scale.says(x: Scale, now: SoFar, hits: u64, wanted: u64, all: bool) -> Go
     let room = std.num.max(if all { x.there / 4 } else { x.there }, 5_000_000) / (wanted - hits + 1)
     // The next stage costs about as much as all so far. If that is in vain, it is still no more than to go on to the end.
     if gap <= room / 4 || (gap <= room && now.spent <= ahead - x.there) { .On } else { .Back }
+}
+
+/// The scale now that this way has come so far and has `met` commits that change something: as many of those are to be expected on the
+/// rest of it, but no more than the filters let through, and that says what the other way costs.
+pub fn Scale.at(x: Scale, now: SoFar, met: u64) -> Scale {
+    let versions = (met + 1) * (now.read + now.ahead.read) / std.num.max(now.read, 1)
+    if now.ahead.compared is .Some(n) { versions = std.num.min(versions, met + n) }
+    Scale { there: x.weight.price(versions) / 100 * x.percent, ..x }
 }
 
 /// `searched`: how much has been unpacked to search files. The more cores compare commits, the more of them unpack what another
@@ -296,14 +312,14 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         if known.weigh(mut store, make_probe(q, st.sizes)?, true, st.sizes) is .Some(w) {
             scarce = w.part < RARE && (q.max_count < 0 || known.hits == 0)
             let each = if known.compared >= COMPARED { known.spent / known.compared } else { 30_000 + bytes / 2 }
-            // The second time a part of the other way is behind us already.
-            let there = if again { w.price() / 10 * 9 } else { w.price() }
             let x = Scale {
-                there: there / 100 * st.sizes.price, before: known.spent - std.num.min(commits.work(), known.spent), size: bytes, commits: w.commits, each, sure: false,
+                there: 0, weight: w, percent: if again { st.sizes.price * 9 / 10 } else { st.sizes.price }, before: known.spent - std.num.min(commits.work(), known.spent), size: bytes, commits: w.commits, each, sure: false,
             }
+            let now = commits.so_far(walk, x.commits, x.before, 0)
+            x = x.at(now, walk.out.len())
             // The first look was somewhere else, but it has seen how far apart the hits are. All of them are to be found anew.
             if again && known.spent > 0 {
-                if (known.spent / (known.hits + 1) > x.there / 2 / (wanted + 1) || scarce) && x.says(commits.so_far(walk, x.commits, x.before, 0), 0, 0, false) is .Back { return .None }
+                if (known.spent / (known.hits + 1) > x.there / 2 / (wanted + 1) || scarce) && x.says(now, 0, 0, false) is .Back { return .None }
                 x.before = 0
             }
             scale = .Some(x)
@@ -341,8 +357,10 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         }
         let rare = scarce && (q.max_count < 0 || shown == 0)
         let leaving = false
-        if scale is .Some(x) {
-            let now = commits.so_far(walk, x.commits, x.before, finder.work)
+        if scale is .Some(before_it) {
+            let now = commits.so_far(walk, before_it.commits, before_it.before, finder.work)
+            let x = before_it.at(now, walk.out.len())
+            scale = .Some(x)
             let goes = x.says(now, shown.to_u64(), if rare { 0 } else { wanted }, q.max_count < 0)
             // To compare the commits of a stage is what costs, as long as the files are small. Nobody turns back before those are
             // looked at that have been compared.
@@ -350,7 +368,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             leaving = goes is .Back && next != NONE && commits.is_compared(next.to_u64()) && finder.work <= commits.work() / 4
             if leaving { goes = .On }
             match goes {
-                .Back => { known.weighed = true; return .None },
+                .Back => { known.weighed = true; known.hits = std.num.max(known.hits, shown.to_u64()); return .None },
                 // Where files are large the next few commits may cost more than all of the other way.
                 .On => { size = std.num.clamp(x.there / 8 / std.num.max(if walk.out.len() < COMPARED { x.size } else { finder.work / walk.out.len() }, 1), 1, size) },
                 .ToTheEnd => {

@@ -328,7 +328,7 @@ class Maker:
         maybe(0.05, lambda: [b"--author=" + rng.choice([person().split(b" <")[0] or b"x", b"example.com", b"bob", b"A U", b"^A", b"nobody", b"\\(Thor\\|Bob\\)"])])
         maybe(0.01, lambda: [b"--committer=" + person().split(b" <")[0]])
         maybe(0.05, lambda: [b"--grep=" + rng.choice([word(), b"Fix", b"^Add", b"fix", b"foo.*bar", b"WIP\\|Add", b"Signed-off-by"])])
-        maybe(0.012, lambda: [b"--grep=" + word(), b"--grep=Fix"], lambda: [b"--grep=" + word(), b"--grep=Fix", b"--all-match"], b"--invert-grep",
+        maybe(0.03, lambda: [b"--grep=" + word(), b"--grep=Fix"], lambda: [b"--grep=" + word(), b"--grep=Fix", b"--all-match"], b"--invert-grep",
               lambda: [b"-F", b"--grep=" + word()], lambda: [b"-E", b"--grep=Fix|Add"], b"-F", b"-E", b"-P", b"--all-match", b"--grep-reflog=x")
         maybe(0.05, b"--topo-order", b"--date-order", b"--author-date-order")
         maybe(0.04, b"--full-history", b"--full-history", b"--simplify-merges", b"--simplify-by-decoration", b"--dense", b"--sparse", b"--show-pulls",

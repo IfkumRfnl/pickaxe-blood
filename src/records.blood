@@ -209,6 +209,9 @@ pub struct Hit {
     unsure: bool
 }
 
+/// So much is added up in one hit at most. A line has no more matches than that either: larger files are binary for git.
+const HIT_MOST: i32 = 1 << 29
+
 /// What became of the blocks of one worker: the hits, and the blobs that are `BINARY` or `WHOLE`.
 ///
 /// `doubt` has blobs that are `WHOLE` in the index, but whose record, made again with another
@@ -341,13 +344,27 @@ pub fn build_records(
     } }?
 }
 
+/// One more match in a version. They are only ever added up, so there is one hit for a run of them: a space
+/// is in a large index a billion times.
+@overflow(wrap)
+priv fn add_hit(mut out: Vec<Hit>, blob: u32, count: i32, sum: u64, unsure: bool) {
+    let n = out.len()
+    if n > 0 && out[n - 1].blob == blob && out[n - 1].count < HIT_MOST && out[n - 1].count > -HIT_MOST {
+        out[n - 1].count += count
+        out[n - 1].sum += sum
+        if unsure { out[n - 1].unsure = true }
+        return
+    }
+    out.push(Hit { blob, count, sum, unsure })
+}
+
 /// Every occurrence of the text in a block.
 priv fn Block.count_text(k: Block, n: Needle, mut out: Vec<Hit>) {
     let e: u64 = 0
     let at = n.find(k.text, 0)
     while at < k.text.len() {
         while e + 4 < k.entries.len() && k.entries[e + 5].to_u64() <= at { e += 4 }
-        out.push(Hit { blob: k.entries[e], count: if at < k.entries[e + 2].to_u64() { -1 } else { 1 }, sum: 0, unsure: false })
+        add_hit(mut out, k.entries[e], if at < k.entries[e + 2].to_u64() { -1 } else { 1 }, 0, false)
         at = n.find(k.text, at + n.text.len())
     }
 }
@@ -393,7 +410,7 @@ priv fn Block.match_lines(k: Block, re: Regex, whole_lines: bool, mut out: Vec<H
                 count = c.count.to_i32()
                 unsure = !c.sure
             }
-            out.push(Hit { blob: k.entries[e], count: count * sign, sum, unsure })
+            add_hit(mut out, k.entries[e], count * sign, sum, unsure)
             at = m.end
         }
         from = to
