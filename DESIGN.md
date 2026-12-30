@@ -752,40 +752,40 @@ The 4,000 newest changes of a file in each repository, compared and printed, on 
 
 | Repository | Search | `-p` | `--stat` | `--name-only` | `-p --stat` |
 |---|---|---|---|---|---|
-| express | common, `-S`, `-n1` | 5.2 ms / 4.0 ms / 4.1 ms | 5.1 ms / 4.1 ms / 4.1 ms | 3.9 ms / 3.8 ms / 3.9 ms | 6.8 ms / 5.0 ms / 4.8 ms |
-| express | common, `-S`, `-n5` | 12 ms / 7.9 ms / 7.3 ms | 12 ms / 6.0 ms / 7.4 ms | 9.4 ms / 6.7 ms / 6.4 ms | 12 ms / 7.6 ms / 7.0 ms |
-| express | common, `-S`, `-n20` | 26 ms / 15 ms / 15 ms | 26 ms / 15 ms / 14 ms | 25 ms / 16 ms / 15 ms | 30 ms / 16 ms / 15 ms |
-| express | common, `-G`, `-n1` | 6.3 ms / 4.4 ms / 4.8 ms | 6.0 ms / 4.4 ms / 4.0 ms | 4.9 ms / 4.1 ms / 4.4 ms | 6.4 ms / 4.7 ms / 4.9 ms |
-| express | common, `-G`, `-n5` | 12 ms / 8.4 ms / 8.3 ms | 11 ms / 6.7 ms / 6.8 ms | 10 ms / 7.8 ms / 7.3 ms | 13 ms / 6.9 ms / 7.6 ms |
-| express | common, `-G`, `-n20` | 38 ms / 14 ms / 15 ms | 34 ms / 14 ms / 13 ms | 31 ms / 15 ms / 14 ms | 33 ms / 15 ms / 13 ms |
-| express | rare, `-S` | 396 ms / 82 ms / 7.7 ms | 398 ms / 87 ms / 8.5 ms | 402 ms / 83 ms / 7.4 ms | 406 ms / 84 ms / 7.9 ms |
-| express | rare, `-G` | 878 ms / 85 ms / 11 ms | 876 ms / 85 ms / 9.4 ms | 900 ms / 87 ms / 11 ms | 1.1 s / 86 ms / 11 ms |
-| git | common, `-S`, `-n1` | 33 ms / 16 ms / 15 ms | 31 ms / 15 ms / 15 ms | 19 ms / 11 ms / 10 ms | 47 ms / 15 ms / 15 ms |
-| git | common, `-S`, `-n5` | 104 ms / 34 ms / 32 ms | 111 ms / 39 ms / 35 ms | 64 ms / 27 ms / 27 ms | 169 ms / 37 ms / 37 ms |
-| git | common, `-S`, `-n20` | 273 ms / 68 ms / 63 ms | 233 ms / 57 ms / 58 ms | 111 ms / 37 ms / 38 ms | 450 ms / 65 ms / 67 ms |
-| git | common, `-G`, `-n1` | 8.6 ms / 6.4 ms / 6.6 ms | 8.7 ms / 6.3 ms / 6.6 ms | 7.8 ms / 5.9 ms / 5.4 ms | 8.4 ms / 6.2 ms / 6.0 ms |
-| git | common, `-G`, `-n5` | 102 ms / 32 ms / 32 ms | 110 ms / 32 ms / 34 ms | 78 ms / 32 ms / 31 ms | 156 ms / 36 ms / 34 ms |
-| git | common, `-G`, `-n20` | 353 ms / 74 ms / 73 ms | 330 ms / 64 ms / 67 ms | 178 ms / 68 ms / 58 ms | 578 ms / 72 ms / 76 ms |
-| git | rare, `-S` | 17.6 s / 2.1 s / 36 ms | 16.6 s / 2.1 s / 38 ms | 17.0 s / 2.1 s / 34 ms | 15.4 s / 1.9 s / 35 ms |
-| git | rare, `-G` | 33.6 s / 1.9 s / 42 ms | 32.7 s / 1.8 s / 36 ms | 38.2 s / 2.0 s / 38 ms | 31.4 s / 2.1 s / 43 ms |
-| rust | common, `-S`, `-n1` | 101 ms / 48 ms / 46 ms | 103 ms / 48 ms / 48 ms | 100 ms / 47 ms / 54 ms | 100 ms / 49 ms / 45 ms |
-| rust | common, `-S`, `-n5` | 125 ms / 48 ms / 45 ms | 120 ms / 52 ms / 53 ms | 124 ms / 57 ms / 54 ms | 123 ms / 50 ms / 56 ms |
-| rust | common, `-S`, `-n20` | 291 ms / 94 ms / 90 ms | 294 ms / 95 ms / 90 ms | 267 ms / 86 ms / 88 ms | 267 ms / 83 ms / 87 ms |
-| rust | common, `-G`, `-n1` | 8.1 ms / 6.2 ms / 5.5 ms | 7.3 ms / 5.6 ms / 5.6 ms | 8.0 ms / 5.9 ms / 5.6 ms | 7.7 ms / 6.2 ms / 6.1 ms |
-| rust | common, `-G`, `-n5` | 107 ms / 52 ms / 55 ms | 113 ms / 54 ms / 57 ms | 117 ms / 49 ms / 52 ms | 116 ms / 55 ms / 53 ms |
-| rust | common, `-G`, `-n20` | 187 ms / 71 ms / 70 ms | 203 ms / 77 ms / 77 ms | 201 ms / 80 ms / 71 ms | 200 ms / 72 ms / 71 ms |
-| rust | rare, `-S` | 101.0 s / 10.5 s / 214 ms |   |   |   |
-| rust | rare, `-G` | 217.5 s / 10.7 s / 281 ms |   |   |   |
-| snapshots | common, `-S`, `-n1` | 270 ms / 72 ms / 70 ms | 230 ms / 55 ms / 52 ms | 115 ms / 36 ms / 37 ms | 401 ms / 69 ms / 77 ms |
-| snapshots | common, `-S`, `-n5` | 1.1 s / 391 ms / 364 ms | 1.1 s / 364 ms / 375 ms | 955 ms / 359 ms / 352 ms | 1.4 s / 381 ms / 379 ms |
-| snapshots | common, `-S`, `-n20` | 4.4 s / 1.2 s / 1.3 s | 4.2 s / 1.3 s / 1.2 s | 3.4 s / 1.2 s / 1.2 s | 3.9 s / 1.2 s / 1.2 s |
-| snapshots | common, `-G`, `-n1` | 325 ms / 69 ms / 69 ms | 279 ms / 51 ms / 51 ms | 220 ms / 58 ms / 57 ms | 407 ms / 61 ms / 71 ms |
-| snapshots | common, `-G`, `-n5` | 2.3 s / 397 ms / 422 ms | 2.0 s / 381 ms / 361 ms | 1.8 s / 353 ms / 348 ms | 2.1 s / 406 ms / 388 ms |
-| snapshots | common, `-G`, `-n20` | 7.5 s / 1.1 s / 1.3 s | 8.4 s / 1.2 s / 1.3 s | 7.0 s / 1.4 s / 1.3 s | 6.9 s / 1.4 s / 1.2 s |
-| snapshots | rare, `-S` | 284.3 s / 3.5 s / 43 ms |   |   |   |
-| snapshots | rare, `-G` | 484.1 s / 3.3 s / 57 ms |   |   |   |
+| express | common, `-S`, `-n1` | 5.3 ms / 4.1 ms / 4.0 ms | 4.5 ms / 3.6 ms / 3.9 ms | 3.8 ms / 3.5 ms / 3.4 ms | 5.9 ms / 3.8 ms / 3.5 ms |
+| express | common, `-S`, `-n5` | 10 ms / 6.5 ms / 6.0 ms | 9.9 ms / 5.8 ms / 5.6 ms | 9.9 ms / 6.0 ms / 6.3 ms | 12 ms / 7.3 ms / 6.2 ms |
+| express | common, `-S`, `-n20` | 28 ms / 14 ms / 15 ms | 26 ms / 15 ms / 13 ms | 26 ms / 15 ms / 14 ms | 30 ms / 16 ms / 15 ms |
+| express | common, `-G`, `-n1` | 6.4 ms / 4.3 ms / 4.3 ms | 5.7 ms / 4.5 ms / 4.3 ms | 5.0 ms / 4.1 ms / 4.3 ms | 7.4 ms / 4.4 ms / 4.7 ms |
+| express | common, `-G`, `-n5` | 10 ms / 6.5 ms / 6.6 ms | 12 ms / 7.1 ms / 6.6 ms | 9.5 ms / 6.2 ms / 6.4 ms | 12 ms / 6.9 ms / 7.1 ms |
+| express | common, `-G`, `-n20` | 34 ms / 13 ms / 13 ms | 32 ms / 13 ms / 13 ms | 31 ms / 14 ms / 13 ms | 34 ms / 14 ms / 14 ms |
+| express | rare, `-S` | 378 ms / 76 ms / 7.5 ms | 382 ms / 75 ms / 7.4 ms | 386 ms / 74 ms / 6.9 ms | 380 ms / 72 ms / 7.4 ms |
+| express | rare, `-G` | 855 ms / 79 ms / 10 ms | 851 ms / 78 ms / 11 ms | 853 ms / 80 ms / 9.7 ms | 860 ms / 82 ms / 11 ms |
+| git | common, `-S`, `-n1` | 29 ms / 14 ms / 13 ms | 29 ms / 12 ms / 12 ms | 17 ms / 9.0 ms / 8.8 ms | 38 ms / 16 ms / 14 ms |
+| git | common, `-S`, `-n5` | 93 ms / 32 ms / 28 ms | 92 ms / 31 ms / 28 ms | 52 ms / 24 ms / 23 ms | 133 ms / 31 ms / 30 ms |
+| git | common, `-S`, `-n20` | 244 ms / 56 ms / 51 ms | 226 ms / 50 ms / 50 ms | 108 ms / 34 ms / 31 ms | 355 ms / 55 ms / 54 ms |
+| git | common, `-G`, `-n1` | 6.5 ms / 5.0 ms / 5.4 ms | 6.4 ms / 4.6 ms / 4.6 ms | 6.2 ms / 4.6 ms / 4.7 ms | 6.7 ms / 4.6 ms / 4.8 ms |
+| git | common, `-G`, `-n5` | 87 ms / 28 ms / 26 ms | 87 ms / 27 ms / 24 ms | 58 ms / 24 ms / 31 ms | 120 ms / 27 ms / 28 ms |
+| git | common, `-G`, `-n20` | 298 ms / 63 ms / 66 ms | 280 ms / 60 ms / 54 ms | 190 ms / 58 ms / 59 ms | 422 ms / 70 ms / 69 ms |
+| git | rare, `-S` | 15.0 s / 1.8 s / 33 ms | 14.5 s / 2.0 s / 31 ms | 14.4 s / 1.7 s / 30 ms | 14.6 s / 1.8 s / 35 ms |
+| git | rare, `-G` | 31.8 s / 1.9 s / 34 ms | 32.2 s / 1.9 s / 33 ms | 28.6 s / 1.7 s / 32 ms | 28.6 s / 1.7 s / 31 ms |
+| rust | common, `-S`, `-n1` | 85 ms / 39 ms / 39 ms | 86 ms / 38 ms / 38 ms | 87 ms / 39 ms / 35 ms | 86 ms / 37 ms / 38 ms |
+| rust | common, `-S`, `-n5` | 107 ms / 41 ms / 40 ms | 108 ms / 44 ms / 40 ms | 107 ms / 43 ms / 43 ms | 110 ms / 45 ms / 40 ms |
+| rust | common, `-S`, `-n20` | 255 ms / 71 ms / 67 ms | 253 ms / 69 ms / 68 ms | 247 ms / 74 ms / 71 ms | 264 ms / 71 ms / 74 ms |
+| rust | common, `-G`, `-n1` | 7.5 ms / 6.0 ms / 5.4 ms | 7.1 ms / 5.4 ms / 5.1 ms | 7.0 ms / 5.6 ms / 5.3 ms | 7.3 ms / 5.4 ms / 5.2 ms |
+| rust | common, `-G`, `-n5` | 101 ms / 45 ms / 47 ms | 104 ms / 44 ms / 44 ms | 101 ms / 48 ms / 42 ms | 103 ms / 46 ms / 49 ms |
+| rust | common, `-G`, `-n20` | 183 ms / 55 ms / 60 ms | 175 ms / 59 ms / 54 ms | 184 ms / 55 ms / 59 ms | 191 ms / 64 ms / 67 ms |
+| rust | rare, `-S` | 82.6 s / 9.9 s / 190 ms |   |   |   |
+| rust | rare, `-G` | 175.7 s / 8.8 s / 242 ms |   |   |   |
+| snapshots | common, `-S`, `-n1` | 235 ms / 56 ms / 55 ms | 216 ms / 41 ms / 41 ms | 113 ms / 30 ms / 29 ms | 343 ms / 57 ms / 56 ms |
+| snapshots | common, `-S`, `-n5` | 1.1 s / 310 ms / 304 ms | 1.1 s / 292 ms / 296 ms | 939 ms / 284 ms / 286 ms | 1.2 s / 310 ms / 322 ms |
+| snapshots | common, `-S`, `-n20` | 3.6 s / 982 ms / 1.0 s | 3.4 s / 971 ms / 1.0 s | 3.3 s / 983 ms / 978 ms | 4.0 s / 1.1 s / 1.0 s |
+| snapshots | common, `-G`, `-n1` | 291 ms / 59 ms / 54 ms | 265 ms / 42 ms / 42 ms | 166 ms / 43 ms / 40 ms | 395 ms / 55 ms / 56 ms |
+| snapshots | common, `-G`, `-n5` | 1.8 s / 335 ms / 328 ms | 1.9 s / 317 ms / 297 ms | 1.7 s / 311 ms / 314 ms | 2.0 s / 311 ms / 308 ms |
+| snapshots | common, `-G`, `-n20` | 5.9 s / 1.0 s / 1.1 s | 6.3 s / 955 ms / 977 ms | 6.3 s / 963 ms / 989 ms | 6.9 s / 1.0 s / 971 ms |
+| snapshots | rare, `-S` | 232.5 s / 3.1 s / 46 ms |   |   |   |
+| snapshots | rare, `-G` | 429.2 s / 3.2 s / 52 ms |   |   |   |
 
-git wins none of these rows. The names of one hit in express are level, 3.9 ms against 3.8 and 3.9, and it loses all others by 1.1 to 8,560 times. With the snapshots `-n5 -p` takes 0.4 seconds where `-n5` takes 0.03: to know that a commit is a hit one of its files is enough, but to show it each of up to 25,000 new ones has to be asked, as git does for every commit it passes.
+git wins none of these rows, and loses them by 1.1 to 8,250 times. The closest are the names of one hit in express, 3.8 ms against 3.5 and 3.4. With the snapshots `-n5 -p` takes 0.4 seconds where `-n5` takes 0.03: to know that a commit is a hit one of its files is enough, but to show it each of up to 25,000 new ones has to be asked, as git does for every commit it passes.
 
 And with two or four other programs that keep a core busy (`BUSY=4`), the median of eleven runs:
 
