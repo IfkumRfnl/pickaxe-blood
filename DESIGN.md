@@ -704,6 +704,7 @@ Found in a sweep over fifty usual combinations of options, too late for this ver
 - **`A...B`.** With an index all of it is loaded for a handful of commits: a second in a project with large generated files, where git takes 5 ms. In a history with odd dates it is left to git. When `git merge-base` has said where the two sides part, it is a stretch of the history like any other: 11 ms.
 - **`--reverse` over a stretch,** as in `--reverse main..topic`: 284 ms for five commits in git's repository, where git takes 5. The first look leaves it alone, as nothing can be printed before the last hit is known. But it could go to the end of the stretch all the same: 6 ms.
 - **`HEAD^!`** goes to git, which costs 3.5 ms more than to ask git right away.
+- **Three rows on an M2,** measured there and not looked into. `-Shttps -p -- Library | head -5` in Homebrew, with an index of two segments: git 21 ms, `488478a` 10, this version 25. The five hits are out, and `head` has gone, but nobody asks for the reader between the steps of the index that come after. A folder in a small repository without a commit-graph: 13 before, 24 now, as the first look goes on for longer and finds nothing. And `-Sif -n5 -- bin/brew`, 24 and 35, where either way alone takes 21.
 
 ### Printing patches
 
