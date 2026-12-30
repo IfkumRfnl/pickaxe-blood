@@ -785,7 +785,7 @@ The 4,000 newest changes of a file in each repository, compared and printed, on 
 | snapshots | rare, `-S` | 232.5 s / 3.1 s / 46 ms |   |   |   |
 | snapshots | rare, `-G` | 429.2 s / 3.2 s / 52 ms |   |   |   |
 
-git wins none of these rows, and loses them by 1.1 to 8,250 times. The closest are the names of one hit in express, 3.8 ms against 3.5 and 3.4. With the snapshots `-n5 -p` takes 0.4 seconds where `-n5` takes 0.03: to know that a commit is a hit one of its files is enough, but to show it each of up to 25,000 new ones has to be asked, as git does for every commit it passes.
+git wins none of these rows, and loses them by 1.1 to 8,250 times. The closest are the names of one hit in express, 3.8 ms against 3.5 and 3.4. With the snapshots `-n5 -p` takes 0.3 seconds where `-n5` takes 0.03: to know that a commit is a hit one of its files is enough, but to show it each of up to 25,000 new ones has to be asked, as git does for every commit it passes.
 
 And with two or four other programs that keep a core busy (`BUSY=4`), the median of eleven runs:
 
