@@ -365,16 +365,19 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             // To compare the commits of a stage is what costs, as long as the files are small. Nobody turns back before those are
             // looked at that have been compared.
             let next = commits.next(mut walk, o)?
-            leaving = goes is .Back && next != NONE && commits.is_compared(next.to_u64()) && finder.work <= commits.work() / 4
+            leaving = at_once && goes is .Back && next != NONE && commits.is_compared(next.to_u64()) && finder.work <= commits.work() / 4
             if leaving { goes = .On }
             match goes {
                 .Back => { known.weighed = true; known.hits = std.num.max(known.hits, shown.to_u64()); return .None },
                 // Where files are large the next few commits may cost more than all of the other way.
-                .On => { size = std.num.clamp(x.there / 8 / std.num.max(if walk.out.len() < COMPARED { x.size } else { finder.work / walk.out.len() }, 1), 1, size) },
+                // Unless the hits are printed as they come, all commits are judged together, as the hits are numbered by their place among them.
+                // Then a stage is only compared.
+                .On => { if !at_once { commits.stages = true } else { size = std.num.clamp(x.there / 8 / std.num.max(if walk.out.len() < COMPARED { x.size } else { finder.work / walk.out.len() }, 1), 1, size) } },
                 .ToTheEnd => {
                     let settled = x
                     settled.sure = true
                     scale = .Some(settled)
+                    if !at_once { commits.stages = false }
                     if rare && commits.stages && commits.compared >= COMPARED { commits.stages = false; size = std.num.max(size, st.sizes.first) }
                     // Without filters that was a guess, so the first few commits are to say what it costs to search them.
                     else if now.ahead.compared is .None && at_once && finder.work == 0 { size = std.num.min(size, READ_SOME) }
@@ -382,13 +385,14 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             }
         }
         let walked: u64 = 0
+        let since = if at_once { used } else { walk.out.len() }
         while more && walk.out.len() - used < size {
             let had = commits.passed
             let c = commits.next(mut walk, o)?
             walked += commits.passed - had
             if leaving && c != NONE && !commits.is_compared(c.to_u64()) { break }
             // Whoever wants a few hits wants to know now and then whether they are there already. Whoever may want them all, less often.
-            if commits.stages && c != NONE && (walk.out.len() > used || (scale is .Some(_) && walked > 0)) && (walked >= (if q.max_count < 0 { std.num.max(before, st.sizes.pause * 2) } else { std.num.max(before / 2, st.sizes.pause) }) || commits.ends_stage(walk, c.to_u64())) { break }
+            if commits.stages && c != NONE && (walk.out.len() > since || (scale is .Some(_) && walked > 0)) && (walked >= (if q.max_count < 0 { std.num.max(before, st.sizes.pause * 2) } else { std.num.max(before / 2, st.sizes.pause) }) || commits.ends_stage(walk, c.to_u64())) { break }
             walked += 1
             if c != NONE { commits.prepare(mut walk, o, c.to_u64(), .None)? }
             if commits.too_many { return .None }
@@ -406,6 +410,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             if !more { break }
         }
         before += walked
+        if more && !at_once { continue }
         if at_once { size = std.num.min(size * 4, 1 << 40) }
         // --skip counts from the front, and with --reverse so does -n. Merges have no diff of their
         // own, except with --first-parent.
