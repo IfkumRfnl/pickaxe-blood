@@ -552,68 +552,68 @@ What lost:
 | snapshots | common, large folder, `-n5` | 5 | 43 ms | 22 ms | 20 ms |
 | snapshots | common, large folder, `-n20` | 20 | 154 ms | 40 ms | 44 ms |
 
-And with two or four other programs that keep a core busy all the while (`BUSY=4 node bench/few.mjs`), on these 4 cores. The median of eleven runs, and the ninth of them, which shows how long the tail is. The rare words are left out; git loses them by 1.5 to 800 times. What it wins are two searches under paths in express, by 2 to 4 ms:
+And with two or four other programs that keep a core busy all the while (`BUSY=4 node bench/few.mjs`), on these 4 cores. The median of eleven runs, and the ninth of them, which shows how long the tail is. The rare words are left out; git loses them by 1.5 to 740 times. What it wins are two searches of the small folder in express beside four programs, by 2 to 5 ms; two more are level:
 
 | Repository | Search | Busy | git | No index | With one |
 |---|---|---|---|---|---|
-| express | common, `-S`, `-n1` | 2 | 4.2 ms / 4.3 ms | 3.1 ms / 3.5 ms | 3.1 ms / 3.4 ms |
-|   |   | 4 | 13 ms / 13 ms | 7.3 ms / 12 ms | 8.0 ms / 12 ms |
-| express | common, `-S`, `-n5` | 2 | 9.2 ms / 10 ms | 5.3 ms / 6.1 ms | 5.2 ms / 5.3 ms |
-|   |   | 4 | 14 ms / 29 ms | 8.6 ms / 14 ms | 8.4 ms / 16 ms |
-| express | common, `-S`, `-n20` | 2 | 24 ms / 26 ms | 14 ms / 16 ms | 15 ms / 16 ms |
-|   |   | 4 | 24 ms / 30 ms | 20 ms / 22 ms | 17 ms / 27 ms |
-| express | common, `-G`, `-n1` | 2 | 4.3 ms / 4.7 ms | 3.0 ms / 3.2 ms | 2.8 ms / 3.0 ms |
-|   |   | 4 | 4.5 ms / 4.5 ms | 3.1 ms / 3.6 ms | 3.0 ms / 3.1 ms |
-| express | common, `-G`, `-n5` | 2 | 9.0 ms / 9.8 ms | 5.0 ms / 5.1 ms | 5.3 ms / 5.7 ms |
-|   |   | 4 | 9.4 ms / 9.5 ms | 5.5 ms / 5.6 ms | 5.5 ms / 5.5 ms |
-| express | common, `-G`, `-n20` | 2 | 29 ms / 30 ms | 13 ms / 16 ms | 13 ms / 15 ms |
-|   |   | 4 | 32 ms / 33 ms | 21 ms / 27 ms | 25 ms / 28 ms |
-| express | common, one file, `-n1` | 2 | 4.5 ms / 4.6 ms | 3.9 ms / 4.0 ms | 3.7 ms / 3.9 ms |
-|   |   | 4 | 4.8 ms / 9.3 ms | 6.5 ms, git is 1.3x as fast / 7.5 ms | 4.3 ms / 7.3 ms |
-| express | common, one file, `-n5` | 2 | 8.5 ms / 8.7 ms | 5.5 ms / 6.6 ms | 5.5 ms / 5.8 ms |
-|   |   | 4 | 7.8 ms / 15 ms | 4.9 ms / 11 ms | 4.7 ms / 9.4 ms |
-| express | common, one file, `-n20` | 2 | 17 ms / 18 ms | 13 ms / 15 ms | 13 ms / 15 ms |
-|   |   | 4 | 16 ms / 16 ms | 12 ms / 13 ms | 14 ms / 16 ms |
-| express | common, small folder, `-n1` | 2 | 5.0 ms / 5.1 ms | 3.7 ms / 4.4 ms | 4.0 ms / 4.3 ms |
-|   |   | 4 | 4.3 ms / 5.3 ms | 3.4 ms / 4.3 ms | 4.3 ms, git is 1.0x as fast / 4.6 ms |
-| express | common, small folder, `-n5` | 2 | 8.4 ms / 9.3 ms | 7.6 ms / 8.4 ms | 8.1 ms / 9.2 ms |
-|   |   | 4 | 11 ms / 11 ms | 8.3 ms / 8.5 ms | 8.7 ms / 8.9 ms |
-| express | common, small folder, `-n20` | 2 | 16 ms / 17 ms | 19 ms, git is 1.2x as fast / 22 ms | 20 ms, git is 1.2x as fast / 21 ms |
-|   |   | 4 | 20 ms / 39 ms | 20 ms, git is 1.0x as fast / 27 ms | 20 ms / 28 ms |
-| express | common, large folder, `-n1` | 2 | 3.9 ms / 4.2 ms | 2.9 ms / 3.2 ms | 3.1 ms / 3.1 ms |
-|   |   | 4 | 3.3 ms / 3.7 ms | 2.4 ms / 2.6 ms | 2.4 ms / 2.7 ms |
-| express | common, large folder, `-n5` | 2 | 4.7 ms / 5.0 ms | 3.5 ms / 3.8 ms | 3.6 ms / 3.9 ms |
-|   |   | 4 | 4.0 ms / 4.3 ms | 2.9 ms / 3.0 ms | 3.1 ms / 3.1 ms |
-| express | common, large folder, `-n20` | 2 | 11 ms / 12 ms | 7.7 ms / 8.3 ms | 7.8 ms / 8.6 ms |
-|   |   | 4 | 12 ms / 13 ms | 6.2 ms / 8.5 ms | 7.2 ms / 8.5 ms |
-| git | common, `-S`, `-n1` | 2 | 18 ms / 19 ms | 8.9 ms / 9.9 ms | 9.2 ms / 9.4 ms |
-|   |   | 4 | 16 ms / 19 ms | 7.5 ms / 8.6 ms | 7.6 ms / 8.6 ms |
-| git | common, `-S`, `-n5` | 2 | 53 ms / 55 ms | 29 ms / 33 ms | 28 ms / 30 ms |
-|   |   | 4 | 51 ms / 56 ms | 33 ms / 40 ms | 37 ms / 45 ms |
-| git | common, `-S`, `-n20` | 2 | 118 ms / 132 ms | 48 ms / 57 ms | 46 ms / 52 ms |
-|   |   | 4 | 124 ms / 222 ms | 68 ms / 73 ms | 67 ms / 76 ms |
-| git | common, `-G`, `-n1` | 2 | 6.5 ms / 6.7 ms | 4.6 ms / 5.4 ms | 4.9 ms / 5.3 ms |
-|   |   | 4 | 5.5 ms / 5.6 ms | 3.5 ms / 3.6 ms | 3.7 ms / 4.0 ms |
-| git | common, `-G`, `-n5` | 2 | 60 ms / 64 ms | 28 ms / 38 ms | 29 ms / 32 ms |
-|   |   | 4 | 58 ms / 65 ms | 40 ms / 44 ms | 39 ms / 46 ms |
-| git | common, `-G`, `-n20` | 2 | 176 ms / 182 ms | 60 ms / 65 ms | 59 ms / 65 ms |
-|   |   | 4 | 204 ms / 290 ms | 76 ms / 88 ms | 76 ms / 85 ms |
-| git | common, one file, `-n1` | 2 | 5.9 ms / 6.8 ms | 4.7 ms / 4.8 ms | 4.9 ms / 5.4 ms |
-|   |   | 4 | 18 ms / 21 ms | 15 ms / 19 ms | 16 ms / 20 ms |
-| git | common, one file, `-n5` | 2 | 64 ms / 65 ms | 39 ms / 41 ms | 40 ms / 41 ms |
-|   |   | 4 | 66 ms / 88 ms | 44 ms / 51 ms | 43 ms / 67 ms |
-| git | common, small folder, `-n1` | 2 | 8.4 ms / 8.7 ms | 6.4 ms / 6.5 ms | 6.8 ms / 7.1 ms |
-|   |   | 4 | 7.5 ms / 7.6 ms | 5.5 ms / 5.8 ms | 6.0 ms / 6.3 ms |
-| git | common, small folder, `-n5` | 2 | 21 ms / 22 ms | 18 ms / 18 ms | 18 ms / 19 ms |
-|   |   | 4 | 29 ms / 29 ms | 24 ms / 25 ms | 24 ms / 24 ms |
-| git | common, small folder, `-n20` | 2 | 273 ms / 278 ms | 105 ms / 110 ms | 101 ms / 106 ms |
-|   |   | 4 | 395 ms / 432 ms | 138 ms / 176 ms | 153 ms / 168 ms |
-| git | common, large folder, `-n1` | 2 | 26 ms / 27 ms | 17 ms / 18 ms | 18 ms / 19 ms |
-|   |   | 4 | 25 ms / 27 ms | 16 ms / 17 ms | 17 ms / 18 ms |
-| git | common, large folder, `-n5` | 2 | 39 ms / 40 ms | 26 ms / 29 ms | 27 ms / 29 ms |
-|   |   | 4 | 36 ms / 37 ms | 24 ms / 24 ms | 24 ms / 24 ms |
-| git | common, large folder, `-n20` | 2 | 108 ms / 113 ms | 69 ms / 72 ms | 74 ms / 78 ms |
-|   |   | 4 | 107 ms / 112 ms | 76 ms / 82 ms | 74 ms / 75 ms |
+| express | common, `-S`, `-n1` | 2 | 3.4 ms / 3.6 ms | 2.7 ms / 2.7 ms | 2.5 ms / 2.7 ms |
+|   |   | 4 | 5.9 ms / 6.7 ms | 6.0 ms, git is 1.0x as fast / 7.2 ms | 5.9 ms / 6.6 ms |
+| express | common, `-S`, `-n5` | 2 | 8.1 ms / 8.1 ms | 4.4 ms / 4.7 ms | 4.5 ms / 4.5 ms |
+|   |   | 4 | 7.9 ms / 15 ms | 4.1 ms / 8.3 ms | 4.3 ms / 7.9 ms |
+| express | common, `-S`, `-n20` | 2 | 23 ms / 23 ms | 14 ms / 16 ms | 13 ms / 14 ms |
+|   |   | 4 | 22 ms / 23 ms | 20 ms / 25 ms | 17 ms / 20 ms |
+| express | common, `-G`, `-n1` | 2 | 4.0 ms / 4.0 ms | 2.9 ms / 3.0 ms | 2.7 ms / 2.9 ms |
+|   |   | 4 | 3.8 ms / 4.0 ms | 2.5 ms / 2.8 ms | 2.5 ms / 2.6 ms |
+| express | common, `-G`, `-n5` | 2 | 8.4 ms / 8.6 ms | 4.7 ms / 4.9 ms | 4.8 ms / 4.9 ms |
+|   |   | 4 | 8.0 ms / 8.0 ms | 4.3 ms / 4.4 ms | 4.4 ms / 4.5 ms |
+| express | common, `-G`, `-n20` | 2 | 28 ms / 28 ms | 11 ms / 12 ms | 12 ms / 14 ms |
+|   |   | 4 | 29 ms / 30 ms | 20 ms / 28 ms | 25 ms / 28 ms |
+| express | common, one file, `-n1` | 2 | 4.2 ms / 4.4 ms | 3.3 ms / 3.6 ms | 3.5 ms / 3.6 ms |
+|   |   | 4 | 6.6 ms / 7.9 ms | 3.8 ms / 6.4 ms | 4.1 ms / 6.1 ms |
+| express | common, one file, `-n5` | 2 | 8.5 ms / 9.2 ms | 5.2 ms / 5.6 ms | 5.3 ms / 5.8 ms |
+|   |   | 4 | 14 ms / 15 ms | 5.6 ms / 7.7 ms | 8.0 ms / 12 ms |
+| express | common, one file, `-n20` | 2 | 16 ms / 17 ms | 11 ms / 11 ms | 14 ms / 16 ms |
+|   |   | 4 | 16 ms / 32 ms | 10 ms / 22 ms | 13 ms / 24 ms |
+| express | common, small folder, `-n1` | 2 | 4.3 ms / 5.0 ms | 3.5 ms / 3.5 ms | 3.5 ms / 3.7 ms |
+|   |   | 4 | 4.7 ms / 10 ms | 7.2 ms, git is 1.5x as fast / 7.8 ms | 6.9 ms, git is 1.5x as fast / 9.2 ms |
+| express | common, small folder, `-n5` | 2 | 8.4 ms / 8.7 ms | 6.3 ms / 6.6 ms | 7.3 ms / 8.7 ms |
+|   |   | 4 | 16 ms / 17 ms | 13 ms / 14 ms | 15 ms / 15 ms |
+| express | common, small folder, `-n20` | 2 | 16 ms / 16 ms | 12 ms / 13 ms | 16 ms, git is 1.0x as fast / 20 ms |
+|   |   | 4 | 18 ms / 30 ms | 15 ms / 27 ms | 23 ms, git is 1.3x as fast / 26 ms |
+| express | common, large folder, `-n1` | 2 | 3.9 ms / 4.1 ms | 3.0 ms / 3.3 ms | 2.9 ms / 3.1 ms |
+|   |   | 4 | 6.0 ms / 7.0 ms | 3.3 ms / 6.1 ms | 4.0 ms / 4.1 ms |
+| express | common, large folder, `-n5` | 2 | 4.2 ms / 4.5 ms | 3.4 ms / 3.6 ms | 3.4 ms / 3.5 ms |
+|   |   | 4 | 7.6 ms / 9.0 ms | 6.8 ms / 6.9 ms | 4.5 ms / 8.0 ms |
+| express | common, large folder, `-n20` | 2 | 11 ms / 11 ms | 6.8 ms / 7.5 ms | 8.4 ms / 9.9 ms |
+|   |   | 4 | 10 ms / 10 ms | 6.0 ms / 6.3 ms | 6.7 ms / 6.9 ms |
+| git | common, `-S`, `-n1` | 2 | 17 ms / 18 ms | 8.3 ms / 9.1 ms | 8.6 ms / 9.6 ms |
+|   |   | 4 | 15 ms / 25 ms | 7.0 ms / 8.6 ms | 7.2 ms / 8.8 ms |
+| git | common, `-S`, `-n5` | 2 | 53 ms / 55 ms | 24 ms / 28 ms | 23 ms / 31 ms |
+|   |   | 4 | 52 ms / 63 ms | 30 ms / 35 ms | 36 ms / 45 ms |
+| git | common, `-S`, `-n20` | 2 | 106 ms / 108 ms | 45 ms / 49 ms | 44 ms / 46 ms |
+|   |   | 4 | 181 ms / 205 ms | 58 ms / 60 ms | 53 ms / 57 ms |
+| git | common, `-G`, `-n1` | 2 | 6.6 ms / 8.3 ms | 5.0 ms / 5.1 ms | 4.3 ms / 4.7 ms |
+|   |   | 4 | 5.7 ms / 6.0 ms | 3.6 ms / 3.7 ms | 3.8 ms / 3.9 ms |
+| git | common, `-G`, `-n5` | 2 | 54 ms / 56 ms | 27 ms / 32 ms | 25 ms / 29 ms |
+|   |   | 4 | 55 ms / 56 ms | 34 ms / 38 ms | 32 ms / 34 ms |
+| git | common, `-G`, `-n20` | 2 | 164 ms / 167 ms | 53 ms / 55 ms | 54 ms / 58 ms |
+|   |   | 4 | 165 ms / 168 ms | 70 ms / 73 ms | 71 ms / 74 ms |
+| git | common, one file, `-n1` | 2 | 5.7 ms / 6.2 ms | 4.1 ms / 5.1 ms | 4.9 ms / 5.2 ms |
+|   |   | 4 | 6.9 ms / 7.1 ms | 5.2 ms / 5.6 ms | 5.9 ms / 6.1 ms |
+| git | common, one file, `-n5` | 2 | 64 ms / 73 ms | 31 ms / 33 ms | 34 ms / 41 ms |
+|   |   | 4 | 59 ms / 61 ms | 29 ms / 33 ms | 29 ms / 32 ms |
+| git | common, small folder, `-n1` | 2 | 8.7 ms / 9.0 ms | 6.3 ms / 6.6 ms | 6.9 ms / 8.2 ms |
+|   |   | 4 | 7.6 ms / 7.7 ms | 5.4 ms / 5.5 ms | 6.0 ms / 6.2 ms |
+| git | common, small folder, `-n5` | 2 | 22 ms / 23 ms | 16 ms / 17 ms | 17 ms / 18 ms |
+|   |   | 4 | 20 ms / 20 ms | 13 ms / 14 ms | 13 ms / 14 ms |
+| git | common, small folder, `-n20` | 2 | 263 ms / 273 ms | 99 ms / 103 ms | 97 ms / 103 ms |
+|   |   | 4 | 310 ms / 343 ms | 123 ms / 135 ms | 122 ms / 136 ms |
+| git | common, large folder, `-n1` | 2 | 26 ms / 27 ms | 17 ms / 18 ms | 18 ms / 18 ms |
+|   |   | 4 | 24 ms / 25 ms | 15 ms / 15 ms | 15 ms / 15 ms |
+| git | common, large folder, `-n5` | 2 | 38 ms / 41 ms | 25 ms / 25 ms | 24 ms / 26 ms |
+|   |   | 4 | 35 ms / 36 ms | 22 ms / 22 ms | 22 ms / 22 ms |
+| git | common, large folder, `-n20` | 2 | 109 ms / 116 ms | 73 ms / 80 ms | 72 ms / 75 ms |
+|   |   | 4 | 104 ms / 118 ms | 71 ms / 73 ms | 71 ms / 76 ms |
 
 `node bench/head.mjs`: the time until the whole pipeline has ended, as a shell waits for it.
 
