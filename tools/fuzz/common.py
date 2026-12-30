@@ -8,6 +8,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import threading
 import time
 
 HANDED = b"pickaxe: handed to git: "
@@ -186,10 +187,10 @@ def base_env(git, extra=None):
 
 
 class Result:
-    __slots__ = ("code", "out", "err")
+    __slots__ = ("code", "out", "err", "gits")
 
-    def __init__(self, code, out, err):
-        self.code, self.out, self.err = code, out, err
+    def __init__(self, code, out, err, gits=0):
+        self.code, self.out, self.err, self.gits = code, out, err, gits
 
     def same(self, other):
         return self.code == other.code and self.out == other.out and self.err == other.err
@@ -203,6 +204,20 @@ class Result:
             if line.startswith(HANDED):
                 return line[len(HANDED):].decode("latin-1")
         return None
+
+
+def run_program(argv, env, cwd, timeout, **kw):
+    """`run` for the program, and how many gits it started for single commits. What those say is git's own answer, so a question that needs
+    one tells less about the program."""
+    trace = os.path.join(tempfile.gettempdir(), "pickaxe-gits-%d-%d" % (os.getpid(), threading.get_ident()))
+    r = run(argv, {**env, "GIT_TRACE2_EVENT": trace}, cwd, timeout, **kw)
+    try:
+        with open(trace, "rb") as f:
+            r.gits = sum(b'"event":"start"' in line and b'"--no-walk' in line for line in f)
+        os.remove(trace)
+    except OSError:
+        pass
+    return r
 
 
 def _no_big_files():

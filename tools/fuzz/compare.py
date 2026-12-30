@@ -42,7 +42,7 @@ import time
 import gen_query
 import gen_repo
 import prints
-from common import SETTINGS, Result, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run
+from common import SETTINGS, Result, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run, run_program
 
 TIMEOUT = 30
 
@@ -109,7 +109,7 @@ class Asker:
 
     def program(self, query, index, no_git=True, cache=None, **kw):
         argv, cwd = self.command(self.o.program, query, True)
-        return run(argv, self.program_env(index, no_git, cache, query), cwd, self.o.timeout * 2, **kw)
+        return run_program(argv, self.program_env(index, no_git, cache, query), cwd, self.o.timeout * 2, **kw)
 
     def shell(self, query, index, no_git=True):
         """The whole thing as one line for bash."""
@@ -396,6 +396,7 @@ def ask_all(o, asker, rng, tally, reports, label, deadline):
             elif no_git:
                 tally["native"] += 1
                 tally["in colour"] += b"\x1b[" in want.out
+                tally["with a git"] += got.gits > 0
                 answered += 1
             if kind:
                 tally["different"] += 1
@@ -564,6 +565,8 @@ def summary(o, t):
     print("  answered by the program itself %d (%.1f%%), handed to git %d (%.1f%%)" % (t["native"], 100 * t["native"] / n, t["handed"], 100 * t["handed"] / n))
     if t["in colour"]:
         print("  of those that it answered, in colour: %d" % t["in colour"])
+    if t["with a git"]:
+        print("  and with a git for some of the commits: %d" % t["with a git"])
     if t["cut short"]:
         print("  repositories left after 8 questions, all of them handed over: %d" % t["cut short"])
     print("  git printed something in %d, failed in %d, was too slow in %d" % (t["with output"], t["git failed"], t["git too slow"]))

@@ -1305,7 +1305,7 @@ class Builder:
         facts.people = list(self.people)
         facts.dates = sorted(n[2] for n in self.nodes)
         facts.env["TZ"] = rng.choice(TIMEZONES)
-        facts.env["LC_ALL"] = rng.choice(["C", "C.UTF-8", "en_US.UTF-8"])
+        facts.env["LC_ALL"] = rng.choice(["C", "C.UTF-8", "en_US.UTF-8", "en_US.UTF-8", "de_DE", "zh_CN.GB18030"])
         if self.prints and not self.plain:
             facts.env.update(prints.variables(rng))
         if facts.cwd == "repo" and not bare:
