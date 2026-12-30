@@ -1077,7 +1077,7 @@ pub fn make_probe(q: Query, sizes: Sizes) -> Probe needs { std.sys.Env } fails {
     let re = try { Regex.compile(text, q.fold, characters != .Bytes && characters != .Windows)? } catch { _ => fail Handoff { why: "the regular expression is not done here" } }
     re.most_cells = sizes.cells
     // A repeat after a character of several bytes is about all of them, or about the last alone.
-    if (characters == .Mac || characters == .Unknown) && repeats_bytes(text) { fail Handoff { why: "a repeated character that depends on the locale" } }
+    if !certain && characters != .Windows && repeats_bytes(text) { fail Handoff { why: "a repeated character that depends on the locale" } }
     if !certain { re.distrust(match characters { .Either => .Either, .Windows => .Letters, .Mac => if is_utf8_or_bytes(locale_name()) { .Mac } else { .MacAny }, _ => if std.os.target() is .Linux && is_narrow_name(locale_name()) { .Narrow } else { .Any } }, text) }
     if q.look == .Lines { return .Lines { re: move re } }
     if re.facts.line_local { .Matches { re: move re } } else { .WholeMatches { re: move re } }

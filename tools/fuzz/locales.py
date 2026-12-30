@@ -54,6 +54,8 @@ def pattern(rng, lines):
     r = rng.random()
     if r < 0.35:
         return part or b"i"
+    if r < 0.38:   # one letter that may be there or not: of two bytes only the last one may
+        return rng.choice([b"", b"^", b"x|", b"a.*"]) + rng.choice([x for x in LETTERS if x not in ".-"]).encode() + rng.choice([b"?", b"*", b"{0,1}", b"{0}", b"+"]) + rng.choice([b"", b"", b"$", b"i"])
     if r < 0.55:   # any characters between two of the line, or a certain number of them
         b = rng.randrange(a, len(line) + 1)
         quoted = lambda x: re.sub(rb"([.*+?()\[\]{}|^$\\])", rb"\\\1", x)
