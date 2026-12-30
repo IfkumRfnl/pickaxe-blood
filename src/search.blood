@@ -252,6 +252,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
             }
             break
         }
+        let first = tip_ids.len() / 20
         let start = if a.kind == .Branches { "refs/heads/" } else if a.kind == .Tags { "refs/tags/" } else if a.kind == .Remotes { "refs/remotes/" } else { "refs/" }
         for ref in every {
             if !ref.name.starts_with(start) { continue }
@@ -262,7 +263,12 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
             if refs.resolve("HEAD")? is .Some(o) { tip_ids.push_bytes(o); tip_flags.push(flags) }
             let others = refs.other_heads()?
             let dates: Vec<(i64, [u8; 20])> = []
+            // Most of them are on a branch. Then git has come by that commit before, and does not take it a second time. What stands
+            // before this `--all` does not count: that may be wanted, and this excluded.
+            let there = Oids.new()
+            if others.len() > 0 { for k in first..tip_ids.len() / 20 { let _ = there.add(tip_ids, k * 20) } }
             for ref in others {
+                if there.find(ref.oid, 0) != NONE { continue }
                 let slot = r.load_oid(st, ref.oid)?
                 // Git takes them in the order of the disk, which shows when dates are equal.
                 if r.kinds[slot] != KIND_COMMIT { fail Handoff { why: "a HEAD is not a commit" } }

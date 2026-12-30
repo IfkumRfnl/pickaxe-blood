@@ -103,6 +103,16 @@ mk Z 1; mk X 5; mk R 60; mk Q 80 R; mk P2 90 Q; mk M 10 X P2; mk C 120 M; mk B 1
     ("options as values", BASE, "r", ["-S --decorate --oneline", "--oneline -S --decorate -- a", "-Sfoo --grep --decorate", "-S -h -Sfoo", "-n -1 -Sfoo", "-Sfoo --since -5"]),
     ("worktrees of one second", BASE + "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do git worktree add -q --detach ../w$i; (cd ../w$i; echo foo$i > w$i; git add .; GIT_COMMITTER_DATE='1700009999 +0000' git commit -qm w$i); done", "r",
         ["-Sfoo --all --oneline", "-Sfoo --all -n 3"]),
+    # Heads that a ref has as well do not count, unless they were named before.
+    ("worktrees of one second, on branches and tags", BASE + "for i in 1 2 3 4 5 6 7 8 9; do git worktree add -q --detach ../w$i; (cd ../w$i; echo foo$i > w$i; git add .; GIT_COMMITTER_DATE='1700009999 +0000' git commit -qm w$i); done; "
+        "for i in 1 2 3; do git -C ../w$i checkout -q -b b$i; git tag l$i $(git -C ../w$((i+3)) rev-parse HEAD); git tag -a -m x a$i $(git -C ../w$((i+6)) rev-parse HEAD); done", "r",
+        ["-Sfoo --all --oneline", "-Sfoo --all -n3", "-Sfoo --all --format=%h%d", "-Sfoo --all --since=@1700009000 --oneline", "-Gfoo --all -- w1 w5 w9 b", "-Sfoo --branches --not --all", "-Sfoo --not --all --not l1", "PICKAXE_NO_INDEX=1 ! -Sfoo --all --oneline"]),
+    ("worktrees of one second, one of them on its own", BASE + "for i in 1 2 3 4; do git worktree add -q --detach ../w$i; (cd ../w$i; echo foo$i > w$i; git add .; GIT_COMMITTER_DATE='1700009999 +0000' git commit -qm w$i); done; "
+        "for i in 1 3 4; do git -C ../w$i checkout -q -b b$i; done", "r",
+        ["-Sfoo --all --oneline", "-Sfoo $(git -C ../w2 rev-parse HEAD) --not --all --oneline", "-Sfoo $(git -C ../w2 rev-parse HEAD) --all --oneline", "-Sfoo $(git -C ../w2 rev-parse HEAD) b1 --not --all --oneline", "-Sfoo --all --not $(git -C ../w2 rev-parse HEAD) --oneline"]),
+    ("worktrees of one second, two of them on their own", BASE + "for i in 1 2 3 4; do git worktree add -q --detach ../w$i; (cd ../w$i; echo foo$i > w$i; git add .; GIT_COMMITTER_DATE='1700009999 +0000' git commit -qm w$i); done; "
+        "for i in 1 3; do git -C ../w$i checkout -q -b b$i; done; git worktree add -q --detach ../w5 HEAD~2; git worktree add -q --detach ../w6 HEAD~2", "r",
+        ["-Sfoo --all --oneline", "-Sfoo --all -n2 --oneline"]),
     ("a folder that is not UTF-8", BASE + "mkdir $'q\\xff'; echo '* -diff' > $'q\\xff/.gitattributes'; echo foo > $'q\\xff/f'; git add .; c 5", "r", ["-Gfoo"]),
     ("relative attributes", BASE + "echo '* -diff' > .ga; git config core.attributesFile .ga", "r/d", ["-Gfoo"]),
     ("empty HEAD inside", BASE + "git init -q in; : > in/.git/HEAD", "r/in", ["-Sfoo main --"]),
