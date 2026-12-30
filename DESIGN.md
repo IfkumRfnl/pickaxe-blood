@@ -221,10 +221,10 @@ The times are medians over the rounds, and a workload of several searches is the
 
 | Repository | git | First search | Later | Index | Packs | Memory, first search | git |
 |---|---|---|---|---|---|---|---|
-| express, 6,200 commits | 354 ms | 122 ms, 2.9x | 9.3 ms, 38x | 5.9 MB | 11 MB | 111 MB, 98 MB without mapped files | 84 MB |
-| git, 83,000 commits | 14.2 s | 2.7 s, 5.3x | 87 ms, 163x | 131 MB | 337 MB | 777 MB, 391 MB without mapped files | 2378 MB |
-| rust, 353,000 commits | 1 min 13 s | 12.3 s, 5.9x | 348 ms, 208x | 438 MB | 1226 MB | 1972 MB, 649 MB without mapped files | 3476 MB |
-| git and 3,000 snapshots, `--all` | 2 min 52 s | 4.3 s, 40x | 112 ms, 1,541x | 286 MB | 870 MB | 1304 MB, 804 MB without mapped files | not measured |
+| express, 6,200 commits | 343 ms | 103 ms, 3.3x | 8.5 ms, 41x | 5.9 MB | 11 MB | 113 MB, 100 MB without mapped files | 84 MB |
+| git, 83,000 commits | 13.4 s | 2.2 s, 6.1x | 79 ms, 170x | 131 MB | 337 MB | 790 MB, 409 MB without mapped files | 2378 MB |
+| rust, 353,000 commits | 1 min 6 s | 9.2 s, 7.2x | 386 ms, 172x | 439 MB | 1226 MB | 2004 MB, 679 MB without mapped files | 3476 MB |
+| git and 3,000 snapshots, `--all` | 2 min 25 s | 3.6 s, 41x | 99 ms, 1,468x | 286 MB | 870 MB | 1363 MB, 942 MB without mapped files | not measured |
 
 Memory is the largest resident size of the search for the absent word. A mapped pack counts in it as far as it has been read, though the system can take that back at any time.
 
@@ -232,50 +232,50 @@ One file or one small folder, without any index and with a large one beside it. 
 
 | Repository | Path | git | No index | With one |
 |---|---|---|---|---|
-| express | `lib/response.js` | 39 ms | 19 ms, 2.1x | 19 ms, 2.1x |
-| express | `examples` | 54 ms | 28 ms, 1.9x | 23 ms, 2.3x |
-| git | `odb/source-files.c` | 65 ms | 34 ms, 1.9x | 36 ms, 1.8x |
-| git | `odb` | 276 ms | 76 ms, 3.6x | 75 ms, 3.7x |
-| rust | `compiler/rustc_span/src/symbol.rs` | 473 ms | 174 ms, 2.7x | 181 ms, 2.6x |
-| rust | `compiler/rustc_trait_selection` | 2.1 s | 385 ms, 5.4x | 414 ms, 5.0x |
-| snapshots, `--all` | `odb/source-files.c` | 247 ms | 77 ms, 3.2x | 81 ms, 3.0x |
-| snapshots, `--all` | `odb` | 472 ms | 109 ms, 4.3x | 136 ms, 3.5x |
-| snapshots, main line | `odb/source-files.c` | 64 ms | 40 ms, 1.6x | 41 ms, 1.6x |
-| snapshots, main line | `odb` | 292 ms | 84 ms, 3.5x | 99 ms, 3.0x |
+| express | `lib/response.js` | 32 ms | 18 ms, 1.8x | 17 ms, 1.8x |
+| express | `examples` | 45 ms | 21 ms, 2.2x | 20 ms, 2.3x |
+| git | `odb/source-files.c` | 61 ms | 32 ms, 1.9x | 33 ms, 1.9x |
+| git | `odb` | 266 ms | 68 ms, 3.9x | 74 ms, 3.6x |
+| rust | `compiler/rustc_span/src/symbol.rs` | 451 ms | 154 ms, 2.9x | 159 ms, 2.8x |
+| rust | `compiler/rustc_trait_selection` | 2.0 s | 346 ms, 5.7x | 373 ms, 5.3x |
+| snapshots, `--all` | `odb/source-files.c` | 199 ms | 71 ms, 2.8x | 74 ms, 2.7x |
+| snapshots, `--all` | `odb` | 436 ms | 101 ms, 4.3x | 91 ms, 4.8x |
+| snapshots, main line | `odb/source-files.c` | 61 ms | 32 ms, 1.9x | 35 ms, 1.8x |
+| snapshots, main line | `odb` | 258 ms | 72 ms, 3.6x | 72 ms, 3.6x |
 
 The newest five hits of the common word, in the same two ways:
 
 | Repository | Search | git | No index | With one |
 |---|---|---|---|---|
-| express | `-S` | 10.0 ms | 6.4 ms, 1.6x | 6.2 ms, 1.6x |
-| express | `-G` | 11 ms | 6.4 ms, 1.7x | 6.4 ms, 1.7x |
-| git | `-S` | 51 ms | 21 ms, 2.5x | 22 ms, 2.4x |
-| git | `-G` | 57 ms | 25 ms, 2.3x | 26 ms, 2.2x |
-| rust | `-S` | 112 ms | 40 ms, 2.8x | 47 ms, 2.4x |
-| rust | `-G` | 109 ms | 49 ms, 2.2x | 49 ms, 2.2x |
-| snapshots, `--all` | `-S` | 992 ms | 29 ms, 35x | 31 ms, 32x |
-| snapshots, `--all` | `-G` | 1.9 s | 33 ms, 57x | 32 ms, 59x |
+| express | `-S` | 8.9 ms | 5.0 ms, 1.8x | 5.1 ms, 1.8x |
+| express | `-G` | 9.1 ms | 5.2 ms, 1.7x | 5.3 ms, 1.7x |
+| git | `-S` | 51 ms | 20 ms, 2.5x | 20 ms, 2.5x |
+| git | `-G` | 56 ms | 25 ms, 2.3x | 25 ms, 2.2x |
+| rust | `-S` | 107 ms | 41 ms, 2.6x | 42 ms, 2.5x |
+| rust | `-G` | 101 ms | 42 ms, 2.4x | 43 ms, 2.4x |
+| snapshots, `--all` | `-S` | 939 ms | 27 ms, 35x | 27 ms, 35x |
+| snapshots, `--all` | `-G` | 1.8 s | 27 ms, 65x | 28 ms, 63x |
 
 Each search of the whole history on its own:
 
 | Repository | Contender | common | rare | absent | recent | `-G` | one large folder |
 |---|---|---|---|---|---|---|---|
-| express | git | 487 ms | 383 ms | 435 ms | 310 ms | 869 ms | 98 ms |
-|   | first | 154 ms | 142 ms | 146 ms | 158 ms | 152 ms | 37 ms |
-|   | later | 21 ms | 6.5 ms | 4.3 ms | 7.1 ms | 8.6 ms | 22 ms |
-|   | no index at all | 96 ms | 74 ms | 74 ms | 72 ms | 77 ms | 33 ms |
-| git | git | 15.0 s | 14.3 s | 13.8 s | 15.7 s | 31.1 s | 5.3 s |
-|   | first | 3.4 s | 3.3 s | 3.2 s | 3.3 s | 3.2 s | 1.1 s |
-|   | later | 332 ms | 38 ms | 22 ms | 249 ms | 39 ms | 160 ms |
-|   | no index at all | 1.9 s | 1.8 s | 1.7 s | 1.7 s | 1.7 s | 893 ms |
-| rust | git | 1 min 48 s | 1 min 32 s | 1 min 36 s | 1 min 36 s | 3 min 8 s | 8.5 s |
-|   | first | 13.6 s | 13.3 s | 12.7 s | 13.0 s | 13.0 s | 7.9 s |
-|   | later | 830 ms | 251 ms | 146 ms | 286 ms | 312 ms | 647 ms |
-|   | no index at all | 9.4 s | 8.7 s | 9.0 s | 9.2 s | 8.9 s | 7.1 s |
-| snapshots | git | 4 min 52 s | 4 min 46 s | 4 min 34 s | 4 min 56 s | 8 min 11 s | 7.9 s |
-|   | first | 5.2 s | 5.2 s | 5.0 s | 5.5 s | 5.3 s | 1.5 s |
-|   | later | 269 ms | 49 ms | 33 ms | 365 ms | 60 ms | 194 ms |
-|   | no index at all | 3.1 s | 3.4 s | 3.3 s | 3.3 s | 3.4 s | 1.4 s |
+| express | git | 486 ms | 372 ms | 358 ms | 307 ms | 838 ms | 98 ms |
+|   | first | 136 ms | 128 ms | 124 ms | 129 ms | 129 ms | 33 ms |
+|   | later | 19 ms | 6.0 ms | 3.5 ms | 5.7 ms | 7.5 ms | 21 ms |
+|   | no index at all | 84 ms | 65 ms | 65 ms | 65 ms | 68 ms | 31 ms |
+| git | git | 14.5 s | 14.1 s | 13.3 s | 14.8 s | 27.6 s | 5.4 s |
+|   | first | 2.7 s | 2.7 s | 2.7 s | 2.6 s | 2.7 s | 897 ms |
+|   | later | 287 ms | 33 ms | 20 ms | 217 ms | 35 ms | 154 ms |
+|   | no index at all | 1.7 s | 1.6 s | 1.6 s | 1.6 s | 1.6 s | 776 ms |
+| rust | git | 1 min 43 s | 1 min 23 s | 1 min 25 s | 1 min 23 s | 2 min 57 s | 8.2 s |
+|   | first | 12.5 s | 12.0 s | 11.9 s | 12.0 s | 12.2 s | 2.3 s |
+|   | later | 770 ms | 176 ms | 109 ms | 226 ms | 255 ms | 4.1 s |
+|   | no index at all | 8.9 s | 8.6 s | 8.6 s | 8.6 s | 8.6 s | 2.3 s |
+| snapshots | git | 3 min 56 s | 3 min 56 s | 3 min 56 s | 4 min 4 s | 7 min 4 s | 6.9 s |
+|   | first | 4.4 s | 4.3 s | 4.3 s | 4.3 s | 4.4 s | 1.3 s |
+|   | later | 232 ms | 44 ms | 29 ms | 331 ms | 54 ms | 174 ms |
+|   | no index at all | 2.8 s | 3.0 s | 3.0 s | 3.0 s | 3.0 s | 1.1 s |
 
 
 Five rounds each for pickaxe, 15 for the single files, the folders and the newest hits. git had five on express and three on git. On rust and with the snapshots, where a round takes it 10 and 28 minutes, it had one for the searches of the whole history, on the same machine an hour before. The benchmark ran three times, and the middle run is kept.
@@ -479,80 +479,80 @@ What lost:
 
 | Repository | Search | Hits | git | No index | With one |
 |---|---|---|---|---|---|
-| express | common, `-S`, `-n1` | 1 | 4.4 ms | 3.2 ms | 3.2 ms |
-| express | common, `-S`, `-n5` | 5 | 9.8 ms | 6.0 ms | 6.2 ms |
-| express | common, `-S`, `-n20` | 20 | 26 ms | 14 ms | 13 ms |
-| express | common, `-G`, `-n1` | 1 | 5.5 ms | 3.5 ms | 3.4 ms |
-| express | common, `-G`, `-n5` | 5 | 9.2 ms | 5.7 ms | 5.6 ms |
-| express | common, `-G`, `-n20` | 20 | 32 ms | 13 ms | 13 ms |
-| express | rare, `-S`, `-n1` | 1 | 203 ms | 84 ms | 7.6 ms |
-| express | rare, `-S`, `-n5` | 1 | 377 ms | 77 ms | 7.0 ms |
-| express | rare, `-G`, `-n1` | 1 | 234 ms | 51 ms | 8.4 ms |
-| express | rare, `-G`, `-n5` | 2 | 847 ms | 86 ms | 10 ms |
-| express | common, one file, `-n1` | 1 | 5.2 ms | 4.8 ms | 4.1 ms |
-| express | common, one file, `-n5` | 5 | 9.5 ms | 6.1 ms | 6.7 ms |
-| express | common, one file, `-n20` | 20 | 18 ms | 13 ms | 12 ms |
-| express | common, small folder, `-n1` | 1 | 4.4 ms | 3.5 ms | 3.8 ms |
-| express | common, small folder, `-n5` | 5 | 8.5 ms | 6.9 ms | 6.6 ms |
-| express | common, small folder, `-n20` | 20 | 15 ms | 14 ms | 15 ms |
-| express | common, large folder, `-n1` | 1 | 3.5 ms | 2.7 ms | 2.6 ms |
-| express | common, large folder, `-n5` | 5 | 4.3 ms | 3.3 ms | 3.4 ms |
-| express | common, large folder, `-n20` | 20 | 11 ms | 7.3 ms | 7.5 ms |
-| git | common, `-S`, `-n1` | 1 | 16 ms | 7.9 ms | 8.1 ms |
-| git | common, `-S`, `-n5` | 5 | 51 ms | 23 ms | 20 ms |
-| git | common, `-S`, `-n20` | 20 | 106 ms | 30 ms | 31 ms |
-| git | common, `-G`, `-n1` | 1 | 6.0 ms | 4.0 ms | 4.3 ms |
-| git | common, `-G`, `-n5` | 5 | 57 ms | 24 ms | 26 ms |
-| git | common, `-G`, `-n20` | 20 | 169 ms | 44 ms | 41 ms |
-| git | rare, `-S`, `-n1` | 1 | 14.1 s | 1.9 s | 31 ms |
-| git | rare, `-S`, `-n5` | 1 | 15.9 s | 1.9 s | 33 ms |
-| git | rare, `-G`, `-n1` | 1 | 33.2 s | 1.9 s | 34 ms |
-| git | rare, `-G`, `-n5` | 1 | 29.0 s | 1.9 s | 37 ms |
-| git | common, one file, `-n1` | 1 | 7.1 ms | 6.6 ms | 6.5 ms |
-| git | common, one file, `-n5` | 3 | 67 ms | 45 ms | 43 ms |
-| git | common, small folder, `-n1` | 1 | 9.6 ms | 7.1 ms | 7.8 ms |
-| git | common, small folder, `-n5` | 5 | 22 ms | 19 ms | 18 ms |
-| git | common, small folder, `-n20` | 13 | 283 ms | 80 ms | 79 ms |
-| git | common, large folder, `-n1` | 1 | 27 ms | 22 ms | 20 ms |
-| git | common, large folder, `-n5` | 5 | 43 ms | 30 ms | 30 ms |
-| git | common, large folder, `-n20` | 20 | 114 ms | 69 ms | 72 ms |
-| rust | common, `-S`, `-n1` | 1 | 88 ms | 41 ms | 39 ms |
-| rust | common, `-S`, `-n5` | 5 | 111 ms | 45 ms | 43 ms |
-| rust | common, `-S`, `-n20` | 20 | 259 ms | 76 ms | 72 ms |
-| rust | common, `-G`, `-n1` | 1 | 7.8 ms | 5.7 ms | 5.1 ms |
-| rust | common, `-G`, `-n5` | 5 | 109 ms | 52 ms | 49 ms |
-| rust | common, `-G`, `-n20` | 20 | 193 ms | 67 ms | 65 ms |
-| rust | rare, `-S`, `-n1` | 1 | 53.9 s | 9.9 s | 216 ms |
-| rust | rare, `-S`, `-n5` | 1 | 98.5 s | 9.0 s | 189 ms |
-| rust | rare, `-G`, `-n1` | 1 | 94.8 s | 9.3 s | 269 ms |
-| rust | rare, `-G`, `-n5` | 1 | 182.0 s | 9.0 s | 256 ms |
-| rust | common, one file, `-n1` | 1 | 178 ms | 78 ms | 97 ms |
-| rust | common, one file, `-n5` | 1 | 456 ms | 170 ms | 168 ms |
-| rust | common, small folder, `-n1` | 1 | 165 ms | 70 ms | 84 ms |
-| rust | common, small folder, `-n5` | 5 | 495 ms | 116 ms | 210 ms |
-| rust | common, small folder, `-n20` | 20 | 1.3 s | 256 ms | 365 ms |
-| rust | common, large folder, `-n1` | 1 | 15 ms | 11 ms | 14 ms |
-| rust | common, large folder, `-n5` | 5 | 35 ms | 26 ms | 24 ms |
-| rust | common, large folder, `-n20` | 20 | 64 ms | 44 ms | 46 ms |
-| snapshots | common, `-S`, `-n1` | 1 | 117 ms | 12 ms | 11 ms |
-| snapshots | common, `-S`, `-n5` | 5 | 954 ms | 37 ms | 27 ms |
-| snapshots | common, `-S`, `-n20` | 20 | 3.3 s | 38 ms | 38 ms |
-| snapshots | common, `-G`, `-n1` | 1 | 165 ms | 11 ms | 10 ms |
-| snapshots | common, `-G`, `-n5` | 5 | 1.8 s | 28 ms | 28 ms |
-| snapshots | common, `-G`, `-n20` | 20 | 6.3 s | 38 ms | 37 ms |
-| snapshots | rare, `-S`, `-n1` | 1 | 245.5 s | 3.5 s | 46 ms |
-| snapshots | rare, `-S`, `-n5` | 1 | 269.2 s | 3.4 s | 48 ms |
-| snapshots | rare, `-G`, `-n1` | 1 | 477.2 s | 3.5 s | 63 ms |
-| snapshots | rare, `-G`, `-n5` | 1 | 539.6 s | 3.9 s | 66 ms |
-| snapshots | common, one file, `-n1` | 1 | 15 ms | 14 ms | 14 ms |
-| snapshots | common, one file, `-n5` | 5 | 15 ms | 16 ms, git is 1.0x as fast | 15 ms |
-| snapshots | common, one file, `-n20` | 20 | 47 ms | 71 ms, git is 1.5x as fast | 72 ms, git is 1.5x as fast |
-| snapshots | common, small folder, `-n1` | 1 | 19 ms | 17 ms | 16 ms |
-| snapshots | common, small folder, `-n5` | 5 | 20 ms | 20 ms | 20 ms, git is 1.0x as fast |
-| snapshots | common, small folder, `-n20` | 20 | 50 ms | 31 ms | 35 ms |
-| snapshots | common, large folder, `-n1` | 1 | 23 ms | 18 ms | 15 ms |
-| snapshots | common, large folder, `-n5` | 5 | 52 ms | 24 ms | 24 ms |
-| snapshots | common, large folder, `-n20` | 20 | 160 ms | 47 ms | 44 ms |
+| express | common, `-S`, `-n1` | 1 | 4.7 ms | 3.7 ms | 3.7 ms |
+| express | common, `-S`, `-n5` | 5 | 10 ms | 6.2 ms | 6.2 ms |
+| express | common, `-S`, `-n20` | 20 | 24 ms | 14 ms | 12 ms |
+| express | common, `-G`, `-n1` | 1 | 4.7 ms | 3.4 ms | 3.2 ms |
+| express | common, `-G`, `-n5` | 5 | 11 ms | 5.5 ms | 5.2 ms |
+| express | common, `-G`, `-n20` | 20 | 31 ms | 13 ms | 12 ms |
+| express | rare, `-S`, `-n1` | 1 | 207 ms | 84 ms | 7.7 ms |
+| express | rare, `-S`, `-n5` | 1 | 383 ms | 78 ms | 7.8 ms |
+| express | rare, `-G`, `-n1` | 1 | 314 ms | 54 ms | 9.2 ms |
+| express | rare, `-G`, `-n5` | 2 | 880 ms | 81 ms | 9.3 ms |
+| express | common, one file, `-n1` | 1 | 4.7 ms | 3.4 ms | 3.5 ms |
+| express | common, one file, `-n5` | 5 | 9.3 ms | 6.0 ms | 6.0 ms |
+| express | common, one file, `-n20` | 20 | 18 ms | 13 ms | 17 ms |
+| express | common, small folder, `-n1` | 1 | 4.6 ms | 3.8 ms | 3.9 ms |
+| express | common, small folder, `-n5` | 5 | 8.6 ms | 6.7 ms | 8.5 ms |
+| express | common, small folder, `-n20` | 20 | 20 ms | 15 ms | 18 ms |
+| express | common, large folder, `-n1` | 1 | 4.3 ms | 3.0 ms | 3.2 ms |
+| express | common, large folder, `-n5` | 5 | 4.6 ms | 3.8 ms | 3.9 ms |
+| express | common, large folder, `-n20` | 20 | 11 ms | 7.0 ms | 9.1 ms |
+| git | common, `-S`, `-n1` | 1 | 16 ms | 8.1 ms | 8.3 ms |
+| git | common, `-S`, `-n5` | 5 | 51 ms | 21 ms | 21 ms |
+| git | common, `-S`, `-n20` | 20 | 106 ms | 35 ms | 32 ms |
+| git | common, `-G`, `-n1` | 1 | 6.7 ms | 4.5 ms | 4.4 ms |
+| git | common, `-G`, `-n5` | 5 | 57 ms | 27 ms | 27 ms |
+| git | common, `-G`, `-n20` | 20 | 166 ms | 42 ms | 39 ms |
+| git | rare, `-S`, `-n1` | 1 | 13.5 s | 1.8 s | 35 ms |
+| git | rare, `-S`, `-n5` | 1 | 14.3 s | 1.9 s | 38 ms |
+| git | rare, `-G`, `-n1` | 1 | 29.1 s | 1.8 s | 35 ms |
+| git | rare, `-G`, `-n5` | 1 | 30.1 s | 1.8 s | 34 ms |
+| git | common, one file, `-n1` | 1 | 6.1 ms | 4.8 ms | 5.5 ms |
+| git | common, one file, `-n5` | 3 | 67 ms | 37 ms | 34 ms |
+| git | common, small folder, `-n1` | 1 | 9.3 ms | 6.8 ms | 7.2 ms |
+| git | common, small folder, `-n5` | 5 | 22 ms | 16 ms | 17 ms |
+| git | common, small folder, `-n20` | 13 | 273 ms | 81 ms | 80 ms |
+| git | common, large folder, `-n1` | 1 | 26 ms | 18 ms | 18 ms |
+| git | common, large folder, `-n5` | 5 | 38 ms | 25 ms | 25 ms |
+| git | common, large folder, `-n20` | 20 | 104 ms | 64 ms | 65 ms |
+| rust | common, `-S`, `-n1` | 1 | 85 ms | 41 ms | 35 ms |
+| rust | common, `-S`, `-n5` | 5 | 109 ms | 43 ms | 46 ms |
+| rust | common, `-S`, `-n20` | 20 | 248 ms | 73 ms | 78 ms |
+| rust | common, `-G`, `-n1` | 1 | 9.1 ms | 4.5 ms | 4.9 ms |
+| rust | common, `-G`, `-n5` | 5 | 103 ms | 52 ms | 41 ms |
+| rust | common, `-G`, `-n20` | 20 | 183 ms | 55 ms | 55 ms |
+| rust | rare, `-S`, `-n1` | 1 | 49.9 s | 10.3 s | 194 ms |
+| rust | rare, `-S`, `-n5` | 1 | 94.4 s | 10.7 s | 211 ms |
+| rust | rare, `-G`, `-n1` | 1 | 96.1 s | 9.4 s | 258 ms |
+| rust | rare, `-G`, `-n5` | 1 | 179.3 s | 8.8 s | 250 ms |
+| rust | common, one file, `-n1` | 1 | 178 ms | 96 ms | 110 ms |
+| rust | common, one file, `-n5` | 1 | 457 ms | 172 ms | 183 ms |
+| rust | common, small folder, `-n1` | 1 | 163 ms | 78 ms | 87 ms |
+| rust | common, small folder, `-n5` | 5 | 487 ms | 148 ms | 224 ms |
+| rust | common, small folder, `-n20` | 20 | 1.3 s | 339 ms | 391 ms |
+| rust | common, large folder, `-n1` | 1 | 14 ms | 9.9 ms | 12 ms |
+| rust | common, large folder, `-n5` | 5 | 28 ms | 19 ms | 21 ms |
+| rust | common, large folder, `-n20` | 20 | 60 ms | 44 ms | 45 ms |
+| snapshots | common, `-S`, `-n1` | 1 | 111 ms | 12 ms | 10 ms |
+| snapshots | common, `-S`, `-n5` | 5 | 953 ms | 29 ms | 27 ms |
+| snapshots | common, `-S`, `-n20` | 20 | 3.3 s | 37 ms | 38 ms |
+| snapshots | common, `-G`, `-n1` | 1 | 169 ms | 15 ms | 11 ms |
+| snapshots | common, `-G`, `-n5` | 5 | 1.8 s | 27 ms | 28 ms |
+| snapshots | common, `-G`, `-n20` | 20 | 6.4 s | 37 ms | 36 ms |
+| snapshots | rare, `-S`, `-n1` | 1 | 238.0 s | 3.2 s | 46 ms |
+| snapshots | rare, `-S`, `-n5` | 1 | 247.5 s | 3.6 s | 57 ms |
+| snapshots | rare, `-G`, `-n1` | 1 | 489.9 s | 3.5 s | 57 ms |
+| snapshots | rare, `-G`, `-n5` | 1 | 472.3 s | 3.2 s | 57 ms |
+| snapshots | common, one file, `-n1` | 1 | 11 ms | 11 ms | 12 ms, git is 1.1x as fast |
+| snapshots | common, one file, `-n5` | 5 | 15 ms | 13 ms | 14 ms |
+| snapshots | common, one file, `-n20` | 20 | 47 ms | 42 ms | 40 ms |
+| snapshots | common, small folder, `-n1` | 1 | 14 ms | 12 ms | 12 ms |
+| snapshots | common, small folder, `-n5` | 5 | 18 ms | 14 ms | 15 ms |
+| snapshots | common, small folder, `-n20` | 20 | 40 ms | 25 ms | 26 ms |
+| snapshots | common, large folder, `-n1` | 1 | 18 ms | 13 ms | 13 ms |
+| snapshots | common, large folder, `-n5` | 5 | 43 ms | 22 ms | 20 ms |
+| snapshots | common, large folder, `-n20` | 20 | 154 ms | 40 ms | 44 ms |
 
 And with two or four other programs that keep a core busy all the while (`BUSY=4 node bench/few.mjs`), on these 4 cores. The median of eleven runs, and the ninth of them, which shows how long the tail is. The rare words are left out; git loses them by 1.5 to 800 times. What it wins are two searches under paths in express, by 2 to 4 ms:
 
@@ -621,80 +621,81 @@ And with two or four other programs that keep a core busy all the while (`BUSY=4
 
 | Repository | Search | git | No index | With one |
 |---|---|---|---|---|
-| express | common, `-S`, `\| head -5` | 14 ms | 10 ms | 10 ms |
-| express | common, `-S`, `\| head -20` | 33 ms | 16 ms | 10 ms |
-| express | common, `-G`, `\| head -5` | 17 ms | 10 ms | 14 ms |
-| express | common, `-G`, `\| head -20` | 36 ms | 17 ms | 15 ms |
-| express | common, one file, `\| head -5` | 13 ms | 11 ms | 11 ms |
-| express | common, small folder, `\| head -5` | 12 ms | 12 ms, git is 1.0x as fast | 12 ms |
-| express | common, large folder, `\| head -5` | 8 ms | 7 ms | 6 ms |
-| git | common, `-S`, `\| head -5` | 55 ms | 32 ms | 33 ms |
-| git | common, `-S`, `\| head -20` | 114 ms | 42 ms | 35 ms |
-| git | common, `-G`, `\| head -5` | 94 ms | 38 ms | 58 ms |
-| git | common, `-G`, `\| head -20` | 178 ms | 49 ms | 58 ms |
-| git | common, one file, `\| head -5` | 77 ms | 41 ms | 41 ms |
-| git | common, small folder, `\| head -5` | 37 ms | 24 ms | 22 ms |
-| git | common, large folder, `\| head -5` | 49 ms | 32 ms | 39 ms |
-| rust | common, `-S`, `\| head -5` | 148 ms | 58 ms | 58 ms |
-| rust | common, `-S`, `\| head -20` | 272 ms | 83 ms | 160 ms |
-| rust | common, `-G`, `\| head -5` | 123 ms | 60 ms | 55 ms |
-| rust | common, `-G`, `\| head -20` | 206 ms | 67 ms | 64 ms |
-| rust | common, one file, `\| head -5` | 488 ms | 178 ms | 186 ms |
-| rust | common, small folder, `\| head -5` | 538 ms | 307 ms | 251 ms |
-| rust | common, large folder, `\| head -5` | 46 ms | 28 ms | 48 ms, git is 1.0x as fast |
-| snapshots | common, `-S`, `\| head -5` | 1.4 s | 43 ms | 48 ms |
-| snapshots | common, `-S`, `\| head -20` | 3.7 s | 49 ms | 50 ms |
-| snapshots | common, `-G`, `\| head -5` | 2.6 s | 41 ms | 57 ms |
-| snapshots | common, `-G`, `\| head -20` | 7.2 s | 53 ms | 62 ms |
-| snapshots | common, one file, `\| head -5` | 22 ms | 70 ms, git is 3.2x as fast | 65 ms, git is 3.0x as fast |
-| snapshots | common, small folder, `\| head -5` | 26 ms | 27 ms, git is 1.1x as fast | 27 ms, git is 1.1x as fast |
-| snapshots | common, large folder, `\| head -5` | 53 ms | 28 ms | 35 ms |
+| express | common, `-S`, `\| head -5` | 12 ms | 9 ms | 9 ms |
+| express | common, `-S`, `\| head -20` | 28 ms | 14 ms | 9 ms |
+| express | common, `-G`, `\| head -5` | 15 ms | 8 ms | 12 ms |
+| express | common, `-G`, `\| head -20` | 34 ms | 15 ms | 13 ms |
+| express | common, one file, `\| head -5` | 12 ms | 11 ms | 13 ms, git is 1.0x as fast |
+| express | common, small folder, `\| head -5` | 10 ms | 9 ms | 10 ms |
+| express | common, large folder, `\| head -5` | 7 ms | 6 ms | 6 ms |
+| git | common, `-S`, `\| head -5` | 52 ms | 25 ms | 30 ms |
+| git | common, `-S`, `\| head -20` | 109 ms | 36 ms | 31 ms |
+| git | common, `-G`, `\| head -5` | 77 ms | 32 ms | 50 ms |
+| git | common, `-G`, `\| head -20` | 165 ms | 40 ms | 51 ms |
+| git | common, one file, `\| head -5` | 63 ms | 34 ms | 35 ms |
+| git | common, small folder, `\| head -5` | 31 ms | 19 ms | 20 ms |
+| git | common, large folder, `\| head -5` | 41 ms | 28 ms | 28 ms |
+| rust | common, `-S`, `\| head -5` | 125 ms | 50 ms | 50 ms |
+| rust | common, `-S`, `\| head -20` | 258 ms | 75 ms | 142 ms |
+| rust | common, `-G`, `\| head -5` | 117 ms | 48 ms | 46 ms |
+| rust | common, `-G`, `\| head -20` | 186 ms | 57 ms | 56 ms |
+| rust | common, one file, `\| head -5` | 464 ms | 168 ms | 171 ms |
+| rust | common, small folder, `\| head -5` | 526 ms | 301 ms | 230 ms |
+| rust | common, large folder, `\| head -5` | 40 ms | 26 ms | 29 ms |
+| snapshots | common, `-S`, `\| head -5` | 1.2 s | 40 ms | 47 ms |
+| snapshots | common, `-S`, `\| head -20` | 3.7 s | 40 ms | 45 ms |
+| snapshots | common, `-G`, `\| head -5` | 2.2 s | 39 ms | 53 ms |
+| snapshots | common, `-G`, `\| head -20` | 6.9 s | 39 ms | 56 ms |
+| snapshots | common, one file, `\| head -5` | 20 ms | 20 ms, git is 1.0x as fast | 20 ms |
+| snapshots | common, small folder, `\| head -5` | 21 ms | 19 ms | 20 ms |
+| snapshots | common, large folder, `\| head -5` | 60 ms | 24 ms | 24 ms |
 
 Repositories as people have them, `node bench/usual.mjs`. `cloned` is git's own, without a commit-graph, with several packs, loose objects and many branches; `generated` has a large generated file that changes in every commit:
 
 | Repository | Search | git | No index | With one |
 |---|---|---|---|---|
-| cloned | `-S`, `-n1` | 26 ms | 11 ms, 2.4x | 11 ms, 2.4x |
-| cloned | `-G`, `-n1` | 16 ms | 7.2 ms, 2.2x | 8.3 ms, 1.9x |
-| cloned | `-S`, `-n5` | 72 ms | 26 ms, 2.8x | 23 ms, 3.1x |
-| cloned | `-G`, `-n5` | 72 ms | 26 ms, 2.8x | 24 ms, 2.9x |
-| cloned | `-S`, `-n20` | 134 ms | 32 ms, 4.2x | 32 ms, 4.2x |
-| cloned | `-G`, `-n20` | 194 ms | 44 ms, 4.4x | 38 ms, 5.1x |
-| cloned | `-S`, `-n1`, file `odb/source-files.c` | 19 ms | 20 ms, git is 1.0x as fast | 15 ms, 1.3x |
-| cloned | `-S`, `-n5`, file `odb/source-files.c` | 778 ms | 230 ms, 3.4x | 211 ms, 3.7x |
-| cloned | `-S`, `\| head -5`, file `odb/source-files.c` | 777 ms | 219 ms, 3.5x | 218 ms, 3.6x |
-| cloned | `-S`, `-n1`, small folder `odb` | 24 ms | 16 ms, 1.5x | 16 ms, 1.5x |
-| cloned | `-S`, `-n5`, small folder `odb` | 39 ms | 29 ms, 1.3x | 27 ms, 1.4x |
-| cloned | `-S`, `\| head -5`, small folder `odb` | 54 ms | 27 ms, 2.0x | 28 ms, 1.9x |
-| cloned | `-S`, `-n1`, folder `t` | 52 ms | 23 ms, 2.2x | 23 ms, 2.2x |
-| cloned | `-S`, `-n5`, folder `t` | 65 ms | 37 ms, 1.7x | 32 ms, 2.0x |
-| cloned | `-S`, `\| head -5`, folder `t` | 68 ms | 33 ms, 2.0x | 36 ms, 1.9x |
-| cloned | `-S`, `-n5 -p` | 131 ms | 35 ms, 3.8x | 36 ms, 3.7x |
-| cloned | `-S`, `-n5 --all` | 80 ms | 27 ms, 2.9x | 29 ms, 2.7x |
-| cloned | `-S`, `\| head -5` | 74 ms | 32 ms, 2.3x | 31 ms, 2.4x |
-| generated | `-S`, `-n1` | 26 ms | 4.4 ms, 6.1x | 3.6 ms, 7.3x |
-| generated | `-G`, `-n1` | 39 ms | 4.3 ms, 9.1x | 4.0 ms, 9.8x |
-| generated | `-S`, `-n5` | 285 ms | 42 ms, 6.7x | 13 ms, 22.7x |
-| generated | `-G`, `-n5` | 381 ms | 74 ms, 5.1x | 14 ms, 27.9x |
-| generated | `-S`, `-n20` | 1.1 s | 256 ms, 4.5x | 14 ms, 85.1x |
-| generated | `-G`, `-n20` | 1.6 s | 271 ms, 5.8x | 15 ms, 107.0x |
-| generated | `-S`, `-n1`, file `lib/response.js` | 10 ms | 12 ms, git is 1.1x as fast | 10 ms, git is 1.0x as fast |
-| generated | `-S`, `-n5`, file `lib/response.js` | 21 ms | 22 ms, git is 1.0x as fast | 18 ms, 1.2x |
-| generated | `-S`, `\| head -5`, file `lib/response.js` | 27 ms | 22 ms, 1.2x | 18 ms, 1.5x |
-| generated | `-S`, `-n1`, small folder `examples` | 13 ms | 13 ms, git is 1.0x as fast | 13 ms, 1.0x |
-| generated | `-S`, `-n5`, small folder `examples` | 20 ms | 23 ms, git is 1.2x as fast | 19 ms, 1.0x |
-| generated | `-S`, `\| head -5`, small folder `examples` | 20 ms | 26 ms, git is 1.3x as fast | 20 ms, git is 1.0x as fast |
-| generated | `-S`, `-n1`, folder `test` | 6.4 ms | 5.2 ms, 1.2x | 5.4 ms, 1.2x |
-| generated | `-S`, `-n5`, folder `test` | 7.4 ms | 6.1 ms, 1.2x | 7.9 ms, git is 1.1x as fast |
-| generated | `-S`, `\| head -5`, folder `test` | 8.9 ms | 11 ms, git is 1.2x as fast | 11 ms, git is 1.2x as fast |
-| generated | `-S`, `-n5 -p` | 279 ms | 51 ms, 5.5x | 14 ms, 19.6x |
-| generated | `-S`, `\| head -5` | 322 ms | 221 ms, 1.5x | 8.7 ms, 37.0x |
+| cloned | `-S`, `-n1` | 24 ms | 10 ms, 2.3x | 11 ms, 2.2x |
+| cloned | `-G`, `-n1` | 14 ms | 6.2 ms, 2.3x | 6.4 ms, 2.2x |
+| cloned | `-S`, `-n5` | 69 ms | 23 ms, 3.0x | 21 ms, 3.3x |
+| cloned | `-G`, `-n5` | 68 ms | 23 ms, 2.9x | 23 ms, 2.9x |
+| cloned | `-S`, `-n20` | 131 ms | 31 ms, 4.3x | 31 ms, 4.2x |
+| cloned | `-G`, `-n20` | 189 ms | 40 ms, 4.7x | 40 ms, 4.7x |
+| cloned | `-S`, `-n1`, file `odb/source-files.c` | 17 ms | 11 ms, 1.6x | 12 ms, 1.4x |
+| cloned | `-S`, `-n5`, file `odb/source-files.c` | 777 ms | 230 ms, 3.4x | 160 ms, 4.9x |
+| cloned | `-S`, `\| head -5`, file `odb/source-files.c` | 775 ms | 228 ms, 3.4x | 120 ms, 6.4x |
+| cloned | `-S`, `-n1`, small folder `odb` | 23 ms | 16 ms, 1.4x | 16 ms, 1.4x |
+| cloned | `-S`, `-n5`, small folder `odb` | 39 ms | 29 ms, 1.4x | 26 ms, 1.5x |
+| cloned | `-S`, `\| head -5`, small folder `odb` | 51 ms | 29 ms, 1.7x | 32 ms, 1.6x |
+| cloned | `-S`, `-n1`, folder `t` | 63 ms | 28 ms, 2.3x | 24 ms, 2.7x |
+| cloned | `-S`, `-n5`, folder `t` | 69 ms | 44 ms, 1.6x | 34 ms, 2.0x |
+| cloned | `-S`, `\| head -5`, folder `t` | 69 ms | 32 ms, 2.1x | 70 ms, git is 1.0x as fast |
+| cloned | `-S`, `-n5 -p` | 131 ms | 36 ms, 3.6x | 39 ms, 3.3x |
+| cloned | `-S`, `-n5 --all` | 80 ms | 31 ms, 2.5x | 30 ms, 2.7x |
+| cloned | `-S`, `\| head -5` | 74 ms | 33 ms, 2.2x | 37 ms, 2.0x |
+| generated | `-S`, `-n1` | 30 ms | 4.0 ms, 7.4x | 4.0 ms, 7.5x |
+| generated | `-G`, `-n1` | 33 ms | 3.9 ms, 8.3x | 3.5 ms, 9.5x |
+| generated | `-S`, `-n5` | 261 ms | 39 ms, 6.6x | 13 ms, 19.8x |
+| generated | `-G`, `-n5` | 357 ms | 74 ms, 4.8x | 12 ms, 28.9x |
+| generated | `-S`, `-n20` | 1.1 s | 265 ms, 4.1x | 13 ms, 81.5x |
+| generated | `-G`, `-n20` | 1.8 s | 276 ms, 6.4x | 16 ms, 112.6x |
+| generated | `-S`, `-n1`, file `lib/response.js` | 11 ms | 11 ms, 1.0x | 11 ms, 1.0x |
+| generated | `-S`, `-n5`, file `lib/response.js` | 20 ms | 19 ms, 1.1x | 21 ms, git is 1.0x as fast |
+| generated | `-S`, `\| head -5`, file `lib/response.js` | 25 ms | 24 ms, 1.0x | 21 ms, 1.2x |
+| generated | `-S`, `-n1`, small folder `examples` | 11 ms | 12 ms, git is 1.1x as fast | 13 ms, git is 1.2x as fast |
+| generated | `-S`, `-n5`, small folder `examples` | 19 ms | 21 ms, git is 1.1x as fast | 22 ms, git is 1.1x as fast |
+| generated | `-S`, `\| head -5`, small folder `examples` | 20 ms | 19 ms, 1.0x | 20 ms, git is 1.0x as fast |
+| generated | `-S`, `-n1`, folder `test` | 6.1 ms | 4.9 ms, 1.2x | 5.2 ms, 1.2x |
+| generated | `-S`, `-n5`, folder `test` | 7.2 ms | 6.0 ms, 1.2x | 5.5 ms, 1.3x |
+| generated | `-S`, `\| head -5`, folder `test` | 9.1 ms | 10 ms, git is 1.1x as fast | 10 ms, git is 1.1x as fast |
+| generated | `-S`, `-n5 -p` | 277 ms | 53 ms, 5.2x | 14 ms, 19.6x |
+| generated | `-S`, `\| head -5` | 317 ms | 237 ms, 1.3x | 9.5 ms, 33.2x |
 
-**What git still wins** in these three tables, all of it under paths:
+**What git still wins** in these three tables, all of it under paths and by 3 ms at most:
 
-- **One file with all 3,000 snapshots.** `| head -5` takes git 22 ms and this program 65 to 70. For a single file without `-n` there is no first look, and the first stage of the direct way passes all 3,000 branches in one go, 40 ms before anything is printed. `-n20` takes 47 and 71 to 72 ms: the look ends before the last hit, and then it is the same.
-- **Files and small folders in `generated`,** a small history without a commit-graph. git is level or up to 1.3 times as fast there, by 6 ms at most, in 6 of 9 rows without an index and 4 of 9 with one.
-- **Level,** by a millisecond or two: five hits of the file or the small folder with the snapshots, `| head -5` under a small folder in express, one hit of the file in `cloned`, and `| head -5` under a large folder in rust with an index.
+- **The small folder in `generated`,** a small history without a commit-graph: up to 1.2 times as fast with `-n1` and `-n5`, 19 ms against 21 and 22. Of the nine rows under paths there git is ahead in three without an index and in five with one.
+- **Level,** by a millisecond: one hit of the file with the snapshots, `| head -5` for the file in express and for the one with the snapshots, and `| head -5` under the folder `t` in `cloned`.
+
+Outside of these tables it wins more, see below.
 
 ### What could still be faster
 
