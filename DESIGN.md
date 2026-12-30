@@ -404,18 +404,24 @@ A look in vain costs a few milliseconds with an index, and more only when it was
 - When the direct way has given up like this, the index is not left a second time. It used to be: a search that found the index to have a lot to read went back to the direct way and unpacked once more what the first attempt had shown to be too much. In a repository with generated files of 1 MB that nearly every commit changes, 243 of 560 ms went there.
 - **A stage ends before a very large file:** a commit with 8 MB or more to search, and more than all commits before it, waits until those are done, as the last hit that is wanted may be among them. In one repository a file of 53 MB came right behind the hits, and a stage of a few commits read all of it for nothing: 300 ms, where git took 40. When it is the turn of such a commit, and to search it costs more than to ask the index, the index is asked, which often knows that the text is not in that file: 20 ms instead of 169 there, and git takes 292. The sizes are in the headers of the packs. A file that is in no pack has to be opened for it, so only the first 16 of those are asked about: all of them took a search in a repository without packs from 34 to 62 ms.
 
-Random searches under paths (`-S` with twelve words, `-n1` to `-n20` and without, 300 files that change often and their folders), the published version `c3f7de2` against this one, best of three to twelve:
+Random searches under paths, `-S` with one of seventeen words in files and folders of which most change often, `-n1`, `-n5`, `| head -5` and all hits. The time of this version, the last published one (`488478a`) being 1, geometric mean, each with a full index of its own, the median of five in turns, or of three in rust and with the snapshots:
 
-| Repository | Rows | Time, geometric mean | More than 5% and 0.5 ms slower |
-|---|---|---|---|
-| Homebrew, no commit-graph | 56 | 0.61 | 2 |
-| git, no commit-graph | 51 | 0.53 | 0 |
-| express, no commit-graph | 267 | 0.56 | 3 |
-| A TypeScript project with 24,500 commits and large generated files | 87 | 0.78 | 0 |
-| git | 86 | 0.83 | 4 |
-| rust | 33 | 0.92 | 5 |
+| Repository | Rows | All rows | `-n1` | `\| head -5` | All hits |
+|---|---|---|---|---|---|
+| git | 40 | 0.90 | 0.92 | 0.84 | 0.93 |
+| git, as `git clone` leaves it | 40 | 0.91 | 0.93 | 0.87 | 0.91 |
+| git, after `git gc` | 40 | 0.95 | 0.95 | 0.95 | 0.94 |
+| Homebrew, no commit-graph | 40 | 0.96 | 0.86 | 1.03 | 1.00 |
+| Homebrew, after `git gc` | 40 | 0.91 | 0.96 | 0.90 | 0.87 |
+| Homebrew, a graph with filters | 40 | 0.77 | 0.76 | 0.77 | 0.85 |
+| A TypeScript project with 78,000 commits, a third of them in `HEAD` | 40 | 0.81 | 0.85 | 0.80 | 0.75 |
+| rust | 20 | 0.90 | 0.93 | 0.76 | 0.95 |
+| express | 40 | 0.81 | 0.80 | 0.78 | 0.86 |
+| snapshots, `--all` | 20 | 1.00 | 1.06 | 1.01 | 0.92 |
 
-The slower ones are those where the direct way was given up shortly before it had enough, or was not and should have been. The worst were `-Stranslate -n5 -- RELEASES.md` in rust, 360 instead of 201 ms, and `-Sclass -n20 -- src/tools/miri/src`, 438 instead of 306.
+And common words alone, in single files and folders that change often: 0.87 and 0.88 in that TypeScript project, and 0.86 and 0.89 in a clone of it whose other branches are all old.
+
+Single rows are slower. In five of the ten repositories the worst was a `-n1` that found its hit, but later than before: `-Szebra -n1 -- Documentation` in git 86 → 120 ms, and with the snapshots 123 → 196. The most by which one was slower is 2.3 times, `-Sstruct -- Documentation/RelNotes/2.54.0.adoc | head -5` in git's repository after `git gc`, 28 → 64 ms. There the direct way was given up shortly before it had enough, or was not and should have been.
 
 **`--reverse -n5`** looks at the newest five commits and shows them backwards, so it is a short look and nothing else. **`HEAD~1500`** goes along the commit-graph, as in git. Without one the commits on the way are read once. They used to be read again, because git counts them as read when its walk meets them, but a walk that starts from one commit never meets those that came after it.
 
