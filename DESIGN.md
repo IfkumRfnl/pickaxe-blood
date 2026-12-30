@@ -154,6 +154,17 @@ A date limit such as `--since` still asks git, and so does printing with options
 - **Renames are git's.** `src/rename.blood` follows `diffcore-rename.c`: exact matches, the same basename guesses, the same similarity estimate, the same limits, and the same warning when there are too many files.
 - **The diff behind `-G` is git's.** `src/xdiff.blood` follows `xdiff/` line by line, heuristics included, because which lines count as changed depends on them.
 - **Regular expressions are glibc's,** including where glibc departs from POSIX. Where the answer depends on something that cannot be known, such as the character table of a locale, the text counts as *unsure*, and git is asked about that commit.
+- **A line beyond ASCII is settled here whatever the locale is called** (`Regex.distrust`, `rx_settle`). A name like `en_US.UTF-8` means UTF-8 if that locale is installed, and else bytes, and nobody can see which without asking the C library. It used to make every such line unsure, and as the benchmark runs with `LC_ALL=C`, nobody noticed that ordinary searches started up to a hundred gits. Now the pattern is compiled for both, and what both say about a line is certain: `a.*b` is the same for one character and for two bytes. The library that git brings along on Windows knows only bytes, so there one reading is enough unless the pattern asks for letters. And in every locale a match among characters of ASCII with another one behind it is a match, and one before it where the pattern asks for words. The first after a character beyond ASCII does not count: in GBK, Big5 and Shift-JIS it may be the second half of that, so in those not even a plain word is certain by itself.
+
+| Homebrew without a commit-graph, `LC_ALL=en_US.UTF-8` | git | Before | Now | gits before and now |
+|---|--:|--:|--:|--:|
+| `-G. --name-only --format= -n500` | 761 ms | 346 ms | 157 ms | 13, 0 |
+| `-G. -p --format= -n500` | 1.17 s | 449 ms | 246 ms | 13, 0 |
+| `-G'import.*from' -p -n60` | 17.0 s | 730 ms | 326 ms | 8, 0 |
+| `-G'foo.*bar' --stat` | 16.6 s | 4.85 s | 652 ms | 77, 0 |
+| `-Ginstall -i -p -n100` | 500 ms | 523 ms | 109 ms | 18, 0 |
+
+`locales.py` compares this with git in twelve installed locales and two dozen names of others, 66,000 questions, and 60,000 more with a git that was built with the library for Windows. macOS has rules of its own, see below.
 - **The walk is git's.** `src/walk.blood` follows `revision.c`, both when it streams and when it has to sort first, because equal and backwards dates make the order depend on the method.
 
 ### What it does not support goes to git
@@ -1026,13 +1037,13 @@ The fuzzing and the benchmark ran on Linux on x86-64. On a Windows laptop with g
 What macOS does in its own way, found by comparing there, and what follows from it:
 
 - **Regular expressions.** Its library has more operators than glibc's, and other ideas of what is a mistake: `a|`, `()`, `a{,3}` or `a**` are errors there. A pattern that uses anything outside the common part goes to git (`plain_operators`).
-- **Bytes that are no character.** Its library stops at the first one and finds nothing behind it in that text, while `$` matches before a NUL. So a line with a byte beyond ASCII or a NUL is *unsure* for every pattern, and git is asked about that commit alone. `--pickaxe-regex`, which searches whole files, always goes to git.
+- **Bytes that are no character.** Its library stops at the first one and finds nothing behind it in that text, while `$` matches before a NUL. So a line that is not UTF-8, or has a NUL, is certain only up to there: a match among characters of ASCII before it is one, and for all else git is asked about that commit. A line that is UTF-8 is settled as on Linux, by both readings, but not with patterns that ask for letters, as Apple's tables are others. `--pickaxe-regex`, which searches whole files, always goes to git.
 - **Accents.** With `core.precomposeunicode` git joins a letter and a combining accent in its arguments into one character. Arguments that hold a character which could be joined go to git (`stays_composed`).
 
 And on Windows as well as on macOS:
 
 - **Upper and lower case in folders.** `-C SRC` opens `src`, and git then goes by the name on the disk. A search from a folder that is written in another way goes to git, and so does one whose settings have an `includeIf "gitdir:"` condition that depends on it. `tools/fuzz/folders.py` compares such calls.
-- **Characters beyond ASCII.** Lines that have them are *unsure* wherever the locale could matter, which is safe and slower.
+- **Letters beyond ASCII.** Which characters are letters is said by the code page or by Apple's tables, so for a pattern that asks for it (`\w`, `[[:alpha:]]`) a line with such characters is certain only where the match lies among those of ASCII.
 
 Apple's git reads settings from its own places, and is then asked for them every time.
 
