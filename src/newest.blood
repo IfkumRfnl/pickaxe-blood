@@ -151,7 +151,8 @@ priv fn Newest.is_in_work(l: Newest, i: u64) -> bool { i < l.sent && i < l.tried
 
 /// Goes on with the walk until so many commits wait, or so much has been unpacked in all.
 priv fn Newest.fill(mut l: Newest, want: u64, most: u64, skip: i64, crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
-    let want = if l.asks.len() > 0 && want > l.heard { std.num.max(want, l.heard + l.next) } else { want }
+    // To ask about messages costs more than to wait for what is in work, and those that are there may be enough.
+    let want = if l.asks.len() == 0 || want <= l.heard { want } else if l.front.at < l.heard { l.heard } else { std.num.max(want, l.heard + l.next) }
     while l.queue.len() < want && !l.ended && !l.broken && l.work() <= most { l.walk_on(skip, crew) }
     while l.front.state.len() < l.queue.len() { l.front.state.push(OPEN) }
     if l.asks.len() > 0 && l.heard < l.queue.len() { l.hear() }
@@ -488,7 +489,7 @@ priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stak
 priv fn Newest.work(l: Newest) -> u64 { l.commits.work() + l.steps * 256 + l.lent + l.looker.judge.reader.work - l.looker.painting }
 
 /// Whether all hits in a stretch of the history are wanted.
-priv fn is_whole(q: Query, question: Question) -> bool { q.max_count < 0 && question.is_stretch() && question.limits.is_empty() }
+pub fn is_whole(q: Query, question: Question) -> bool { q.max_count < 0 && question.is_stretch() && question.limits.is_empty() }
 
 /// Whether a search is one that a first look can answer.
 priv fn may_look(q: Query, question: Question, way: str) -> bool {
