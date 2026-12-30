@@ -427,12 +427,14 @@ Single rows are slower. In five of the ten repositories the worst was a `-n1` th
 
 **A stretch of the history** (`main..branch`, `HEAD~20..`, `--since=1.week`) is compared to its end before the index is asked anything, if that is the shorter way. Without this an index was no help but a burden: it knows at once which blocks may hold the text, but the few versions of the stretch are each described against another one, those against others, and so on through half of the blocks. `-Serror HEAD~5..` in git's repository took 170 ms with an index and 4 without one, where git takes 5. Where something is excluded git makes the whole list before it shows anything, and so does the walk here, so the number of commits is known as soon as the first is. A commit takes about 0.1 ms where all cores compare them. What the first few took says next to nothing about the others: a rule that took it into account chose worse than this one. Against that stands the price of the index for all files of so many commits, fitted to 280 random stretches in four repositories. The better way for each of them would take 16.0 seconds in all, the index alone 46.8, and this rule 17.3. Should the commits turn out to be large ones, the index takes over after all, once three times its price has been unpacked, which several cores share. This is also the way when git prints the hits, which then has all of them to show or to drop. With `--author` or `--grep` git is still quicker over a few commits, 10 ms against 39 for the last 20 of its own: it reads the message first, and compares only those that match. Random words with `-S` and `-G`, the geometric mean of the times against git's, `488478a` and this version, both with an index:
 
-| Commits in the stretch | git's repository | Homebrew | A TypeScript project | express | rust |
-|---|---|---|---|---|---|
-| 5 | 24 → 0.71 | 7.4 → 0.56 | 45 → 0.79 | 2.0 → 0.73 | 2.6 → 0.47 |
-| 30 | 2.2 → 0.33 | 2.6 → 0.30 | 4.2 → 0.25 | 1.1 → 0.58 | 2.5 → 0.24 |
-| 200 | 0.28 → 0.17 | 0.28 → 0.19 | 0.29 → 0.19 | 0.20 → 0.19 | 0.22 → 0.25 |
-| 1,000 | 0.15 → 0.13 | 0.20 → 0.14 | 0.17 → 0.15 | 0.06 → 0.05 | |
+| Commits in the stretch | git's repository | Homebrew | A TypeScript project | express |
+|---|---|---|---|---|
+| 5 | 12 → 0.66 | 5.9 → 0.62 | 21 → 0.65 | 1.7 → 0.80 |
+| 30 | 1.0 → 0.28 | 1.3 → 0.22 | 2.2 → 0.25 | 1.0 → 0.60 |
+| 200 | 0.35 → 0.21 | 0.26 → 0.22 | 0.44 → 0.20 | 0.34 → 0.28 |
+| 1,000 | 0.14 → 0.14 | 0.17 → 0.18 | 0.13 → 0.15 | 0.06 → 0.06 |
+
+Ten random rows in each cell, on the machine of the benchmark. In rust, beside other work, it was 2.6 → 0.47 for five commits, 2.5 → 0.24 for thirty and 0.22 → 0.25 for two hundred.
 
 **What it has found out is kept.** When the look gives up without an index, the search that goes on takes over which commits are hits and which are none, and looks at the others only. With an index it does not: that one writes down what it finds, and should not have holes.
 
