@@ -75,8 +75,7 @@ pub fn Scale.says(x: Scale, now: SoFar, hits: u64, wanted: u64, all: bool) -> Go
     // The more hits are missing the further away is the last one. Whoever wants them all gets the first ones sooner by going on,
     // and the others later.
     let gap = now.spent / (hits + 1)
-    // As long as there is none at all, nothing says that there is one before the end, and in many files there is not.
-    let room = std.num.max(if all { x.there / 4 } else { x.there }, 5_000_000) / (wanted - hits + 1) / (if hits == 0 { 4 } else { 1 })
+    let room = std.num.max(if all { x.there / 4 } else { x.there }, 5_000_000) / (wanted - hits + 1)
     // The next stage costs about as much as all so far. If that is in vain, it is still no more than to go on to the end.
     if gap <= room / 4 || (gap <= room && now.spent <= ahead - x.there) { .On } else { .Back }
 }

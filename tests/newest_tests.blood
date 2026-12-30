@@ -101,10 +101,10 @@ priv fn ahead(read: u64, compared: Option<u64>) -> Ahead { Ahead { read, compare
 test "scale: the direct way goes on while it is the shorter one, or the hits are near" {
     let way = Scale { there: 60_000_000, before: 0, size: 10_000, commits: 50_000, each: 40_000, sure: false }
     let far = SoFar { spent: 12_000_000, searched: 0, compared: 1000, read: 2000, slow: true, ahead: ahead(48_000, .None) }
-    // Without any hit so far it gets a quarter of the room: 60 ms for one hit are 30 with it and 7.5 without.
-    assert way.says(far, 0, 1, false) is .Back
-    assert way.says(SoFar { spent: 7_000_000, ..far }, 0, 1, false) is .On
-    assert way.says(SoFar { spent: 8_000_000, ..far }, 0, 1, false) is .Back
+    // For one hit half of what the index costs may be spent, 30 of 60.
+    assert way.says(far, 0, 1, false) is .On
+    assert way.says(SoFar { spent: 29_000_000, ..far }, 0, 1, false) is .On
+    assert way.says(SoFar { spent: 31_000_000, ..far }, 0, 1, false) is .Back
     assert way.says(far, 1, 2, false) is .On
     assert way.says(SoFar { spent: 70_000_000, ..far }, 1, 2, false) is .Back
     assert way.says(far, 0, 20, false) is .Back
