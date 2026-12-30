@@ -12,7 +12,7 @@
 
 Six searches of the whole history per repository, two that stop after the newest five hits, then one of a single file and one of a small folder, all picked by a rule before anything was timed. git ran in its best shape: one pack, a commit-graph, a warm cache, a larger delta cache. Both may use every core; git's search uses one. The index takes 6 MB for express, 131 MB for git and 439 MB for rust, whose packs have 11 MB, 337 MB and 1226 MB.
 
-Every output was compared with git's, and had one differed, nothing would have been recorded. [Method](DESIGN.md#the-benchmark) and [raw numbers](bench/results.json), or run it yourself: `node bench/run.mjs`. git still wins where `-n` meets an option that drops hits, such as `--author` or `--grep`: three commits by one author can take it 35 ms and this program 460. It also wins with `--reverse` over a few commits, and with `A...B`. [Why, and what else](DESIGN.md#what-could-still-be-faster).
+Every output was compared with git's, and had one differed, nothing would have been recorded. [Method](DESIGN.md#the-benchmark) and [raw numbers](bench/results.json), or run it yourself: `node bench/run.mjs`. git still wins where `-n` meets an option that drops hits, such as `--author` or `--grep`: a search for three hits with `--author` can take it 35 ms and this program 460. It also wins with `--reverse` over a few commits, and with `A...B`. [Why, and what else](DESIGN.md#what-could-still-be-faster).
 
 ## Use it
 
