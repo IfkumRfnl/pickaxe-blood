@@ -278,21 +278,19 @@ Each search of the whole history on its own:
 |   | no index at all | 2.8 s | 3.0 s | 3.0 s | 3.0 s | 3.0 s | 1.1 s |
 
 
-Five rounds each for pickaxe, 15 for the single files, the folders and the newest hits. git had five on express and three on git. On rust and with the snapshots, where a round takes it 10 and 28 minutes, it had one for the searches of the whole history, on the same machine an hour before. The benchmark ran three times, and the middle run is kept.
+Five rounds each for pickaxe, 15 for the single files, the folders and the newest hits. git had five on express and three on git. On rust and with the snapshots, where a round takes it 9 and 23 minutes, it had one for the searches of the whole history, in the first of the three runs of the benchmark, of which the middle one is kept.
 
-Cloud machines differ, and so do the hours of a day on one of them: while this was measured, programs with four threads were slower than when the numbers of the last published version were, and git hardly was. So the two versions were also compared in turns, each with an index of its own. The time of this one, the last published one being 1. The whole history without an index is one search, the rare word, and with one the geometric mean of five:
+Cloud machines differ, and so do the hours of a day on one of them. So this version and the last published one were also compared in turns, each with an index of its own. The time of this one, the published one being 1, for the whole history the geometric mean of five searches:
 
-| Repository | Whole history, no index | Whole history, later | One file, no index | One file, later | Small folder, no index | Small folder, later |
-|---|---|---|---|---|---|---|
-| express | 0.93 | 0.95 | 1.07 | 1.04 | 1.12 | 1.01 |
-| git | 1.02 | 1.00 | 1.10 | 1.08 | 1.12 | 1.06 |
-| rust |   | 1.02 | 1.05 | 1.08 | 1.04 | 0.75 |
-| snapshots, `--all` | 1.01 | 0.98 | 1.09 | 1.05 | 1.10 | 1.38 |
-| snapshots, main line |   |   |   | 1.24 |   | 1.40 |
+| Repository | Whole history, no index | Later | Large folder, no index | Later | One file, no index | Later | Small folder, no index | Later |
+|---|---|---|---|---|---|---|---|---|
+| express | 1.01 | 0.98 | 0.99 | 1.00 | 1.06 | 1.08 | 1.02 | 1.05 |
+| git | 0.98 | 1.00 | 0.99 | 1.06 | 0.92 | 0.99 | 1.10 | 1.02 |
+| rust | 1.04 | 1.01 | 0.34 | 0.97 | 1.00 | 1.02 | 1.00 | 1.00 |
+| snapshots, `--all` | 1.01 | 1.01 | 0.92 | 0.99 | 1.07 | 1.00 | 1.00 | 0.77 |
+| snapshots, main line |   |   |   |   | 0.90 | 1.13 | 1.10 | 0.79 |
 
-A list of all hits under a path is what got slower: it now finds its first few hits soon, for `| head -5`, and that is no use to whoever wants them all. The largest folder, with an index, is between 0.89 and 1.11. The small folder with the snapshots is worse than that. There the direct way takes 64 ms and the index 75, and the weighing gives the search to the index after the look has spent 15. It is still 3.0 to 3.5 times as fast as git.
-
-What the table shows as well: the first search of a very large folder in rust takes about as long as git, because it makes the index for all that follow.
+Fifteen rounds in express, seven in git, three in the others, so a tenth in one of those is chance. What is more than that: the largest folder of rust, 46,000 files, without an index, 2.4 seconds and not 7.1, as it is now searched the direct way. And the small folder with the snapshots, which the published version gave to the index after it had looked at it for a while.
 
 Jujutsu 0.46 has the closest thing to a rival, `jj log -r 'diff_lines(...)'`. It is not in the chart, because it answers another question: with its own diff, and merges compared with a merge of their parents, 20 of 84 commits on express were different from `git log -G`. It took 1.9 s where git took 0.8 s. The other tools we found are front ends that run git.
 
@@ -385,7 +383,7 @@ A test build whose helpers take a job and never come back still gives every answ
 
 A look in vain costs a few milliseconds with an index, and more only when it was close: with four of five hits near the top and the last one far away, 40 of 195 ms on git's repository. Without one it takes 1 to 5% of the search on average, and up to a quarter for single words, because the look unpacks versions one commit at a time that the other way needs once more to build on.
 
-**Under paths with few files the direct way goes on where the look ends,** with the same walk and the same commits, so a look in vain loses nothing there. With a commit-graph the direct way is as quick to the next hit as the look and quicker on a long way, as it compares trees on all cores in one go, so the look leaves to it after 2 to 4 MB with `-n`, and after next to nothing for a rare text. Without a graph nothing gets to hits at a middling distance as soon as the look does, and it goes on for up to 12 MB, or 48 MB while the last hit is expected soon. With an index it never spends more than the index would cost. Without `-n` it ends with the fifth hit: whoever pipes into `head -5` is content then, and for all others the direct way is quicker. With a graph it does not begin at all for a single file in a history of less than 16,000 commits, as the direct way is through before it has found the first few, and with more than a hundred branches it ends after 3 MB if it has met nothing, as their ends have to be compared one after the other before it gets anywhere, which the direct way does on all cores. Each hit prolongs it. To find the first five hits soon costs whoever wants them all about 9% on average, see [the benchmark](#the-benchmark). The direct way goes in stages, too:
+**Under paths with few files the direct way goes on where the look ends,** with the same walk and the same commits, so a look in vain loses nothing there. With a commit-graph the direct way is as quick to the next hit as the look and quicker on a long way, as it compares trees on all cores in one go, so the look leaves to it after 2 to 4 MB with `-n`, and after next to nothing for a rare text. Without a graph nothing gets to hits at a middling distance as soon as the look does, and it goes on for up to 12 MB, or 48 MB while the last hit is expected soon. With an index it never spends more than the index would cost. Without `-n` it ends with the fifth hit: whoever pipes into `head -5` is content then, and for all others the direct way is quicker. With a graph it does not begin at all for a single file in a history of less than 16,000 commits, as the direct way is through before it has found the first few, and with more than a hundred branches it ends after 3 MB if it has met nothing, as their ends have to be compared one after the other before it gets anywhere, which the direct way does on all cores. Each hit prolongs it. To find the first five hits soon costs whoever wants them all about 9% on average. The direct way goes in stages, too:
 
 - It compares the next 450 commits, or 150 without a graph, then as many as it has passed so far, and so on. Of thousands of branches it takes no more at a time than commits: with 3,000 snapshots all their ends would be in the first stage, 40 ms before anything is printed. A hit that is 2,000 commits away costs at most the comparison of 4,000. Before, the whole history was read as soon as the walk had come a little way, which is right for a search that wants all hits and wrong for `-n2`: in a clone without a commit-graph `-Sused -n2 -- read-cache.c` took 256 ms, as long as the whole history, and git 190. Now it takes 88.
 - Without a graph nobody knows which commit is 2,000 further back. But 512 places in the packs have been looked at anyway, to give each core a point to start from. The commits among them have dates, and each stands for so many others.
