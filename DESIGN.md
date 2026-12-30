@@ -290,7 +290,7 @@ Cloud machines differ, and so do the hours of a day on one of them. So this vers
 | snapshots, `--all` | 1.01 | 1.01 | 0.92 | 0.99 | 1.07 | 1.00 | 1.00 | 0.77 |
 | snapshots, main line |   |   |   |   | 0.90 | 1.13 | 1.10 | 0.79 |
 
-Fifteen rounds in express, seven in git, three in the others, so a tenth in one of those is chance. What is more than that: the largest folder of rust, 46,000 files, without an index, 2.4 seconds and not 7.1, as it is now searched the direct way. And the small folder with the snapshots, which the published version gave to the index after it had looked at it for a while.
+Fifteen rounds in express, seven in git, three in the others, so a tenth in one of those is chance. Four searches in rust were repeated fifteen times: a rare word, one that is not there and a pattern are at 0.98 to 1.01, and the newest five hits with an index take 42.5 ms where it was 38.7. What is more than that: the largest folder of rust, 46,000 files, without an index, 2.4 seconds and not 7.1, as it is now searched the direct way. And the small folder with the snapshots, which the published version gave to the index after it had looked at it for a while.
 
 Jujutsu 0.46 has the closest thing to a rival, `jj log -r 'diff_lines(...)'`. It is not in the chart, because it answers another question: with its own diff, and merges compared with a merge of their parents, 20 of 84 commits on express were different from `git log -G`. It took 1.9 s where git took 0.8 s. The other tools we found are front ends that run git.
 
@@ -990,6 +990,8 @@ The crash had passed all fuzzers because they compare many files in one process,
 
 **Hits that git prints, and those that come backwards,** cannot be printed before all of them are known, and the direct way numbers them by their place among all commits that it has judged. A change to its stages, never published, judged them in two parts, and the numbers of the first were lost: no output at all, or the wrong commits, in 4 of 100 such searches under a path, where the commit-graph has filters. `few.py` came by it once in the first 26,000 comparisons, as it draws all of that together only now and then. Since then it has two more modes. `--under-paths` asks for nothing else and finds this fault 14 times in a minute, and `--stretch` asks for parts of the history that end soon, each with a full index and with its price changed.
 
+**The version with all of that,** but for its last two changes, had 310,055 comparisons with all fuzzers, and 35,000 more from a reader with fresh eyes: no wrong answer. After the first of the two, which decides how far a way is, the fuzzers that turn the ways about had 142,191 more, some of them in a copy with a hundred branches off old commits (`limits.py --branches`), and after the second all setups 10,196 and the general ones about 14,600: none either. One difference on a terminal was git's own. Of a message in UTF-16 it prints what is left in its memory from the files before it, so `terminal.py` asks it again with its memory laid out in other ways.
+
 **Hits with converted files** are printed here since then. `converters.py` draws them: seven programs that shout, cut, look at the name of the file, write a NUL or nothing, or fail; files that come, go, move, change their mode or their line ends or turn into links; and nearly every question prints something. 70,827 comparisons with git 2.98, 2.56.1 and 2.46.0, in 13,280 of which git stopped at a program that failed, and 1,090 more questions that were handed over: no wrong answer. Where nothing fails, a git was started for a hit in 116 of 1,479 searches that were watched, mostly for options that are git's. Six mistakes were planted. Four were found by the first 500 questions; for the others the files needed line ends that change on the way, and the programs something to say.
 
 The generated repositories have merges, octopuses, renames, copies, mode changes, binary and empty files, odd names and encodings, submodules, symbolic links, equal and backwards dates, loose and packed objects, every kind of commit-graph with and without changed-path filters, saved working trees with every trap for a patch that we could think of, files large enough to be cut, and attributes, mailmaps and settings at random. Every size that decides which way the program takes has a switch, see below.
@@ -1060,7 +1062,7 @@ Kept on purpose: git's `%h` lengthens with the number of objects, unreachable on
 
 ## Windows and macOS
 
-The fuzzing and the benchmark ran on Linux on x86-64. On a Windows laptop with git 2.56.1 the version before the one that prints patches gave the same answers as git in 3,811 comparisons on several repositories, and the current one in 3,550 more: random searches, 810 with texts at the cuts of large text and binary files, paths with backslashes and drive letters, a linked worktree, and eight searches at once that all write the index. An ordinary search starts no process there either. Two things cost more than on Linux:
+The fuzzing and the benchmark ran on Linux on x86-64. On a Windows laptop with git 2.56.1 the version before the one that prints patches gave the same answers as git in 3,811 comparisons on several repositories, and the one that does in 3,550 more: random searches, 810 with texts at the cuts of large text and binary files, paths with backslashes and drive letters, a linked worktree, and eight searches at once that all write the index. An ordinary search starts no process there either. Two things cost more than on Linux:
 
 - Where a program converts some files, the attributes of all files are looked up, which opens a file per folder. With `--all` over 3,000 snapshots that takes 0.1 seconds.
 - If `%APPDATA%\Git` exists, git is asked for its settings every time.
@@ -1078,7 +1080,7 @@ And on Windows as well as on macOS:
 
 Apple's git reads settings from its own places, and is then asked for them every time.
 
-The version before the one that prints patches gave the same answers as git in 35,079 comparisons on an M2 with git 2.56.0 and in 15,125 on a Core i5-8279U with git 2.53.0, and the current one in 65,302 and 2,631 more: generated repositories, the setups above, a real repository, and every difference that earlier versions had there.
+The version before the one that prints patches gave the same answers as git in 35,079 comparisons on an M2 with git 2.56.0 and in 15,125 on a Core i5-8279U with git 2.53.0, and the one that does in 65,302 and 2,631 more: generated repositories, the setups above, a real repository, and every difference that earlier versions had there. The version that came next, but for its last two changes, had no difference either: about 12,000 comparisons on the M2, 2,100 of them by hand about regular expressions in six locales, about 10,000 on the Core i5, and 1,130 on Windows about stretches of the history, options on messages and `--reverse`. Those two changes only decide which way is taken, and leave out heads of worktrees that a ref has as well.
 
 Times of both on the same private repository with 1,300 commits. "First" builds the index in the first row and has one in the others:
 
