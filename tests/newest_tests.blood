@@ -154,6 +154,16 @@ test "scale: in a short history large files say early that the way is a long one
     assert way.says(SoFar { searched: 5_000, ..now }, 0, 0, false) is .ToTheEnd
 }
 
+test "ahead: how far it is goes by the levels, and with many branches by what has been met" {
+    // A thousand of 16,000 levels with 1,100 commits. Then as many for each of those below.
+    assert left_below(16_000, 15_000, 1_100) is .Some(n) && n == 16_500
+    // Nothing yet, or a graph without levels, or one that ends below the newest commits.
+    assert left_below(16_000, 15_990, 15) is .None && left_below(0, 0, 1_000) is .None && left_below(16_000, 16_000, 100) is .None && left_below(16_000, 0, 100) is .None
+    // 785 of 23,000 commits of all branches change something here, and of 1,484 on this one 14 did.
+    assert likely(23_058, 785, 14, 1_484) == 360 && likely(23_058, 785, 0, 0) < 800
+    assert likely(0, 0, 3, 100) == 0
+}
+
 test "scale: with filters it is known beforehand how much there is to do" {
     let file = scale_with(40_000_000, 20_000, 80_000, 40_000, false)
     let start = SoFar { spent: 0, searched: 0, compared: 0, read: 1, slow: false, ahead: ahead(40_000, .Some(300)) }

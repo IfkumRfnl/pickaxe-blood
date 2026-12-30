@@ -347,6 +347,35 @@ def _contents(fd):
     return b"".join(parts)
 
 
+def branch_out(git, repo, rng, branches=100, times=2, env=None):
+    """Adds branches off old commits, as clones of busy projects have them, with `times` as many commits as HEAD has, and a commit-graph with
+    filters over all of it. So most of that graph is no history of HEAD."""
+    env = env or base_env(git)
+    ask = lambda *a: subprocess.run([git, "-C", repo, *a], env=env, capture_output=True, check=True).stdout
+    line = [x.split() for x in ask("log", "--first-parent", "--format=%H %ct", "HEAD").splitlines()]
+    each = int(ask("rev-list", "--count", "HEAD")) * times // branches + 1
+    words = b"the if return int TODO self static x error = 2011 function struct app req res".split()
+    feed = subprocess.Popen([git, "-C", repo, "fast-import", "--quiet", "--force"], stdin=subprocess.PIPE, env=env)
+    w = feed.stdin.write
+    for b in range(branches):
+        base, date = line[rng.randrange(len(line) // 4, len(line))]
+        files = [f for f in ask("ls-tree", "-r", "-z", "--name-only", base.decode()).split(b"\0") if f and b"\n" not in f and f[:1] != b'"'] or [b"new"]
+        few = rng.sample(files, min(len(files), 12))
+        for j in range(each):
+            message = b"branch %d, %d\n" % (b, j)
+            when = int(date) + j * rng.choice([600, 6000])
+            w(b"commit refs/heads/old/%d\nauthor A <a@b> %d +0000\ncommitter A <a@b> %d +0000\ndata %d\n%s" % (b, when, when, len(message), message))
+            if j == 0:
+                w(b"from %s\n" % base)
+            for f in rng.sample(few, min(len(few), rng.choice([1, 1, 2, 3]))):
+                text = b"".join(b" ".join(rng.choice(words) for _ in range(5)) + b"\n" for _ in range(rng.randrange(1, 12)))
+                w(b"M 100644 inline %s\ndata %d\n%s\n" % (f, len(text), text))
+    feed.stdin.close()
+    if feed.wait():
+        raise SystemExit("git fast-import failed")
+    ask("commit-graph", "write", "--reachable", "--changed-paths")
+
+
 def plain_copy(git, repo, where, env=None):
     """The same history without what newer versions of git keep beside it: no commit-graph, no .rev files, no index over several
     packs. It takes no time and no room, for the packs are links. Its working tree is empty."""

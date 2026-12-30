@@ -20,16 +20,19 @@ p.add_argument("--ways", default="direct,default,index,small,short,early,late,ma
 p.add_argument("--cache")
 p.add_argument("--window", type=int, default=0)
 p.add_argument("--few-hits", action="store_true", help="nearly every question has -n, and more ways are tried in which the first look may go")
+p.add_argument("--branches", action="store_true", help="in a copy with a hundred branches off old commits, which are two thirds of its commit-graph")
 p.add_argument("--prints", action="store_true", help="most questions print patches, --stat and the like, in all their forms")
 o = p.parse_args()
 program, git = os.path.abspath(o.program), os.path.abspath(o.git)
-if o.seed % 2:   # every other seed: the same history without a commit-graph and .rev files
+if o.seed % 2 or o.branches:   # every other seed: the same history without a commit-graph and .rev files
     import atexit, shutil
-    from common import base_env, find_git, new_scratch, plain_copy
+    from common import base_env, branch_out, find_git, new_scratch, plain_copy
     scratch = new_scratch("plain-")
     atexit.register(shutil.rmtree, scratch, True)
     o.repo = plain_copy(find_git(git), os.path.abspath(o.repo), os.path.join(scratch, "r"))
-    if o.seed % 4 == 3:   # or with one as `git gc` leaves it: no changed-path filters, and the newest commits are not in it
+    if o.branches:
+        branch_out(git, o.repo, random.Random(o.seed))
+    elif o.seed % 4 == 3:   # or with one as `git gc` leaves it: no changed-path filters, and the newest commits are not in it
         plain = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         line = subprocess.run([git, "-C", o.repo, "rev-list", "HEAD"], env=plain, capture_output=True, check=True).stdout.split()
         old = line[random.Random(o.seed).choice([0, 5, 300, len(line) // 30, len(line) // 4]) % len(line)]

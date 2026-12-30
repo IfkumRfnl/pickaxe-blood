@@ -127,6 +127,10 @@ pub fn GraphLayer.date(g: GraphLayer, i: u64) -> i64 {
     ((std.bytes.load_u32_be(g.data, at + 28) & 3).to_i64() << 32) | std.bytes.load_u32_be(g.data, at + 32).to_i64()
 }
 
+/// How many commits lie one behind the other from this one to the first of all, on the longest way. Old versions of git have written 0.
+@inline
+pub fn GraphLayer.level(g: GraphLayer, i: u64) -> u64 { std.bytes.load_u32_be(g.data, g.commits + i * 36 + 28).to_u64() >> 2 }
+
 /// Whether a commit has more than one parent.
 pub fn GraphLayer.is_merge(g: GraphLayer, i: u64) -> bool { std.bytes.load_u32_be(g.data, g.commits + i * 36 + 24) != GRAPH_NO_PARENT }
 

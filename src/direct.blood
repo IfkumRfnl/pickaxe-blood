@@ -229,6 +229,7 @@ pub fn LazyCommits.take_tips(mut commits: LazyCommits, question: Question) -> (V
     for i in 0..question.tip_flags.len() {
         let c = commits.name(question.tip_ids, i * 20)
         commits.read(c.to_u64())?
+        if (question.tip_flags[i] & UNINTERESTING) == 0 { commits.top = std.num.max(commits.top, commits.level(c.to_u64())) }
         tips.push(Tip { commit: c, flags: question.tip_flags[i] })
     }
     for i in 0..question.passed.len() / 20 {
@@ -282,7 +283,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             if !all && !seldom {
                 if b.part == 0 { return .None }
                 let (some, of) = commits.share_of()
-                let expected = commits.total * some / std.num.max(of, 1)
+                let expected = (if begun is .Some(w) { commits.own(w) } else { commits.total }) * some / std.num.max(of, 1)
                 if of == 0 || some * b.part > of || (!store.home.is_empty() && expected / 2 > b.commits) { return .None }
                 // Merges were not counted, and are some more.
                 budget = .Some(Budget { files: b.files, part: b.part, commits: std.num.max(b.commits, expected * 4), compared: std.num.max(b.compared, expected * 8), bytes: b.bytes })
@@ -402,7 +403,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
                     // Now it is known how close to each other they are.
                     if extended || way_is_short || c == NONE { return .None }
                     let date = commits.date(c.to_u64())
-                    if !commits.is_half_way(walk.out.len(), date) { return .None }
+                    if !commits.is_half_way(walk, walk.out.len(), date) { return .None }
                     budget = .Some(Budget { files: b.files, part: b.part, commits: b.commits * 2, compared: b.compared * 2, bytes: b.bytes })
                     extended = true
                 }
