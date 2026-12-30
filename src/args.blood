@@ -41,6 +41,11 @@ pub struct Query {
     git_does: str
     /// One of these options can make git leave out some of the hits.
     git_drops: bool = false
+    /// Or it is asked about the first hits already which of them it would leave out, see `Query.sift`.
+    sifts: bool = false
+    /// What git needs to know to tell which messages are asked for, if any are, and whether nothing else makes it drop hits.
+    messages: Vec<str>
+    only_messages: bool = false
     /// git prints the hits as well, but because of `diff.colorMoved`: it is given a few of them at a time, as they are found.
     git_colours: bool = false
     /// The arguments without everything that chooses commits, for that same purpose.
@@ -104,12 +109,12 @@ priv fn only_shows(a: str) -> bool {
 
 /// Reads the arguments that follow `git log`. Everything not known here for certain is a `Handoff`.
 pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fails { Handoff } {
-    let q = Query { look: .None, text: "", revs: [], paths: [], walk: WalkOptions {}, ages: [], shape: move shape, git_does: "", show_args: [] }
+    let q = Query { look: .None, text: "", revs: [], paths: [], walk: WalkOptions {}, ages: [], shape: move shape, git_does: "", messages: [], show_args: [] }
     // Whether git could leave out some of the hits if it is to print them.
     let drops = false
     let negated = false
     let by_message = false
-    let (about_messages, about_patches) = ("", "")
+    let about_patches = ""
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
@@ -189,7 +194,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
             let taken = try { style.option(one)? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }
             if !taken {
                 if is_about_messages(one) || is_about_patches(one) {
-                    if is_about_patches(one) { about_patches = one } else { about_messages = one }
+                    if is_about_patches(one) { about_patches = one.clone() } else { q.messages.push(one.clone()) }
                     for k in first..i + 1 { q.show_args.push(args[k].clone()) }
                     q.before_options = q.revs.len()
                     i += 1
@@ -197,10 +202,10 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
                 }
                 if one == "--full-diff" { q.full_diff = true }
                 if one.starts_with("-M") || one.starts_with("--find-renames") { q.renames = .Some(true) }
-                if !only_shows(one) { drops = true }
+                let names_messages = one.starts_with("--author=") || one.starts_with("--committer=") || one.starts_with("--grep=")
+                if names_messages { by_message = true; q.messages.push(one.clone()) } else if !only_shows(one) { drops = true }
                 let ours = q.shape.option(one)
                 if !ours && one != "--full-diff" && !git_can_finish(one) { fail Handoff { why: "the option $a is not done here" } }
-                if one.starts_with("--author=") || one.starts_with("--committer=") || one.starts_with("--grep=") { by_message = true }
                 if !ours && one != "--full-diff" && q.git_does.is_empty() { q.git_does = one }
             }
         }
@@ -212,11 +217,15 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     q.shape.colours = style.colours.clone()
     q.shape.nul = style.nul
     q.shape.settle()?
-    if by_message && !about_messages.is_empty() { drops = true; if q.git_does.is_empty() { q.git_does = about_messages } }
     if q.shape.patch && !about_patches.is_empty() { drops = true; if q.git_does.is_empty() { q.git_does = about_patches } }
     q.git_colours = q.git_does.is_empty() && q.shape.patch && q.shape.moved && style.colours.are_on()
     // Whatever git is to print, it looks at the files of each commit once more by its own rules.
-    q.git_drops = drops && !q.git_does.is_empty()
+    q.git_drops = (drops || by_message) && !q.git_does.is_empty()
+    q.only_messages = by_message && !drops
+    if !by_message { q.messages.clear() } else {
+        if q.fold { q.messages.push("-i") }
+        for a in q.show_args { if a.starts_with("--encoding") || a.ends_with("mailmap") { q.messages.push(a.clone()) } }
+    }
     if q.pickaxe_regex && q.look == .Lines { fail Handoff { why: "-G and --pickaxe-regex are both given" } }
     // These would count commits before the message has a say.
     if by_message && (q.skip > 0 || (q.reverse && q.max_count >= 0)) { fail Handoff { why: "a limit on the number of commits together with one on messages" } }
@@ -225,6 +234,13 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
 
 /// Whether the files of the hits are shown here.
 pub fn Query.paints(q: Query) -> bool { q.git_does.is_empty() && !q.git_colours && q.shape.shows() }
+
+/// With `-n` and an option that drops hits nobody knows how many have to be found. So git chooses among the first ones, and then among
+/// more, until there are enough. That is for a way that begins at the newest commits, and all others find all hits.
+pub fn Query.sift(mut q: Query, on: bool) { q.sifts = on; q.git_drops = !on }
+
+/// Whether git has to be asked about each hit whether it would leave it out. Not so where it says beforehand which commits count.
+pub fn Query.is_sifted(q: Query) -> bool { q.sifts && !q.only_messages }
 
 /// Whether so many certain hits are all that git needs to print what is asked for.
 pub fn Query.has_enough(q: Query, sure: u64) -> bool { q.max_count >= 0 && !q.reverse && !q.git_drops && sure >= q.max_count.to_u64() }

@@ -35,7 +35,7 @@ import gen_query
 import gen_repo
 import pager
 import prints
-from common import base_env, find_git, new_scratch, pick, quote_all
+from common import LAYOUTS, base_env, find_git, new_scratch, pick, quote_all
 
 HANDED = 125
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -424,6 +424,10 @@ class Worker:
         lacks = want["out"].find(b"fatal: unable to read ")
         if faults and want["code"] == 128 and lacks >= 0 and got["out"].startswith(want["out"][:lacks]):
             self.count["  went on where git stopped"] += 1
+            return
+        # Of a message in UTF-16 git prints what is left in its memory from the files before it.
+        if faults == ["other bytes"] and any(ask(self.o["git"], keys, **other)["out"] != want["out"] for other in LAYOUTS):
+            self.count["  git did not agree with itself"] += 1
             return
         if self.invariants(want): self.count["  git itself: " + "; ".join(self.invariants(want))] += 1
         if faults: self.report(faults, argv, full, where, size, want, got, keys, errors)

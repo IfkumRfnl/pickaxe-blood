@@ -189,6 +189,31 @@ pub struct Question {
     walk: WalkOptions
 }
 
+/// Asks git where the two sides of an `A...B` part. What both have in common is excluded, and then it is a range like any other.
+pub fn Question.part_sides(mut x: Question, place: Place) needs { std.sys.Process } fails { Handoff } {
+    let ids: Vec<u8> = []
+    let flags: Vec<u8> = []
+    for i in 0..x.tip_flags.len() {
+        for m in x.bases_of { if m.0 == i {
+            let two = std.bytes.Bytes.new()
+            for k in [m.0, m.1] { push_hex(mut two, x.tip_ids[k * 20..k * 20 + 20], 40) }
+            let hex = lossy(two)
+            // It fails when they have nothing in common.
+            let said = run_and_read(place.dir, ["merge-base", "--all", hex[0..40].clone(), hex[40..80].clone()], [])?
+            if !said.quiet { fail Handoff { why: "git merge-base has something to say" } }
+            for line in lossy(said.out).lines() {
+                if line.len() != 40 || !push_unhex_oid(line, 0, mut ids) { fail Handoff { why: "git merge-base says something unusual" } }
+                flags.push(UNINTERESTING | BOTTOM)
+            }
+        } }
+        ids.push_bytes(x.tip_ids[i * 20..i * 20 + 20])
+        flags.push(x.tip_flags[i])
+    }
+    x.tip_ids = move ids
+    x.tip_flags = move flags
+    x.bases_of.clear()
+}
+
 /// Whether this is about a stretch of the history that has an end: something is excluded, or all before some day.
 pub fn Question.is_stretch(x: Question) -> bool { x.walk.max_age != -1 || x.tip_flags.any { f => (f & UNINTERESTING) != 0 } }
 
@@ -708,7 +733,7 @@ priv fn Finder.complain(mut f: Finder, q: Query, batch: [u32], found: [u32], lef
 
 /// Drops the hits beyond the last one that is wanted. When git may leave some out, they stay, and git counts.
 pub fn Finder.cut(f: Finder, q: Query, mut hits: Vec<u32>) {
-    if q.max_count >= 0 && !q.reverse && !q.git_drops && f.sure == hits.len() { hits.truncate(q.max_count.to_u64()) }
+    if q.max_count >= 0 && !q.reverse && !q.git_drops && !q.sifts && f.sure == hits.len() { hits.truncate(q.max_count.to_u64()) }
 }
 
 /// Says what git says at the end when there were too many files for renames.
@@ -1248,11 +1273,13 @@ pub fn join_shown(dir: str, args: [str], vars: Option<Vec<str>>, lines: [u8], fo
 
 /// Lets git decide about the doubtful ones of these hits, which come in the same order. If it stops
 /// at one of them with an error, that goes to `trouble`, and the answer has the hits before.
-priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [u32], mut trouble: str) -> Vec<u32> needs { std.sys.Process } fails { Handoff } {
-    let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
+pub fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [u32], mut trouble: str) -> Vec<u32> needs { std.sys.Process } fails { Handoff } {
+    let args: Vec<str> = ["log"]
     for a in q.show_args { args.push(a.clone()) }
     args.push("-s")
     args.push("--format=%H")
+    args.push("--no-walk=unsorted")
+    args.push("--stdin")
     with_paths(q, mut args)
     let yes = Oids.new()
     // Usually all at once. After an error the one is looked for that it is about. That is mostly the first: the texts of files that
