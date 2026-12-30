@@ -697,7 +697,7 @@ Repositories as people have them, `node bench/usual.mjs`. `cloned` is git's own,
 
 ### What could still be faster
 
-Found in a sweep over fifty usual combinations of options, too late for this version. The times are from a machine with other work on it, so they are good for the size of it and no more. The branch `next-later` has all but the last, which was not tried.
+Found in a sweep over fifty usual combinations of options, too late for this version. The times are from a machine with other work on it, so they are good for the size of it and no more. The branch `next-later` has all but the last, which was not tried, and is not to be used as it is: it takes a search text that ends in `mailmap` for an option, and an `A...B` together with `^X` or `--since` can differ from git's where dates run backwards, as git has read commits on the way to the merge bases.
 
 - **`-n` with an option that makes git drop hits** (`--author`, `--grep`, `--diff-filter`). All hits are searched before git has its say. `-Serror --author=a -n3` in Homebrew takes git 44 ms, and this program 951 with an index and 2,400 without one. git reads the message of a commit before it compares anything, and it can do that for us as well: given a few hundred commits at a time it says which of them count, and only those are compared. Of what it can only judge itself it can choose among the first hits, and then among twice as many. That made 36 and 24 ms.
 - **`A...B`.** With an index all of it is loaded for a handful of commits: a second in a project with large generated files, where git takes 5 ms. In a history with odd dates it is left to git. When `git merge-base` has said where the two sides part, it is a stretch of the history like any other: 11 ms.
