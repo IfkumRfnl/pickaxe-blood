@@ -87,7 +87,8 @@ CC=shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
 if CC: subprocess.run([CC,"-o",os.path.join(T,"bin/git"),os.path.join(T,"git.c")],check=True)
 def one(x):
     R,a,ways,watch,number,seen=x; out=[]
-    name=lambda b: re.sub(rb"[^\s']*git-blob-\w+",b"TEMP",b)
+    # The temporary file, and the process that a shell says has crashed: Apple's sed does on some texts.
+    name=lambda b: re.sub(rb"(line \d+:) +\d+ ",rb"\1 PROCESS ",re.sub(rb"[^\s']*git-blob-\w+",b"TEMP",b))
     ask=lambda prog,**more: subprocess.run([prog,"-C",R,"log",*a],capture_output=True,env={**ENV,**seen,**more},timeout=120)
     # What the program hands to git is compared as well, but it does not count: there git is compared with git.
     g=ask(GIT); want=(g.returncode,g.stdout,name(g.stderr))

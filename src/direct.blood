@@ -69,7 +69,8 @@ pub fn Scale.says(x: Scale, now: SoFar, hits: u64, wanted: u64, all: bool) -> Go
         if now.read >= READ { each = now.spent / now.read } else if now.read >= READ_SOME { each += now.searched / now.read }
         now.ahead.read * each / 5 * 3
     }
-    if ahead <= (if x.sure { x.there / 2 * 3 } else { x.there }) { return .ToTheEnd }
+    // What is done in one go is quicker still: every core works on trees that it has unpacked already.
+    if ahead <= x.there / 3 * (if x.sure { 7 } else { 5 }) { return .ToTheEnd }
     if hits >= wanted { return .Back }
     // The more hits are missing the further away is the last one. Whoever wants them all gets the first ones sooner by going on,
     // and the others later.
@@ -297,7 +298,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             scarce = w.part < RARE && (q.max_count < 0 || known.hits == 0)
             let each = if known.compared >= COMPARED { known.spent / known.compared } else { 30_000 + bytes / 2 }
             // The second time a part of the other way is behind us already.
-            let there = if again { w.price() / 3 * 2 } else { w.price() }
+            let there = if again { w.price() / 10 * 9 } else { w.price() }
             let x = Scale {
                 there: there / 100 * st.sizes.price, before: known.spent - std.num.min(commits.work(), known.spent), size: bytes, commits: w.commits, each, sure: false,
             }

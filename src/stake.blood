@@ -65,7 +65,7 @@ priv fn share(there: u64, slow: bool, z: Sizes) -> (u64, u64) {
 /// For a search in a few files. The direct way goes on where the look ends, so nothing is lost with it. `spent`: what the first
 /// commits have cost already, and `w`: what the index says, if there is one.
 pub fn Stake.narrow(spent: u64, slow: bool, w: Option<Weight>, packs: u64, z: Sizes) -> Stake {
-    let (base, most) = share(if w is .Some(w) { w.price() / 100 * z.price } else { std.u64.MAX }, slow, z)
+    let (base, most) = share(if w is .Some(w) { w.worth(z) } else { std.u64.MAX }, slow, z)
     if w is .Some(w) {
         // The rarer the text the further away it is likely to be. In a small repository all of this is hardly anything.
         base = std.num.max(base, z.look / 4 * 5) / 100 * (if w.price() < 5_000_000 { 100 } else { w.part })
@@ -79,6 +79,10 @@ pub fn Stake.narrow(spent: u64, slow: bool, w: Option<Weight>, packs: u64, z: Si
 /// the tables, to walk the history, and to read those of the blocks that may hold the text and speak of these files, which are few of
 /// them. And then there are the files of merges, if it has not needed them before.
 pub fn Weight.price(w: Weight) -> u64 { 2_000_000 + w.commits * 70 + w.tables + w.some / 56 + w.gaps * 5_000 }
+
+/// The same for a first look. What that finds is on the screen at once, and most readers wait for the first few hits only, so it may cost
+/// more than what is only over sooner.
+pub fn Weight.worth(w: Weight, z: Sizes) -> u64 { w.price() / 100 * z.price / 2 * 5 }
 
 /// What the index says about the texts of a search, if there is one. It is asked once.
 pub fn Known.weigh(mut k: Known, mut store: IndexFiles, probe: Probe, limited: bool, z: Sizes) -> Option<Weight> needs { std.sys.Fs } {
@@ -100,7 +104,7 @@ pub fn Stake.ask(st: Store, weight: Option<Weight>, all: bool, wanted: u64, limi
     match weight {
         .Some(w) => {
             if !limited { return if all { Stake.of_all(w, st.sizes.look) } else { Stake.of(w, st.sizes.bet) } }
-            let there = w.price() / 100 * st.sizes.price
+            let there = w.worth(st.sizes)
             let s = Stake.of(w, st.sizes.bet)
             if !all {
                 // What it finds is lost when that is not enough, and many hits are hardly all near.

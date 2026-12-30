@@ -29,6 +29,11 @@ if o.seed % 2:   # every other seed: the same history without a commit-graph and
     scratch = new_scratch("plain-")
     atexit.register(shutil.rmtree, scratch, True)
     o.repo = plain_copy(find_git(git), os.path.abspath(o.repo), os.path.join(scratch, "r"))
+    if o.seed % 4 == 3:   # or with one as `git gc` leaves it: no changed-path filters, and the newest commits are not in it
+        plain = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        line = subprocess.run([git, "-C", o.repo, "rev-list", "HEAD"], env=plain, capture_output=True, check=True).stdout.split()
+        old = line[random.Random(o.seed).choice([0, 5, 300, len(line) // 30, len(line) // 4]) % len(line)]
+        subprocess.run([git, "-C", o.repo, "commit-graph", "write", "--stdin-commits", "--no-changed-paths"], input=old + b"\n", env=plain, check=True, stderr=subprocess.DEVNULL)
 cache = os.path.abspath(o.cache) if o.cache else tempfile.mkdtemp(prefix="limits-")
 env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PICKAXE_", "LC_", "LANG"))}
 env.update(PATH=os.path.dirname(git) + ":" + env["PATH"], LC_ALL="C", TZ="UTC", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", PICKAXE_NO_GIT="1", PICKAXE_CACHE_DIR=cache)

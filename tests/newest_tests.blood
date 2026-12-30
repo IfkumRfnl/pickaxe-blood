@@ -78,7 +78,7 @@ test "stake: a search for all hits looks at the newest first only where the tabl
     assert Stake.of_all(rare, 1_500_000).now(ENDLESS, ENDLESS) == 0
 }
 
-test "stake: in a few files a rare text gets less of a look, and never more than the index costs" {
+test "stake: in a few files a rare text gets less of a look, and without a hit never more than the index costs" {
     let z = Sizes.usual()
     let common = Weight { some: 400_000_000, total: 410_000_000, tables: 20_000_000, commits: 55_000, gaps: 0, part: 99 }
     let rare = Weight { some: 4_000_000, total: 410_000_000, tables: 20_000_000, commits: 55_000, gaps: 0, part: 1 }
@@ -86,8 +86,9 @@ test "stake: in a few files a rare text gets less of a look, and never more than
     for slow in [false, true] {
         for found in 0u64..5 {
             let s = Stake.narrow(1000, slow, .Some(common), 150_000_000, z)
-            assert s.now(found, 5) <= common.price() + 1000 && s.now(found + 1, 5) >= s.now(found, 5)
+            assert s.now(found, 5) <= common.worth(z) + 1000 && s.now(found + 1, 5) >= s.now(found, 5)
         }
+        assert Stake.narrow(1000, slow, .Some(common), 150_000_000, z).now(0, 5) <= common.price() / 2
     }
     // Without a graph the look is worth more, and where there is no index as well.
     assert Stake.narrow(0, true, .None, 150_000_000, z).now(0, 5) > Stake.narrow(0, false, .None, 150_000_000, z).now(0, 5)
@@ -130,11 +131,13 @@ test "scale: with filters it is known beforehand how much there is to do" {
     assert file.says(start, 0, 5, false) is .ToTheEnd
     assert file.says(SoFar { ahead: ahead(40_000, .Some(3_000)), ..start }, 0, 0, false) is .Back
     // To go by a very long history takes its time, even if nothing in it counts.
-    assert file.says(SoFar { ahead: ahead(500_000, .Some(0)), ..start }, 0, 0, false) is .Back
+    assert file.says(SoFar { ahead: ahead(700_000, .Some(0)), ..start }, 0, 0, false) is .Back
     // What was guessed to be the shorter way once is not left for a guess that is a little off.
-    let now = SoFar { spent: 10_000_000, searched: 0, compared: 100, read: 5000, slow: false, ahead: ahead(35_000, .Some(500)) }
+    let now = SoFar { spent: 10_000_000, searched: 0, compared: 100, read: 5000, slow: false, ahead: ahead(35_000, .Some(900)) }
     assert file.says(now, 0, 0, false) is .Back
     assert Scale { sure: true, ..file }.says(now, 0, 0, false) is .ToTheEnd
+    // All that is left in one go takes less time for what it unpacks: 45 against 40 is still the shorter way, and 78 is not.
+    assert file.says(SoFar { ahead: ahead(35_000, .Some(500)), ..now }, 0, 0, false) is .ToTheEnd
     // Nothing is left, whatever it has cost.
     assert file.says(SoFar { spent: 900_000_000, searched: 0, compared: 5000, read: 80_000, slow: false, ahead: ahead(0, .Some(0)) }, 0, 5, false) is .ToTheEnd
 }
