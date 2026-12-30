@@ -209,8 +209,9 @@ def disagrees_with_itself(asker, query, want):
     no answer may depend."""
     env = asker.env
     try:
-        for fill in ("85", "170"):
-            asker.env = {**env, "MALLOC_PERTURB_": fill}
+        # The last one puts the texts elsewhere, so that something else lies behind them.
+        for other in ({"MALLOC_PERTURB_": "85"}, {"MALLOC_PERTURB_": "170"}, {"GLIBC_TUNABLES": "glibc.malloc.mmap_threshold=4096"}):
+            asker.env = {**env, **other}
             if not asker.git(query, fresh=True).same(want):
                 return True
     finally:
