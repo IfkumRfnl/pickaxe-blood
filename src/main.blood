@@ -208,21 +208,8 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
         let r = Reader.new(sizes.reader(16_000_000))
         watch.lap("packs")
         let question = Question.read(mut q, place, st, mut r)?
-        if question.bases_of.len() > 0 && question.limits.is_empty() { question.part_sides(place)? }
         let known = Known.new()
-        // git looks for what `--grep` names in notes as well, if it shows them.
-        let noted = q.messages.len() > 0 && question.refs.lookup("refs/notes/commits")? is .Some(_)
-        // Under path limits commits come one by one, so it is asked about the hits only.
-        if noted || !question.limits.is_empty() { q.messages.clear(); q.only_messages = false }
-        let sifts = q.git_drops && q.max_count > 0 && !q.reverse && !noted
-        if sifts { q.sift(true) }
-        // When it has said which messages count, nothing is left for it to do but to mark in colours what it has found in them.
-        let does = q.git_does.clone()
-        if q.only_messages && !q.shape.colours.are_on() && (sifts || is_whole(q, question)) { q.git_does = "" }
-        let told = run_direct(false, q, question, style, place, st, names, from, mut store, mut r, mut sink, mut known, mut shows)?
-        q.git_does = move does
-        if sifts { q.sift(false) }
-        if told is .Some(code) { .Ok(code) } else {
+        if run_direct(false, q, question, style, place, st, names, from, mut store, mut r, mut sink, mut known, mut shows)? is .Some(code) { .Ok(code) } else {
             store.find()
             if !fresh_index { store.open(sizes) }
             let files = [store.maps[k].view_of() for k in 0..(if fresh_index { 0 } else { store.names.len() })]
