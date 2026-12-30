@@ -19,7 +19,7 @@ from collections import Counter
 
 import gen_repo
 import prints
-from common import SETTINGS, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run, side_job
+from common import LAYOUTS, SETTINGS, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run, side_job
 from compare import difference, first_difference, same_family
 
 now, numbers = time.time, itertools.count()
@@ -188,8 +188,8 @@ def prints_leftovers(both, q, want):
     columns for a name."""
     env = both.env
     try:
-        for fill in ("85", "170"):
-            both.env = {**env, "MALLOC_PERTURB_": fill}
+        for other in LAYOUTS:
+            both.env = {**env, **other}
             if not both.git(q).same(want):
                 return True
     finally:

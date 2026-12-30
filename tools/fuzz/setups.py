@@ -351,7 +351,7 @@ mk A 1700000500; mk B 1700000100 A; mk C 1700000900 B; mk D 1700000050 B; mk E 1
 
 HEAD = """set -e
 n=1700000000
-c() { n=$((n+60)); GIT_AUTHOR_DATE="${GIT_AUTHOR_DATE:-$n +0000}" GIT_COMMITTER_DATE="$n +0000" git commit -q -m "$1"; }
+c() { n=$((n+60)); GIT_AUTHOR_DATE="${GIT_AUTHOR_DATE:-$n +0000}" GIT_COMMITTER_DATE="$n +0000" git -c maintenance.auto=false commit -q -m "$1"; }
 """
 
 

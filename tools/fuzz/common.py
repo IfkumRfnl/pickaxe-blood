@@ -206,6 +206,11 @@ class Result:
         return None
 
 
+# git prints memory that it never set, of a message in UTF-16 and of some damaged objects. With these the C library puts something else
+# there, or the text elsewhere, and an answer that depends on it says nothing about the program.
+LAYOUTS = ({"MALLOC_PERTURB_": "85"}, {"MALLOC_PERTURB_": "170"}, {"GLIBC_TUNABLES": "glibc.malloc.mmap_threshold=4096"}, {"GLIBC_TUNABLES": "glibc.malloc.mmap_threshold=100000000"})
+
+
 def run_program(argv, env, cwd, timeout, **kw):
     """`run` for the program, and how many gits it started for single commits. What those say is git's own answer, so a question that needs
     one tells less about the program."""

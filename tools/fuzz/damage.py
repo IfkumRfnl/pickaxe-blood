@@ -18,7 +18,7 @@ import zlib
 
 import prints
 import settling
-from common import Settings, base_env, find_git, new_scratch, pick, quote_all, run
+from common import LAYOUTS, Settings, base_env, find_git, new_scratch, pick, quote_all, run
 
 
 def went(git, env, work):
@@ -145,7 +145,7 @@ def main():
                 count["handed to git" if got.handed is not None else "git ends well" if want.code == 0 else "git stops"] += 1
                 if not is_right(want, got, before):
                     # Of an object that says it is longer than it is git prints memory that it never set.
-                    if len({run([git] + args, {**env, "MALLOC_PERTURB_": fill}, work).out for fill in ("85", "170")}) > 1:
+                    if len({want.out, *(run([git] + args, {**env, **other}, work).out for other in LAYOUTS)}) > 1:
                         count["git does not agree with itself"] += 1
                         continue
                     count["DIFFERENT"] += 1

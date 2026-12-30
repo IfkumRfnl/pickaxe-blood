@@ -42,7 +42,7 @@ import time
 import gen_query
 import gen_repo
 import prints
-from common import SETTINGS, Result, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run, run_program
+from common import LAYOUTS, SETTINGS, Result, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run, run_program
 
 TIMEOUT = 30
 
@@ -209,8 +209,7 @@ def disagrees_with_itself(asker, query, want):
     no answer may depend."""
     env = asker.env
     try:
-        # The last one puts the texts elsewhere, so that something else lies behind them.
-        for other in ({"MALLOC_PERTURB_": "85"}, {"MALLOC_PERTURB_": "170"}, {"GLIBC_TUNABLES": "glibc.malloc.mmap_threshold=4096"}):
+        for other in LAYOUTS:
             asker.env = {**env, **other}
             if not asker.git(query, fresh=True).same(want):
                 return True
