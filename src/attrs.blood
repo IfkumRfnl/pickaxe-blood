@@ -261,6 +261,8 @@ priv fn Attributes.way_to_disk(a: Attributes, path: [u8], base: u64) -> u64 {
     }
     let filtered = a.value_of(path, base, "filter") != UNSPECIFIED
     for s in a.to_disk { if filtered || !s.starts_with("filter.") { b.push_str(s); b.push_byte(0) } }
+    // A filter may be told the whole name of the file.
+    if filtered { b.push_bytes(path) }
     if b.len() == 0 { 0 } else { checksum(b, 17) }
 }
 

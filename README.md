@@ -64,13 +64,13 @@ function git {
                         width=${COLUMNS:-$(stty size 2>/dev/null </dev/tty | cut -d' ' -f2)}
                         set -o pipefail
                         GIT_PAGER_IN_USE=1 COLUMNS=$width command pickaxe "$@" | {
-                            pager=${pager:-$(command git "${dirs[@]}" config --default '' --get pager.log)}
+                            pager=${pager:-$(command git "${dirs[@]}" config --type=bool-or-str --default true --get pager.log)}
                             case $pager in
-                                cat|false|no|off|0) pager=cat ;;
-                                ''|true|yes|on|1) pager=$(command git "${dirs[@]}" var GIT_PAGER) ;;
+                                cat|false) pager=cat ;;
+                                true) pager=$(command git "${dirs[@]}" var GIT_PAGER) ;;
                                 *) pager=${GIT_PAGER-$pager} ;;
                             esac
-                            LESS=${LESS-FRX} LV=${LV--c} sh -c "$pager"
+                            LESS=${LESS-FRX} LV=${LV--c} sh -c "${pager:-cat}"
                         }
                     )
                     return ;;

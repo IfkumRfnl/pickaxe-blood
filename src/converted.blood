@@ -8,7 +8,7 @@
 /// this, `diff.*.cachetextconv`.
 namespace pickaxe
 
-const TEXTS_HEAD: str = "pickaxe-converted-1\n"
+const TEXTS_HEAD: str = "pickaxe-converted-2\n"
 
 /// A version at a path.
 @derive(Copy)
@@ -33,6 +33,9 @@ priv fn key_of(oid: [u8], path: [u8], driver: str, way: u64, config: Config) -> 
     b.push_str(driver)
     b.push_byte(0)
     b.push_str(config.get("diff.$driver.textconv") ?? "")
+    b.push_byte(0)
+    // Then git answers with a text of its own keeping, whatever has changed since.
+    b.push_str(config.get("diff.$driver.cachetextconv") ?? "")
     b.push_byte(0)
     b.push_bytes(path[from..])
     if way != 0 { b.push_byte(0); b.push_u64_le(way) }

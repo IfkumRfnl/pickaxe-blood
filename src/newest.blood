@@ -529,7 +529,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         // many branches it has to compare one commit after the other before it gets anywhere, which the direct way does on all cores,
         // so it only looks at the first few milliseconds of them.
         if endless && graph.len() > 0 && within is .Some(n) {
-            if question.tip_flags.len() > 100 { stake = Stake { base: l.work() + st.sizes.look * 2, most: 0, gap: 0 } }
+            if question.tip_flags.len() > 100 { stake = Stake { base: l.work() + st.sizes.look * 2, most: st.sizes.look * 16, gap: st.sizes.look * 4 } }
             else if n <= 1 && l.commits.total < st.sizes.long { stake = Stake { base: l.work() + st.sizes.glance, most: 0, gap: 0 }; l.stuck = true }
         }
         watch.lap(if narrow { "a look at the limits" } else { "asking the filter" })
