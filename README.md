@@ -45,39 +45,26 @@ Revisions, ranges, `--all`, paths, dates, formats and the rest of `git log` work
 
 ## Let `git log` use it
 
-git does not let anyone replace `git log`, but your shell does. With this in `~/.bashrc` or `~/.zshrc`, `git log -S` and `git log -G` are answered by `pickaxe` and every other command by git, for you and for coding agents whose shell loads that file. In a terminal the hits come through your pager, in colour and with the names of branches as from git, and what goes to a pipe or a file stays plain:
+On a terminal the hits come through the pager that git would start, in colour, with the names of branches, and as wide as the window. What goes to a pipe or a file stays plain.
+
+git does not let anyone replace `git log`, but your shell does. With this in `~/.bashrc` or `~/.zshrc`, `git log -S` and `git log -G` are answered by `pickaxe` and every other command by git, for you and for coding agents whose shell loads that file:
 
 ```sh
 # `git log -S` and `git log -G` are answered by pickaxe, everything else by git.
 function git {
-    local a dir= log= pager= dirs=(-C .)
+    local a log= skip=
     for a in "$@"; do
-        if [ -n "$dir" ]; then dir=; dirs+=(-C "$a")
-        elif [ -z "$log" ]; then
-            case $a in -C) dir=1 ;; -P|--no-pager) pager=cat ;; log) log=1 ;; *) break ;; esac
-        else
-            case $a in
-                --) break ;;
-                -S*|-G*)
-                    if [ ! -t 1 ]; then command pickaxe "$@"; return; fi
-                    (
-                        width=${COLUMNS:-$(stty size 2>/dev/null </dev/tty | cut -d' ' -f2)}
-                        set -o pipefail
-                        GIT_PAGER_IN_USE=1 COLUMNS=$width command pickaxe "$@" | {
-                            pager=${pager:-$(command git "${dirs[@]}" config --type=bool-or-str --default true --get pager.log)}
-                            case $pager in
-                                cat|false) pager=cat ;;
-                                true) pager=$(command git "${dirs[@]}" var GIT_PAGER) ;;
-                                *) pager=${GIT_PAGER-$pager} ;;
-                            esac
-                            LESS=${LESS-FRX} LV=${LV--c} sh -c "${pager:-cat}"
-                        }
-                    )
-                    return ;;
-            esac
-        fi
+        case $skip/$log/$a in
+            1/*) skip= ;;
+            //-C|//-c|//--git-dir|//--work-tree) skip=1 ;;
+            //log) log=1 ;;
+            /1/-S*|/1/-G*) log=ours; break ;;
+            //|//[!-]*|/1/--) break ;;
+        esac
     done
-    command git "$@"
+    if [ "$log" != ours ]; then (unset -f git; exec git "$@")
+    elif [ -t 1 ]; then PICKAXE_TERMINAL=1 pickaxe "$@"
+    else pickaxe "$@"; fi
 }
 ```
 

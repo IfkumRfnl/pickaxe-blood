@@ -13,6 +13,10 @@ pub struct Config {
     attributes: Option<Vec<str>>
     /// git's version, 2098 for 2.98.
     version: u64
+    /// The pager that git was built with, if that is known.
+    pager: str = ""
+    /// A pager is named in the settings of a linked worktree. git reads those too late for it.
+    pager_too_late: bool = false
 }
 
 /// The settings that count in a repository, or a `Handoff` if git does not trust it, is too old or
@@ -30,6 +34,7 @@ pub fn Config.open(dir: str, repo: Repo, home: str) -> Config
         if is_named_safe(s.safe, if repo.work_tree.is_empty() { repo.git_dir } else { repo.work_tree }) || standing.is_known(notes) {
             let c = Config.parse(s.listing)
             c.version = git.version
+            c.pager = git.pager.clone()
             return c.with_attributes(git)
         }
     }
@@ -39,14 +44,16 @@ pub fn Config.open(dir: str, repo: Repo, home: str) -> Config
     c.version = version_number(said.version)
     if home.is_empty() || git.key.is_empty() { return c.with_attributes(git) }
     if !git.known {
-        if ask_places(dir)? is .Some((config, attributes)) {
+        if ask_places(dir)? is .Some((config, attributes, pager)) {
             git.known = true
             git.version = version_number(said.version)
             git.system_config = config
             git.system_attributes = attributes
+            git.pager = pager
             git.note(home, said.version)
         }
     }
+    c.pager = git.pager.clone()
     if c.local {
         // The question also checks our own reading. Twice, in case the files changed in between.
         ours = git.read_alone(dir, repo)
@@ -109,23 +116,25 @@ priv fn ask_settings(dir: str) -> Listing needs { std.sys.Process, std.sys.Env }
     Listing { listing, version }
 }
 
-/// Where this git looks for the settings and the attributes of the system, with nothing in the
+/// Where this git looks for the settings and the attributes of the system, and which pager it takes, with nothing in the
 /// environment to say otherwise. Asked outside any repository, whose settings do not belong here.
-priv fn ask_places(dir: str) -> Option<(str, str)> needs { std.sys.Process, std.sys.Env } fails { Handoff } {
+priv fn ask_places(dir: str) -> Option<(str, str, str)> needs { std.sys.Process, std.sys.Env } fails { Handoff } {
     let nobody: str = "nobody"
     let .Some((out, told)) = run_changed(dir, ["var", "-l"],
-        ["GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_ATTR_NOSYSTEM", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG"],
+        ["GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_ATTR_NOSYSTEM", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG", "GIT_PAGER", "PAGER"],
         [("GIT_DIR", "$dir/no such repository"), ("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_AUTHOR_NAME", nobody.clone()), ("GIT_AUTHOR_EMAIL", nobody.clone()),
             ("GIT_COMMITTER_NAME", nobody.clone()), ("GIT_COMMITTER_EMAIL", nobody.clone())])? else { return .None }
     if !told.is_empty() { return .None }
     let config = ""
     let attributes = ""
+    let pager = ""
     for l in lossy(out).lines() {
         if l.starts_with("GIT_CONFIG_SYSTEM=") { config = l[18..].clone() }
         if l.starts_with("GIT_ATTR_SYSTEM=") { attributes = l[16..].clone() }
+        if l.starts_with("GIT_PAGER=") { pager = l[10..].clone() }
     }
     if config.is_empty() || attributes.is_empty() || config.contains("\u{FFFD}") || attributes.contains("\u{FFFD}") { return .None }
-    .Some((config, attributes))
+    .Some((config, attributes, pager))
 }
 
 /// A variable of the environment, empty when it is not set.
@@ -263,6 +272,7 @@ pub fn Config.parse(text: [u8]) -> Config {
         c.keys.push(lossy(text[scope + 1..line]))
         c.values.push(if line < end { lossy(text[line + 1..end]) } else { "true" })
         c.alone.push(line == end)
+        if std.bytes.eq(text[at..scope], b"worktree") && ["core.pager", "pager.log"].any({ k => k == c.keys[c.keys.len() - 1] }) { c.pager_too_late = true }
         at = end + 1
     }
     c

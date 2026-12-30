@@ -3,89 +3,136 @@ namespace pickaxe
 
 priv fn word(w: str) -> std.bytes.Bytes { std.text.into_bytes(w.clone()) }
 
-/// The command as git wants it: `pickaxe -C dir -Stext` leaves out the word `log`.
-priv fn git_words(words: Vec<std.bytes.Bytes>) -> Vec<std.bytes.Bytes> {
-    let ours: u64 = 0
-    while ours < words.len() {
-        if std.bytes.eq(words[ours], b"-C") && ours + 1 < words.len() { ours += 2 }
-        else if std.bytes.eq(words[ours], b"--no-pager") { ours += 1 }
-        else { break }
-    }
-    // Other options of git itself may stand before a `log`.
-    let k = ours
-    while k < words.len() {
-        let w: [u8] = words[k]
-        if std.bytes.eq(w, b"-C") || std.bytes.eq(w, b"-c") || std.bytes.eq(w, b"--git-dir") || std.bytes.eq(w, b"--work-tree") || std.bytes.eq(w, b"--namespace") || std.bytes.eq(w, b"--config-env") || std.bytes.eq(w, b"--attr-source") { k += 2; continue }
+/// What stands before the arguments of `git log`.
+pub struct Opening {
+    /// Where those begin, and whether there is a `log` in front of them.
+    first: u64
+    whole: bool
+    /// Each `-C`.
+    dirs: Vec<str>
+    /// The last of `--paginate` and `--no-pager`.
+    paginate: Option<bool>
+    /// An option of git itself that this program does not have.
+    other: str
+}
+
+/// `pickaxe -C dir -Stext` leaves out the word `log`. Where it is there, any option of git itself may stand before it.
+pub fn Opening.read(args: [str]) -> Opening {
+    let k: u64 = 0
+    let o = Opening { first: 0, whole: false, dirs: [], paginate: .None, other: "" }
+    while k < args.len() {
+        let a = args[k]
+        if a == "-C" || a == "-c" || a == "--git-dir" || a == "--work-tree" || a == "--namespace" || a == "--config-env" || a == "--attr-source" || a == "--shallow-file" { k += 2; continue }
         let plain = ["-p", "-P", "--paginate", "--no-pager", "--bare", "--no-replace-objects", "--no-lazy-fetch", "--no-optional-locks", "--no-advice",
-            "--literal-pathspecs", "--no-literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs"].any { o => std.bytes.eq(w, o) }
-            || ["--git-dir=", "--work-tree=", "--namespace=", "--config-env=", "--exec-path=", "--attr-source="].any { o => starts_with_at(w, 0, o) }
+            "--literal-pathspecs", "--no-literal-pathspecs", "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs"].any { x => x == a }
+            || ["--git-dir=", "--work-tree=", "--namespace=", "--config-env=", "--exec-path=", "--attr-source="].any { x => a.starts_with(x) }
         if !plain { break }
         k += 1
     }
-    let whole = k < words.len() && std.bytes.eq(words[k], b"log")
+    o.whole = k < args.len() && args[k] == "log"
+    let end = k
+    k = 0
+    while k < args.len() && (!o.whole || k < end) {
+        let a = args[k]
+        if a == "-C" && k + 1 < args.len() { o.dirs.push(args[k + 1].clone()); k += 2; continue }
+        if a == "--no-pager" || (o.whole && a == "-P") { o.paginate = .Some(false) }
+        else if !o.whole { break }
+        else if a == "-p" || a == "--paginate" { o.paginate = .Some(true) }
+        else { o.other = a.clone(); break }
+        k += 1
+    }
+    o.first = if o.whole { end + 1 } else { k }
+    o
+}
+
+/// The command as git wants it.
+pub fn git_words(words: Vec<std.bytes.Bytes>) -> Vec<std.bytes.Bytes> {
+    let o = Opening.read([lossy(w) for w in words])
     let argv: Vec<std.bytes.Bytes> = []
     argv.push(word("git"))
     for i in 0..words.len() {
-        if i == ours && !whole { argv.push(word("log")) }
+        if i == o.first && !o.whole { argv.push(word("log")) }
         argv.push(words[i].clone())
     }
-    if ours == words.len() { argv.push(word("log")) }
+    if o.first == words.len() && !o.whole { argv.push(word("log")) }
     argv
 }
 
 /// Hands the whole command to git, in place of us.
-priv fn run_git(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+pub fn git_exit(words: Vec<std.bytes.Bytes>) -> std.sys.Exit needs { std.sys.Process, std.sys.Stdio } {
     let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
-    try {
-        match std.sys.run_raw_inherit(std.sys.RawCommand { argv: git_words(words), cwd: "" }, options)? {
-            .Code { code } => code,
-            .Signal { number } => 128 + number,
-            .Unknown => 128,
-        }
-    } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("pickaxe: git does not run"); 127 } }
+    try { std.sys.run_raw_inherit(std.sys.RawCommand { argv: git_words(words), cwd: "" }, options)? } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("pickaxe: git does not run"); .Code { code: 127 } }
+    }
+}
+
+pub fn run_git(words: Vec<std.bytes.Bytes>) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    match git_exit(words) { .Code { code } => code, .Signal { number } => 128 + number, .Unknown => 128 }
+}
+
+/// With PICKAXE_NO_GIT set.
+pub fn say_why(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("pickaxe: handed to git: $why")
+    125
 }
 
 /// Some output is out already when git has to take over: git starts from the beginning, and what
 /// has been printed is left out of what it says.
-priv fn run_git_from(args: [str], sent: u64, sum: u64) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+priv fn run_git_from(args: [str], sent: u64, sum: u64, screen: Option<view Screen>) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let vars: Option<Vec<str>> = .None
+    if screen is .Some(s) {
+        vars = s.vars_for_git()
+        // A pager gets both streams of git, and in the order in which it writes.
+        if s.joins_errors() is .Some(warning) { if git_from(args, sent, sum, vars, warning, true) is .Some(code) { return code } }
+    }
+    if git_from(args, sent, sum, vars, "", false) is .Some(code) { return code }
+    std.sys.Stdio.eprintln("pickaxe: stopped halfway: the repository changed during the search")
+    128
+}
+
+/// Nothing when git says something else at first than what has been printed. `vars`: its variables, if a terminal has a say in
+/// them. `joined`: with its stderr in between, and `before` at the very beginning, which has been said as well.
+priv fn git_from(args: [str], sent: u64, sum: u64, vars: Option<Vec<str>>, before: str, joined: bool) -> Option<u8> needs { std.sys.Process, std.sys.Stdio } {
     let words = [word(a) for a in args]
     let cmd = std.sys.command("git")
     let first = true
     for w in git_words(words) { if !first { std.sys.arg(mut cmd, lossy(w)) }; first = false }
+    cmd.env = vars.clone()
+    let options = std.sys.SpawnOptions.piped()
+    if joined { options.stderr = .MergeStdout }
     try {
-        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        let child = std.sys.spawn_io(cmd, options)?
         child.close_stdin()
         let seen: u64 = 0
         let its: u64 = 0
         let out = std.bytes.Bytes.new()
-        let same = true
+        while out.len() < before.len() && (child.read_stdout_some(mut out) ?? 0) > 0 {}
+        let from = before.len()
+        let same = starts_with_at(out, 0, before)
         // Nobody reads any more, or there is no room for more.
         let gone = false
         let failure = ""
-        while (child.read_stdout_some(mut out) ?? 0) > 0 {
-            let skip = std.num.min(sent - seen, out.len())
-            its = add_to_sum(its, out.view_of()[0..skip])
+        while same && (out.len() > from || (child.read_stdout_some(mut out) ?? 0) > 0) {
+            let skip = std.num.min(sent - seen, out.len() - from)
+            its = add_to_sum(its, out.view_of()[from..from + skip])
             seen += skip
             if seen == sent {
                 if its != sum { same = false; break }
                 let rest = std.bytes.Bytes.new()
-                rest.push_bytes(out.view_of()[skip..])
+                rest.push_bytes(out.view_of()[from + skip..])
                 try { std.sys.Stdio.write_out(rest)? } catch { std.sys.IoError { kind, .. } => { gone = true; if !is_gone(kind) { failure = write_failure(kind) } } }
                 if gone { break }
             }
             out.clear()
+            from = 0
         }
-        if !same || seen < sent {
-            child.abort()
-            std.sys.Stdio.eprintln("pickaxe: stopped halfway: the repository changed during the search")
-            return 128
-        }
+        if !same || seen < sent { child.abort(); return .None }
         let end = std.sys.IoChild.close(move child)?
         std.sys.Stdio.write_err_bytes(end.stderr) ?? ()
         // Git may be done with all of it by now, and content.
-        if !failure.is_empty() { std.sys.Stdio.eprintln(failure); return 128 }
-        match end.status { .Code { code } => code, .Signal { number } => 128 + number, .Unknown => 128 }
-    } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("pickaxe: git does not run"); 127 } }
+        if !failure.is_empty() { std.sys.Stdio.eprintln(failure); return .Some(128) }
+        .Some(match end.status { .Code { code } => code, .Signal { number } => 128 + number, .Unknown => 128 })
+    } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("pickaxe: git does not run"); .Some(127) } }
 }
 
 /// With core.precomposeunicode git on macOS turns `e` and a combining accent in its arguments into
@@ -99,18 +146,15 @@ pub fn stays_composed(text: str) -> bool {
     true
 }
 
-/// Everything up to the search itself.
-priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
+/// Everything up to the search itself. `screen`: the terminal, if the answer goes to one.
+priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<view Screen>) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let watch = Stopwatch.start()
+    let o = Opening.read(args)
+    if !o.other.is_empty() { fail Handoff { why: "${o.other} stands before log" } }
     let dir = "."
-    let i: u64 = 0
-    while i < args.len() {
-        if args[i] == "-C" && i + 1 < args.len() { dir = if args[i + 1].is_empty() { dir.clone() } else { join(dir, args[i + 1]) }; i += 2 }
-        else if args[i] == "--no-pager" { i += 1 }
-        else { break }
-    }
-    if i < args.len() && args[i] == "log" { i += 1 }
+    for d in o.dirs { dir = if d.is_empty() { dir.clone() } else { join(dir, d) } }
+    let i = o.first
     for a in args {
         if a.contains("\u{FFFD}") { fail Handoff { why: "an argument is not UTF-8" } }
         if std.os.target() is .MacOs && !stays_composed(a) { fail Handoff { why: "an argument with characters that macOS may put together" } }
@@ -128,6 +172,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
     config.refuse_special()?
     config.refuse_homeless()?
     repo.check_place(config)?
+    let vars: Option<Vec<str>> = match screen { .Some(s) => .Some(s.settle(o.paginate, mut config, repo, full)?), .None => .None }
     let own = config.keys.any { k => k.starts_with("pretty.") }
     let style = try {
         Style.new(PrettyConfig {
@@ -140,10 +185,11 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
         let english = DateLocale.Messages.is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), "", env_or_empty("LANG"), env_or_empty("LANGUAGE"))
         if !english || !q.git_does.is_empty() { fail Handoff { why: "git has something to say about core.fsyncObjectFiles" } }
         // It was good advice for years, and is still in many settings.
-        sink.word = "warning: core.fsyncObjectFiles is deprecated; use core.fsync instead"
+        let warning = "warning: core.fsyncObjectFiles is deprecated; use core.fsync instead"
+        if screen is .Some(s) { s.warn_first(warning) } else { sink.word = warning }
     }
     watch.lap("settings")
-    let place = Place { dir: full, repo: move repo, config: move config, now: std.sys.Clock.wall().ns / 1_000_000_000 }
+    let place = Place { dir: full, repo: move repo, config: move config, now: std.sys.Clock.wall().ns / 1_000_000_000, vars: move vars }
 
     let dirs = object_dirs(place.repo)?
     let store = IndexFiles.new(home, place.repo)
@@ -177,28 +223,30 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink) -> u8
     match answer { .Ok(code) => code, .Err(e) => fail e }
 }
 
+/// Answers, or says why git has to. Then nothing has been printed.
+pub fn respond(args: [str], screen: Option<view Screen>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
+    let sink = Sink.new()
+    let first = try search(args, false, mut sink, screen)
+    if first is .Err(e) { if (e.why == INDEX_DAMAGED || e.why == OBJECT_MISSING) && !sink.started {
+        // What git has shown of the first hits may wait there to be printed.
+        sink.start_over()
+        first = try search(args, true, mut sink, screen)
+    } }
+    // Whoever was reading has had enough.
+    if first is .Err(e) { if e.why == HALTED { sink.speak(); return sink.failed } }
+    match first {
+        .Ok(code) => { sink.speak(); code },
+        // Too late to start over, so not even PICKAXE_NO_GIT can keep git out.
+        .Err(e) => { if !sink.started { fail e }; run_git_from(args, sink.sent, sink.sum, screen) },
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, std.sys.Threads.Live } {
-        let sink = Sink.new()
-        let args = std.os.args()
-        let first = try search(args, false, mut sink)
-        if first is .Err(e) { if (e.why == INDEX_DAMAGED || e.why == OBJECT_MISSING) && !sink.started {
-            // What git has shown of the first hits may wait there to be printed.
-            sink.start_over()
-            first = try search(args, true, mut sink)
-        } }
-        // Whoever was reading has had enough.
-        if first is .Err(e) { if e.why == HALTED { sink.speak(); return sink.failed } }
-        try { match first { .Ok(code) => { sink.speak(); code }, .Err(e) => fail e } } catch {
-            Handoff { why } => {
-                // Too late to start over, so not even PICKAXE_NO_GIT can keep git out.
-                if sink.started { return run_git_from(args, sink.sent, sink.sum) }
-                if std.sys.Env.var("PICKAXE_NO_GIT") is .Some(_) {
-                    std.sys.Stdio.eprintln("pickaxe: handed to git: $why")
-                    return 125
-                }
-                run_git(std.os.args_bytes())
-            },
+        if on_terminal() { return run_on_terminal(std.os.args(), std.os.args_bytes()) }
+        try { respond(std.os.args(), .None)? } catch {
+            Handoff { why } => if std.sys.Env.var("PICKAXE_NO_GIT") is .Some(_) { say_why(why) } else { run_git(std.os.args_bytes()) },
         }
     }
 }

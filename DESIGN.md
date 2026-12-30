@@ -809,7 +809,7 @@ A history like express with a PDF in its 25 newest commits, and a program that t
 
 ### In a pager
 
-Whoever types `git log -S` by hand reads the answer in a pager, and git makes it look different there. It tells its own commands with `GIT_PAGER_IN_USE` that a pager reads what they print, and the function in the README tells this program the same. All that git 2.46 to 2.98 do with it in `git log`:
+Whoever types `git log -S` by hand reads the answer in a pager, and git makes it look different there. It tells its own commands with `GIT_PAGER_IN_USE` that a pager reads what they print, and this program takes the same word. All that git 2.46 to 2.98 do with it in `git log`:
 
 | Where | What changes |
 |---|---|
@@ -822,7 +822,7 @@ Whoever types `git log -S` by hand reads the answer in a pager, and git makes it
 | `git.c`, `column.c` | Nothing for `git log`: no second pager, and columns are for other commands |
 | `parse.c` | Any number but 0 means yes, `0`, `no`, `off`, `false` and nothing mean no, and git stops at all else |
 
-The width of a terminal has nothing to do with it: that comes from `COLUMNS`.
+The width of a terminal has nothing to do with it: that comes from `COLUMNS`. On a terminal the program sets all this for itself, see [On a terminal](#on-a-terminal).
 
 - **Headers, names, `--raw`, `--stat`** and formats are coloured where they are made (`src/pretty.blood`, `src/stat.blood`), with the colours of `color.diff.*`, `diff.color.*` and `color.decorate.*` (`src/colours.blood`).
 - **A patch** is made as always, and then goes through `src/tint.blood`, one file at a time: the first letter of a line says what it is, and git's rules for blanks (`core.whitespace`, the attribute `whitespace`, `diff.wsErrorHighlight`) say what is marked in it. Which empty lines at the end of a file are new needs both versions, which are at hand there.
@@ -843,6 +843,23 @@ Without the variable and without colours nothing of this runs. With it, the newe
 | snapshots | `-p` | 1.2 s | 1.1 s | 391 ms | 381 ms |
 
 A search without a limit has its first hit on the screen after 8 ms in git's repository, 13 with `-p`, where git takes 18 and 28. In express git is there first, after 4.0 and 4.5 ms against 4.6 and 5.8.
+
+### On a terminal
+
+When stdout is a terminal, `src/pager.blood` does what git's `pager.c`, `color.c` and `builtin/log.c` do. Everywhere else one question is asked, whether it is one, and nothing changes.
+
+- **The pager** is chosen in git's order: `--no-pager` and `--paginate`, `GIT_PAGER`, `pager.log`, `core.pager`, `PAGER`, and the one that git was built with: `less`, or `pager` on Debian, which is asked once and kept with git's version. The settings are read anyway, so no git is started for them. In those of a linked worktree and of an `includeIf "onbranch:"` git does not see a pager, or not in every version, so they are left to it. It gets git's `LESS=FRX` and `LV=-c`, `COLUMNS`, `GIT_PREFIX` and, where git sets it, `GIT_DIR`, begins at the top of the working tree, and runs in a shell only where git uses one.
+- **Two threads.** The search runs on one of its own. The first one, the front, has the signals, the pager and the terminal, and never waits for the search. It hears of it through a channel of four pieces, so a search whose pager is full stops as one before a full pipe does. All of the search is as it was: it prints through a layer for `std.sys.Stdio` that passes everything on, and reads its variables from another that has the width and `GIT_PAGER_IN_USE` in it.
+- **The pager begins with the first byte.** Until then the terminal is untouched, and git can still have it with all three streams, and start a pager of its own. An error is git's to print, so it looks as from git. An empty answer opens the pager all the same, as with git. If git has to take over halfway, the rest goes into the pager that runs.
+- **stderr** goes to the pager as well if it is the same terminal, but not what git says before it starts one.
+- **Leaving.** Every 3 ms, while nothing comes from the search, the front looks for a signal and whether the pager is gone. When it is, the program ends at once with the SIGPIPE that git gets, whatever the search is doing. The search gets up to 50 ms to take away an index that it was writing. A pager that is not known to read by itself (`gvim -` starts a second process and ends) is not taken for gone before the pipe breaks, as in git. After a Ctrl-C, SIGTERM, SIGQUIT or SIGHUP it closes the pipe, waits until the pager is left, and then ends by that signal, so no `less` reads from a terminal together with a shell. While git has the terminal its keys are git's, a signal that was sent to this program alone is passed on, and git's end is ours. All this is `std.sys.Signals`, `std.sys.IoChild` and `std.sys.Process.kill`, without FFI.
+- **Without a pager** (`cat`, `-P`) `color.pager` has no say, as a terminal shows colours whatever it is.
+
+- **The function in the README** only decides who answers, and calls behind its loop. When somebody presses Ctrl-Z, bash leaves the loop it is in and goes on behind it, so a call inside of one is followed by whatever comes next, and that was a second search on the same terminal. And it calls git with `exec` in a subshell without the function, which costs no more processes than `command git`: with `set -e`, Apple's bash 3.2 ends the shell when `command` fails, even behind an `if`.
+
+A search on a terminal costs a thread, which is less than a millisecond, and its first hit waits for the pager to start: `less` takes 2 to 3 ms on Linux, where git has it running by then.
+
+**On Windows** `less` and `sh` are not on the `PATH` outside of Git Bash. They are looked up beside git's own `git.exe`, in `usr/bin`, and these folders come first in the pager's `PATH`, as `git.exe` does it. If there is no `less`, the answer goes to the terminal as it is. Git Bash's own window gives its programs a pipe with a certain name in the place of a terminal, and to read that name takes a call that safe Blood has not. The shell knows, so the function in the README says it with `PICKAXE_TERMINAL=1`. It says nothing of stderr, so there a complaint of git's stands beside the pager and not in it. And git translates colours for a console that does not know them, which safe Blood can neither do nor find out: without a pager such a console shows the codes. Git Bash's window knows them. After a Ctrl-C a search there goes on in the background for as long as `less` is open, as it is not told that nobody reads.
 
 ### The text after the second `@@`
 
@@ -959,6 +976,12 @@ A part of the questions of `compare.py`, `few.py`, `patches.py` and `history.py`
 
 Eleven mistakes were planted, one at a time. Eight were found within 75 seconds of asking. For the other three the questions had to become sharper first: a format with colours that another option had replaced, one setting under both of its names, an attribute beside the setting whose place it takes.
 
+### On a terminal, compared
+
+`terminal.py` gives git and this program a pseudo terminal each, with the same size, settings, variables, pager, arguments and keys, and compares bytes, stderr and exit codes, which processes are left and the state of the terminal. The finished program had 18,012 such comparisons with git 2.98, 2.56.1 and 2.46.0, 8,113 of them answered here, and a part of them typed into bash 5.2, bash 3.2 and zsh with the function of the README: nothing that is not in the list of differences below. In 2,439 of them somebody pressed Ctrl-C, Ctrl-\ or `q` at any moment, or sent a SIGTERM or SIGHUP. No process was left, except where git leaves the same one (Ctrl-\ ends the shell between git and its `less`), and the terminal was always as before. 134 more times the shell was a real one with job control, for Ctrl-Z and `fg`. The states before it had 42,695 more.
+
+git compared with itself in the same way shows no difference but for the bell of `less` and what a partial clone fetches, so little of this is chance. Thirteen mistakes were planted in `src/pager.blood`, and twelve were found within half a minute each. The last one, an empty name taken for a pager, ends in a hand-over that prints the same, and a unit test has it. The old function of the README fails at the first Ctrl-Z. A reader beside git's code then found what nobody had drawn: Debian's built-in pager, settings of a linked worktree, a pager that starts a second process, `set -e` in bash 3.2 and an index left half written.
+
 ### Why 2.3 million comparisons did not see a wrong answer
 
 The second version could miss a text that lies across the cut between two slices of a big record. The slices overlapped by two bytes, enough for a run of three, but a question asks *one* column for *all* runs of a text. 2,346,181 comparisons had passed. Three things hid it, and each had to go:
@@ -973,7 +996,10 @@ The switches found another fault at once, older than all of this: when the direc
 
 ## Differences from the original
 
-- **A terminal is a pipe like any other.** Nothing here asks whether the output goes to one or how wide it is, and no pager is started. So the output is plain there and without the names of branches, and the table of `--stat` is as wide as `COLUMNS` says, or 80. With `GIT_PAGER_IN_USE=1` it looks as git's does in a pager, byte for byte. The shell function in the README sets that and the width, and starts the pager that git would start. What goes to stderr does not go through that pager, so an error is on the screen before the pager has its empty page.
+- **The pager starts with the first byte of the answer** and not before the search. So a Ctrl-C before the first hit ends the program at once, where git first waits for somebody to leave an empty `less`.
+- **A pager that ends before it has read everything** (`head -n 4`, or `q` in `less`). git ends with a SIGPIPE, 141 in a shell, if it had something left to write by then, and with 0 if not. The hits come at another pace here, so with a short answer it may be the other of the two. After `q` git searches on until the next hit, and here the search ends at once, with 141.
+- **The pager's variables** are git's except for two: `PATH` and `GIT_EXEC_PATH` have the folder of git's own programs there, which only git knows. On Windows it also gets no `TMPDIR`, `MSYSTEM` and `PLINK_PROTOCOL`.
+- **A caller that ignores Ctrl-C** (`trap '' INT`). git without a pager goes on then, and this program ends.
 - **A repository that lacks objects.** git stops with an error as soon as it wants a missing one. The same goes for one that is damaged. Here the search goes on if nothing needs it, or if the index has seen it before, and may have printed more than git when it stops.
 - **Damage that nobody asked about.** A `packed-refs` with a broken line behind the ref that is wanted ends git, and here it is not noticed. In a tree whose entries are not in order, which only a broken tool writes, git stops at the first name that lies behind all path limits, and may miss a file that this program finds.
 - **A text of more than 512 MB that moved.** git goes by the size when it calls such a file binary, but not after it has unpacked it to find out where it came from. What is shown of such a commit is left to git, but if nothing else in it is a hit for `-G`, it is not found.

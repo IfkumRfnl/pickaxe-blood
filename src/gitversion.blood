@@ -10,7 +10,7 @@ namespace pickaxe
 const OLDEST: u64 = 2_046
 
 const GIT_NOTE: str = "git-version"
-const GIT_NOTE_HEAD: str = "pickaxe-git-2"
+const GIT_NOTE_HEAD: str = "pickaxe-git-3"
 
 /// What is known about the installed git.
 pub struct Git {
@@ -22,6 +22,8 @@ pub struct Git {
     version: u64
     system_config: str
     system_attributes: str
+    /// The pager that it was built with: `less`, or `pager` on Debian.
+    pager: str
     /// False once this git has listed other settings than we read ourselves.
     alike: bool
 }
@@ -80,26 +82,27 @@ priv fn git_files(path: str, windows: bool) -> str needs { std.sys.Fs } {
 pub fn Git.find(home: str) -> Git needs { std.sys.Env, std.sys.Fs } {
     let g = Git {
         key: git_files(std.sys.Env.var("PATH") ?? "", std.os.target() is .Windows),
-        known: false, version: 0, system_config: "", system_attributes: "", alike: true,
+        known: false, version: 0, system_config: "", system_attributes: "", pager: "", alike: true,
     }
     if g.key.is_empty() || g.key.contains("\n") || home.is_empty() { return g }
     let .Some(d) = read_file("$home/$GIT_NOTE") else { return g }
     let .Ok(text) = try std.text.from_utf8_slice(d) else { return g }
     let lines = text.split("\n")
-    if lines.len() != 8 || lines[0] != GIT_NOTE_HEAD || lines[1] != g.key || version_number(lines[2]) < OLDEST { return g }
-    if lines[6] != hex64(checksum(std.text.join(lines.slice(0, 6), "\n"), 5)) { return g }
+    if lines.len() != 9 || lines[0] != GIT_NOTE_HEAD || lines[1] != g.key || version_number(lines[2]) < OLDEST { return g }
+    if lines[7] != hex64(checksum(std.text.join(lines.slice(0, 7), "\n"), 5)) { return g }
     g.known = true
     g.version = version_number(lines[2])
     g.system_config = lines[3].clone()
     g.system_attributes = lines[4].clone()
-    g.alike = lines[5] == "alike"
+    g.pager = lines[5].clone()
+    g.alike = lines[6] == "alike"
     g
 }
 
 /// Keeps what was learnt. This may fail: without the note the next run asks again.
 pub fn Git.note(g: Git, home: str, version: str) needs { std.sys.Fs } {
     if g.key.is_empty() || home.is_empty() { return }
-    let lines: Vec<str> = [GIT_NOTE_HEAD, g.key.clone(), version.clone(), g.system_config.clone(), g.system_attributes.clone(), if g.alike { "alike" } else { "different" }]
+    let lines: Vec<str> = [GIT_NOTE_HEAD, g.key.clone(), version.clone(), g.system_config.clone(), g.system_attributes.clone(), g.pager.clone(), if g.alike { "alike" } else { "different" }]
     for l in lines { if l.contains("\n") { return } }
     let text = std.text.join(lines, "\n")
     std.sys.Fs.make_dir_all(home) ?? ()

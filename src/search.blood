@@ -9,21 +9,24 @@ pub struct Place {
     config: Config
     /// The time in seconds, read once: what is printed again must come out the same.
     now: i64
+    /// The variables for a git that prints a part of the answer, if a terminal has a say in them.
+    vars: Option<Vec<str>> = .None
 }
 
 /// What git printed, byte for byte.
 pub struct GitSaid { ok: bool, out: std.bytes.Bytes, quiet: bool, err: str }
 
-pub fn git_command(dir: str, args: [str]) -> std.sys.Command {
+pub fn git_command(dir: str, args: [str], vars: Option<Vec<str>>) -> std.sys.Command {
     let cmd = std.sys.command("git")
+    cmd.env = vars.clone()
     std.sys.in_dir(mut cmd, dir)
     for a in args { std.sys.arg(mut cmd, a) }
     cmd
 }
 
 /// Runs git with `input` on its stdin. Git reads all of that before it prints.
-pub fn run_and_read(dir: str, args: [str], input: [u8]) -> GitSaid needs { std.sys.Process } fails { Handoff } {
-    let child = try { std.sys.spawn_io(git_command(dir, args), std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
+pub fn run_and_read(dir: str, args: [str], input: [u8], vars: Option<Vec<str>> = .None) -> GitSaid needs { std.sys.Process } fails { Handoff } {
+    let child = try { std.sys.spawn_io(git_command(dir, args, vars), std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
     read_all(move child, input)?
 }
 
@@ -1209,10 +1212,10 @@ priv fn git_shows(q: Query, style: Style, place: Place, h: History, hits: [u32],
     let all = q.max_count < 0 || q.reverse || hits.len().to_i64() <= q.max_count
     let format: Option<Format> = if all && hits.len() > 1 { (try Format.compile(style)).ok() } else { .None }
     let few = if format is .None { 1 } else { std.num.min(std.tasks.Tasks.width(), hits.len()) }
-    let parts: Vec<Result<GitSaid, Handoff>> = std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, hits[hits.len() * w / few..hits.len() * (w + 1) / few])) }
+    let parts: Vec<Result<GitSaid, Handoff>> = std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, hits[hits.len() * w / few..hits.len() * (w + 1) / few]), place.vars) }
     let said: Vec<GitSaid> = []
     for part in move parts { said.push((move part)?) }
-    join_shown(place.dir, args, hex_lines(h, hits), format, move said, mut sink)?
+    join_shown(place.dir, args, place.vars, hex_lines(h, hits), format, move said, mut sink)?
 }
 
 /// The arguments for a git that shows the commits it reads.
@@ -1228,9 +1231,9 @@ pub fn show_args(q: Query) -> Vec<str> {
 }
 
 /// Prints what several gits have said about the commits in `lines`.
-pub fn join_shown(dir: str, args: [str], lines: [u8], format: Option<Format>, move said: Vec<GitSaid>, mut sink: Sink) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { Handoff } {
+pub fn join_shown(dir: str, args: [str], vars: Option<Vec<str>>, lines: [u8], format: Option<Format>, move said: Vec<GitSaid>, mut sink: Sink) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { Handoff } {
     // One that shows nothing may have left out all of its commits, or shown them with an empty format.
-    if said.len() > 1 && said.any({ s => s.out.is_empty() }) { said = [run_and_read(dir, args, lines)?] }
+    if said.len() > 1 && said.any({ s => s.out.is_empty() }) { said = [run_and_read(dir, args, lines, vars)?] }
     if said.any({ s => !s.ok || !s.quiet }) { fail Handoff { why: "git log did not take the commits" } }
     let printer = Printer.new(0)
     for s in said { if format is .Some(f) { printer.add_foreign(f, s.out, mut sink.out) } else { sink.out.push_bytes(s.out) } }
@@ -1352,13 +1355,13 @@ priv fn load_mailmap(place: Place, st: Store, refs: Refs, mut r: Reader) -> Mail
     m
 }
 
-/// How wide a table may be: what COLUMNS says, or 80, as nothing here looks at a terminal.
+/// How wide a table may be: what COLUMNS says, or 80. On a terminal it says how wide that is, see `Search.run`.
 priv fn columns_wanted() -> i64 needs { std.sys.Env } fails { Handoff } {
     match try std.sys.Env.var_strict("COLUMNS") { .Ok(v) => read_columns(v ?? "")?, .Err(_) => fail Handoff { why: "COLUMNS is not UTF-8" } }
 }
 
-/// `atoi`, with 80 for all that is not above 0. What does not fit into its 32 bits depends on the system.
-priv fn read_columns(v: str) -> i64 fails { Handoff } {
+/// `atoi`, with `usual` for all that is not above 0. What does not fit into its 32 bits depends on the system.
+priv fn read_columns(v: str, usual: i64 = 80) -> i64 fails { Handoff } {
     let i: u64 = 0
     while i < v.len() && (v.byte(i) == ' ' || (v.byte(i) >= 9 && v.byte(i) <= 13)) { i += 1 }
     let below = i < v.len() && v.byte(i) == '-'
@@ -1369,7 +1372,7 @@ priv fn read_columns(v: str) -> i64 fails { Handoff } {
         if n > 2_147_483_647 { fail Handoff { why: "COLUMNS is very large" } }
         i += 1
     }
-    if n > 0 && !below { n } else { 80 }
+    if n > 0 && !below { n } else { usual }
 }
 
 /// Prints commits.
@@ -1528,7 +1531,7 @@ priv fn Shower.show_coloured(mut s: Shower, q: Query, place: Place, st: Store, h
         let some = hits[at..std.num.min(at + size, left)]
         need_messages(q, st, h, some)?
         let few = if some.len() == 1 { 1 } else { std.num.min(std.tasks.Tasks.width(), some.len()) }
-        let parts: Vec<Result<GitSaid, Handoff>> = std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, some[some.len() * w / few..some.len() * (w + 1) / few])) }
+        let parts: Vec<Result<GitSaid, Handoff>> = std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, some[some.len() * w / few..some.len() * (w + 1) / few]), place.vars) }
         for part in move parts {
             let said = (move part)?
             if !said.ok || !said.quiet { fail Handoff { why: "git log did not take the commits" } }
@@ -1551,7 +1554,7 @@ priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, c
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
     for a in q.show_args { args.push(a.clone()) }
     with_paths(q, mut args)
-    let out = run_and_read(place.dir, args, hex_lines(h, commits))?
+    let out = run_and_read(place.dir, args, hex_lines(h, commits), place.vars)?
     if !out.ok || !out.quiet { fail Handoff { why: why.clone() } }
     s.printer.add_foreign(s.format, out.out, mut sink.out)
 }

@@ -96,10 +96,10 @@ priv fn check_note(at: str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.Io
     // Where no git is installed, or only a script, there is nothing to note.
     if !g.key.is_empty() {
         assert !g.known
-        let told = Git { known: true, system_config: "/etc/gitconfig", system_attributes: "/etc/gitattributes", ..g }
+        let told = Git { known: true, system_config: "/etc/gitconfig", system_attributes: "/etc/gitattributes", pager: "pager", ..g }
         told.note(at, "2.98.0")
         let back = Git.find(at)
-        assert back.known && back.alike && back.system_config == "/etc/gitconfig" && back.system_attributes == "/etc/gitattributes"
+        assert back.known && back.alike && back.system_config == "/etc/gitconfig" && back.system_attributes == "/etc/gitattributes" && back.pager == "pager"
         told.note(at, "2.45.9")
         assert !Git.find(at).known
         std.sys.write_text("$at/$GIT_NOTE", "${told.key}\ngit version 2.98.0\n")?

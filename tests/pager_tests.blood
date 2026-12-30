@@ -1,0 +1,185 @@
+/// The choice of a pager, how it is started, and what goes to it. The whole of it, on a pseudo terminal beside git, is for
+/// tools/fuzz/terminal.py.
+namespace pickaxe
+
+priv fn settings_of(settings: Vec<str>) -> Config {
+    let c = Config { keys: [], values: [], alone: [], local: true, attributes: .None, version: 2_098 }
+    for s in settings {
+        let at = s.find("=") ?? s.len()
+        c.keys.push(s[0..at].clone())
+        c.values.push(if at < s.len() { s[at + 1..].clone() } else { "true" })
+        c.alone.push(at == s.len())
+    }
+    c
+}
+
+/// The pager for these settings and variables: its command, `none`, or `git` if that has to say.
+priv fn chosen(paginate: Option<bool>, settings: Vec<str>, env: [(str, str)]) -> str {
+    let map = std.sys.EnvMap.from(env) ?? std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(map) } {
+        match try PagerChoice.read(paginate, settings_of(settings)) { .Ok(p) => "${p.command ?? "none"}${if p.early { ", early" } else { "" }}", .Err(_) => "git" }
+    }
+}
+
+test "a pager is chosen as git does" {
+    assert chosen(.None, [], []) == "less"
+    assert chosen(.None, [], [("PAGER", "more")]) == "more"
+    assert chosen(.None, ["core.pager=most", "core.pager=delta"], [("PAGER", "more")]) == "delta"
+    assert chosen(.None, ["core.pager=delta"], [("GIT_PAGER", "tig"), ("PAGER", "more")]) == "tig"
+    // Empty and `cat` mean none, and what stands behind them is not asked.
+    for v in ["", "cat"] {
+        assert chosen(.None, ["core.pager=delta"], [("GIT_PAGER", v.clone()), ("PAGER", "more")]) == "none"
+        assert chosen(.None, ["core.pager=$v"], [("PAGER", "more")]) == "none"
+        assert chosen(.None, [], [("PAGER", v.clone())]) == "none"
+    }
+    assert chosen(.None, [], [("PAGER", " cat")]) == " cat"
+    assert chosen(.None, ["core.pager"], []) == "git"
+    assert chosen(.None, ["core.pager"], [("GIT_PAGER", "tig")]) == "tig"
+}
+
+test "pager.log says whether, and which" {
+    for v in ["false", "No", "off", "0", ""] { assert chosen(.None, ["pager.log=$v", "core.pager=delta"], [("GIT_PAGER", "tig")]) == "none" }
+    for v in ["pager.log", "pager.log=true", "pager.log=ON", "pager.log=1"] { assert chosen(.None, [v.clone(), "core.pager=delta"], []) == "delta, early" }
+    assert chosen(.None, ["pager.log=most", "core.pager=delta"], []) == "most, early"
+    // git keeps a command although a yes comes behind it, and GIT_PAGER still comes first.
+    assert chosen(.None, ["pager.log=most", "pager.log=yes"], []) == "most, early"
+    assert chosen(.None, ["pager.log=most", "pager.log=no"], []) == "none"
+    assert chosen(.None, ["pager.log=no", "pager.log=most"], [("GIT_PAGER", "tig")]) == "tig, early"
+    assert chosen(.None, ["pager.log=cat"], [("PAGER", "more")]) == "none, early"
+    for v in ["2", "-1", "+0", " 1"] { assert chosen(.None, ["pager.log=$v"], []) == "git" }
+    // Another command's.
+    assert chosen(.None, ["pager.diff=most", "pager.show=false"], []) == "less"
+}
+
+test "an option comes before pager.log" {
+    assert chosen(.Some(false), ["pager.log=most"], [("GIT_PAGER", "tig")]) == "none"
+    assert chosen(.Some(true), ["pager.log=false", "core.pager=delta"], []) == "delta, early"
+    assert chosen(.Some(true), ["pager.log=most"], []) == "less, early"
+}
+
+test "settings that git reads too late" {
+    assert chosen(.None, ["includeif.onbranch:main.path=x", "core.pager=delta"], []) == "git"
+    assert chosen(.None, ["includeif.onbranch:main.path=x", "pager.log=no"], []) == "git"
+    // Where they have no say it does not matter.
+    assert chosen(.None, ["includeif.onbranch:main.path=x", "core.pager=delta"], [("GIT_PAGER", "tig")]) == "tig"
+    assert chosen(.Some(false), ["includeif.onbranch:main.path=x", "core.pager=delta"], []) == "none"
+    assert chosen(.None, ["includeif.onbranch:main.path=x"], []) == "less"
+    let c = Config.parse(b"local\0core.pager\ndelta\0worktree\0user.name\na\0")
+    assert !c.pager_too_late
+    assert Config.parse(b"local\0core.pager\ndelta\0worktree\0core.pager\nmost\0").pager_too_late
+}
+
+test "the pager that git was built with" {
+    let c = settings_of([])
+    c.pager = "pager"
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } { assert PagerChoice.read(.None, c)?.command == .Some("pager") }
+}
+
+test "pagers that read to their own end" {
+    for v in ["less", "less -R", "/usr/bin/less", "diff-so-fancy | less -RFX", "delta", "LESS=x less", "pager", "'less'"] { assert reads_alone(v) }
+    for v in ["gvim -", "code -", "/opt/lessons/x", "tac", "", "lessless", "a/less.d/b"] { assert !reads_alone(v) }
+}
+
+test "a shell only where git takes one" {
+    for plain in ["less", "/usr/bin/most", "delta", "C:/less.exe", "a-b_c.d+e,f@g", "\u{e9}"] { assert !needs_shell(plain) }
+    for v in ["less -R", "a|b", "$$PAGER", "~/pager", "'less'", "a\\b", "x=1", "a*", "#", "a%", "a\tb", "a;b", "(a)", "a?", "[a]"] { assert needs_shell(v) }
+}
+
+test "what stands before log" {
+    let o = Opening.read(["-C", "a", "-C", "b", "-P", "-p", "log", "-p", "-Sx"])
+    assert o.whole && o.first == 7 && o.dirs == ["a", "b"] && o.paginate == .Some(true) && o.other.is_empty()
+    assert Opening.read(["--paginate", "--no-pager", "log"]).paginate == .Some(false)
+    // Without a `log` these are options of `git log`.
+    let p = Opening.read(["-C", "a", "--no-pager", "-p", "-Sx"])
+    assert !p.whole && p.first == 3 && p.paginate == .Some(false) && p.other.is_empty()
+    assert Opening.read(["-P", "-Sx"]).first == 0
+    let q = Opening.read(["-C", "a", "-c", "x=log", "log", "-Sx"])
+    assert q.whole && q.first == 5 && q.other == "-c"
+    assert Opening.read(["--git-dir=x", "log"]).other == "--git-dir=x"
+    assert Opening.read(["-p", "loga"]).first == 0
+    let none = Opening.read([])
+    assert !none.whole && none.first == 0
+    assert Opening.read(["-C"]).first == 0
+}
+
+priv fn for_git(line: str) -> str { std.text.join([lossy(w) for w in git_words([word(w) for w in line.split(" ")])], " ") }
+
+test "the command for git" {
+    assert for_git("-Sx") == "git log -Sx"
+    assert for_git("log -Sx") == "git log -Sx"
+    assert for_git("-C a -Sx log") == "git -C a log -Sx log"
+    assert for_git("-C a --no-pager") == "git -C a --no-pager log"
+    assert for_git("-p -Sx") == "git log -p -Sx"
+    assert for_git("-c a=b --git-dir=c -p log -Sx") == "git -c a=b --git-dir=c -p log -Sx"
+}
+
+test "the folder of Git for Windows" {
+    for d in ["C:\\Program Files\\Git\\cmd", "C:\\Program Files\\Git\\mingw64\\bin\\", "C:/Program Files/Git/usr/bin", "C:\\Program Files\\Git\\bin"] { assert git_root(d) == .Some("C:/Program Files/Git") }
+    assert git_root("D:/Git/CMD") == .Some("D:/Git")
+    assert git_root("D:/scoop/shims") is .None
+}
+
+priv fn check_programs(at: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for d in ["Git/cmd", "Git/mingw64/bin", "Git/usr/bin", "other"] { std.sys.Fs.make_dir_all("$at/$d")? }
+    for f in ["Git/cmd/git.exe", "Git/usr/bin/less.exe", "Git/usr/bin/sh.exe", "other/most.exe", "other/plain"] { make_file("$at/$f", 1)? }
+    let path = "$at/other;;$at/Git/cmd"
+    let folders = git_folders(path)
+    assert folders == ["$at/Git/mingw64/bin", "$at/Git/usr/bin"]
+    assert find_program("less", path, at, true) is .None
+    let all = "${std.text.join(folders, ";")};$path"
+    assert find_program("less", all, at, true) == .Some("$at/Git/usr/bin/less.exe")
+    assert find_program("sh", all, at, true) == .Some("$at/Git/usr/bin/sh.exe")
+    assert find_program("$at/other/most", "", at, true) == .Some("$at/other/most.exe")
+    assert find_program("other/most", "", at, true) == .Some("other/most.exe")
+    assert find_program("plain", all, at, true) is .None
+    if std.os.target() is .Windows { return }
+    // Nobody may run these. Every system has this one.
+    assert find_program("plain", "$at/Git:$at/other", at, false) is .None
+    assert find_program("./other/plain", "", at, false) is .None
+    assert find_program("sh", "$at/other:/bin", at, false) == .Some("/bin/sh")
+    assert find_program("bin/sh", "", "/", false) == .Some("bin/sh")
+    assert find_program("sh", "", "/bin", false) == .Some("./sh")
+    assert find_program("bin", "/", at, false) is .None
+}
+
+test "less is found in git's own folders" {
+    provide { std.sys.Host } {
+        let home = std.r#test.TempDir.with_prefix("pager")?
+        let all = try check_programs(home.path().replace("\\", "/"))
+        std.r#test.TempDir.close(move home)?
+        all?
+    }
+}
+
+/// What the front would hear of a search that prints this: `out:TEXT`, `line:TEXT` for a line on stderr, or `err:TEXT`.
+priv fn heard(paged: bool, early: bool, both: bool, warning: str, prints: [str]) -> str needs { std.sys.Stdio } {
+    let news = std.sync.Channel.new<Word>(0)
+    let pager: Option<Pager> = if paged { .Some(Pager { program: "p", args: [], dir: "", vars: [], alone: true }) } else { .None }
+    let gate = std.sync.Shared.new_mutex(Gate { door: news.sink(), pager: move pager, paged, begun: false, early, both, warning: warning.clone(), warned: false, vars: .None })
+    provide { Shown(gate) } {
+        for p in prints {
+            if p.starts_with("out:") { std.sys.Stdio.write_out(p[4..]) ?? () } else if p.starts_with("err:") { std.sys.Stdio.write_err_bytes(p[4..]) ?? () } else { let line: str = p[5..].clone(); std.sys.Stdio.eprintln(line) }
+        }
+    }
+    let said = ""
+    while news.try_recv().ok() is .Some(w) { match w { .Begin { .. } => said.push("[begin]"), .Out { bytes } => said.push(lossy(bytes)), _ => said.push("?") } }
+    std.sync.Shared.release_mutex_with(move gate) { move d => { let Gate { door, .. } = move d; std.sync.Sink.release(move door) } }
+    std.sync.Channel.release(move news)
+    said
+}
+
+test "what goes to the pager" {
+    provide { std.sys.Stdio.Null } {
+        let hits: [str; 3] = ["out:one", "line:oh", "out:two"]
+        assert heard(true, false, true, "", hits) == "[begin]oneoh\ntwo"
+        assert heard(true, false, false, "", hits) == "[begin]onetwo"
+        assert heard(false, false, true, "", hits) == ""
+        // git reads its settings before it starts a pager, but for `pager.log` and `--paginate`.
+        assert heard(true, false, true, "careful", hits) == "[begin]oneoh\ntwo"
+        assert heard(true, true, true, "careful", hits) == "[begin]careful\noneoh\ntwo"
+        // The same warning from a git that takes over.
+        let again: [str; 2] = ["out:one", "err:careful\nfatal: no\n"]
+        assert heard(true, true, true, "careful", again) == "[begin]careful\nonefatal: no\n"
+        assert heard(true, false, true, "", again) == "[begin]onecareful\nfatal: no\n"
+    }
+}

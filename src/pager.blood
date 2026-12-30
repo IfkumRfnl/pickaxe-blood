@@ -1,0 +1,545 @@
+/// A terminal, and the pager between it and the answer: git's pager.c, and what its color.c and builtin/log.c ask of a terminal.
+///
+/// The search runs on a thread of its own, and the first one is the front. The front has the signals, the pager and the terminal,
+/// and it never waits for the search, so the program can end at any moment: when the pager is gone, or after a Ctrl-C, for which
+/// the pager comes to its end first, as with git. A pager begins with the first byte of the answer. Until then nothing has
+/// happened to the terminal, and git can still have it.
+namespace pickaxe
+
+/// The front looks so often for a signal, and whether the pager is still there. In nanoseconds.
+const TICK: u64 = 3_000_000
+/// So many milliseconds the search may take to end after everybody has gone.
+const GRACE: u64 = 50
+/// So much goes to the pager between two looks.
+const PIECE: u64 = 16_384
+
+/// A pager: the program, its arguments, and the folder and the variables that it starts with.
+///
+/// `alone`: it reads until it ends. Another one may start a program that goes on with that, as `gvim -` does.
+pub struct Pager { program: str, args: Vec<str>, dir: str, vars: Vec<str>, alone: bool }
+
+/// Which pager git would take, as somebody has written it. `early`: git would start it before it reads the arguments, and then
+/// its warnings about the settings go there as well.
+pub struct PagerChoice { command: Option<str>, early: bool }
+
+/// What the front hears from the search, and a signal.
+enum Word {
+    Begin { pager: Pager },
+    Out { bytes: std.bytes.Bytes },
+    End { code: u8 },
+    /// Nothing is printed, and git has to answer.
+    Git { why: str },
+    Stop { signal: std.sys.Signal },
+}
+
+/// How the program ends.
+@derive(Copy, Eq)
+enum Ending { Code { code: u8 }, Signal { number: i32 } }
+
+/// Where the output of the search passes on its way to the front.
+pub linear struct Gate {
+    door: std.sync.Sink<Word>
+    pager: Option<Pager>
+    /// There is a pager, and it has been told to begin.
+    paged: bool
+    begun: bool
+    early: bool
+    /// stderr is the terminal, too. Then git's complaints go to the pager like the rest.
+    both: bool
+    /// What git says about the settings before anything else, and whether that is done.
+    warning: str
+    warned: bool
+    /// The variables for a git that prints a part of the answer.
+    vars: Option<Vec<str>>
+}
+
+/// What the search knows of the terminal.
+pub linear struct Screen {
+    gate: std.sync.Shared<std.sync.Mutex<Gate>>
+    /// The variables that the program was started with.
+    vars: std.sys.EnvMap
+    /// How wide the terminal is, where git would know.
+    width: Option<i64>
+}
+
+/// The search, on its way to its thread.
+linear struct Search {
+    args: Vec<str>
+    screen: Screen
+    /// Raised when nobody wants to know any more.
+    halt: std.sync.Shared<std.sync.Atomic<bool>>
+    own: std.sync.Channel<std.sys.Thread<()>>
+}
+
+/// git's `git_parse_maybe_bool`. Nothing for a word that is neither.
+priv fn yes_or_no(v: str) -> Option<bool> fails { Handoff } {
+    let w = lower_text(v)
+    if ["true", "yes", "on", "1"].any({ x => x == w }) { return .Some(true) }
+    if ["false", "no", "off", "0", ""].any({ x => x == w }) { return .Some(false) }
+    let c = w.byte(0)
+    if (c >= '0' && c <= '9') || c == '+' || c == '-' || pretty_space(c) { fail Handoff { why: "pager.log may be a number" } }
+    .None
+}
+
+/// git's choice, from `--paginate` and `--no-pager`, GIT_PAGER, `pager.log`, `core.pager` and PAGER, in this order.
+pub fn PagerChoice.read(paginate: Option<bool>, c: Config) -> PagerChoice needs { std.sys.Env } fails { Handoff } {
+    // For this git reads its settings before it knows the repository well, and some of them do not count yet.
+    let unsure = c.pager_too_late || c.keys.any({ k => k.starts_with("includeif.onbranch:") })
+    let wanted = paginate
+    let command: Option<str> = .None
+    if paginate is .None {
+        // The last one says whether, and the last that is a command which.
+        for i in 0..c.keys.len() {
+            if c.keys[i] != "pager.log" { continue }
+            if unsure { fail Handoff { why: "git may not see this pager" } }
+            let said = yes_or_no(c.values[i])?
+            if said is .None { command = .Some(c.values[i].clone()) }
+            wanted = .Some(said ?? true)
+        }
+    }
+    let early = wanted ?? false
+    if !(wanted ?? true) { return PagerChoice { command: .None, early } }
+    try {
+        if variable("GIT_PAGER")? is .Some(v) { command = .Some(v) }
+        if command is .None {
+            for i in 0..c.keys.len() {
+                if c.keys[i] != "core.pager" { continue }
+                if unsure { fail Handoff { why: "git may not see this pager" } }
+                if c.alone[i] { fail Handoff { why: "core.pager has no value" } }
+                command = .Some(c.values[i].clone())
+            }
+        }
+        if command is .None { command = variable("PAGER")? }
+    } catch { Unusual { what } => fail Handoff { why: what }, Handoff { why } => fail Handoff { why } }
+    let text = command ?? (if c.pager.is_empty() { "less" } else { c.pager.clone() })
+    PagerChoice { command: if text.is_empty() || text == "cat" { .None } else { .Some(text) }, early }
+}
+
+/// Whether git gives a command to a shell: `prepare_shell_cmd`.
+priv fn needs_shell(command: str) -> bool {
+    let special: str = "|&;<>()$$`\\\"' \t\n*?[#~=%"
+    for i in 0..command.len() { if std.bytes.find_byte(special, 0, special.len(), command.byte(i)) < special.len() { return true } }
+    false
+}
+
+/// Whether this names a pager for a terminal. When such a one has ended, nobody reads any more.
+priv fn reads_alone(command: str) -> bool {
+    let at: u64 = 0
+    while at < command.len() {
+        let end = at
+        while end < command.len() && !needs_shell(command[at..end + 1]) && command.byte(end) != '/' { end += 1 }
+        let name: str = command[at..end].clone()
+        if ["less", "less.exe", "pager", "more", "most", "delta", "bat", "batcat", "moar", "moor", "ov", "lv"].any({ x => x == name }) { return true }
+        at = end + 1
+    }
+    false
+}
+
+/// The folder of Git for Windows, from the one on the PATH that its git.exe is in.
+priv fn git_root(dir: str) -> Option<str> {
+    let d = dir.replace("\\", "/")
+    while d.ends_with("/") { d = d[0..d.len() - 1].clone() }
+    let low = lower_text(d)
+    for end in ["/cmd", "/mingw64/bin", "/mingw32/bin", "/clangarm64/bin", "/usr/bin", "/bin"] {
+        if low.ends_with(end) { return .Some(d[0..d.len() - end.len()].clone()) }
+    }
+    .None
+}
+
+/// Where Git for Windows has programs such as `less` and `sh`. Its git.exe puts these in front of the PATH for whatever it starts.
+priv fn git_folders(path: str) -> Vec<str> needs { std.sys.Fs } {
+    for dir in path.split(";") {
+        if dir.is_empty() || !path_exists("$dir/git.exe") { continue }
+        let .Some(root) = git_root(dir) else { return [] }
+        return [d.clone() for d in ["$root/mingw64/bin", "$root/mingw32/bin", "$root/clangarm64/bin", "$root/usr/bin"] if is_dir(d)]
+    }
+    []
+}
+
+/// The file of a program that is started from `dir`, by its name or on a PATH. It has to be one that can be run.
+priv fn find_program(name: str, path: str, dir: str, windows: bool) -> Option<str> needs { std.sys.Fs } {
+    let file = if windows && !lower_text(name).ends_with(".exe") { "$name.exe" } else { name.clone() }
+    if name.contains("/") || (windows && name.contains("\\")) { return if file_print(join(dir, file), windows) is .Some(_) { .Some(file) } else { .None } }
+    for d in path.split(if windows { ";" } else { ":" }) {
+        let full = "${if d.is_empty() { "." } else { d }}/$file"
+        if !(windows && d.is_empty()) && file_print(join(dir, full), windows) is .Some(_) { return .Some(full) }
+    }
+    .None
+}
+
+priv fn with_variable(move vars: std.sys.EnvMap, name: str, value: str) -> std.sys.EnvMap fails { Handoff } {
+    try { std.sys.EnvMap.set(move vars, name, value)? } catch { std.Malformed { .. } => fail Handoff { why: "$name cannot be set" } }
+}
+
+/// The variables as a program gets them.
+priv fn written_out(vars: std.sys.EnvMap) -> Vec<str> fails { Handoff } {
+    let out: Vec<str> = []
+    for e in vars.entries_bytes() {
+        let line = e.key.clone()
+        line.push_byte('=')
+        line.push_bytes(e.value)
+        let .Ok(text) = try line.to_str() else { fail Handoff { why: "a variable is not UTF-8" } }
+        out.push(text)
+    }
+    out
+}
+
+/// The pager as git would start it. Nothing if there is no `less` on Windows.
+priv fn Pager.make(command: str, s: Screen, repo: Repo, dir: str) -> Option<Pager> needs { std.sys.Env, std.sys.Fs } fails { Handoff } {
+    let vars = std.sys.EnvMap.unset(std.sys.EnvMap.unset(s.vars.clone(), "GIT_PAGER_IN_USE"), HINT)
+    if s.width is .Some(w) { if vars.get_bytes("COLUMNS") is .None { vars = with_variable(move vars, "COLUMNS", "$w")? } }
+    if vars.get_bytes("LESS") is .None { vars = with_variable(move vars, "LESS", "FRX")? }
+    if vars.get_bytes("LV") is .None { vars = with_variable(move vars, "LV", "-c")? }
+    // git has gone to the top of the working tree by then, and says where it came from.
+    vars = with_variable(move vars, "GIT_PREFIX", repo.prefix)?
+    let bare = repo.work_tree.is_empty()
+    if bare {
+        vars = with_variable(move vars, "GIT_DIR", ".")?
+        vars = with_variable(move vars, "GIT_IMPLICIT_WORK_TREE", "0")?
+    } else if repo.git_dir != join(if repo.work_tree == "/" { "" } else { repo.work_tree }, ".git") {
+        vars = with_variable(move vars, "GIT_DIR", std.sys.Fs.resolve(repo.git_dir) ?? repo.git_dir.clone())?
+    }
+    let windows = std.os.target() is .Windows
+    let path = vars.get("PATH") ?? ""
+    if windows {
+        let all = std.text.join(git_folders(path), ";")
+        if !all.is_empty() { path = "$all;$path"; vars = with_variable(move vars, "PATH", path)? }
+        if vars.get_bytes("TERM") is .None { vars = with_variable(move vars, "TERM", "cygwin")? }
+        // git says these as well, or `less` would not know how the text is written, nor where its own settings are.
+        if !["LC_ALL", "LC_CTYPE", "LANG"].any({ n => vars.get_bytes(n) is .Some(_) }) { vars = with_variable(move vars, "LC_CTYPE", "C.UTF-8")? }
+        if vars.get_bytes("HOME") is .None { if (home_for_git() ?? .None) is .Some(h) { vars = with_variable(move vars, "HOME", h)? } }
+    }
+    let shell = needs_shell(command)
+    let folder: str = if bare { dir.clone() } else { repo.work_tree.clone() }
+    let program: str = if shell && !windows { "/bin/sh" } else {
+        // One that is not there is for git to complain about, and at once. A name is looked up by the system once more.
+        let .Some(file) = find_program(if shell { "sh" } else { command }, path, folder, windows) else {
+            if windows && command == "less" { return .None }
+            fail Handoff { why: "the pager is not there" }
+        }
+        // Whether a relative path counts from the new folder is not certain there.
+        if std.os.target() is .MacOs && command.contains("/") && !command.starts_with("/") { fail Handoff { why: "the pager is a relative path" } }
+        if windows { file } else { command.clone() }
+    }
+    .Some(Pager { program, args: if shell { ["-c", command.clone(), command.clone()] } else { [] }, dir: folder, vars: written_out(vars)?, alone: reads_alone(command) })
+}
+
+/// Chooses the pager, once the settings are known. Returns the variables for a git that prints a part of the answer.
+pub fn Screen.settle(s: Screen, paginate: Option<bool>, mut c: Config, repo: Repo, dir: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Handoff } {
+    let choice = PagerChoice.read(paginate, c)?
+    let pager: Option<Pager> = match choice.command { .Some(command) => Pager.make(command, s, repo, dir)?, .None => .None }
+    let vars = as_in_a_pager(s.vars, s.width)?
+    if pager is .None {
+        // `color.pager` is about a pager, and a terminal shows colours whatever it says.
+        c.keys.push("color.pager")
+        c.values.push("true")
+        c.alone.push(false)
+        let given = vars.get("GIT_CONFIG_PARAMETERS") ?? ""
+        vars = with_variable(move vars, "GIT_CONFIG_PARAMETERS", if given.is_empty() { "'color.pager=true'" } else { "$given 'color.pager=true'" })?
+    }
+    let lines = written_out(vars)?
+    std.sync.Shared.with_mutex(s.gate) { mut d =>
+        d.paged = pager is .Some(_)
+        d.pager = pager.clone()
+        d.early = choice.early
+        d.vars = .Some(lines.clone())
+    }
+    lines
+}
+
+/// The variables with which git prints into a pipe what it would print on a terminal.
+priv fn as_in_a_pager(vars: std.sys.EnvMap, width: Option<i64>) -> std.sys.EnvMap fails { Handoff } {
+    let v = with_variable(vars.clone(), "GIT_PAGER_IN_USE", "1")?
+    if width is .Some(w) { v = with_variable(move v, "COLUMNS", "$w")? }
+    v
+}
+
+pub fn Screen.vars_for_git(s: Screen) -> Option<Vec<str>> { std.sync.Shared.with_mutex(s.gate) { mut d => d.vars.clone() } }
+
+/// Whether git's stderr goes to the pager. It begins with a warning then, if one has been said.
+pub fn Screen.joins_errors(s: Screen) -> Option<str> {
+    std.sync.Shared.with_mutex(s.gate) { mut d => if !d.paged || !d.both { .None } else if d.warned { .Some("${d.warning}\n") } else { .Some("") } }
+}
+
+/// What is to be said about the settings, before the first byte of the answer.
+pub fn Screen.warn_first(s: Screen, text: str) { std.sync.Shared.with_mutex(s.gate) { mut d => d.warning = text.clone() } }
+
+priv fn Gate.say(mut d: Gate, move w: Word) { let _ = d.door.send(move w) }
+
+priv fn Gate.begin(mut d: Gate) {
+    if d.begun { return }
+    d.begun = true
+    if std.mem.replace(mut d.pager, .None) is .Some(p) { d.say(Word.Begin { pager: move p }) }
+}
+
+/// Passes something on to the pager. False when it belongs to the terminal itself.
+priv fn Gate.pass(mut d: Gate, bytes: [u8], complaint: bool) -> bool {
+    if !d.paged || (complaint && !(d.both && (d.begun || d.early))) { return false }
+    d.begin()
+    let copy = std.bytes.Bytes.new()
+    copy.push_bytes(bytes)
+    d.say(Word.Out { bytes: move copy })
+    true
+}
+
+/// How much of a complaint is the warning that has been there already.
+priv fn Gate.repeated(d: Gate, bytes: [u8]) -> u64 {
+    let n = d.warning.len() + 1
+    if d.warned && bytes.len() >= n && starts_with_at(bytes, 0, d.warning) && bytes[n - 1] == '\n' { n } else { 0 }
+}
+
+/// What the search prints.
+layer Shown(gate: std.sync.Shared<std.sync.Mutex<Gate>>): std.sys.Stdio needs { std.sys.Stdio } {
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        say_warning(gate)
+        if !std.sync.Shared.with_mutex(gate, { mut d => d.pass(bytes, false) }) { std.sys.Stdio.write_out(bytes)? }
+    }
+    fn write_err_bytes(all: [u8]) fails { std.sys.IoError } {
+        // A git that takes over begins with the warning once more.
+        let bytes = all[std.sync.Shared.with_mutex(gate, { mut d => d.repeated(all) })..]
+        if !std.sync.Shared.with_mutex(gate, { mut d => d.pass(bytes, true) }) { std.sys.Stdio.write_err_bytes(bytes)? }
+    }
+    fn eprintln(s: str) {
+        let line = "$s\n"
+        if !std.sync.Shared.with_mutex(gate, { mut d => d.pass(line, true) }) { std.sys.Stdio.eprintln(s) }
+    }
+    ..
+}
+
+priv fn say_warning(gate: std.sync.Shared<std.sync.Mutex<Gate>>) needs { std.sys.Stdio } {
+    let text = std.sync.Shared.with_mutex(gate) { mut d => if d.warned { "" } else { d.warning.clone() } }
+    if text.is_empty() { return }
+    let line = "$text\n"
+    if !std.sync.Shared.with_mutex(gate, { mut d => d.pass(line, true) }) { std.sys.Stdio.eprintln(text) }
+    std.sync.Shared.with_mutex(gate) { mut d => d.warned = true }
+}
+
+/// Whoever asks whether somebody still reads the answer hears when the front has had enough.
+layer Heard(halt: std.sync.Shared<std.sync.Atomic<bool>>): std.sys.Poll needs { std.sys.Poll } {
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        let n = std.sys.Poll.wait(mut p, mut out, timeout_ns)?
+        if !std.sync.Shared.with(halt, { h => h.load(.Relaxed) }) { return n }
+        out.push(std.sys.PollEvent { token: std.sys.Token { raw: 1 }, readable: true, writable: true, hangup: true, error: true })
+        n + 1
+    }
+    ..
+}
+
+/// Searches, and tells the front how it went. A thread cannot take its own handle, and what ends here is the program.
+priv fn Search.run(move s: Search) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } {
+    let vars = as_in_a_pager(s.screen.vars, s.screen.width) ?? s.screen.vars.clone()
+    let answer: Result<u8, Handoff> = provide { Shown(s.screen.gate), Heard(s.halt), std.sys.Env.Fixed(move vars) } {
+        let got = try respond(s.args, .Some(s.screen))
+        if got is .Ok(_) { say_warning(s.screen.gate) }
+        got
+    }
+    std.sync.Shared.with_mutex(s.screen.gate) { mut d =>
+        match answer {
+            // An answer without a byte goes to the pager as well.
+            .Ok(code) => { d.begin(); d.say(Word.End { code }) },
+            .Err(e) => d.say(Word.Git { why: e.why.clone() }),
+        }
+    }
+    while true { std.sys.Clock.sleep(std.time.seconds(3600)) }
+    s.release()
+}
+
+priv fn Search.release(move s: Search) {
+    let Search { screen, halt, own, .. } = move s
+    let Screen { gate, .. } = move screen
+    std.sync.Shared.release_mutex_with(move gate) { move d => { let Gate { door, .. } = move d; std.sync.Sink.release(move door) } }
+    std.sync.Shared.release_atomic(move halt)
+    std.sync.Channel.close_drain(move own) { move t => std.sys.Thread.join(move t) }
+}
+
+/// With this set to 1, stdout counts as a terminal on Windows. Git Bash gives its programs a pipe with a certain name there, which
+/// only a program that calls the system itself could read.
+pub const HINT: str = "PICKAXE_TERMINAL"
+
+/// Whether git would say that it prints to a terminal.
+pub fn on_terminal() -> bool needs { std.sys.Stdio, std.sys.Env } {
+    std.sys.Stdio.is_tty(1) || (std.os.target() is .Windows && (std.sys.Env.var(HINT) ?? "") == "1")
+}
+
+/// git's `term_columns`: what COLUMNS says, else the terminal. Nothing where git would guess. On Windows it does not ask.
+priv fn columns_here(said: str) -> Option<i64> needs { std.sys.Tty } {
+    let n = read_columns(said, 0) ?? return .None
+    if n > 0 { return .Some(n) }
+    if std.os.target() is .Windows { return .None }
+    let out = std.os.from_raw(1)
+    n = try { std.sys.Tty.winsize(out)?.cols.to_i64() } catch { std.sys.IoError { .. } => 0 }
+    let _ = std.os.into_raw(move out)
+    if n > 0 { .Some(n) } else { .None }
+}
+
+/// Answers on a terminal. `words` are the arguments as they came, for git.
+pub fn run_on_terminal(args: Vec<str>, words: Vec<std.bytes.Bytes>) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Tty, std.sys.Signals, std.sys.Threads, std.tasks.Tasks } {
+    // From here on a signal waits until the front asks for it. Every thread begins with that, so this comes before all others.
+    let watch = try { std.sys.Signals.open([.Int, .Term, .Hup, .Quit])? } catch { std.sys.IoError { .. } => return run_git(words) }
+    let news = std.sync.Channel.new<Word>(4)
+    let halt = std.sync.Shared.new_atomic(false)
+    let vars = std.sys.Env.snapshot()
+    let gate = Gate { door: news.sink(), pager: .None, paged: false, begun: false, early: false, both: std.sys.Stdio.is_tty(2), warning: "", warned: false, vars: .None }
+    let width = columns_here(vars.get("COLUMNS") ?? "")
+    let own = std.sync.Channel.new<std.sys.Thread<()>>(0)
+    let hand = own.sink()
+    let search = Search { args: args.clone(), screen: Screen { gate: std.sync.Shared.new_mutex(move gate), vars: move vars, width }, halt: halt.share(), own: move own }
+    let made = std.sys.Thread.spawn(move search) { move s => s.run() }
+    let ending: Ending = match move made {
+        .Ok(t) => { leave_alone(move t, hand); front(words, watch, news, halt) },
+        .Err(e) => { let std.sys.Thread.SpawnError { arg, .. } = move e; arg.release(); git_instead("there is no thread to be had", words, watch) },
+    }
+    std.sync.Sink.release(move hand)
+    std.sync.Shared.release_atomic(move halt)
+    std.sync.Channel.release(move news)
+    std.sys.Signals.close(move watch) ?? ()
+    let .Signal { number } = ending else { return if ending is .Code { code } { code } else { 0 } }
+    // The shell shall see what git shows it. Windows has no signals to end with.
+    if !(std.os.target() is .Windows) { std.sys.Process.kill(std.sys.Process.pid().to_u64(), number) ?? () }
+    (128 + number).to_u8()
+}
+
+/// A signal that has come.
+priv fn signal_in(watch: std.sys.SignalWatcher) -> Option<std.sys.Signal> needs { std.sys.Signals } { std.sys.Signals.try_recv(watch) ?? .None }
+
+/// The next word of the search, or nothing for as long as a `TICK`. A signal comes before all that is said.
+priv fn next_word(watch: std.sys.SignalWatcher, news: std.sync.Channel<Word>) -> Option<Word> needs { std.sys.Signals } {
+    let got = news.recv_timeout(TICK)
+    if signal_in(watch) is .Some(signal) { return .Some(Word.Stop { signal }) }
+    if got is .Err(.Closed) { return .Some(Word.Git { why: "the search has ended" }) }
+    (move got).ok()
+}
+
+priv fn front(words: Vec<std.bytes.Bytes>, watch: std.sys.SignalWatcher, news: std.sync.Channel<Word>, halt: std.sync.Shared<std.sync.Atomic<bool>>) -> Ending
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals } {
+    while true {
+        let .Some(w) = next_word(watch, news) else { continue }
+        return match move w {
+            .Begin { pager } => page(pager, words, watch, news, halt),
+            .End { code } => .Code { code },
+            .Git { why } => git_instead(why, words, watch),
+            .Stop { signal } => .Signal { number: signal.number() },
+            .Out { .. } => .Code { code: 128 },
+        }
+    }
+    .Code { code: 128 }
+}
+
+/// Runs git and waits for it. The keys of the terminal reach that git as well, and how it takes them is what counts. A signal
+/// that was sent to this program alone is passed on.
+priv fn git_on_terminal(words: Vec<std.bytes.Bytes>, watch: std.sys.SignalWatcher) -> std.sys.Exit needs { std.sys.Stdio, std.sys.Process, std.sys.Signals } {
+    let cmd = std.sys.command("git")
+    let argv = git_words(words)
+    let plain = !(std.os.target() is .Windows)
+    for i in 1..argv.len() { match try argv[i].to_str() { .Ok(a) => std.sys.arg(mut cmd, a), .Err(_) => { plain = false } } }
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    if !plain {
+        let e = git_exit(words)
+        let _ = sent_alone(watch)
+        return e
+    }
+    let child = try { std.sys.spawn_io(cmd, options)? } catch { std.sys.IoError { .. } => return git_exit(words) }
+    let end: Option<std.sys.Exit> = .None
+    while end is .None {
+        end = child.wait_within(200_000_000) ?? .Some(.Unknown)
+        if sent_alone(watch) is .Some(number) {
+            // One that came just before the end counts as well.
+            if end is .None { std.sys.Process.kill(child.pid().to_u64(), number) ?? () } else { end = .Some(.Signal { number: number.to_u8() }) }
+        }
+    }
+    let _ = std.sys.IoChild.close_exit(move child) ?? .Unknown
+    end ?? .Unknown
+}
+
+/// Takes in the signals that have come. Which of them does not come from the keys, and so may have come here alone?
+priv fn sent_alone(watch: std.sys.SignalWatcher) -> Option<i32> needs { std.sys.Signals } {
+    let last: Option<i32> = .None
+    while signal_in(watch) is .Some(signal) { if signal == .Term || signal == .Hup { last = .Some(signal.number()) } }
+    last
+}
+
+/// git gets the terminal with all three streams, and a pager of its own if it wants one.
+priv fn git_instead(why: str, words: Vec<std.bytes.Bytes>, watch: std.sys.SignalWatcher) -> Ending needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals } {
+    if std.sys.Env.var("PICKAXE_NO_GIT") is .Some(_) { return .Code { code: say_why(why) } }
+    if signal_in(watch) is .Some(signal) { return .Signal { number: signal.number() } }
+    match git_on_terminal(words, watch) {
+        // Whoever stops git stops this program. A crash is git's own.
+        .Signal { number } => if [1u8, 2, 3, 13, 15].any({ n => n == number }) { .Signal { number: number.to_i32() } } else { .Code { code: 128 + number } },
+        .Code { code } => .Code { code },
+        .Unknown => .Code { code: 128 },
+    }
+}
+
+priv fn Pager.command(p: Pager) -> std.sys.Command {
+    let cmd = std.sys.command(p.program)
+    for a in p.args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, p.dir)
+    cmd.env = .Some(p.vars.clone())
+    cmd
+}
+
+/// Starts the pager, gives it all that the search says, and waits until it is done.
+priv fn page(p: Pager, words: Vec<std.bytes.Bytes>, watch: std.sys.SignalWatcher, news: std.sync.Channel<Word>, halt: std.sync.Shared<std.sync.Atomic<bool>>) -> Ending
+    needs { std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals } {
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = try { std.sys.spawn_io(p.command(), options)? } catch {
+        std.sys.IoError { kind, .. } => try {
+            // A script that names no interpreter is one for the shell. Everything else is not (`ENOEXEC`).
+            if kind != (.Other { code: 8 }) { fail std.sys.io(kind, "") }
+            let q = Pager { program: "/bin/sh", args: [p.program.clone()], dir: p.dir.clone(), vars: p.vars.clone(), alone: p.alone }
+            q.args.append_cloned(p.args)
+            std.sys.spawn_io(q.command(), options)?
+        } catch {
+            // Nothing is out yet, so git can try, and say what is wrong.
+            std.sys.IoError { .. } => {
+                std.sync.Shared.with(halt) { h => h.store(true, .Relaxed) }
+                return git_instead("the pager does not start", words, watch)
+            }
+        }
+    }
+    let ending = feed(mut child, p.alone, watch, news)
+    std.sync.Shared.with(halt) { h => h.store(true, .Relaxed) }
+    // This closes the pipe first, and then waits for as long as somebody reads.
+    let _ = std.sys.IoChild.close_exit(move child) ?? .Unknown
+    if ending is .Signal { settle_down(news) }
+    if signal_in(watch) is .Some(signal) { return .Signal { number: signal.number() } }
+    ending
+}
+
+/// The search has heard that nobody wants to know. It gets a moment to take away what it was writing, such as half an index.
+priv fn settle_down(news: std.sync.Channel<Word>) {
+    for _ in 0..GRACE {
+        match news.recv_timeout(1_000_000) { .Ok(.End { .. }) | .Ok(.Git { .. }) | .Err(.Closed) => return, _ => {} }
+    }
+}
+
+/// Gives the pager all that comes. `alone`: when it is gone, so is the last reader, and there is no need to wait for the next hit to
+/// find that out.
+priv fn feed(mut child: std.sys.IoChild, alone: bool, watch: std.sys.SignalWatcher, news: std.sync.Channel<Word>) -> Ending needs { std.sys.Signals } {
+    // What git gets when its pager is gone.
+    let gone = Ending.Signal { number: std.sys.SIGPIPE }
+    while true {
+        let .Some(w) = next_word(watch, news) else {
+            if !alone || (child.try_wait() ?? .None) is .None { continue }
+            // The end may have come in between, or a signal.
+            return match next_word(watch, news) { .Some(.End { code }) => .Code { code }, .Some(.Stop { signal }) => .Signal { number: signal.number() }, _ => gone }
+        }
+        match w {
+            .Out { bytes } => {
+                let at: u64 = 0
+                while at < bytes.len() {
+                    let end = std.num.min(at + PIECE, bytes.len())
+                    let there = try { child.write_all(bytes.view_of()[at..end])?; true } catch { std.sys.IoError { .. } => false }
+                    if signal_in(watch) is .Some(signal) { return .Signal { number: signal.number() } }
+                    if !there { return gone }
+                    at = end
+                }
+            },
+            .End { code } => return .Code { code },
+            .Stop { signal } => return .Signal { number: signal.number() },
+            _ => return .Code { code: 128 },
+        }
+    }
+    gone
+}

@@ -11,7 +11,7 @@ enum Order { Show { input: std.bytes.Bytes }, Forget }
 linear struct EarlyGit { orders: std.sync.Sink<Order>, said: std.sync.Channel<Result<GitSaid, Handoff>> }
 
 /// What that thread has.
-linear struct Talk { dir: str, args: Vec<str>, orders: std.sync.Channel<Order>, said: std.sync.Sink<Result<GitSaid, Handoff>>, own: std.sync.Channel<std.sys.Thread<()>> }
+linear struct Talk { dir: str, args: Vec<str>, vars: Option<Vec<str>>, orders: std.sync.Channel<Order>, said: std.sync.Sink<Result<GitSaid, Handoff>>, own: std.sync.Channel<std.sys.Thread<()>> }
 
 priv fn Talk.release(move t: Talk) {
     let Talk { orders, said, own, .. } = move t
@@ -23,7 +23,7 @@ priv fn Talk.release(move t: Talk) {
 /// Starts git, waits for the order, and tells what it said. Then it lies still, like the other helpers.
 priv fn Talk.run(move t: Talk) needs { std.sys.Process, std.sys.Clock } {
     let answer: Result<GitSaid, Handoff> = try {
-        let child = try { std.sys.spawn_io(git_command(t.dir, t.args), std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
+        let child = try { std.sys.spawn_io(git_command(t.dir, t.args, t.vars), std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
         match (try t.orders.recv()) {
             .Ok(.Show { input }) => .Ok(read_all(move child, input)?),
             _ => { std.sys.IoChild.abort(move child); .Err(Handoff { why: "nothing to show" }) },
@@ -39,6 +39,7 @@ pub linear struct Shows {
     gits: Vec<EarlyGit>
     dir: str
     args: Vec<str>
+    vars: Option<Vec<str>>
     /// What git puts between two commits; nothing when that is not known, and then one git shows all.
     format: Option<Format>
     /// So many of the last ones in `gits` have no order yet. There are to be no more than `most`. `on` is false when
@@ -55,7 +56,7 @@ pub linear struct Shows {
 }
 
 pub fn Shows.new(most: u64) -> Shows {
-    Shows { gits: Vec.new_linear<EarlyGit>(), dir: "", args: [], format: .None, idle: 0, on: false, most, lines: std.bytes.Bytes.new(), hefts: [], given: 0, weight: 0 }
+    Shows { gits: Vec.new_linear<EarlyGit>(), dir: "", args: [], vars: .None, format: .None, idle: 0, on: false, most, lines: std.bytes.Bytes.new(), hefts: [], given: 0, weight: 0 }
 }
 
 /// Starts as many gits as will be wanted: two show a few small commits in half the time.
@@ -65,6 +66,7 @@ pub fn Shows.get_ready(mut s: Shows, q: Query, style: Style, place: Place) needs
     // Not before the question was read: which arguments are paths is only known then.
     s.dir = place.dir.clone()
     s.args = show_args(q)
+    s.vars = place.vars.clone()
     s.format = (try Format.compile(style)).ok()
     let few = if s.format is .Some(_) && q.max_count > 2 { std.num.min(s.most, 2) } else { 1 }
     while s.on && s.idle < few { s.start_one() }
@@ -76,7 +78,7 @@ priv fn Shows.start_one(mut s: Shows) needs { std.sys.Process, std.sys.Clock, st
     let own = std.sync.Channel.new<std.sys.Thread<()>>(0)
     let hand = own.sink()
     let order_door = orders.sink()
-    let made = std.sys.Thread.spawn(Talk { dir: s.dir.clone(), args: s.args.clone(), orders: move orders, said: said.sink(), own: move own }) { move t => t.run() }
+    let made = std.sys.Thread.spawn(Talk { dir: s.dir.clone(), args: s.args.clone(), vars: s.vars.clone(), orders: move orders, said: said.sink(), own: move own }) { move t => t.run() }
     match move made {
         .Ok(t) => {
             leave_alone(move t, hand)
@@ -160,7 +162,7 @@ pub fn Shows.finish(mut s: Shows, mut sink: Sink) -> u8 needs { std.sys.Process,
         let got = s.gits[k].said.recv() ?? .Err(Handoff { why: "git does not run" })
         said.push((move got)?)
     }
-    join_shown(s.dir, s.args, s.lines, s.format, move said, mut sink)?
+    join_shown(s.dir, s.args, s.vars, s.lines, s.format, move said, mut sink)?
 }
 
 /// Lets go of all that is still running.
