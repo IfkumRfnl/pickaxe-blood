@@ -110,6 +110,9 @@ pub struct Regex {
     priv plain: bool
     /// For `Regex.first_group`, if it was asked for.
     priv walk: RxWalk
+    /// Set by `Regex.distrust`: the same pattern in the C locale, if that is what it may be. One or none.
+    priv doubt: RegexDoubt
+    priv twin: Vec<Regex>
 }
 
 pub fn Regex.compile(pattern: [u8], icase: bool, utf8: bool) -> Regex fails { RegexError } { rx_compile(rx_parser(pattern, icase, utf8)?, false)? }
@@ -169,6 +172,8 @@ priv fn rx_compile(move p: RxParser, grouped: bool) -> Regex fails { RegexError 
         scan_is_match
         plain: scan_is_match && !icase && scanned.len() == 1
         walk: rx_no_walk()
+        doubt: .Any
+        twin: []
     }
     rx_nodes(mut re, n, p.sets, accepts)
     rx_columns(mut re, p.uses, icase, by_char, accepts)

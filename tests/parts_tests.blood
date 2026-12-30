@@ -261,7 +261,7 @@ test "macOS: only operators that all regular expressions share" {
 
 test "regex: a distrusted locale is unsure of characters beyond ASCII, and only of those" {
     let re = Regex.compile("fo.b", false, true) catch { RegexError.Unsupported { .. } => { assert false; return } }
-    re.distrust(false)
+    re.distrust(.Any, "fo.b")
     let s = re.scratch()
     assert re.matches(mut s, b"foob") is .Yes
     assert re.matches(mut s, b"fob") is .No
@@ -269,14 +269,14 @@ test "regex: a distrusted locale is unsure of characters beyond ASCII, and only 
     assert !re.count(mut s, "a foob\nfo\u{e9}b\n", 0).sure
     assert re.count(mut s, "a foob\n\u{e9}b\n", 0).sure
     let plain = Regex.compile("foob", false, true) catch { RegexError.Unsupported { .. } => { assert false; return } }
-    plain.distrust(false)
+    plain.distrust(.Narrow, "foob")
     let t = plain.scratch()
     assert plain.matches(mut t, "\u{e9}foob") is .Yes
 }
 
 test "macOS: every pattern is unsure of lines with bytes beyond ASCII or a NUL" {
     let re = Regex.compile("foob", false, true) catch { RegexError.Unsupported { .. } => { assert false; return } }
-    re.distrust(true)
+    re.distrust(.Mac, "foob")
     let s = re.scratch()
     assert re.next_line(mut s, b"a\nx foob\n", 0).verdict is .Yes
     assert re.next_line(mut s, b"M\xffller foob\n", 0).verdict is .Unsure
@@ -284,10 +284,86 @@ test "macOS: every pattern is unsure of lines with bytes beyond ASCII or a NUL" 
     // Without the literal there is no match under any rules.
     assert re.next_line(mut s, b"M\xffller\nfoo\x00b\n", 0).verdict is .No
     let end = Regex.compile("[0-9]$", false, true) catch { RegexError.Unsupported { .. } => { assert false; return } }
-    end.distrust(true)
+    end.distrust(.Mac, "[0-9]$")
     let t = end.scratch()
     assert end.next_line(mut t, b"a\n5\x00\n", 0).verdict is .Unsure
     assert end.next_line(mut t, b"a\nb\n", 0).verdict is .No
+}
+
+/// What a pattern says about a line under a doubt, as a letter: Yes, No or Unsure. `None` stands for a pattern that does not compile.
+priv fn doubted(pattern: str, fold: bool, doubt: RegexDoubt, line: [u8]) -> str {
+    let re = Regex.compile(pattern, fold, doubt != .Letters) catch { RegexError.Unsupported { .. } => return "None" }
+    re.distrust(doubt, pattern)
+    let s = re.scratch()
+    let one = re.next_line(mut s, line, 0).verdict
+    assert re.matches(mut s, line) == one
+    match one { .Yes => "Yes", .No => "No", .Unsure => "Unsure" }
+}
+
+test "regex: what both readings of a line agree about is certain" {
+    // One character or two bytes: any number of them is the same, exactly one is not.
+    for d: RegexDoubt in [RegexDoubt.Either, RegexDoubt.Mac] {
+        assert doubted("import .*from", false, d, "import {\u{e9}} from\n") == "Yes"
+        assert doubted(".", false, d, "\u{e9}\n") == "Yes"
+        assert doubted("^.$", false, d, "\u{e9}\n") == "Unsure"
+        assert doubted("fo.b", false, d, "fo\u{e9}b\n") == "Unsure"
+        assert doubted("a.*b", false, d, "\u{e9} b a\n") == "No"
+        assert doubted("[x-z]", false, d, "\u{e9}\u{4e2d}abc\n") == "No"
+        assert doubted("foo", true, d, "caf\u{e9}\n") == "No"
+        assert doubted("foo", true, d, "\u{e9}FOO\n") == "Yes"
+        // The long s and the sign for kelvin are letters whose other case is one of ASCII.
+        assert doubted("[rs]", true, d, "\u{17f}\n") == "Unsure"
+    }
+    // Is it a letter? For macOS nobody knows. For glibc the two readings differ.
+    assert doubted("[[:alpha:]]", false, .Mac, "\u{e9}\n") == "Unsure" && doubted("[[:alpha:]]", false, .Either, "\u{e9}\n") == "Unsure"
+    assert doubted("[[:alpha:]]", false, .Mac, "\u{4e2d}, abc\n") == "Yes"
+    // There the search ends at a byte that is no character, and a NUL is an end.
+    assert doubted("a.*b", false, .Mac, b"a \xff b\n") == "Unsure" && doubted("a.*b", false, .Mac, b"a c b \xff\n") == "Yes"
+    assert doubted("b", false, .MacAny, b"\xe9 abab\n") == "Unsure" && doubted("b.", false, .MacAny, b"abab \xe9\n") == "Yes"
+    assert doubted("^b", false, .Mac, b"a\x00b\n") == "Unsure"
+}
+
+test "regex: where nothing is known, a match among characters of ASCII is one" {
+    for d: RegexDoubt in [RegexDoubt.Any, RegexDoubt.Letters] {
+        assert doubted("\\bfoo\\b", false, d, "\u{e9} (foo) \u{e9}\n") == "Yes"
+        // The second byte of a character may be an `f`, and what stands beside the word a letter.
+        assert doubted("\\bfoo\\b", false, d, "\u{e9}foo\n") == "Unsure"
+        assert doubted("\\bfoo\\b", false, d, "foo\u{e9}\n") == "Unsure"
+        assert doubted("\\w+$", false, d, "\u{e9} foo\n") == "Yes"
+    }
+    assert doubted("a.b", false, .Any, "\u{e9}a.b\n") == "Unsure" && doubted("a.b", false, .Any, "\u{e9} a.b \n") == "Yes"
+    // What a word begins behind has to be known as well.
+    assert doubted("\\ba", false, .Any, "\u{e9} a\n") == "Unsure" && doubted("\\ba", false, .Any, "\u{e9}  a\n") == "Yes"
+    // Where one byte is one character this one is certain.
+    assert doubted("^a", false, .Any, "\u{e9} a\n") == "Unsure" && doubted("^a", false, .Narrow, "\u{e9} a\n") == "No" && doubted("^\u{e9}", false, .Any, "\u{e9} a\n") != "No"
+}
+
+test "locale: names that stand for one byte a character, or for UTF-8" {
+    for good in ["de_DE", "en_US.ISO-8859-1", "de_DE@euro", "ru_RU.KOI8-R", "tr", "ru_RU.CP1251", "fil_PH", "de_DE.iso885915@euro"] { assert is_narrow_name(good) }
+    for bad in ["", "zh_TW", "ja_JP.eucJP", "ko_KR.UTF-8", "zh_CN.GB18030", "en_US.UTF-16", "nonsense", "./x", "a/b", "en_US.", "de@x.y", "japanese", "en_US.GBK"] { assert !is_narrow_name(bad) }
+    // A plain word with a letter of two bytes before it.
+    assert doubted("foo", false, .Any, "\u{e9}foo\n") == "Unsure" && doubted("foo", false, .Narrow, "\u{e9}foo\n") == "Yes" && doubted("foo", false, .Any, "\u{e9} foo x\n") == "Yes"
+}
+
+test "regex: on Windows a character is a byte" {
+    assert doubted("^.$", false, .Letters, "\u{e9}\n") == "No" && doubted("^..$", false, .Letters, "\u{e9}\n") == "Yes"
+    assert doubted("a.*b", false, .Letters, b"a\xff\xfeb\n") == "Yes" && doubted("[^a]", false, .Letters, b"\xff\n") == "Yes"
+    assert doubted("foo", true, .Letters, "caf\u{e9}\n") == "No"
+    // The code page for Turkish has two more letters that go with `i`.
+    assert doubted("fix", true, .Letters, b"f\xfdx\n") == "Unsure" && doubted("fix", true, .Letters, b"caf\xe9\n") == "No"
+    assert doubted("[[:alpha:]]", false, .Letters, b"\xe9\n") == "Unsure"
+}
+
+test "regex: a count is certain when both readings count the same" {
+    let re = Regex.compile("a.*b", false, true) catch { RegexError.Unsupported { .. } => { assert false; return } }
+    re.distrust(.Either, "a.*b")
+    let s = re.scratch()
+    let c = re.count(mut s, "a\u{e9}b\nab\u{e9}\nb\n", 0)
+    assert c.sure && c.count == 2
+    let one = Regex.compile(".", false, true) catch { RegexError.Unsupported { .. } => { assert false; return } }
+    one.distrust(.Either, ".")
+    let t = one.scratch()
+    assert !one.count(mut t, "a\u{e9}b\n", 0).sure && one.count(mut t, "ab\n", 0).count == 2
 }
 
 test "macOS: characters that a combining one may join, and those that stand alone" {

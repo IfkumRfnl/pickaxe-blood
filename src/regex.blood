@@ -65,10 +65,12 @@ pub struct RegexScratch {
     priv tries: u64
     priv skipped: u64
     priv group: RxGroupScratch
+    /// For `Regex.twin`, once a line needs it. One or none.
+    priv twin: Vec<RegexScratch>
 }
 
 pub fn Regex.scratch(re: Regex) -> RegexScratch {
-    RegexScratch { any: rx_table(.Any), lines: rx_table(.Lines), here: rx_table(.Here), seen: Vec.filled(re.nodes.len(), 0), round: 0, tries: 0, skipped: 0, group: rx_group_scratch() }
+    RegexScratch { any: rx_table(.Any), lines: rx_table(.Lines), here: rx_table(.Here), seen: Vec.filled(re.nodes.len(), 0), round: 0, tries: 0, skipped: 0, group: rx_group_scratch(), twin: [] }
 }
 
 priv fn rx_table(run: RxRun) -> RxTable {
@@ -401,7 +403,43 @@ priv fn rx_longest(re: Regex, mut t: RxTable, mut seen: Vec<u32>, mut round: u32
 
 /// Does the text, usually a line with its newline, have a match? `regexec_buf` without flags.
 pub fn Regex.matches(re: Regex, mut scratch: RegexScratch, text: [u8]) -> RegexVerdict {
-    if rx_is_odd(re, text) { return .Unsure }
+    if rx_is_odd(re, text) { return if rx_line_end(text, 0) == text.len() { rx_settle(re, mut scratch, text) } else { .Unsure } }
+    rx_matches(re, mut scratch, text)
+}
+
+/// What can be said of a line that locales see in different ways, newline included.
+priv fn rx_settle(re: Regex, mut scratch: RegexScratch, line: [u8]) -> RegexVerdict {
+    if re.facts.odd_case && rx_odd_case(line, 0, line.len()) < line.len() { return .Unsure }
+    let mac = re.facts.wary_of_nul
+    // Up to here the library of macOS comes for certain.
+    let whole = !mac || re.doubt == .Mac && std.bytes.find_byte(line, 0, line.len(), 0) == line.len() && (try std.text.from_utf8_slice(line)) is .Ok(_)
+    if re.doubt == .Letters && !re.facts.ctype_matters && !line.any({ b => b == 0xdd || b == 0xfd }) { return rx_matches(re, mut scratch, line) }
+    if whole && re.twin.len() > 0 {
+        let as_text = rx_matches(re, mut scratch, line)
+        if scratch.twin.is_empty() { scratch.twin.push(re.twin[0].scratch()) }
+        if as_text != .Unsure && rx_matches(re.twin[0], mut scratch.twin[0], line) == as_text { return as_text }
+    }
+    // A match among characters of ASCII, with one of those behind it, is a match for everybody, and where words matter with one before
+    // it as well. The first behind another character may be a part of that: in some encodings of Chinese and Japanese the second byte
+    // is one of ASCII.
+    let at: u64 = 0
+    while at < line.len() {
+        let end = std.bytes.find_non_ascii(line, at, line.len())
+        if mac { end = std.bytes.find_byte(line, at, end, 0) }
+        let from = if at == 0 { 0 } else if re.ctype { at + 2 } else { at + 1 }
+        if from < end {
+            let left = if at == 0 { RX_AT_NEWLINE | RX_AT_BEGBUF } else { rx_context(re, line[from - 1].to_u64()) }
+            if rx_search(re, mut scratch.any, mut scratch.seen, mut scratch.round, line, from, end, left).verdict == .Yes { return .Yes }
+        }
+        if !whole { break }
+        at = end
+        while at < line.len() && line[at] >= 128 { at += 1 }
+    }
+    .Unsure
+}
+
+priv fn rx_matches(re: Regex, mut scratch: RegexScratch, text: [u8]) -> RegexVerdict {
+    if re.facts.odd_case && rx_odd_case(text, 0, text.len()) < text.len() { return .Unsure }
     if re.plain { return if text.len() > 0 && std.bytes.find(text, 0, text.len(), re.scan.texts[0]) < text.len() { .Yes } else { .No } }
     if text.len() >= 64 && !re.scan.texts.is_empty() {
         if rx_scan_next(re.scan, text, 0) == text.len() { return .No }
@@ -424,7 +462,13 @@ pub fn Regex.next_line(re: Regex, mut scratch: RegexScratch, data: [u8], from: u
         let stop = if odd < end { rx_line_start(data, at, odd) } else { end }
         let line = rx_next_line(re, mut scratch, data[..stop], at)
         if line.verdict != .No { return line }
-        if odd < end { return RegexMatch { verdict: .Unsure, start: stop, end: rx_line_end(data, odd) } }
+        if odd < end {
+            let after = rx_line_end(data, odd)
+            let verdict = rx_settle(re, mut scratch, data[stop..after])
+            if verdict != .No { return RegexMatch { verdict, start: stop, end: after } }
+            at = after
+            continue
+        }
         at = end
         reach *= 2
     }
@@ -599,7 +643,17 @@ priv fn rx_starts_differ(re: Regex, a: u32, b: u32) -> bool {
 /// How many matches git counts: `contains` in diffcore-pickaxe.c. Stops at `limit` unless that
 /// is 0.
 pub fn Regex.count(re: Regex, mut scratch: RegexScratch, data: [u8], limit: u64) -> RegexCount {
-    if rx_is_odd(re, data) { return RegexCount { count: 0, sure: false } }
+    if rx_is_odd(re, data) {
+        if re.doubt != .Either || re.twin.is_empty() || re.facts.odd_case && rx_odd_case(data, 0, data.len()) < data.len() { return RegexCount { count: 0, sure: false } }
+        if scratch.twin.is_empty() { scratch.twin.push(re.twin[0].scratch()) }
+        let as_text = rx_count_all(re, mut scratch, data, limit)
+        let as_bytes = rx_count_all(re.twin[0], mut scratch.twin[0], data, limit)
+        return RegexCount { count: as_text.count, sure: as_text.sure && as_bytes.sure && as_text.count == as_bytes.count }
+    }
+    rx_count_all(re, mut scratch, data, limit)
+}
+
+priv fn rx_count_all(re: Regex, mut scratch: RegexScratch, data: [u8], limit: u64) -> RegexCount {
     let count: u64 = 0
     // Line by line is only better when a literal rules out most of them.
     if !re.facts.line_local || re.plain || re.scan.texts.is_empty() {
@@ -654,13 +708,32 @@ priv fn rx_next_odd(re: Regex, d: [u8], from: u64, to: u64) -> u64 {
 
 priv fn rx_is_odd(re: Regex, d: [u8]) -> bool { (re.facts.odd_case || re.facts.wary) && rx_next_odd(re, d, 0, d.len()) < d.len() }
 
-/// For a locale nobody here can know: where the rules for characters beyond ASCII could change
-/// the answer, texts with such characters are `Unsure`.
-///
-/// With `mac` they are for every pattern: there the search ends at a byte that is no character.
-/// And `$` matches before a NUL.
-pub fn Regex.distrust(mut re: Regex, mac: bool) {
-    if !mac && !re.facts.mode_matters && !re.facts.ctype_matters { return }
+/// What is known of the characters that git's library sees, where that is not all.
+@derive(Copy, Eq, Show)
+pub enum RegexDoubt {
+    /// UTF-8 if the locale is installed, and otherwise C.
+    Either
+    /// The same, or another locale where one byte is one character, and nobody knows which are letters.
+    Narrow
+    /// Bytes, but nobody knows which of them are letters.
+    Letters
+    /// Either, in another library, which ends its search at a byte that is no character. And `$` matches before a NUL.
+    Mac
+    /// That library, and any characters.
+    MacAny
+    /// Any characters. Two bytes may be one, and the second of them an `f`, so not even a plain word is certain.
+    Any
+}
+
+/// For a locale that is not known for certain: where the rules for characters beyond ASCII could change the answer, texts with such
+/// characters are `Unsure`, unless it is the same under all of them. `pattern` is what this was compiled from: for UTF-8, and with
+/// `Letters` for bytes.
+pub fn Regex.distrust(mut re: Regex, doubt: RegexDoubt, pattern: [u8]) {
+    let mac = doubt == .Mac || doubt == .MacAny
+    // Where a byte is a character, the only ones with an ASCII letter for their other case are those of Turkish without and with a dot.
+    if doubt == .Letters && !re.facts.ctype_matters && !(re.icase && pattern.any { c => c == 'i' || c == 'I' }) { return }
+    if !mac && doubt != .Any && !re.facts.mode_matters && !re.facts.ctype_matters { return }
+    re.doubt = doubt
     re.facts.wary = true
     re.facts.wary_of_nul = mac
     // A letter beyond ASCII may be the other case of one within.
@@ -670,6 +743,12 @@ pub fn Regex.distrust(mut re: Regex, mac: bool) {
     for t in re.facts.literals { for b in t { if b >= 128 { everywhere = true } } }
     if everywhere { re.facts.literals = [] }
     re.facts.wary_everywhere = everywhere
+    // macOS has its own idea of what is a letter, and of what lies between two characters, and so has any locale that is not for UTF-8.
+    if doubt == .Either || (doubt == .Mac || doubt == .Narrow) && !re.facts.ctype_matters && std.bytes.find_non_ascii(pattern, 0, pattern.len()) == pattern.len() {
+        let bytes = Regex.compile(pattern, re.icase, false) catch { RegexError.Unsupported { .. } => return }
+        bytes.most_cells = re.most_cells
+        re.twin.push(move bytes)
+    }
 }
 
 /// Has the text a character that `RegexFacts.odd_case` is about?

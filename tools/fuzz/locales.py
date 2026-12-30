@@ -54,6 +54,11 @@ def pattern(rng, lines):
     r = rng.random()
     if r < 0.35:
         return part or b"i"
+    if r < 0.55:   # any characters between two of the line, or a certain number of them
+        b = rng.randrange(a, len(line) + 1)
+        quoted = lambda x: re.sub(rb"([.*+?()\[\]{}|^$\\])", rb"\\\1", x)
+        between = rng.choice([b".*", b".*", b".+", b".", b"..", b".{3}", b"[^x]", b"[^a-z]*", b"[ -~]", b"[ -~]*"])
+        return rng.choice([b"", b"", b"^", b"\\b"]) + quoted(line[a:a + rng.choice([0, 1, 1, 2])]) + between + quoted(line[b:b + rng.choice([0, 1, 1, 2])]) + rng.choice([b"", b"", b"$", b"\\b"])
     some = rng.choice(SETS).encode()
     return rng.choice([part + some, some + part, some + b"+" + part, part + b"|" + some, b"^" + part, part + b"$", b"(" + part + b")" + rng.choice([b"?", b"*", b"+", b"{2}"]) + some, part[:2] + some + b"*" + part[2:], some, b"(" + (part or b"i") + b")\\1", b"^" + some + b"$"])
 
@@ -87,6 +92,7 @@ def main():
     p.add_argument("--program", required=True)
     p.add_argument("--git", default="git")
     p.add_argument("--locpath")
+    p.add_argument("--windows", action="store_true", help="GIT was built with NO_REGEX=YesPlease and has the library that Git for Windows has")
     p.add_argument("--time", type=float, default=60)
     p.add_argument("--seed", type=int, default=1)
     o = p.parse_args()
@@ -95,6 +101,8 @@ def main():
     env = {k: v for k, v in base_env(git).items() if not k.startswith("LC_")}
     if o.locpath:
         env["LOCPATH"] = os.path.abspath(o.locpath)
+    if o.windows:
+        env["PICKAXE_LOCALE"] = "windows"
     count, reasons, seed = collections.Counter(), collections.Counter(), o.seed
     end = time.time() + o.time
     try:

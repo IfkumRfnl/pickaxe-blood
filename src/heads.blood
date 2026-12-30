@@ -76,6 +76,8 @@ priv const HEAD_REFUSED: u32 = 0xffff_ffff
 
 /// What can be known from here about the characters git sees, and whether it folds `i` and `I`.
 pub fn head_locale() -> (HeadLocale, bool) needs { std.sys.Env } {
+    // For tests: a git that was built with its own library, as on Windows.
+    if (std.sys.Env.var("PICKAXE_LOCALE") ?? "") == "windows" { return (.Windows, true) }
     match std.os.target() {
         .Windows => return (.Windows, true),
         .MacOs => return (.Mac, true),

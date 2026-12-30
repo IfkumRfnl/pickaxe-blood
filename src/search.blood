@@ -956,6 +956,27 @@ priv fn locale_name() -> str needs { std.sys.Env } {
     ""
 }
 
+/// Whether no locale of glibc with this name has characters of two bytes, apart from UTF-8: `de_DE`, `en_US.ISO-8859-1`. Those for
+/// Chinese, Japanese and Korean do, and what a name in another form stands for nobody knows.
+pub fn is_narrow_name(name: str) -> bool {
+    let low = lower_text(name)
+    let end = low.find("@") ?? low.len()
+    let dot = low.find(".") ?? end
+    if dot > end { return false }
+    let place: [u8] = low[0..dot]
+    let short = place.len() == 2 || place.len() == 3 || (place.len() == 5 || place.len() == 6) && place[place.len() - 3] == '_'
+    if !short || !place.all({ c => c >= 'a' && c <= 'z' || c == '_' }) || ["zh", "ja", "ko", "yu", "cm", "ha", "na", "lz"].any({ l => low.starts_with(l) }) { return false }
+    if dot == end { return true }
+    let set: str = low[dot + 1..end]
+    ["iso-8859-", "iso8859", "koi8", "cp125"].any({ s => set.starts_with(s) })
+}
+
+/// Whether a locale of this name has either UTF-8 or bytes for characters, on macOS, where some are for encodings with two bytes.
+priv fn is_utf8_or_bytes(name: str) -> bool {
+    let low = lower_text(name)
+    low.is_empty() || low == "c" || low == "posix" || low.ends_with("utf-8") || low.ends_with("utf8")
+}
+
 /// macOS has regular expressions of its own, with more operators than glibc and other ideas of
 /// what is a mistake. True when a pattern uses only what both read the same way.
 pub fn plain_operators(p: [u8]) -> bool {
@@ -1044,16 +1065,17 @@ pub fn make_probe(q: Query, sizes: Sizes) -> Probe needs { std.sys.Env } fails {
     // From the first byte on that is no character macOS finds nothing more in a whole file.
     if mac && q.look != .Lines { fail Handoff { why: "--pickaxe-regex on macOS" } }
     if mac && !plain_operators(text) { fail Handoff { why: "a regular expression that macOS reads in its own way" } }
-    let characters = locale()
-    if q.fold && characters == .Unknown {
+    let (characters, _) = head_locale()
+    let certain = characters == .Bytes || characters == .Utf8
+    if q.fold && !certain {
         let name = locale_name()
         if !name.is_empty() && parts_i(name) { fail Handoff { why: "-i in a locale where i and I are two letters" } }
     }
-    let re = try { Regex.compile(text, q.fold, characters != .Bytes)? } catch { _ => fail Handoff { why: "the regular expression is not done here" } }
+    let re = try { Regex.compile(text, q.fold, characters != .Bytes && characters != .Windows)? } catch { _ => fail Handoff { why: "the regular expression is not done here" } }
     re.most_cells = sizes.cells
     // A repeat after a character of several bytes is about all of them, or about the last alone.
-    if characters == .Unknown && repeats_bytes(text) { fail Handoff { why: "a repeated character that depends on the locale" } }
-    if characters == .Unknown { re.distrust(mac) }
+    if (characters == .Mac || characters == .Unknown) && repeats_bytes(text) { fail Handoff { why: "a repeated character that depends on the locale" } }
+    if !certain { re.distrust(match characters { .Either => .Either, .Windows => .Letters, .Mac => if is_utf8_or_bytes(locale_name()) { .Mac } else { .MacAny }, _ => if std.os.target() is .Linux && is_narrow_name(locale_name()) { .Narrow } else { .Any } }, text) }
     if q.look == .Lines { return .Lines { re: move re } }
     if re.facts.line_local { .Matches { re: move re } } else { .WholeMatches { re: move re } }
 }
