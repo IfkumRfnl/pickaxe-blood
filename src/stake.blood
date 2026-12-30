@@ -68,18 +68,17 @@ pub fn Stake.narrow(spent: u64, slow: bool, w: Option<Weight>, packs: u64, z: Si
     let (base, most) = share(if w is .Some(w) { w.price() / 100 * z.price } else { std.u64.MAX }, slow, z)
     if w is .Some(w) {
         // The rarer the text the further away it is likely to be. In a small repository all of this is hardly anything.
-        base = std.num.max(base, z.look / 4 * 5) / 100 * (if w.price() < 12_000_000 { 100 } else { w.part })
+        base = std.num.max(base, z.look / 4 * 5) / 100 * (if w.price() < 5_000_000 { 100 } else { w.part })
         most = std.num.max(most, z.look * 4) / 100 * std.num.max(w.part, 25)
         return Stake { base: spent + base, most, gap: std.num.max(most / 200 * (120 - w.part), z.bet / 4) }
     }
     Stake { base: spent + std.num.min(base, std.num.max(packs / 8, z.look)), most, gap: most / 2 }
 }
 
-/// What a search costs that is left to the index, in nanoseconds on the machine of the benchmark: to walk the whole history and find
-/// out what counts in it, to take in the tables, and to read the blocks that may hold the text. With path limits it does not need all of those, but a file that is
-/// as old as the history needs most, and nobody knows how old it is. And then there are the files of merges, if it has not needed
-/// them before.
-pub fn Weight.price(w: Weight) -> u64 { 5_000_000 + w.commits * 500 + w.tables / 14 + w.some / 7 + w.gaps * 10_000 }
+/// What a search in some files costs that is left to the index, in the unit that the direct way counts in, a byte unpacked: to take in
+/// the tables, to walk the history, and to read those of the blocks that may hold the text and speak of these files, which are few of
+/// them. And then there are the files of merges, if it has not needed them before.
+pub fn Weight.price(w: Weight) -> u64 { 2_000_000 + w.commits * 70 + w.tables + w.some / 56 + w.gaps * 5_000 }
 
 /// What the index says about the texts of a search, if there is one. It is asked once.
 pub fn Known.weigh(mut k: Known, mut store: IndexFiles, probe: Probe, limited: bool, z: Sizes) -> Option<Weight> needs { std.sys.Fs } {
