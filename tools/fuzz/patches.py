@@ -481,7 +481,7 @@ def attributes(rng, languages=True):
             elif kind < 0.85:
                 extra.append(("diff.%s.algorithm" % driver, rng.choice(prints.ALGORITHMS)))
             elif kind < 0.88:
-                extra.append(("diff.%s.textconv" % driver, rng.choice(["tr a-z A-Z <", "wc -c"])))
+                extra.append(("diff.%s.textconv" % driver, rng.choice(["tr a-z A-Z <", "wc -c <"])))
             elif kind < 0.91:
                 extra.append(("diff.%s.command" % driver, "echo"))
     if not languages:   # those that say only whether a file is a text
