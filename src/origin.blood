@@ -1,0 +1,204 @@
+/// Where a new file came from, among all files of the commit before it: what git's `try_to_follow_renames` finds out for `--follow`.
+///
+/// That is a search for copies (see `src/copies.blood`) with every file of the parent on one side and one new file on the other.
+/// Nearly all of the time goes into the files of about its size, which have to be unpacked and compared. All cores do that, and what
+/// has been compared once is remembered: the next commit has nearly the same files.
+namespace pickaxe
+
+/// The file that a new one came from. `gone`: it is no longer there. `score`: how alike the two are, out of 60000.
+pub struct Origin { name: Vec<u8>, mode: u32, id: [u8; 20], gone: bool, score: u32 }
+
+/// What one core needs to compare files with the new one: which it has done, with what result, and whether carriage returns had a say in that.
+struct Weigher { reader: Reader, rename: RenameScratch, done: Vec<(u32, u32, bool)>, trouble: Option<Handoff> }
+
+pub struct Origins {
+    walker: TreeWalker
+    rename: RenameScratch
+    weighers: Vec<Weigher>
+    /// Made when the first file has a carriage return: then git asks whether it is a text.
+    attrs: Option<Attributes>
+    /// The new file that all in `seen` were compared with, whether it is a text, and the least score that counted.
+    target: [u8; 20]
+    text: RenameText
+    least: u64
+    seen: Oids
+    scores: Vec<u32>
+    returns: Vec<bool>
+}
+
+pub fn Origins.new() -> Origins {
+    Origins { walker: TreeWalker.new(), rename: RenameScratch.new(), weighers: [], attrs: .None, target: [0; 20], text: .Auto, least: 0, seen: Oids.new(), scores: [], returns: [] }
+}
+
+/// So many files one core compares at a time, and from so many on others are woken.
+const WEIGHED: u64 = 16
+const WORTH_SHARING: u64 = 64
+
+priv fn has_returns(d: [u8]) -> bool { std.bytes.find(d, 0, d.len(), b"\r\n") < d.len() }
+
+/// Whether git takes the file at a path for a text, when what is in it does not say so.
+priv fn Origins.text_at(mut o: Origins, q: Query, place: Place, path: [u8]) -> RenameText needs { std.sys.Fs, std.sys.Process } fails { Handoff } {
+    let known = std.mem.replace(mut o.attrs, .None)
+    let a = if move known is .Some(x) { x } else { Attributes.open(place.dir, place.repo, place.config, q.textconv)? }
+    let kind = a.about(path)?.stored
+    o.attrs = .Some(move a)
+    if kind == AS_TEXT { .Text } else if kind == AS_BINARY { .Binary } else { .Auto }
+}
+
+/// Looks for the origin of the file `name` among the files of the tree `parent`, none of which has that name. `tree` is the one that brought it, with `mode` and
+/// `id`. `alike`: the least score that counts, or 0 for the usual one.
+pub fn Origins.find(mut o: Origins, q: Query, place: Place, st: Store, mut r: Reader, parent: [u8], tree: [u8], name: [u8], mode: u32, id: [u8], alike: u64, workers: u64) -> Option<Origin>
+    needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
+    let all = TreeDiffs.new()
+    let changed = TreeDiffs.new()
+    let nothing = PathSpec.none()
+    let _ = diff_trees_within(mut r, st, mut o.walker, .Some(parent), .None, nothing, std.u64.MAX, mut all)?
+    diff_trees(mut r, st, mut o.walker, .Some(parent), tree, nothing, mut changed)?
+    r.tidy()
+    let count = all.pairs.len() / 3
+    if count == 0 { return .None }
+    // Both lists have the files of the parent in the same order.
+    let files: Vec<RenameFile> = Vec.with_capacity(count)
+    let k: u64 = 0
+    let more = changed.pairs.len() / 3
+    for i in 0..count {
+        let path = all.pairs[i * 3].to_u64()
+        let file = all.pairs[i * 3 + 1]
+        while k < more && changed.pairs[k * 3 + 1] == 0 { k += 1 }
+        let touched = k < more && std.bytes.eq(changed.paths.at(changed.pairs[k * 3].to_u64()), all.paths.at(path))
+        let gone = touched && changed.pairs[k * 3 + 2] == 0
+        if touched { k += 1 }
+        let to = all.paths.ends.at(path)
+        files.push(RenameFile {
+            path_from: if path == 0 { 0 } else { all.paths.ends.at(path - 1) }, path_to: to, mode: git_mode(file), oid: own_oid(all.blobs.id((file & BLOB_MASK).to_u64())), text: .Auto, stays: !gone, same: !touched,
+        })
+    }
+    while k < more && changed.pairs[k * 3 + 1] == 0 { k += 1 }
+    let (me, fresh) = all.paths.add(name)
+    if k < more || !fresh { fail Handoff { why: "a tree that is not in order" } }
+    let mine = RenameFile { path_from: if me == 0 { 0 } else { all.paths.ends.at(me.to_u64() - 1) }, path_to: all.paths.ends.at(me.to_u64()), mode, oid: own_oid(id) }
+    let limit = place.config.rename_limit()?
+    let got = o.best(q, place, st, mut r, all.paths.text, files, mine, if alike == 0 { 30000 } else { alike }, limit, workers)?
+    if got.from == RENAME_NONE { return .None }
+    let f = files[got.from.to_u64()]
+    .Some(Origin { name: all.paths.text[f.path_from.to_u64()..f.path_to.to_u64()].to_vec(), mode: f.mode, id: f.oid, gone: !f.stays, score: got.score })
+}
+
+/// The one of these files that git takes for the origin of `mine`.
+priv fn Origins.best(mut o: Origins, q: Query, place: Place, st: Store, mut r: Reader, paths: [u8], files: [RenameFile], mine: RenameFile, least: u64, limit: i64, workers: u64) -> RenameMatch
+    needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
+    let out: Vec<RenameMatch> = [RenameMatch { from: RENAME_NONE, score: 0 }]
+    o.rename.used.clear()
+    for f in files { o.rename.used.push(f.stays) }
+    if copy_exact(mut o.rename, paths, files, [mine], mut out) > 0 || least >= RENAME_MAX_SCORE { return out[0] }
+    // With too many files git looks at those alone that have changed, if there are few enough of them.
+    let few = limit > 0 && files.len() > (limit * limit).to_u64()
+    if few {
+        let touched: u64 = 0
+        for f in files { if !f.same { touched += 1 } }
+        if touched > (limit * limit).to_u64() { return out[0] }
+    }
+    if !rename_regular(mine) { return out[0] }
+
+    let slot = r.load_oid(st, mine.oid)?
+    let text: RenameText = if has_returns(r.data[slot]) { o.text_at(q, place, paths[mine.path_from.to_u64()..mine.path_to.to_u64()])? } else { .Auto }
+    r.tidy()
+    if o.target != mine.oid || o.text != text || o.least != least {
+        o.target = mine.oid
+        o.text = text
+        o.least = least
+        o.seen = Oids.new()
+        o.scores.clear()
+        o.returns.clear()
+    }
+    let target = mine
+    target.text = text
+    let todo: Vec<u32> = []
+    for i in 0..files.len() {
+        if !rename_regular(files[i]) || (few && files[i].same) { continue }
+        let (_, fresh) = o.seen.add(files[i].oid, 0)
+        if fresh { o.scores.push(0); o.returns.push(false); todo.push(i.to_u32()) }
+    }
+    o.compare(st, files, target, least, todo, workers)?
+
+    // git's four best, in the order in which it comes by them.
+    let s = std.mem.replace(mut o.rename, RenameScratch.new())
+    s.scores.clear()
+    let first = rename_make_room(mut s)
+    let worst = first
+    for i in 0..files.len() {
+        if few && files[i].same { continue }
+        let score: u32 = 0
+        if rename_regular(files[i]) {
+            let n = o.seen.find(files[i].oid, 0).to_u64()
+            score = o.scores[n]
+            if o.returns[n] {
+                let kind = o.text_at(q, place, paths[files[i].path_from.to_u64()..files[i].path_to.to_u64()])?
+                if kind != .Auto {
+                    let f = files[i]
+                    f.text = kind
+                    let w = Weigher.new(4_000_000)
+                    w.weigh(st, f, target, least, 0)?
+                    score = w.done[0].1
+                }
+            }
+        }
+        let same_name: u32 = if std.bytes.eq(rename_base(paths, files[i]), rename_base(paths, mine)) { 1 } else { 0 }
+        rename_compete(mut s, first, mut worst, RenameScore { added: 0, deleted: i.to_u32(), score, same_name })
+    }
+    rename_rank(mut s, least)
+    // One that is gone comes before all that are still there.
+    rename_take_best(mut s, false, mut out)
+    rename_take_best(mut s, true, mut out)
+    o.rename = move s
+    out[0]
+}
+
+/// Compares these files with the new one, on all cores if there are many of them.
+priv fn Origins.compare(mut o: Origins, st: Store, files: [RenameFile], target: RenameFile, least: u64, todo: [u32], workers: u64) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+    if todo.len() == 0 { return }
+    let busy = if todo.len() < WORTH_SHARING { 1 } else { std.num.min(workers, todo.len() / WEIGHED) }
+    while o.weighers.len() < busy { o.weighers.push(Weigher.new(st.sizes.share(workers))) }
+    let next = std.sync.Atomic.new(0u64)
+    std.tasks.par_for_chunks_mut(mut o.weighers[0..busy], 1) { _, mut one =>
+        rename_reset(mut one[0].rename, 2)
+        while one[0].trouble is .None {
+            let from = next.fetch_add(WEIGHED, .Relaxed)
+            if from >= todo.len() || st.halt.load(.Relaxed) { break }
+            for i in from..std.num.min(from + WEIGHED, todo.len()) {
+                if (try one[0].weigh(st, files[todo[i].to_u64()], target, least, todo[i])) is .Err(e) { one[0].trouble = .Some(e); break }
+            }
+        }
+    }
+    if st.halt.load(.Relaxed) { fail Handoff { why: HALTED } }
+    for k in 0..busy {
+        if std.mem.replace(mut o.weighers[k].trouble, .None) is .Some(e) { fail e }
+        for x in std.mem.take(mut o.weighers[k].done) {
+            let n = o.seen.find(files[x.0.to_u64()].oid, 0).to_u64()
+            o.scores[n] = x.1
+            o.returns[n] = x.2
+        }
+    }
+}
+
+priv fn Weigher.new(budget: u64) -> Weigher { Weigher { reader: Reader.new(budget), rename: RenameScratch.new(), done: [], trouble: .None } }
+
+/// Finds out how alike two files are. `number` goes with the answer.
+priv fn Weigher.weigh(mut w: Weigher, st: Store, f: RenameFile, target: RenameFile, least: u64, number: u32) needs { std.sys.Fs } fails { Handoff } {
+    if w.rename.states.len() != 2 { rename_reset(mut w.rename, 2) }
+    let returns = false
+    let s = std.mem.replace(mut w.rename, RenameScratch.new())
+    let score = try rename_score(mut s, [f], [target], 0, 0, least) { file, want, mut out =>
+        let n = read_for_rename(mut w.reader, st, file, want, mut out)?
+        if want == .Content && file.oid == f.oid && has_returns(out) { returns = true }
+        n
+    }
+    // What is known of the new file stays, and comes first.
+    let kept = s.states[1]
+    let known = s.prints[kept.from..kept.to].to_vec()
+    s.states[0] = RenameState { sized: false, printed: false, size: 0, from: 0, to: 0 }
+    s.prints = move known
+    s.states[1] = RenameState { sized: kept.sized, printed: kept.printed, size: kept.size, from: 0, to: kept.to - kept.from }
+    w.rename = move s
+    w.done.push((number, (move score)?.to_u32(), returns))
+}

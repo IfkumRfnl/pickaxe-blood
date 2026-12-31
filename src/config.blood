@@ -322,7 +322,7 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
     if !c.local { fail Handoff { why: "git does not trust this repository" } }
     for k in c.keys { if !k.contains(".") { fail Handoff { why: "a setting stands outside any section" } } }
     if c.flag("log.showsignature", false)? { fail Handoff { why: "log.showSignature is set" } }
-    if c.get("log.follow") is .Some(v) { if lower_text(v) != "false" { fail Handoff { why: "log.follow is set" } } }
+    let _ = c.flag("log.follow", false)?
     if !c.flag("log.showroot", true)? { fail Handoff { why: "log.showRoot is off" } }
     let _ = c.pairing()?
     let _ = c.rename_limit()?

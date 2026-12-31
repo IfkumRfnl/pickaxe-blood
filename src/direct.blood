@@ -197,9 +197,10 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
         let graph = open_graph(files)?
         // Names beyond ASCII are not asked for in the filters here, but git does it, and has something to say about damaged ones.
         if question.limits.is_beyond_ascii() { for g in graph { if !g.filters_are_sound() { fail Handoff { why: FILTERS_DAMAGED } } } }
-        let looked = if again { Looked.Nothing } else { look_first(q, question, style, place, st, names, from, mut store, graph, possible, mut r, mut sink, mut known, mut shows)? }
+        let looked = if again || q.follows { Looked.Nothing } else { look_first(q, question, style, place, st, names, from, mut store, graph, possible, mut r, mut sink, mut known, mut shows)? }
         let answer: Option<u8> = .None
-        if looked is .Done { code } { answer = .Some(code) } else {
+        if q.follows { answer = .Some(follow_file(q, question, style, place, st, names, from, graph, mut r, mut sink)?) }
+        else if looked is .Done { code } { answer = .Some(code) } else {
             for g in graph {
                 if !question.limits.is_empty() && !g.filters_are_sound() { fail Handoff { why: FILTERS_DAMAGED } }
                 if !g.dates_are_sound() { fail Handoff { why: GRAPH_DAMAGED } }
@@ -214,7 +215,7 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
         .Ok(.Some(code)) => { return .Some(code) },
         .Ok(.None) => {},
         // The index may have seen it.
-        .Err(e) => { if e.why != OBJECT_MISSING { fail Handoff { why: e.why.clone() } } },
+        .Err(e) => { if e.why != OBJECT_MISSING || q.follows { fail Handoff { why: e.why.clone() } } },
     }
     // The search with the index writes down what it finds out, so it should have no holes.
     if !store.home.is_empty() { known.forget() }

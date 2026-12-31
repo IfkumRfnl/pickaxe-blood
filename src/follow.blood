@@ -1,0 +1,378 @@
+/// `--follow -- FILE`: the history of one file under all the names that it has had.
+///
+/// git looks at every commit in the order of its walk and compares it with its first parent at one path. Where a commit brings the file, it looks
+/// for the one that it was made from (`src/origin.blood`), and from the next commit on it goes by that one's name. So nothing is left out on
+/// the way, the path changes as the commits come by, and what a commit has to say depends on all before it, even on those of other branches.
+///
+/// Here the commits come from the commit-graph, a stage at a time. Its filters say which of them may change the path, all cores compare
+/// those, and only then the results are gone through in order. Where the name changes, what was compared behind that place is done again.
+///
+/// Some versions of git keep the name for each commit and hand it on to its parents, see `ByCommit`.
+namespace pickaxe
+
+/// One thread's share of the comparing: which commit against which of its parents, and what differs.
+struct Tracker { reader: Reader, walker: TreeWalker, found: TreeDiffs, done: Vec<(u32, u32, Sheet)>, trouble: Option<Handoff> }
+
+/// A commit to compare with a parent, `NONE` for a commit without any.
+@derive(Copy)
+struct Track { commit: u32, parent: u32 }
+
+struct Follower {
+    commits: LazyCommits
+    origins: Origins
+    trackers: Vec<Tracker>
+    /// The name of the file at the moment, and what the filters of the graph have to say about it.
+    path: Vec<u8>
+    limits: PathSpec
+    filter: Option<PathFilter>
+    workers: u64
+    /// All that has been found and is still to be searched and shown.
+    found: Vec<(u32, Sheet)>
+    names: Option<ByCommit>
+}
+
+/// git 2.56 to 2.97: the name for each commit, by its number among all that the file has had. A merge hands it on to all parents, and compares itself with
+/// each of them for that.
+struct ByCommit { all: Names, limits: Vec<PathSpec>, filters: Vec<Option<PathFilter>>, of: Map<u32, u32>, now: u32 }
+
+/// One path and no pattern, whatever is in its name.
+priv fn PathSpec.just(path: [u8]) -> PathSpec {
+    PathSpec { items: [PathItem { text: path.to_vec(), plain: path.len(), prefix: 0, exclude: false, fold: false, glob: false, one_star: false }], excludes: false }
+}
+
+/// Whether git follows these limits: a single path without any sign that stands for more, as far as that is done here. `asked`: with
+/// `--follow` git stops at others, and because of `log.follow` it does as if that were not set.
+pub fn PathSpec.can_be_followed(p: PathSpec, asked: bool) -> bool fails { Handoff } {
+    if p.items.len() != 1 { if asked { fail Handoff { why: "--follow with more or less than one path" } }; return false }
+    let i = p.items[0]
+    if i.exclude || i.fold || i.glob { if asked { fail Handoff { why: "--follow with a pattern" } }; return false }
+    if i.plain < i.text.len() || i.text.len() == 0 { fail Handoff { why: "--follow with a pattern" } }
+    true
+}
+
+/// So many commits one core compares at a time, and from so many on others are woken.
+const TRACKED: u64 = 32
+const WORTH_WAKING: u64 = 256
+
+priv fn Tracker.new(budget: u64) -> Tracker { Tracker { reader: Reader.new(budget), walker: TreeWalker.new(), found: TreeDiffs.new(), done: [], trouble: .None } }
+
+/// Compares one commit with one of its parents at a path.
+priv fn Tracker.compare(mut t: Tracker, st: Store, s: LazyCommits, limits: PathSpec, x: Track, number: u32) needs { std.sys.Fs } fails { Handoff } {
+    let new = s.tree(x.commit.to_u64())
+    let old: Option<[u8]> = if x.parent == NONE { .None } else { .Some(s.tree(x.parent.to_u64())) }
+    if old is .Some(o) { if std.bytes.eq(o, new) { return } }
+    t.found.pairs.clear()
+    t.found.ends.clear()
+    diff_trees(mut t.reader, st, mut t.walker, old, new, limits, mut t.found)?
+    t.reader.tidy()
+    if t.found.pairs.len() > 0 { t.done.push((number, x.commit, sheet_of_list(t.found))) }
+}
+
+/// Compares these commits at a path, on all cores if there are many of them. Answers those that differ, by their number in the list, in its order.
+priv fn Follower.compare(mut f: Follower, st: Store, limits: PathSpec, list: [Track]) -> Vec<(u32, u32, Sheet)> needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+    if list.len() == 0 { return [] }
+    if list.len() >= WORTH_WAKING && f.workers == 1 { f.workers = std.tasks.Tasks.width() }
+    let busy = if list.len() < WORTH_WAKING { 1 } else { std.num.min(f.workers, list.len() / TRACKED) }
+    while f.trackers.len() < busy { f.trackers.push(Tracker.new(st.sizes.share(busy))) }
+    let next = std.sync.Atomic.new(0u64)
+    let trackers = std.mem.take(mut f.trackers)
+    let s = f.commits
+    std.tasks.par_for_chunks_mut(mut trackers[0..busy], 1) { _, mut one =>
+        while one[0].trouble is .None {
+            let from = next.fetch_add(TRACKED, .Relaxed)
+            if from >= list.len() || st.halt.load(.Relaxed) { break }
+            for i in from..std.num.min(from + TRACKED, list.len()) {
+                if (try one[0].compare(st, s, limits, list[i], i.to_u32())) is .Err(e) { one[0].trouble = .Some(e); break }
+            }
+        }
+    }
+    let all: Vec<(u32, u32, Sheet)> = []
+    let trouble: Option<Handoff> = .None
+    for k in 0..busy {
+        if std.mem.replace(mut trackers[k].trouble, .None) is .Some(e) { trouble = .Some(e) }
+        for x in move std.mem.take(mut trackers[k].done) { all.push(move x) }
+    }
+    f.trackers = move trackers
+    if st.halt.load(.Relaxed) { fail Handoff { why: HALTED } }
+    if trouble is .Some(e) { fail Handoff { why: e.why.clone() } }
+    all.sort_by { a, b => a.0.cmp(b.0) }
+    all
+}
+
+/// Whether all that a commit does at a path is to bring the file. Then git looks for its origin.
+priv fn is_creation(s: Sheet, path: [u8]) -> bool { s.rows.len() == 1 && s.rows[0].state == 'A' && std.bytes.eq(s.name(s.rows[0]), path) }
+
+/// A new file and the one that it was made from.
+priv fn sheet_of_origin(row: Row, name: [u8], o: Origin) -> Sheet {
+    let s = Sheet.new()
+    s.add(name, o.mode, o.id, row.new_mode, row.new)
+    s.paired = true
+    s.came = 0
+    let r = s.rows[0]
+    r.state = if o.gone { 'R' } else { 'C' }
+    r.score = o.score
+    r.was_from = s.names.len().to_u32()
+    s.names.push_bytes(o.name)
+    r.was_to = s.names.len().to_u32()
+    s.rows[0] = r
+    s
+}
+
+/// The origin of the file that a commit brings, if it has one.
+priv fn Follower.origin(mut f: Follower, q: Query, place: Place, st: Store, mut r: Reader, x: Track, path: [u8], row: Row, alike: u64) -> Option<Origin> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
+    if x.parent == NONE { return .None }
+    if f.workers == 1 { f.workers = std.tasks.Tasks.width() }
+    let old = own_oid(f.commits.tree(x.parent.to_u64()))
+    let new = own_oid(f.commits.tree(x.commit.to_u64()))
+    f.origins.find(q, place, st, mut r, old, new, path, row.new_mode, row.new, alike, f.workers)?
+}
+
+priv fn Follower.goes_by(mut f: Follower, path: [u8]) {
+    f.path = path.to_vec()
+    f.limits = PathSpec.just(path)
+    f.filter = f.commits.filter_for(f.limits)
+}
+
+/// The commit to compare this one with, or nothing when git does not compare it.
+priv fn Follower.track(mut f: Follower, first_parent: bool, c: u32) -> Option<Track> needs { std.sys.Fs } fails { Handoff } {
+    let count = f.commits.parent_count(c.to_u64())
+    if count > 1 && !first_parent { return .None }
+    let p = if count == 0 { NONE } else { f.commits.parent(c.to_u64(), 0) }
+    if p != NONE { f.commits.read(p.to_u64())? }
+    .Some(Track { commit: c, parent: p })
+}
+
+/// Goes through the next commits, in the order in which git shows them.
+priv fn Follower.go(mut f: Follower, q: Query, place: Place, st: Store, mut r: Reader, row: [u32]) needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    let at: u64 = 0
+    while at < row.len() {
+        // Where a name changes all that comes after it is done again, so not everything at once.
+        let end = std.num.min(at + 4096, row.len())
+        let list: Vec<Track> = []
+        let places: Vec<u64> = []
+        for i in at..end {
+            if !f.commits.may_touch(row[i].to_u64(), f.filter) { continue }
+            if f.track(q.walk.first_parent, row[i])? is .Some(x) { list.push(x); places.push(i) }
+        }
+        st.is_heard()?
+        let limits = f.limits.clone()
+        let path = f.path.clone()
+        at = end
+        for x in move f.compare(st, limits, list)? {
+            let (n, commit, sheet) = move x
+            if is_creation(sheet, path) {
+                if f.origin(q, place, st, mut r, list[n.to_u64()], path, sheet.rows[0], q.shape.alike)? is .Some(o) {
+                    f.found.push((commit, sheet_of_origin(sheet.rows[0], path, o)))
+                    f.goes_by(o.name)
+                    at = places[n.to_u64()] + 1
+                    break
+                }
+            }
+            f.found.push((commit, move sheet))
+        }
+    }
+}
+
+/// The number of a name.
+priv fn ByCommit.number(mut b: ByCommit, s: LazyCommits, path: [u8]) -> u32 {
+    let (n, fresh) = b.all.add(path)
+    if fresh {
+        let limits = PathSpec.just(path)
+        b.filters.push(s.filter_for(limits))
+        b.limits.push(move limits)
+    }
+    n
+}
+
+/// The same for a git that keeps a name for each commit.
+priv fn Follower.go_by_commit(mut f: Follower, q: Query, place: Place, st: Store, mut r: Reader, row: [u32]) needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    let .Some(b) = std.mem.replace(mut f.names, .None) else { return }
+    let at: u64 = 0
+    while at < row.len() {
+        let end = std.num.min(at + 1024, row.len())
+        // Nearly all of them go by the name that the next one has. So they are compared at that one first.
+        let guess = b.of.lookup(row[at]) ?? b.now
+        let list: Vec<Track> = []
+        let from: Vec<u32> = []
+        for i in at..end {
+            from.push(list.len().to_u32())
+            let c = row[i].to_u64()
+            let count = f.commits.parent_count(c)
+            for n in 0..count { f.commits.read(f.commits.parent(c, n).to_u64())? }
+            if count > 1 { for n in 0..count { if n > 0 || f.commits.may_touch(c, b.filters[guess.to_u64()]) { list.push(Track { commit: row[i], parent: f.commits.parent(c, n) }) } } }
+            else if f.commits.may_touch(c, b.filters[guess.to_u64()]) { list.push(Track { commit: row[i], parent: if count == 0 { NONE } else { f.commits.parent(c, 0) } }) }
+        }
+        st.is_heard()?
+        let guesses: Map<(u32, u32), Sheet> = Map.new()
+        for x in move f.compare(st, b.limits[guess.to_u64()], list)? { let (n, commit, sheet) = move x; guesses.insert((commit, list[n.to_u64()].parent), move sheet) }
+        for i in at..end {
+            let commit = row[i]
+            let c = commit.to_u64()
+            if b.of.lookup(commit) is .Some(n) { b.now = n }
+            let count = f.commits.parent_count(c)
+            let first = Track { commit, parent: if count == 0 { NONE } else { f.commits.parent(c, 0) } }
+            if count < 2 || q.walk.first_parent {
+                if f.at_name(b, st, first, guess, guesses)? is .Some(sheet) {
+                    let path = b.all.at(b.now.to_u64()).to_vec()
+                    let made: Option<Origin> = if is_creation(sheet, path) { f.origin(q, place, st, mut r, first, path, sheet.rows[0], q.shape.alike)? } else { .None }
+                    if made is .Some(o) {
+                        f.found.push((commit, sheet_of_origin(sheet.rows[0], path, o)))
+                        b.now = b.number(f.commits, o.name)
+                    } else { f.found.push((commit, sheet)) }
+                }
+            }
+            if count == 1 { b.of.insert(first.parent, b.now) }
+            if count < 2 { continue }
+            for n in 0..count {
+                let x = Track { commit, parent: f.commits.parent(c, n) }
+                let name = b.now
+                if f.at_name(b, st, x, guess, guesses)? is .Some(sheet) {
+                    let path = b.all.at(b.now.to_u64()).to_vec()
+                    if is_creation(sheet, path) { if f.origin(q, place, st, mut r, x, path, sheet.rows[0], 0)? is .Some(o) { name = b.number(f.commits, o.name) } }
+                }
+                b.of.insert(x.parent, name)
+            }
+        }
+        at = end
+    }
+    f.names = .Some(move b)
+}
+
+/// What differs between a commit and a parent at the name of the moment.
+priv fn Follower.at_name(mut f: Follower, b: ByCommit, st: Store, x: Track, guess: u32, guesses: Map<(u32, u32), Sheet>) -> Option<Sheet> needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+    if b.now == guess { return guesses.lookup((x.commit, x.parent)) }
+    let c = x.commit.to_u64()
+    if (x.parent == NONE || f.commits.parent(c, 0) == x.parent) && !f.commits.may_touch(c, b.filters[b.now.to_u64()]) { return .None }
+    let got = f.compare(st, b.limits[b.now.to_u64()], [x])?
+    if got.len() == 0 { .None } else { .Some(got[0].2.clone()) }
+}
+
+/// Answers the question.
+pub fn follow_file(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], graph: [GraphLayer], mut r: Reader, mut sink: Sink) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    let watch = Stopwatch.start()
+    if !q.git_does.is_empty() || q.git_colours || q.full_diff { fail Handoff { why: "git prints a file that is followed" } }
+    if question.bases_of.len() > 0 { fail Handoff { why: "a symmetric range of a file that is followed" } }
+    for g in graph { if !g.dates_are_sound() { fail Handoff { why: GRAPH_DAMAGED } } }
+    let o = question.walk
+    let everything = PathSpec.none()
+    let commits = LazyCommits.new(st, everything, o.first_parent, graph.to_vec(), question.sieve.clone(), std.u64.MAX, 1)
+    for k in 0..names.len() { commits.packs.push("${st.dirs[from[k]]}/pack/${names[k]}") }
+    let (tips, read) = commits.take_tips(question)?
+    let walk = Walk.start(commits, tips, read, o)
+    commits.begin(walk, o)
+    let path = question.limits.items[0].text.clone()
+    let f = Follower { commits: move commits, origins: Origins.new(), trackers: [], path: [], limits: PathSpec.none(), filter: .None, workers: 1, found: [], names: .None }
+    f.goes_by(path)
+    if place.config.version >= 2_056 && place.config.version < 2_098 {
+        let b = ByCommit { all: Names.new(), limits: [], filters: [], of: Map.new(), now: 0 }
+        b.now = b.number(f.commits, path)
+        f.names = .Some(move b)
+    }
+    let shower: Option<Shower> = .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?)
+    if q.max_count == 0 { return 0 }
+    let press = Press.new(Painter.new(q, place, names, from)?)
+    let finder = Finder.new(q, place, Records.new(), std.u64.MAX, st.sizes, "", false)?
+    let used: u64 = 0
+    let counted: i64 = 0
+    let walked: u64 = 0
+    // The first few commits, then more and more. Backwards nothing can be said before all are there.
+    let size: u64 = if q.reverse { std.u64.MAX } else if q.max_count >= 0 { 64 } else { 256 }
+    let more = true
+    while more || used < walk.out.len() {
+        st.is_heard()?
+        while more && walk.out.len() - used < size {
+            let c = f.commits.next(mut walk, o)?
+            if c != NONE {
+                walked += 1
+                // Without a graph all cores read ahead, as far as it has come so far.
+                if graph.len() == 0 && walked >= 256 && (walked & (walked - 1)) == 0 { f.commits.hire(std.tasks.Tasks.width()); f.commits.read_on(c.to_u64(), walked) }
+                f.commits.prepare(mut walk, o, c.to_u64(), .None)?
+            }
+            more = walk.step(f.commits, o)
+        }
+        size = std.num.min(std.num.min(size, 1 << 20) * 4, 16_384)
+        if question.sieve is .Some(_) {
+            f.commits.hear(walk.out[used..].to_vec(), .None)
+            st.is_heard()?
+            f.commits.clear_doubts(walk.out[used..].to_vec())?
+        }
+        // --skip counts from the front, and with --reverse so does -n.
+        let row: Vec<u32> = []
+        while used < walk.out.len() {
+            let c = walk.out[used]
+            used += 1
+            let heard = f.commits.heard(c)
+            if heard == LEFT_OUT { continue }
+            if heard != COUNTS { fail Handoff { why: OBJECT_MISSING } }
+            counted += 1
+            if counted <= q.skip { continue }
+            if q.reverse && q.max_count >= 0 && counted > std.num.max(q.skip, 0) + q.max_count { break }
+            row.push(c)
+        }
+        if q.reverse { row.reverse(); used = walk.out.len() }
+        watch.lap("walk")
+        if f.names is .Some(_) { f.go_by_commit(q, place, st, mut r, row)? } else { f.go(q, place, st, mut r, row)? }
+        watch.lap("following")
+        finder.mind_rules(st, f.commits.files, place.repo)?
+        if f.show(q, place, st, mut press, mut shower, mut r, mut sink)? { break }
+        watch.lap("searching")
+    }
+    sink.failed
+}
+
+/// Searches and prints what has been found so far. True once no more is wanted.
+priv fn Follower.show(mut f: Follower, q: Query, place: Place, st: Store, mut press: Press, mut shower: Option<Shower>, mut r: Reader, mut sink: Sink) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    let found = std.mem.take(mut f.found)
+    let at: u64 = 0
+    // The first ones soon. More of them when nothing of the files is shown.
+    let size: u64 = if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64(), 4, 64) } else { 16 }
+    while at < found.len() {
+        st.is_heard()?
+        let commits: Vec<u32> = []
+        let sheets: Vec<Sheet> = []
+        while at < found.len() && sheets.len() < size {
+            let sheet = std.mem.replace(mut found[at].1, Sheet.new())
+            let limit = press.easels[0].painter.options.rename_limit
+            if !sheet.paired && limit > 0 && sheet.came * (sheet.rows.len() - sheet.came) > (limit * limit).to_u64() { fail Handoff { why: "there are too many files to look for renames" } }
+            if !q.shape.all || press.easels[0].painter.has_hit(mut r, st, mut sheet)? { commits.push(found[at].0); sheets.push(move sheet) }
+            at += 1
+        }
+        size = std.num.min(size * 4, if q.paints() { 256 } else { 2048 })
+        let hits: Vec<u32> = []
+        let painted: Vec<Option<Painted>> = []
+        let k: u64 = 0
+        for p in move press.paint(st, mut sheets, mut r) {
+            let c = commits[k]
+            k += 1
+            if !p.why.is_empty() { fail Handoff { why: p.why.clone() } }
+            if p.files == 0 { continue }
+            hits.push(c)
+            painted.push(.Some(move p))
+        }
+        if hits.len() == 0 { continue }
+        for c in hits { let count = f.commits.parent_count(c.to_u64()); for n in 0..count { f.commits.read(f.commits.parent(c.to_u64(), n).to_u64())? } }
+        f.commits.show_only(hits, false)?
+        let list = [i.to_u32() for i in 0..hits.len()]
+        let done = show_batch(mut shower, q, place, st, f.commits.files, list, Facts { limits: f.limits, case: .None, known: .None, keeps: false }, mut painted, mut r, mut sink)?
+        sink.flush()
+        st.talking.store(true, .Relaxed)
+        if done || sink.closed { return true }
+    }
+    false
+}
+
+/// Whether -S or -G lets any of these files through, once those that moved are pairs. With `--pickaxe-all` that decides about all.
+priv fn Painter.has_hit(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) -> bool needs { std.sys.Fs } fails { Handoff } {
+    let shape = p.shape.clone()
+    p.shape.all = false
+    let answer: Result<bool, NeedsGit> = try {
+        p.pair_up(mut r, st, mut s)?
+        let hit = false
+        for i in 0..s.rows.len() { if p.is_shown(mut r, st, s, s.rows[i])? { hit = true; break } }
+        .Ok(hit)
+    } catch { e => .Err(e) }
+    p.shape = move shape
+    match answer { .Ok(yes) => yes, .Err(e) => fail Handoff { why: e.why.clone() } }
+}

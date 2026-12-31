@@ -490,13 +490,31 @@ priv fn Scout.follow(mut x: Scout, st: Store, from: [u8; 20], until: i64) needs 
 
 /// What the filter says about a commit against its first parent: false when nothing under the
 /// limits differs.
-priv fn LazyCommits.may_change(s: LazyCommits, c: u64) -> bool {
+priv fn LazyCommits.may_change(s: LazyCommits, c: u64) -> bool { s.may_touch(c, s.filter) }
+
+/// The same for other limits than those of the walk.
+pub fn LazyCommits.may_touch(s: LazyCommits, c: u64, filter: Option<PathFilter>) -> bool {
     let at = s.from[c].to_u64()
     if s.from[c] >= OTHER { return true }
-    let .Some(f) = s.filter else { return true }
+    let .Some(f) = filter else { return true }
     let k = s.layer(at)
     if s.layers[k].filter_kind() != .Some(f.kind) { return true }
     f.may_change(s.layers[k].filter(at - s.layers[k].first))
+}
+
+/// What the filters of the graph have to say about these limits.
+pub fn LazyCommits.filter_for(s: LazyCommits, limits: PathSpec) -> Option<PathFilter> {
+    let f: Option<PathFilter> = .None
+    for g in s.layers { if g.filter_kind() is .Some(kind) { f = PathFilter.new(limits, kind) } }
+    f
+}
+
+/// Without a graph every commit has to be unpacked. Reads so many of those that are likely to come after `c`, on all cores.
+pub fn LazyCommits.read_on(mut s: LazyCommits, c: u64, many: u64) needs { std.sys.Fs, std.tasks.Tasks } {
+    if s.from[c] < OTHER { return }
+    let oid = own_oid(s.others.id((s.from[c] & ~OTHER).to_u64()))
+    if many <= s.st.sizes.row * 4 { if s.read_neighbours(oid, many) is .Some(d) { if d < s.date(c) { return } } }
+    s.read_far(s.date(c), s.oldest)
 }
 
 /// Whether git finds the filter of this commit where it should be.

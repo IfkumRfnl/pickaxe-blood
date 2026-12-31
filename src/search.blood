@@ -328,6 +328,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     }
     limits.finish()
     if limits.is_empty() && !repo.prefix.is_empty() { limits = PathSpec.none() }
+    if q.follow ?? place.config.flag("log.follow", false)? { q.follows = limits.can_be_followed(q.follow is .Some(_))? }
     let walk = q.walk
     if q.ages.len() > 0 {
         let args: Vec<str> = ["rev-parse"]
@@ -1650,6 +1651,8 @@ priv fn Shower.is_picked(_s: Shower, q: Query, place: Place, h: History, c: u32)
 /// Has git print a few commits in a row that cannot be printed here as it would.
 priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, commits: [u32], why: str, mut sink: Sink) needs { std.sys.Process } fails { Handoff } {
     if s.flags.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
+    // The file may have had another name by then.
+    if q.follows { fail Handoff { why: why.clone() } }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
     for a in q.show_args { args.push(a.clone()) }
     with_paths(q, mut args)

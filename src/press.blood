@@ -114,6 +114,12 @@ pub fn sheet_of_trees(mut r: Reader, st: Store, trees: [u8], limits: PathSpec) -
     let d = TreeDiffs.new()
     let w = TreeWalker.new()
     diff_trees(mut r, st, mut w, if trees.len() > 20 { .Some(trees[20..40]) } else { .None }, trees[0..20], limits, mut d)?
+    r.tidy()
+    sheet_of_list(d)
+}
+
+/// The same from the list of what differs between two trees.
+pub fn sheet_of_list(d: TreeDiffs) -> Sheet {
     let s = Sheet.new()
     let none: [u8; 20] = [0; 20]
     for i in 0..d.pairs.len() / 3 {
@@ -121,6 +127,5 @@ pub fn sheet_of_trees(mut r: Reader, st: Store, trees: [u8], limits: PathSpec) -
         s.add(d.paths.at(d.pairs[i * 3].to_u64()), git_mode(old), if old == 0 { none[0..] } else { d.blobs.id((old & BLOB_MASK).to_u64()) },
             git_mode(new), if new == 0 { none[0..] } else { d.blobs.id((new & BLOB_MASK).to_u64()) })
     }
-    r.tidy()
     s
 }

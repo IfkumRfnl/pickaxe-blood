@@ -485,10 +485,7 @@ priv fn rename_matrix(
     s.scores.clear()
     for j in 0..added.len() {
         if out[j].from != RENAME_NONE { continue }
-        let first = s.scores.len()
-        for _ in 0..RENAME_CANDIDATES {
-            s.scores.push(RenameScore { added: RENAME_NONE, deleted: 0, score: 0, same_name: 0 })
-        }
+        let first = rename_make_room(mut s)
         let worst = first
         for k in 0..s.left.len() {
             let i = s.left[k].to_u64()
@@ -507,17 +504,36 @@ priv fn rename_matrix(
                 if most < w.score.to_u64() || most == w.score.to_u64() && same_name <= w.same_name { continue }
             }
             let score = rename_score(mut s, deleted, added, i, j, min_score, read)?
-            let mine = RenameScore { added: j.to_u32(), deleted: i.to_u32(), score: score.to_u32(), same_name }
-            if !rename_better(mine, w) { continue }
-            // Even hopeless scores take a place, as in git: which one falls out decides the order of equal ones.
-            s.scores[worst] = mine
-            worst = first
-            for c in first + 1..first + RENAME_CANDIDATES {
-                if rename_better(s.scores[worst], s.scores[c]) { worst = c }
-            }
+            rename_compete(mut s, first, mut worst, RenameScore { added: j.to_u32(), deleted: i.to_u32(), score: score.to_u32(), same_name })
         }
     }
     rename_clear_target(mut s)
+    rename_rank(mut s, min_score)
+    rename_take_best(mut s, false, mut out)
+}
+
+/// Room for the best sources of one more file that came. Answers where it begins.
+priv fn rename_make_room(mut s: RenameScratch) -> u64 {
+    let first = s.scores.len()
+    for _ in 0..RENAME_CANDIDATES { s.scores.push(RenameScore { added: RENAME_NONE, deleted: 0, score: 0, same_name: 0 }) }
+    first
+}
+
+/// Gives a source its place among the best four, if it is better than the worst of them.
+@overflow(wrap)
+priv fn rename_compete(mut s: RenameScratch, first: u64, mut worst: u64, mine: RenameScore) {
+    if !rename_better(mine, s.scores[worst]) { return }
+    // Even hopeless scores take a place, as in git: which one falls out decides the order of equal ones.
+    s.scores[worst] = mine
+    worst = first
+    for c in first + 1..first + RENAME_CANDIDATES {
+        if rename_better(s.scores[worst], s.scores[c]) { worst = c }
+    }
+}
+
+/// Puts all of them in order, the best first.
+@overflow(wrap)
+priv fn rename_rank(mut s: RenameScratch, min_score: u64) {
     // git sorts stably; the position in the key does the same.
     s.order.clear()
     for k in 0..s.scores.len() {
@@ -528,7 +544,6 @@ priv fn rename_matrix(
         }
     }
     s.order.sort_u64()
-    rename_take_best(mut s, false, mut out)
 }
 
 /// Gives each file that came the best source that is left. `again`: one that has been taken as well.
