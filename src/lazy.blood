@@ -509,12 +509,26 @@ pub fn LazyCommits.filter_for(s: LazyCommits, limits: PathSpec) -> Option<PathFi
     f
 }
 
-/// Without a graph every commit has to be unpacked. Reads so many of those that are likely to come after `c`, on all cores.
-pub fn LazyCommits.read_on(mut s: LazyCommits, c: u64, many: u64) needs { std.sys.Fs, std.tasks.Tasks } {
-    if s.from[c] < OTHER { return }
+/// Without a graph every commit has to be unpacked. Reads so many of those that are likely to come after `c`, on all cores. False when it has read
+/// all that there are, and need not be asked again.
+pub fn LazyCommits.read_on(mut s: LazyCommits, c: u64, many: u64) -> bool needs { std.sys.Fs, std.tasks.Tasks } {
+    if s.from[c] < OTHER { return true }
     let oid = own_oid(s.others.id((s.from[c] & ~OTHER).to_u64()))
-    if many <= s.st.sizes.row * 4 { if s.read_neighbours(oid, many) is .Some(d) { if d < s.date(c) { return } } }
-    s.read_far(s.date(c), s.oldest)
+    if s.read_neighbours(oid, many) is .Some(d) { if d < s.date(c) { return true } }
+    if many < s.st.sizes.row { return true }
+    let all = Found.new()
+    // If this fails, the walk will find out by itself when it gets there.
+    if (try all_packed_commits(s.st, s.scouts.len(), mut all)) is .Err(_) { return false }
+    let raw: Vec<u8> = []
+    for i in 0..all.ids.len() {
+        if !all.known(i) { continue }
+        raw.clear()
+        raw.push_bytes(all.trees[i * 20..i * 20 + 20])
+        for k in all.parent_at[i]..all.parent_at[i] + all.parent_n[i] { raw.push_bytes(all.ids.id(all.parents[k.to_u64()].to_u64())) }
+        let n = s.name(all.ids.raw, i * 20)
+        if s.from[n.to_u64()] >= OTHER { s.fill(n.to_u64(), all.dates[i], raw) }
+    }
+    false
 }
 
 /// Whether git finds the filter of this commit where it should be.

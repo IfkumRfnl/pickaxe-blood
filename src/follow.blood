@@ -276,6 +276,8 @@ pub fn follow_file(q: Query, question: Question, style: Style, place: Place, st:
     let used: u64 = 0
     let counted: i64 = 0
     let walked: u64 = 0
+    // Without a graph all cores read ahead, as far as it has come so far, and then the rest.
+    let reads = graph.len() == 0
     // The first few commits, then more and more. Backwards nothing can be said before all are there.
     let size: u64 = if q.reverse { std.u64.MAX } else if q.max_count >= 0 { 64 } else { 256 }
     let more = true
@@ -285,8 +287,7 @@ pub fn follow_file(q: Query, question: Question, style: Style, place: Place, st:
             let c = f.commits.next(mut walk, o)?
             if c != NONE {
                 walked += 1
-                // Without a graph all cores read ahead, as far as it has come so far.
-                if graph.len() == 0 && walked >= 256 && (walked & (walked - 1)) == 0 { f.commits.hire(std.tasks.Tasks.width()); f.commits.read_on(c.to_u64(), walked) }
+                if reads && walked >= 256 && (walked & (walked - 1)) == 0 { f.commits.hire(std.tasks.Tasks.width()); reads = f.commits.read_on(c.to_u64(), walked) }
                 f.commits.prepare(mut walk, o, c.to_u64(), .None)?
             }
             more = walk.step(f.commits, o)
