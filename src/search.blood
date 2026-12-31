@@ -1136,6 +1136,9 @@ pub fn make_probe(q: Query, sizes: Sizes) -> Probe needs { std.sys.Env } fails {
 }
 
 priv fn with_paths(q: Query, mut args: Vec<str>) {
+    // Even without a walk git leaves out a merge that has the same files under these paths as one of its parents. Those that the
+    // walk came by are all shown.
+    if q.merges.is_wide() && q.paths.len() > 0 { args.push("--full-history") }
     args.push("--")
     for p in q.paths { args.push(p.clone()) }
 }
