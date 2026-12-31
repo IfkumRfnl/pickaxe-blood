@@ -629,7 +629,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
         case: Case {
             counts: Counts.new(), records, probe: make_probe(q, sizes)?,
             options: JudgeOptions {
-                lines: q.look == .Lines, as_text: q.as_text, renames: !loose && pairs, git_renames: loose || pairs, copies, harder: q.shape.harder, rename_limit: place.config.rename_limit()?, alike: q.shape.alike, trims: q.shape.hunks.context == 0, crowd: sizes.crowd, inside: [], attrs: .None, loose, turned: q.shape.more.turned, merges: q.merges,
+                lines: q.look == .Lines, as_text: q.as_text, renames: !loose && pairs, git_renames: loose || pairs, copies, harder: q.shape.harder, rename_limit: if q.shape.most is .Some(n) { n } else { place.config.rename_limit()? }, alike: q.shape.alike, trims: q.shape.hunks.context == 0, crowd: sizes.crowd, inside: [], attrs: .None, loose, turned: q.shape.more.turned, merges: q.merges,
                 // One that moved has come and gone. With --pickaxe-all it is enough that another file is a hit.
                 came: q.shape.all || q.shape.takes(if q.shape.more.turned { 'D' } else { 'A' }) || q.shape.takes('R') || q.shape.takes('C'), went: q.shape.all || q.shape.takes(if q.shape.more.turned { 'A' } else { 'D' }) || q.shape.takes('R'), stayed: q.shape.all || q.shape.takes('M') || q.shape.takes('T'),
             },

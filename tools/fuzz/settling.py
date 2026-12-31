@@ -75,7 +75,7 @@ class Maker:
         """One commit: {path: (mode, lines)}."""
         rng, files = self.rng, dict(files)
         for _ in range(rng.choice([1, 1, 2, 3])):
-            what, names = pick(rng, [(6, "change"), (3, "add"), (2, "go"), (4, "move"), (2, "copy"), (2, "swap"), (2 * self.folders, "folder moves"), (1.5 * self.folders, "folder goes"), (2 * self.folders, "folder copies"), (1.2, "large"), (1.5, "many"), (1, "type"), (1, "mode")]), sorted(files)
+            what, names = pick(rng, [(6, "change"), (3, "add"), (2, "go"), (4, "move"), (2, "copy"), (2, "swap"), (2 * self.folders, "folder moves"), (1.5 * self.folders, "folder goes"), (2 * self.folders, "folder copies"), (1.2, "large"), (1.5, "many"), (1, "type"), (1, "mode"), (3 if COPIES else 0.5, "twin")]), sorted(files)
             if what == "add" or not names:
                 files[self.name()] = (gen_repo.FILE, self.text())
             elif what == "large":   # several that are put off, of which one or none counts
@@ -118,6 +118,13 @@ class Maker:
                         x = files[q] if what == "folder copies" else files.pop(q)
                         if what != "folder goes":
                             files[to + q[len(folder):]] = x
+                elif what == "twin" and mode != gen_repo.LINK:   # a copy of a file that changes as well, and in one of them the text is gone or somewhere else
+                    if sum(x.startswith(b"filler") for x in lines) < 8:
+                        files[p] = (mode, lines + [b"filler %d" % rng.randrange(99) for _ in range(12)])
+                    else:
+                        without = [x for x in lines if b"foo" not in x]
+                        files[p] = (mode, lines + [b"y"] if rng.random() < 0.7 else without)
+                        files[self.name()] = (mode, rng.choice([without, lines, rng.sample(lines, len(lines)), without + [b"foo"]]))
                 elif what == "type":
                     files[p] = (gen_repo.LINK, [rng.choice([b"foo", b"foofoo", b"x"])]) if mode != gen_repo.LINK else (gen_repo.FILE, self.text())
                 elif mode != gen_repo.LINK:

@@ -204,7 +204,7 @@ Anything else runs `git log` with the same arguments, before a byte is printed. 
 
 There are two shades of this:
 
-- **All of it goes to git:** options that change the walk in rarer ways (`--follow`, `-g`, `-L`, `--simplify-merges`, `--simplify-by-decoration`, `--children`, `--show-linear-break`, `--boundary`, `--ancestry-path`, `--cherry-pick` where both sides have commits, `--reflog`, `--stdin`, `:/text`), a graph together with `--author` or `--grep`, replace refs, grafts, partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
+- **All of it goes to git:** options that change the walk in rarer ways (`-g`, `-L`, `--simplify-merges`, `--simplify-by-decoration`, `--children`, `--show-linear-break`, `--boundary`, `--ancestry-path`, `--cherry-pick` where both sides have commits, `--reflog`, `--stdin`, `:/text`), a graph together with `--author` or `--grep`, replace refs, grafts, partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
 - **Only the printing goes to git:** lines that moved, in colour (`diff.colorMoved`); what a filter has found, in colour, when the filter is a pattern and no plain text; `--diff-filter` with a `*`; and numbers for `--stat`, `-U` or `-M` that git reads in a way of its own. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
 
 ## What was measured
@@ -933,6 +933,33 @@ git's repository, `-Serror`, three hits, without an index, on a quiet machine wi
 | `--topo-order -- revision.c` | 1,071 ms | 408 ms | 218 ms | 87 ms |
 | `--full-history -- revision.c` | 867 ms | 579 ms | 695 ms | 506 ms |
 | `--graph -- Documentation` | 1,489 ms | 1,218 ms | 26 ms | 20 ms |
+
+### Copies
+
+With `-C`, `--find-copies` or `diff.renames = copies` a new file may be a copy of any file that the commit touches, and several may be copies of the same one. `-S` and `-G` look at pairs of versions, so the hits change with it, not only what is printed. `src/copies.blood` has what is different, and everything else is shared with renames.
+
+- **A file that both sides have can be a source,** with what it was before the commit. So a commit can be a hit although every changed file has as many hits as before: a copy may lack the text. Its tally counts such files too (`Tally.both`, `Tally.held`). Most commits are still settled by the counts alone: a new file whose count none of the others had before is a hit whatever git pairs it with.
+- **A name counts for less.** Without copies git looks first at files that kept their name. With copies it does not, but among equal files it prefers one that nobody has taken, and one that is gone comes before a better one that is still there, if it is among the best four.
+- **The letters come last.** git counts how many pairs were made of a file, drops those that are no hits, and only then names the rest: the last one is the rename (`R`), those before it are copies (`C`). So when `-S` drops one of three, both others are copies and nothing says where the file went. Here a pair of a file that several were made of is searched once more to know that.
+- **The index says nothing about copies.** It notes which commits have so many files that git may give up on renames, and that is not true for copies. How many files a list has is known too, and at most half of that squared are compared, so nearly all commits can still be passed over.
+
+**`--find-copies-harder`, `-C -C`, or `-C` when the settings ask for copies already:** any file of the parent may be the source. Then every commit that brings a file needs the whole tree before it, and nobody can tell from the changed files whether it is a hit. So these are looked at as if they were to be printed, on all cores. Sizes and chunk counts of files are kept from one commit to the next (`Shelf`), as nearly all of them are the same. When there are too many, git looks at the changed ones alone and says so at the end, and so does this program.
+
+Left to git: copies together with `-R`, with merges against several parents, or with options that only git prints and that change what it compares (`-M80%`, `-U1`), and copies of any file with `--relative`, `--exit-code` or anything that git has to print.
+
+### A file that is followed
+
+`--follow -- FILE` (`src/follow.blood`, `src/origin.blood`), also as `log.follow`. git does not simplify the history then: it opens the trees of every commit in the order of the walk, compares it with its first parent at one path, and where a commit brings the file, it compares that with all files of the parent. If one is alike, the path is another one from the next commit on, whatever branch that is on.
+
+- **The commits come in stages** from the commit-graph, or from the packs, where they lie in a row in the order of a walk and all cores unpack them.
+- **The filters say which of them may change the path.** The others are not opened. Without filters all cores compare the trees, only on the way to the path.
+- **The results are gone through in order.** Where the name changes, what was compared behind that place is thrown away and compared again at the new one, with the filter for that name.
+- **The search for the origin runs on all cores,** as most of it is unpacking files of about the same size. The scores are the same whoever finds them out, and then git's rules pick one in git's order. Whether a file is text for git only matters if it has a carriage return before a line break, so its attributes are only looked up then.
+- **Which name counts depends on the version.** Before 2.56 and since 2.98 there is one name at a time for the whole walk. In between git keeps one for each commit and hands it on to the parents, and compares every merge with each of its parents for that, with a search for the origin wherever one of them lacks the file. Both are done here. `--follow=merges` of 2.98 is left to git.
+
+Everything that goes to git for a single commit elsewhere sends the whole question to git here, as a git that is asked about one commit does not know which name the file had by then. That goes for files that a program converts, lines that depend on the locale, and whatever only git prints. So do patterns, other walk orders, `-R`, `--relative`, `--exit-code`, and options for merges.
+
+TIMES
 
 ### Files that a program converts
 

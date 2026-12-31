@@ -19,10 +19,13 @@ p.add_argument("--seed", type=int, default=1)
 p.add_argument("--ways", default="direct,default,index,small,short,early,late,many")
 p.add_argument("--cache")
 p.add_argument("--window", type=int, default=0)
+p.add_argument("--follow", action="store_true", help="every question is about one file that is followed, with one way or two, as there are no others")
 p.add_argument("--few-hits", action="store_true", help="nearly every question has -n, and more ways are tried in which the first look may go")
 p.add_argument("--branches", action="store_true", help="in a copy with a hundred branches off old commits, which are two thirds of its commit-graph")
 p.add_argument("--prints", action="store_true", help="most questions print patches, --stat and the like, in all their forms")
 o = p.parse_args()
+if o.follow and o.ways == p.get_default("ways"):
+    o.ways = "default,small"
 program, git = os.path.abspath(o.program), os.path.abspath(o.git)
 if o.seed % 2 or o.branches:   # every other seed: the same history without a commit-graph and .rev files
     import atexit, shutil
@@ -103,9 +106,11 @@ def tip():
 
 def question():
     paths = [path() for _ in range(rng.choice([1, 1, 1, 1, 2, 3]))]
+    if o.follow:
+        paths = [rng.choice(files_of(rng.choice([b"HEAD", b"HEAD", rng.choice(commits)])) or [b"none"])]
     # What makes git compare whole trees takes it minutes in a large repository.
     wide = len(commits) > 10000 and any(p[:1] in b"*:" or p.count(b"/") < 1 for p in paths)
-    wide = wide or o.window > 0
+    wide = wide or o.window > 0 or o.follow and len(commits) > 10000
     r = 0.6 if wide else rng.random()
     if r < 0.35:
         revs = [b"HEAD"]
@@ -118,7 +123,7 @@ def question():
         revs = [tip() + b"..." + tip()]
     else:
         revs = [tip() for _ in range(rng.randrange(1, 4))]
-    more = []
+    more = [b"--follow", *rng.choice([[], [b"--name-status"], [b"-p"], [b"--raw"]])] if o.follow else []
     for _ in range(rng.choice([0, 0, 1, 1, 2])):
         more += rng.choice([[b"--first-parent"], [b"--no-merges"], [b"--merges"], [b"--reverse"], [b"-n%d" % rng.choice([1, 2, 5, 30])], [b"--skip=%d" % rng.randrange(40)],
                             [b"--since=%d" % rng.choice(dates)], [b"--until=%d" % rng.choice(dates)], [b"--no-renames"], [b"-C"], [b"-C40%", b"--name-status"], [b"--stat"], [b"--full-diff"], [b"-i"], [b"--pickaxe-regex"]])
