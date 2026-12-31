@@ -112,6 +112,8 @@ struct Newest {
     /// How much there is in each hit, and its files as they are shown.
     hefts: Vec<u64>
     shown: Vec<Option<Painted>>
+    /// What the way with the index costs, where there is one.
+    elsewhere: u64
     /// The files of hits that were too much to be painted at once.
     sheets: Vec<Option<Sheet>>
     tickets: u64
@@ -330,6 +332,24 @@ priv fn Newest.take_apart(mut l: Newest, crew: Crew, st: Store, limits: PathSpec
     l.apart = .Some(Apart { at, trees: move trees, list: move p.list, there: Vec.filled(n, false), left: n, first, hard: false, whole: p.whole, pairs: l.commits.files_of(l.queue[at]), sheets: [], painted: [] })
 }
 
+/// How much there is in the very large files of the hit in front of which nobody knows yet whether they have the text. A small file has settled
+/// the commit, but all of them have to be searched to show it, and the index may know what is in them.
+priv fn Newest.unknown_in_front(mut l: Newest, st: Store) -> u64 needs { std.sys.Fs } {
+    if l.front.at >= l.sheets.len() { return 0 }
+    let .Some(s) = std.mem.replace(mut l.sheets[l.front.at], .None) else { return 0 }
+    let sum: u64 = 0
+    for x in s.rows {
+        if (x.known & (OLD_COUNTED | NEW_COUNTED)) == (OLD_COUNTED | NEW_COUNTED) { continue }
+        for f in [(x.old_mode, own_oid(x.old)), (x.new_mode, own_oid(x.new))] {
+            if !is_regular(f.0) { continue }
+            let heft = l.looker.judge.reader.heft(st, f.1)
+            if heft >= st.sizes.heavy { sum += heft }
+        }
+    }
+    l.sheets[l.front.at] = .Some(move s)
+    sum
+}
+
 /// Begins to paint the hit in front, in which there is a lot. What was offered of other commits goes on meanwhile.
 priv fn Newest.paint_apart(mut l: Newest, crew: Crew, st: Store, limits: PathSpec) needs { std.sys.Fs } {
     let at = l.front.at
@@ -460,7 +480,7 @@ priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stak
     if last && !(spent < most + st.sizes.heavy && l.apart is .None && l.is_in_work(l.front.at)) { return .GivesUp }
     if l.apart is .None {
         if l.stale { l.call_back(crew) }
-        if paints { l.paint_apart(crew, st, limits); return .More }
+        if paints { if l.unknown_in_front(st) > l.elsewhere { return .GivesUp }; l.paint_apart(crew, st, limits); return .More }
         if l.front.at < l.queue.len() && l.front.state[l.front.at] == HEAVY { l.take_apart(crew, st, limits, most - spent); return .More }
     }
     // Under path limits the walk is work, too.
@@ -530,13 +550,13 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
     if !may_look(q, question, way) { return .Nothing }
     if q.max_count < 0 && (way != "" || (!q.git_does.is_empty() && !is_whole(q, question))) { return .Nothing }
-    // With an index the other way begins with the newest commits as well, and in most repositories it gets there at once.
-    // Not so under path limits: there it needs to know which files all commits on the way change.
-    // And not so in `main..branch` either, which may be through before the index is there.
-    // And not so with a filter for messages, which leaves few of the hits that come first.
-    // A large repository is worth a glance, unless there are many ends of branches to read for it.
-    let small = std.num.min(if question.tip_flags.len() > 100 { std.u64.MAX } else { st.sizes.wide }, st.sizes.vast)
-    if q.max_count < 0 && question.limits.is_empty() && !question.is_stretch() && question.sieve is .None && !store.home.is_empty() && st.packed() < small && store.is_there() { return .Nothing }
+    // When all hits are wanted the other way begins with the newest commits as well, if there is an index. A glance has the first hit of a
+    // common text before that, but not that of a rare one, and not where there are many ends of branches to read for it.
+    if q.max_count < 0 && question.limits.is_empty() && !question.is_stretch() && question.sieve is .None && st.packed() < st.sizes.vast && store.is_there() {
+        if question.tip_flags.len() > 100 && graph.len() == 0 { return .Nothing }
+        let .Some(w) = known.weigh(mut store, make_probe(q, st.sizes)?, false, st.sizes) else { return .Nothing }
+        if w.some < w.total / 2 { return .Nothing }
+    }
     let crew = Crew.new(["${st.dirs[from[k]]}/pack/${names[k]}" for k in 0..names.len()])
     // It takes about as long to start git as to find the first hits, so it starts now.
     if q.max_count >= 0 { shows.get_ready(q, style, place) }
@@ -580,7 +600,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let l = Newest {
         commits: move commits, walk: move walk, options: o, queue: [], places: [], ranks: [], walked: false, cut_short: false, chunk: if question.limits.is_empty() { 8 } else { 1 }, refusal: .None, passed: 0, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
         front: Front { state: [], at: 0, hits: 0 }, told: 0, waiting: 0, hits: [], looker: move looker,
-        sent: 0, tried: [], hefts: [], shown: [], sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0,
+        sent: 0, tried: [], hefts: [], shown: [], elsewhere: std.u64.MAX, sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0,
     }
     let shower: Option<Shower> = .None
     // Without a limit the reader may still want no more than a few: `| head`.
@@ -617,7 +637,12 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         }
         if over || l.stuck || asked || l.is_through() { break }
         // Nothing is left to ask when the last hit that is wanted only has to be painted.
-        if l.waiting >= limit - l.found(finder, shower) { break }
+        if l.waiting >= limit - l.found(finder, shower) {
+            // Unless that takes much longer than to ask, for the sake of a large file that is none.
+            let much = if store.is_there() { l.unknown_in_front(st) } else { 0 }
+            if much > 0 { if known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), st.sizes) is .Some(w) { l.elsewhere = w.worth() / 100 * st.sizes.price; if much > l.elsewhere { l.stuck = true } } }
+            break
+        }
         // Nor when the filter for messages has left next to nothing of a stretch.
         if stretch && !heard && question.sieve is .Some(_) && question.limits.is_empty() {
             heard = true
@@ -629,16 +654,19 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         if goes_on { if Budget.of(way, false, mut store) is .Some(b) { within = files_within(mut r, st, l.commits, tips, question.limits, b.files)? } }
         let narrow = within is .Some(_)
         let weight = known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), st.sizes)
+        if weight is .Some(w) { l.elsewhere = w.worth() / 100 * st.sizes.price }
         stake = if narrow { Stake.narrow(l.work(), graph.len() == 0, weight, st.packed(), st.sizes) } else { Stake.ask(st, weight, endless, wanted, !question.limits.is_empty() || (endless && question.sieve is .Some(_)), graph.len() == 0, !store.home.is_empty()) }
         // How much more the rest is likely to cost can be told from the hits so far, unless a filter for messages leaves some of them out.
         // Under paths that goes for a history without a graph alone. With one the direct way is weighed against the index all the time.
         if !endless && question.sieve is .None && (question.limits.is_empty() || graph.len() == 0) { if weight is .Some(w) { stake = if question.limits.is_empty() { Stake.first_few(w, q.look == .Lines, st.sizes) } else { Stake.first_few_under(w, narrow, st.sizes) } } }
-        // The index has the first hits of a common text after some tens of milliseconds, and a glance may have one after two or three.
+        // The index has the first hits of a common text after some tens of milliseconds, and a glance may have one after two or three. Where
+        // it has them after a few as well, nobody would notice, and all hits would come later. A patch takes longer to print than that.
         if weight is .Some(w) { if endless && !stretch && question.sieve is .None && question.limits.is_empty() && (st.packed() < st.sizes.vast || stake.base == 0) {
             let there = w.price_of_all(w.commits, false) / 100 * st.sizes.price
             // A patch or two fill the screen, so the first hit is worth as much as if only a few were wanted.
             let some = if q.shape.patch { std.num.max(Stake.first_few(w, q.look == .Lines, st.sizes).now(0, ENDLESS), st.sizes.glance) } else { st.sizes.glance }
-            stake = Stake { base: if w.some >= w.total / 2 && there >= st.sizes.glance * 100 { l.work() + some } else { 0 }, most: 0, gap: 0 }
+            let soon = w.price_of_batches() < st.sizes.soon && !q.shape.patch
+            stake = Stake { base: if w.some >= w.total / 2 && !soon { l.work() + std.num.min(some, there / 6) } else { 0 }, most: 0, gap: 0 }
         } }
         asked = true
         // A stretch of the history whose commits are compared for less than the index costs. Where something is excluded, all of them are
@@ -674,7 +702,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         }
         watch.lap(if narrow { "a look at the limits" } else { "asking the filter" })
         // Where even the first commits take long to list, a rare text is better left to the index.
-        if l.stuck || stake.now(0, wanted) == 0 || (question.tip_flags.len() > 100 && !narrow && stake.now(0, wanted) < st.sizes.look) { l.stuck = true; break }
+        if l.stuck || stake.now(0, wanted) == 0 || (question.tip_flags.len() > 100 && !narrow && !(endless && question.limits.is_empty()) && stake.now(0, wanted) < st.sizes.look) { l.stuck = true; break }
     }
     if over || (!l.stuck && l.is_through()) { return if l.end(over, q, question, style, place, st, names, from, finder, shower, mut shows, mut r, mut sink, mut watch)? is .Some(code) { .Done { code } } else { .Nothing } }
     // The first few may have been all that it is worth. Then nobody has to be woken.

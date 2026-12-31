@@ -535,7 +535,7 @@ pub fn Index.search(x: Index, h: History, r: Records, st: Store, probe: Probe, m
             while true {
                 let i = next.fetch_add(1, .Relaxed)
                 if i >= todo.len() { break }
-                if i % 4 == 0 { st.is_heard()? }
+                if i % 16 == 0 { st.is_heard()? }
                 let b = todo[i].1
                 if b.len == 0 {
                     if b.blob.to_u64() >= blobs || r.base.at(b.blob.to_u64()) == NO_RECORD { fail Handoff { why: INDEX_DAMAGED } }

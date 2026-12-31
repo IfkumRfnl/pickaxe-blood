@@ -97,9 +97,12 @@ SETTINGS = {
     "PICKAXE_PATIENCE": _some("1", "50000"),
     "BLOOD_THREADS": [(6, None), (1, "2"), (1, "9")],
     # From which size of the packs on a search for all hits looks at the newest first, and what is worth a git of its own.
-    # And how large they are where it glances at the newest for a common text.
+    # And how much the index may cost until the first hits are there, for no more to be looked at than that.
     "PICKAXE_VAST": _some("1", usual=1),
-    "PICKAXE_WIDE": _some("1", usual=1),
+    "PICKAXE_SOON": _some("1", usual=1),
+    # No hit waits for a commit in which so many files came and went, or for one that is shown with more than so many.
+    "PICKAXE_MOVED": _some("1", "2", "5", usual=1),
+    "PICKAXE_SHEET": _some("1", "2", "5", usual=1),
     "PICKAXE_SHOWN": _some("1", "700000"),
     # What a reader keeps, buffers that are given back, cells for a regular expression, bytes printed at once.
     "PICKAXE_MEMORY": _some("1", "3000"),
