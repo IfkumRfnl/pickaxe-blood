@@ -31,8 +31,7 @@ def graph(rng, version):
         out.append(["--graph-lane-limit=%d" % rng.choice([0, 1, 1, 2, 2, 3, 4, 5, 8, 20])])
     if version >= 2056 and rng.random() < 0.15:
         out.insert(rng.randrange(len(out) + 1), [rng.choice(["--no-graph-indent", "--no-graph-indent", "--graph-indent"])])
-    if rng.random() < 0.02:
-        out.insert(rng.randrange(len(out) + 1), ["--no-graph"])
+    # Not --no-graph behind --graph: git 2.46 asks a graph for its lines that it has given back, and may print until the disk is full.
     if rng.random() < 0.02:   # not in every version
         out.append([rng.choice(["--graph-lane-limit=2", "--no-graph-indent", "--graph-lane-limit=x", "--show-linear-break"])])
     return out
