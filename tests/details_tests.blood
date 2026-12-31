@@ -53,6 +53,12 @@ test "details: a file is left out when nothing in it counts" {
         // Another mode is something to say.
         assert painted(["-Gfoo", "-w", "--name-only"], "", "", NAME, NAME, (FILE, 1), (0o100755, 2), ("-", "-"), spaces) == "$NAME\n"
     }
+    provide { std.sys.Host } {
+        // A file that is known to be binary has to be read all the same when `-a` makes its lines count.
+        for x in [("foo \n", ""), ("foo\nbar\n", "$NAME\n")] {
+            assert painted(["-Sfoo", "--pickaxe-all", "-a", "-b", "--name-only"], "*.c -diff\n", "", NAME, NAME, (FILE, 1), (FILE, 2), ("-", "-"), ["foo\n", x.0.clone()]) == x.1
+        }
+    }
     // Up to 2.50 git listed such a file all the same, and nobody has read what 2.51 does.
     for x in [(2_050u64, false), (2_052, true), (2_098, true)] {
         let s = plain_shape()?
@@ -136,6 +142,19 @@ test "details: what is said about merges" {
     // The last one counts, but the history stays whole.
     assert words(["-m", "--no-diff-merges"], true) == (Merges.Skipped, false, true)
     for a in ["--remerge-diff", "--diff-merges=remerge", "--diff-merges=x", "--diff-merges"] { let m = MergeWords {}; assert !m.option(a) }
+}
+
+test "details: a merge without a file of its own has nothing behind its line end" {
+    let s = plain_shape()?
+    for a in ["--raw", "-p"] { assert s.option(a) }
+    let p = Painted.new()
+    let out = std.bytes.Bytes.new()
+    p.print(s, [], mut out)
+    assert lossy(out) == "\n"
+    out.clear()
+    p.bare = true
+    p.print(s, [], mut out)
+    assert out.len() == 0
 }
 
 test "details: --exit-code is about the last commit that git compared" {

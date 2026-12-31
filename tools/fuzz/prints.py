@@ -90,6 +90,10 @@ MANNERS = [
     (0.09, lambda rng: merges(rng)), (0.02, lambda rng: merges(rng)),
 ]
 
+# Few people type these, and what goes wrong with them mostly does so together with other options. So this often one of them is there.
+RARE, RARELY = [merges, merges, dirstat, ignored, lambda rng: [b"-R"], lambda rng: [rng.choice([b"--relative=src", b"--relative=lib", b"--relative=s"])], lambda rng: [rng.choice(BLANKS)], lambda rng: [b"--ignore-blank-lines"],
+                lambda rng: [b"-W"], lambda rng: [b"--exit-code"], lambda rng: [b"--binary"]], 0.25
+
 # What git may go on doing itself. The way there has to be clean: nothing printed before, and the rest of the answer the same.
 # Two blanks lie between two arguments.
 STAYS = [b"--word-diff", b"--word-diff=porcelain", b"--color-words", b"--check",
@@ -118,6 +122,8 @@ def shown(rng, stays=0.05, wrong=0.01):
     out = [pick(rng, FORMS)(rng) for _ in range(pick(rng, [(56, 1), (30, 2), (12, 3), (2, 0)]))]
     dense = pick(rng, [(3, 0.3), (4, 1.0), (1, 2.5)])
     out += [make(rng) for chance, make in MANNERS if rng.random() < chance * dense]
+    if rng.random() < RARELY:
+        out.append(rng.choice(RARE)(rng))
     if rng.random() < 0.05:
         out.append([rng.choice([b"-s", b"-s", b"--no-patch"])])
     if rng.random() < stays:

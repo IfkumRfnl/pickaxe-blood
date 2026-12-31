@@ -53,7 +53,7 @@ pub fn Painted.print(p: Painted, s: Shape, table: [u8], mut out: std.bytes.Bytes
     if s.short { p.stats.print_sum(mut out) }
     if s.more.dirs { p.folders.print(s.more, mut out) }
     out.push_bytes(p.summary)
-    if s.patch {
+    if s.patch && !p.bare {
         if s.raw || s.counts() || !p.summary.is_empty() { out.push_byte(if s.nul { 0 } else { '\n' }) }
         out.push_bytes(p.patch)
     }
@@ -346,7 +346,7 @@ priv fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x:
 
     // Files that are known to be binary need not be unpacked to say that they differ.
     let binary = old_binary || new_binary
-    if !loaded && (!binary || x.state == 'T' || (p.shape.patch && p.options.as_text)) {
+    if !loaded && (!binary || x.state == 'T' || ((p.shape.patch || by_content) && p.options.as_text)) {
         a_at = load_version(mut r, st, x.old_mode, x.old, mut a_own)?
         b_at = load_version(mut r, st, x.new_mode, x.new, mut b_own)?
         loaded = true
