@@ -109,7 +109,7 @@ priv fn dates_among(set: [u8], c: u8) -> bool { std.bytes.find_byte(set, 0, set.
 
 /// `struct tm`, for the fields git reads.
 @derive(Copy, Eq, Show)
-priv struct Civil {
+struct Civil {
     year: i64
     month: u64
     day: u64
@@ -122,7 +122,7 @@ priv struct Civil {
     yearday: u64
 }
 
-priv const DATES_MONTHS: [str; 12] = [
+const DATES_MONTHS: [str; 12] = [
     "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December",
 ]
@@ -134,7 +134,7 @@ priv const DATES_BEFORE_MONTH: [u64; 12] = [0u64, 31, 59, 90, 120, 151, 181, 212
 
 /// gmtime for seconds since 1970, which here may be slightly negative (a local time in 1969).
 @overflow(wrap)
-priv fn dates_civil(t: i64) -> Civil {
+fn dates_civil(t: i64) -> Civil {
     // Shift by whole 400-year cycles so that everything below is unsigned.
     let shifted = t.to_u64() + 146097 * 86400 * 5
     let days = shifted / 86400
@@ -162,12 +162,21 @@ priv fn dates_civil(t: i64) -> Civil {
 
 /// git's tm_to_time_t: -1 outside 1970 to 2099, which its callers do not all check.
 @overflow(wrap)
-priv fn dates_from_civil(c: Civil) -> i64 {
+fn dates_from_civil(c: Civil) -> i64 {
     if c.year < 1970 || c.year > 2099 { return -1 }
     let y = c.year.to_u64() - 1970
     let day = if c.month < 2 || (y + 2) % 4 != 0 { c.day - 1 } else { c.day }
     let days = y * 365 + (y + 1) / 4 + DATES_BEFORE_MONTH[c.month] + day
     (days * 86400 + c.hour * 3600 + c.minute * 60 + c.second).to_i64()
+}
+
+/// The number of a day, counted from January 1st, 1970, for years from then on. January is 0.
+fn dates_day(year: i64, month: u64, day: i64) -> i64 {
+    let y = if month < 2 { year - 1 } else { year }
+    let leap: i64 = y / 4 - y / 100 + y / 400
+    // Of these, 477 came before 1970.
+    let before = if month < 2 { DATES_BEFORE_MONTH[month].to_i64() + 365 } else { DATES_BEFORE_MONTH[month].to_i64() }
+    (y - 1970) * 365 + leap - 477 + before + day - 1
 }
 
 /// -0130 is stored as the number -130; this makes it -90.

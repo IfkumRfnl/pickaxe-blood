@@ -7,6 +7,7 @@ import random
 import re
 import sys
 
+import ages
 import pager
 import prints
 from common import pick, quote_all
@@ -287,6 +288,8 @@ class Maker:
         if d > 200000000000:
             return b"2099-01-01"
         import time
+        # As people write it: dates near that of a commit, or how long ago that was.
+        if rng.random() < 0.6: return ages.Maker(rng, int(time.time()), d if d > 0 else None).usual().encode()
         y = time.gmtime(d)
         return rng.choice([b"%d-%02d-%02d" % y[:3], b"%d-%02d-%02d %02d:%02d:%02d" % y[:6], b"%d-%02d-%02dT%02d:%02d:%02dZ" % y[:6],
                            b"@%d" % d, b"%d" % d, b"%d-%02d-%02d %02d:%02d:%02d +0200" % y[:6], b"%d/%d/%d" % (y[1], y[2], y[0]),
@@ -323,7 +326,7 @@ class Maker:
               b"--compact-summary", b"--dirstat", b"--patch-with-raw")
         maybe(0.02, b"-s", b"--no-patch", b"--quiet")
         maybe(0.11 if limited else 0.08, lambda: [rng.choice([b"--since=", b"--since=", b"--after=", b"--until=", b"--before="]) + self.when()])
-        maybe(0.02, lambda: [b"--since", self.when()], lambda: [b"--since-as-filter=" + self.when()])
+        maybe(0.02, lambda: [b"--since", self.when()], lambda: [b"--since-as-filter=" + self.when()], lambda: [b"--until", self.when(), b"--after=" + self.when()])
         maybe(0.04, lambda: [b"--diff-filter=" + rng.choice([b"A", b"D", b"M", b"AM", b"R", b"d", b"C", b"T", b"a", b"AD", b"RC", b"mr", b"*", b"Z", b"X", b""])])
         maybe(0.05, lambda: [b"--author=" + rng.choice([person().split(b" <")[0] or b"x", b"example.com", b"bob", b"A U", b"^A", b"nobody", b"\\(Thor\\|Bob\\)"])])
         maybe(0.01, lambda: [b"--committer=" + person().split(b" <")[0]])

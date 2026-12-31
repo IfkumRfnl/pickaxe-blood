@@ -229,7 +229,7 @@ priv fn goes_far(name: str) -> bool {
 }
 
 pub fn Question.read(mut q: Query, place: Place, st: Store, mut r: Reader) -> Question
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Handoff } {
     if !q.revs.any({ a => goes_far(a.text) }) || !place.config.flag("core.commitgraph", true)? { return Question.read_with(mut q, place, st, [], mut r)? }
     // As in git, the way back goes along the graph.
     let maps = Vec.new_linear<std.ReadMap>()
@@ -243,7 +243,7 @@ pub fn Question.read(mut q: Query, place: Place, st: Store, mut r: Reader) -> Qu
 }
 
 priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphLayer], mut r: Reader) -> Question
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Handoff } {
     let watch = Stopwatch.start()
     let repo = place.repo
     let refs = Refs.open(repo, st.sizes.refs)?
@@ -329,16 +329,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     limits.finish()
     if limits.is_empty() && !repo.prefix.is_empty() { limits = PathSpec.none() }
     let walk = q.walk
-    if q.ages.len() > 0 {
-        let args: Vec<str> = ["rev-parse"]
-        for a in q.ages { args.push(a.clone()) }
-        for line in lossy(ask_git(place.dir, args)?).lines() {
-            let eq = line.find("=") ?? line.len()
-            let v = if eq < line.len() { std.num.parse_i64(line[eq + 1..]) ?? -1 } else { -1 }
-            if v < 0 { fail Handoff { why: "a date limit is unusual" } }
-            if line.starts_with("--max-age=") { walk.max_age = v } else if line.starts_with("--min-age=") { walk.min_age = v }
-        }
-    }
+    if q.ages.len() > 0 { read_ages(mut walk, q.ages, place)? }
     q.paths = move paths
     // The way to a commit leads over those that come after it, and a walk that starts there alone meets none of them. What a
     // graph says about them is still to be checked.

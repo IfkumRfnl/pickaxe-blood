@@ -145,7 +145,21 @@ Starting a process takes a millisecond on Linux and tens of them on Windows, so 
 - **Whether git trusts the repository** (`safe.directory`) is asked once per repository and remembered, see the differences below. At the same time git's list of settings is compared with ours. If they ever differ, that git is asked every time from then on.
 - **Files that a program converts** (`diff.*.textconv`) used to cost a run of git per search. Git for Windows has such a program for PDF and Word files, so this was the ordinary case there: 0.4 seconds each time. Now git is asked for the text of each version once, in one go, and it is kept beside the index (`src/converted.blood`) under all that it depends on: the id and the name of the file, the program, and the rules for how git writes a file to the disk, as that is what the program gets to read (`core.autocrlf`, `core.eol`, filters, which may be told the whole name, and the attributes for line ends, ids and encodings), and `cachetextconv`, with which git keeps such texts itself. Whether a file is converted is asked once per path, each kept text is searched once, and only the commits that have such a file are looked at again. What is printed of these comes from the same texts, see below.
 
-A date limit such as `--since` still asks git, and so does printing with options that are git's (see below).
+Printing with options that are git's still starts one (see below).
+
+### Dates, as people write them
+
+`--since`, `--until`, `--after` and `--before` used to run `git rev-parse` in every such search, only to make a number of `2.weeks`: 2 to 3 ms on Linux and 15 to 50 on Windows, for a form that everybody uses. Now the step that reads the question takes as long with a date as without one: 0.7 ms instead of 2.3 in a repository of 42,721 commits. `src/ages.blood` is a port of git's `approxidate`, which takes any text at all and never says that it did not understand. So there is nothing to go by but its code, and the order in which it looks for things is kept, the odd results too: `Nov 2008 12:00` is October 30th, and `tomorrow` is now.
+
+Most of the work is in the time zone (`src/zone.blood`). `mktime` wants to know whether a time of day was read from a clock in summer or in winter, and `--since=2026-07-01`, asked in December, means the time by the winter's clock. `std` tells the offset of a moment and not that, so the file of the zone is read here (`TZ`, `/etc/localtime`), with the rule at its end for the years to come, and each answer is checked with what `std` says about that moment. The C libraries differ:
+
+- **glibc** looks for the nearest time with the wanted kind of clock, week by week in both directions, and takes the offset it had.
+- **macOS** takes the last shift of each kind that the file has. Where that is another answer than glibc's, git is asked.
+- **Windows** has no such file, and its C library applies this year's rule to every year. A time read from the clock of now goes back by the offset of now, so `2026-12-01`, `noon` and `1 month ago` need no more than that. A date with a time and no zone is done here for this year only. If `TZ` is set, only what needs no zone at all is.
+
+Two rules depend on git's version: `today` is a word since 2.55, and `noon yesterday`, asked in the morning, was the noon before that until then. A git that was built between 2.54 and 2.55 calls itself 2.54, so where the two disagree for that one, it is asked.
+
+Git is also asked, as before, for texts beyond ASCII, numbers that do not fit into its own (`5000000000 seconds`), anything before 1970 or after 2099, times that the clocks show twice or never, the 61st second of a minute, a zone with leap seconds or one that cannot be read, a day whose clocks were not set as now within seven years of it, and with `GIT_TEST_DATE_NOW`.
 
 ## Why it is still correct
 
@@ -971,6 +985,7 @@ Before that, the fuzzers and reading the code again found seven mistakes in it, 
 - **Whole histories.** `-G^` finds nearly every commit, so `pickaxe -G^ -p` prints all patches of a history and is one comparison with git. express whole, long ranges of git and rust, and git's own repository with its real `.gitattributes`: with `-U0` to `-U10`, `--stat`, `--raw`, `--no-renames`, all algorithms, `-z` and settings at random (`history.py`).
 - **Hostile pairs of files** (`patches.py`): repeated, blank and indented lines for the sliding, few different lines, no newline at the end, CR, NUL, huge lines, names in other scripts and with quotes, in histories of hundreds of commits, so that each start of git compares thousands of them.
 - **The parts against git's own code,** compiled in: 103,000 pairs of files against three versions of git and 316,000 more against the newest, in every algorithm, and 434 million lines under the patterns of 30 languages. Zero differences.
+- **Dates against git's own code,** since they are read here: 8.1 million texts, as people type them, made of git's words in any order, or damaged, against git 2.98.0, 2.56.1 and 2.46.0, in all zones of the system and eleven odd values of `TZ`, at moments of which many are close to a change of the clocks. Another 5.1 million with the time functions of the C library of macOS, from Apple's published source, compiled in, and 1.3 million with a model of that of Windows (`tools/windows_time.c`), which was written from memory and is no proof. Zero differences. Of the usual forms 96% were settled here. `tools/fuzz/ages.py --git GIT` does the same with an installed git, for the systems themselves; there it has run only on Linux so far.
 
 All fuzzers draw the new options now. The final program had 206,364 comparisons in its first 20 minutes, with four at a time, and 73,360 more questions that it handed to git cleanly: no wrong answer. 3,977 of them were whole histories or hostile pairs, with 802,000 commits and 2.1 million files. The seven states before it in this round had about 190,000.
 
