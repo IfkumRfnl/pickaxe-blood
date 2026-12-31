@@ -543,6 +543,8 @@ pub fn Query.settle_order(mut q: Query) fails { Handoff } {
     if !q.wish.is_empty() { fail Handoff { why: "other parents or a graph together with a filter for messages" } }
     if !q.git_does.is_empty() || q.git_colours { fail Handoff { why: "git has to print a part of a graph, or parents" } }
     if q.full_diff { fail Handoff { why: "--full-diff with other parents" } }
+    // Between changed words git does not go on with the lines of the graph everywhere.
+    if d.on && q.shape.patch && q.shape.words != .None { fail Handoff { why: "a graph beside changed words" } }
     if q.merges.is_wide() || q.shape.more.says || q.cherry { fail Handoff { why: "other parents or a graph together with options for merges or sides" } }
 }
 
