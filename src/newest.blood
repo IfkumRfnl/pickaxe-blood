@@ -518,7 +518,7 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     // Not so under path limits: there it needs to know which files all commits on the way change.
     // And not so in `main..branch` either, which may be through before the index is there.
     // And not so with a filter for messages, which leaves few of the hits that come first.
-    if q.max_count < 0 && question.limits.is_empty() && !question.is_stretch() && question.sieve is .None && !store.home.is_empty() && st.packed() < st.sizes.vast && store.is_there() { return .Nothing }
+    if q.max_count < 0 && question.limits.is_empty() && !question.is_stretch() && question.sieve is .None && !store.home.is_empty() && st.packed() < std.num.min(st.sizes.wide, st.sizes.vast) && store.is_there() { return .Nothing }
     let crew = Crew.new(["${st.dirs[from[k]]}/pack/${names[k]}" for k in 0..names.len()])
     // It takes about as long to start git as to find the first hits, so it starts now.
     if q.max_count >= 0 { shows.get_ready(q, style, place) }
@@ -599,6 +599,11 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         let narrow = within is .Some(_)
         let weight = known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), st.sizes)
         stake = if narrow { Stake.narrow(l.work(), graph.len() == 0, weight, st.packed(), st.sizes) } else { Stake.ask(st, weight, endless, wanted, !question.limits.is_empty() || (endless && question.sieve is .Some(_)), graph.len() == 0, !store.home.is_empty()) }
+        // The index has the first hits of a common text after some tens of milliseconds, and a glance may have one after two or three.
+        if endless && !stretch && question.sieve is .None && question.limits.is_empty() && st.packed() < st.sizes.vast && !store.home.is_empty() {
+            stake = Stake { base: 0, most: 0, gap: 0 }
+            if weight is .Some(w) { if w.some >= w.total / 2 && w.price_of_all(w.commits) / 100 * st.sizes.price >= st.sizes.glance * 100 { stake = Stake { base: l.work() + st.sizes.glance, most: 0, gap: 0 } } }
+        }
         asked = true
         // A stretch of the history whose commits are compared for less than the index costs. Where something is excluded, all of them are
         // known as soon as the first is.
