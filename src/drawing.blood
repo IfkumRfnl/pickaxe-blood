@@ -455,10 +455,13 @@ pub fn Drawing.show(mut g: Drawing, p: Printed, first: bool, ends: bool, end: u8
     let text: [u8] = p.text
     let at: u64 = 0
     while at < text.len() {
-        let to = std.num.min(std.bytes.find_byte(text, at, text.len(), '\n') + 1, text.len())
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        // git looks for the end of a line up to a NUL, and prints the rest from there as it is.
+        if std.bytes.find_byte(text, at, end, 0) < end { out.push_bytes(text[at..]); break }
+        let to = std.num.min(end + 1, text.len())
         out.push_bytes(text[at..to])
         at = to
-        if at < text.len() { let _ = g.next_line(mut out) }
+        if at < text.len() && text[at] != 0 { let _ = g.next_line(mut out) }
     }
     g.open = text.len() == 0 || text[text.len() - 1] != '\n'
     if g.stage != .Padding {

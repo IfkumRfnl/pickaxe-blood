@@ -6,7 +6,7 @@ import subprocess
 from common import pick
 
 COLOURS = ["red", "red,blue", "red,bold green,cyan", "yellow", "red,normal", "red,blue", "red,bold green,cyan", "yellow", "red,normal", "brightred, 200 ,#102030", "red,nocolour,blue", "red,", ",red", "red,,blue", "", "reset"]
-FORMATS = ["%h %ct", "%h", "%h%n%P", "%p %h", "%h%n%n", "%n%h", "%h %s%n%b", "%H%n%T%n%P", "", "%B", "%C(red)%h%C(reset)%nx", "%h %an%+an%n%-b", "%h%n%w(12,2,4)%an %ad %cd"]
+FORMATS = ["%h %ct", "%h", "%h%n%P", "%p %h", "%h%n%n", "%n%h", "%h %s%n%b", "%H%n%T%n%P", "", "%B", "%C(red)%h%C(reset)%nx", "%h %an%+an%n%-b", "%h%n%w(12,2,4)%an %ad %cd", "%x00%h%n%B", "%h%n%x00%b%n%an", "%h%x00%n%n%s"]
 
 
 @functools.lru_cache
