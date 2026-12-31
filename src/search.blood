@@ -1336,6 +1336,8 @@ pub fn join_shown(dir: str, args: [str], vars: Option<Vec<str>>, lines: [u8], fo
 /// Lets git decide about the doubtful ones of these hits, which come in the same order. If it stops
 /// at one of them with an error, that goes to `trouble`, and the answer has the hits before.
 priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [u32], mut trouble: str) -> Vec<u32> needs { std.sys.Process } fails { Handoff } {
+    // Under path limits a merge may be shown with a single parent, and compared with that. For git it would be a merge here.
+    if q.walk.kin && q.paths.len() > 0 { fail Handoff { why: "git has to judge commits that have other parents here" } }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
     for a in q.show_args { args.push(a.clone()) }
     args.push("-s")

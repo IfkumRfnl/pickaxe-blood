@@ -3,8 +3,8 @@
 
     walks.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N]
 
-`-G.` finds every commit that changes a line, so nothing that the walk gets wrong stays hidden. Each question is asked
-three times, with PICKAXE_WAY=direct, =index and =newest (--set PICKAXE_WAY=... pins it). --prints: with -p, --stat and the like. --orders: every question
+`-G.` finds every commit that changes a line, as does `-S[^a]` where the number of letters changes, so nothing that the walk gets
+wrong stays hidden. Each question is asked three times, with PICKAXE_WAY=direct, =index and =newest (--set PICKAXE_WAY=... pins it). --prints: with -p, --stat and the like. --orders: every question
 has --topo-order, --graph, --parents, --full-history or the like (orders.py). Saved differences: compare.py replay.
 """
 import os
@@ -42,8 +42,10 @@ def build(rng, root, git):
     dates = pick(rng, [(12, "usual"), (1, "equal"), (1, "zero"), (1, "backwards"), (2, "leaps"), (3, "old branches"), (1, "some are zero")])
     old = START - 5000
     paths = PATHS if rng.random() < 0.7 else PATHS[:5]
+    # Text that is not UTF-8 in a locale that is: then git is asked whether some of the commits count.
+    odd = rng.random() < 0.15
     # Few values, so that sides agree often and merges are simplified.
-    blobs = {(p, v): s.put(b"blob", p + b" %d\n" % v) for p in paths for v in range(3)}
+    blobs = {(p, v): s.put(b"blob", p + b" %d%s\n" % (v, b"\xfc" * v if odd else b"")) for p in paths for v in range(3)}
     states, commits, latest = [], [], 0
     # Mostly lines, or many branches beside each other, or merges with many parents, or histories that have nothing to do with each other.
     shape, lonely = pick(rng, [(6, ([1, 1, 1, 2, 2, 3], 0.04)), (1, ([1, 1, 1, 1, 1, 2], 0.02)), (1, ([1, 2, 2, 3, 4, 5, 7], 0.04)), (1, ([1, 1, 2], 0.3))])
@@ -113,9 +115,9 @@ def build(rng, root, git):
     else:
         s.write_pack(os.path.join(top, "objects"), objects, rng, delta, odd_rev=0.25)
     repo = gen_repo.Repo()
-    repo.root, repo.cwd, repo.commits, repo.env = root, "r", [c.encode() for c in commits], {"LC_ALL": "C"}
+    repo.root, repo.cwd, repo.commits, repo.env = root, "r", [c.encode() for c in commits], {"LC_ALL": "en_US.UTF-8" if odd else "C"}
     kind = rng.choice(GRAPHS)
-    repo.features = ["graph " + (kind or "plain"), "dates " + dates, storage, "delta-" + delta]
+    repo.features = ["graph " + (kind or "plain"), "dates " + dates, storage, "delta-" + delta] + ["not UTF-8"] * odd
     if kind != "none":
         repo.features += write_graph(git, base_env(git), top, top, rng, commits, kind)
         if rng.random() < 0.2:
@@ -134,7 +136,7 @@ def steps(rng, n):
     return out
 
 
-def question(rng, n, version, ordered):
+def question(rng, n, version, ordered, odd=False):
     back = 0.3 if rng.random() < 0.5 else 0
     ref = lambda: ("t%d" % rng.choice([n - 1, rng.randrange(n), max(0, n - 1 - rng.randrange(8))]) if rng.random() < 0.98 else "HEAD") + (steps(rng, n) if rng.random() < back else "")
     since = lambda: rng.choice([START + rng.randrange(n), START + rng.randrange(n), START - 5000 + rng.randrange(40), START + rng.randrange(n) * 100000, 1])
@@ -160,7 +162,7 @@ def question(rng, n, version, ordered):
         if ["--graph"] in groups and rng.random() < 0.95:
             more = [a for a in more if a != "--reverse"]
         more += sum(groups, [])
-    return Query([a if isinstance(a, bytes) else a.encode() for a in ["-G.", "--format=%h %ct"] + more + revs + limit], env=prints.config_variables(settings))
+    return Query([a if isinstance(a, bytes) else a.encode() for a in (["-S[^a]", "--pickaxe-regex"] if odd else ["-G."]) + ["--format=%h %ct"] + more + revs + limit], env=prints.config_variables(settings))
 
 
 def walk_seed(o, seed, deadline):
@@ -174,7 +176,7 @@ def walk_seed(o, seed, deadline):
         for i in range(o.queries):
             if deadline and time.time() > deadline:
                 break
-            query, want = question(rng, len(repo.commits), orders.version_of(o.git), o.orders), None
+            query, want = question(rng, len(repo.commits), orders.version_of(o.git), o.orders, "not UTF-8" in repo.features), None
             query.args[:0] = prints.some(rng, o.prints)
             for way in ([o.set["PICKAXE_WAY"]] if "PICKAXE_WAY" in o.set else WAYS):
                 turn = random.Random("middle%d-%d" % (seed, i))
