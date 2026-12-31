@@ -561,7 +561,7 @@ pub fn DrawingStyle.of(q: Query, c: Config) -> DrawingStyle fails { Handoff } {
 }
 
 /// The rows of a graph so far, and what is to be known about the hits: which row each is, by its number in the history, and who its
-/// parents are where the history says something else. `idle`: merges that are shown although they have everything from one parent.
+/// parents are where the history says something else. `idle`: commits that are shown although nothing in them differs from the parent that they are compared with.
 pub struct Trail { drawing: Drawing, rows: Rows, row_of: Vec<u32>, heirs: Map<u32, Vec<u32>>, idle: Set<u32> }
 
 pub fn Trail.new(move style: DrawingStyle) -> Trail { Trail { drawing: Drawing.new(move style), rows: Rows.new(), row_of: [], heirs: Map.new(), idle: Set.new() } }
@@ -573,22 +573,25 @@ pub fn Trail.follow(mut t: Trail, w: Walk, list: [u32]) {
     t.row_of = [w.kin.spot[c.to_u64()] - 1 for c in list]
 }
 
-/// The same for a walk over a whole history, which has made this list. `limited`: there are path limits, so parents may be others than
-/// those in the history.
-pub fn Trail.take_all(mut t: Trail, h: History, w: Walk, list: [u32], limited: bool) fails { Handoff } {
+/// The same for a walk over a whole history, which has made this list. `sums`: see `AllCommits.sums`; with path limits the parents may be
+/// others than those in the history.
+pub fn Trail.take_all(mut t: Trail, h: History, w: Walk, list: [u32], sums: [u64]) fails { Handoff } {
     if w.is_unsure() { fail Handoff { why: UNSURE_WALK } }
     if !w.kin.on { return }
     if t.drawing.style.on {
         t.rows.follow(list, w.kin)
         t.row_of = [if x == 0 { NONE } else { x - 1 } for x in w.kin.spot]
     }
-    if !limited { return }
+    if sums.len() == 0 { return }
     for i in 0..list.len() {
         let (from, to) = w.kin.run(i)
         t.heirs.insert(list[i], w.kin.parents[from..to].to_vec())
-        if h.parent_count(list[i].to_u64()) > 1 && w.only[list[i].to_u64()] != NONE { let _ = t.idle.insert(list[i]); continue }
-        // Such a commit is compared with another one than the history has it compared with.
-        if w.kin.strays.contains(list[i]) && (w.first_parent || to - from == 1) { fail Handoff { why: "a merge that has lost its first parent" } }
+        if to - from > 1 && !w.first_parent { continue }
+        // What git compares it with, and what the history has it compared with.
+        let c = list[i].to_u64()
+        let theirs: u64 = if to == from { 0 } else { sums[w.kin.parents[from].to_u64()] }
+        let ours: u64 = if h.parent_count(c) == 0 { 0 } else { sums[h.first_parent(c).to_u64()] }
+        if theirs == sums[c] { let _ = t.idle.insert(list[i]) } else if theirs != ours { fail Handoff { why: "a commit that is compared with another one than its first parent" } }
     }
 }
 

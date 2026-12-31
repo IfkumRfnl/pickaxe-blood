@@ -35,6 +35,8 @@ struct Scout {
     trouble: Option<Handoff>
     /// How far a round of `read_neighbours` has got here: a place in its list, and the date of the last commit.
     reached: (u64, i64)
+    /// The dates of authors, if somebody wants them.
+    authors: Vec<([u8; 20], u64)>
 }
 
 pub struct LazyCommits {
@@ -149,7 +151,7 @@ pub fn LazyCommits.hire(mut s: LazyCommits, workers: u64) {
 }
 
 pub fn Scout.new(budget: u64) -> Scout {
-    Scout { reader: Reader.new(budget), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(), commits: [], same: [], tasks: [], done: [], trouble: .None, reached: (0, 0) }
+    Scout { reader: Reader.new(budget), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(), commits: [], same: [], tasks: [], done: [], trouble: .None, reached: (0, 0), authors: [] }
 }
 
 /// Compares the trees of an errand.
@@ -1132,7 +1134,7 @@ priv fn LazyCommits.take_in(mut s: LazyCommits, d: TreeDiffs, done: [(u32, u32)]
 
 /// The files that a commit changes under the limits, if the walk had to find that out. Not so for a merge.
 pub fn LazyCommits.files_of(s: LazyCommits, c: u32) -> Option<TreeDiffs> {
-    if s.heirs.contains(c) && s.parent_count(c.to_u64()) > 1 { return .None }
+    if s.strays(c) { return .None }
     let .Some((from, n)) = s.changed.get_cloned(c) else { return .None }
     let d = TreeDiffs.new()
     for i in from.to_u64()..(from + n).to_u64() {
@@ -1219,10 +1221,14 @@ pub fn LazyCommits.first_shown(s: LazyCommits, c: u32) -> u32 {
     if s.parent_count(c.to_u64()) == 0 { NONE } else { s.parent(c.to_u64(), 0) }
 }
 
-/// Compares the merges among these commits with the parent that they are shown with, which may be another one than their first.
+/// Whether a commit may be shown with a parent that has other files under the path limits than its own first one: a merge may lose that
+/// one, and with --first-parent git goes past merges that differ from theirs.
+priv fn LazyCommits.strays(s: LazyCommits, c: u32) -> bool { s.heirs.contains(c) && (s.first_parent || s.parent_count(c.to_u64()) > 1) }
+
+/// Compares those among these commits with the parent that they are shown with.
 pub fn LazyCommits.compare_heirs(mut s: LazyCommits, list: [u32]) needs { std.sys.Fs } fails { Handoff } {
     for c in list {
-        if s.parent_count(c.to_u64()) < 2 || !s.heirs.contains(c) { continue }
+        if !s.strays(c) { continue }
         let trees: Vec<u8> = s.tree(c.to_u64()).to_vec()
         let p = s.first_shown(c)
         if s.changed.contains(c) { if p == s.parent(c.to_u64(), 0) { continue }; let _ = s.changed.remove(c) }

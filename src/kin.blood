@@ -30,9 +30,6 @@ pub struct Kin {
     marks: Vec<u8>
     /// Which one in `Walk.out` a commit is, plus one.
     spot: Vec<u32>
-    /// Merges whose first parent has gone while others are left.
-    strays: Set<u32>
-    lost: bool
     /// git may say something else.
     unsure: bool
 }
@@ -40,7 +37,7 @@ pub struct Kin {
 /// Whether git may have come by the commits in another order, or see their parents in another way.
 pub fn Walk.is_unsure(w: Walk) -> bool { w.kin.unsure || w.down.unsure }
 
-pub fn Kin.new(o: WalkOptions) -> Kin { Kin { on: o.kin, draws: o.draws, turn: NONE, nth: 0, at: NONE, now: [], ends: [], parents: [], marks: [], spot: [], strays: Set.new(), lost: false, unsure: false } }
+pub fn Kin.new(o: WalkOptions) -> Kin { Kin { on: o.kin, draws: o.draws, turn: NONE, nth: 0, at: NONE, now: [], ends: [], parents: [], marks: [], spot: [], unsure: false } }
 
 /// Where the parents of commit number `i` in `Walk.out` are.
 @inline
@@ -57,7 +54,6 @@ pub fn Walk.begin_kin<S: Commits>(mut w: Walk, s: S, o: WalkOptions, c: u32) {
     w.kin.turn = c
     w.kin.nth = 0
     w.kin.at = NONE
-    w.kin.lost = false
     w.go_on_with_kin(s, o)
 }
 
@@ -68,7 +64,6 @@ pub fn Walk.go_on_with_kin<S: Commits>(mut w: Walk, s: S, o: WalkOptions) {
         if w.kin.at == NONE {
             if w.kin.nth == w.parent_count(s, c) {
                 w.kin.turn = NONE
-                if w.kin.lost && w.kin.now.len() > 0 { let _ = w.kin.strays.insert(c.to_u32()) }
                 w.take_in(s, o, c.to_u32())
                 return
             }
@@ -81,7 +76,7 @@ pub fn Walk.go_on_with_kin<S: Commits>(mut w: Walk, s: S, o: WalkOptions) {
         if w.has(p, TREESAME) && !w.has(p, UNINTERESTING) {
             // git has forgotten its parents, or replaced them.
             if w.kin.spot[p] != 0 { w.kin.unsure = true }
-            if w.parent_count(s, p) == 0 { if w.kin.nth == 1 { w.kin.lost = true }; w.kin.at = NONE; continue }
+            if w.parent_count(s, p) == 0 { w.kin.at = NONE; continue }
             if w.sole_parent(s, p) is .Some(q) { w.kin.at = q; continue }
         }
         if !w.kin.now.contains(p.to_u32()) { w.kin.now.push(p.to_u32()) }

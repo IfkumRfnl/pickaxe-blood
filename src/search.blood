@@ -367,7 +367,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let flags: Vec<u8> = []
     if limits.is_empty() {
         let (list, w) = walk_commits(h, tips, read, walk, [], ranks, authors)
-        trail.take_all(h, w, list, false)?
+        trail.take_all(h, w, list, [])?
         looked = move list
         flags = move w.flags
     } else {
@@ -400,7 +400,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
             for c in passes { within[c.to_u64()] = true }
             for c in w.asked { if !within[c.to_u64()] { passes.push(c); more = true } }
             if more { passes.sort(); continue }
-            trail.take_all(h, w, list, true)?
+            trail.take_all(h, w, list, sums)?
             looked = move list
             flags = move w.flags
             break

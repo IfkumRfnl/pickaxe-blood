@@ -493,6 +493,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     finder.case.options.attrs = (try Attributes.open(place.dir, place.repo, place.config, q.textconv)).ok()
     let walk = Walk.start(commits, tips, read, o)
     commits.begin(walk, o)
+    if o.order != .Dates && !commits.list_all(mut walk, question, o, way.is_empty() && !store.home.is_empty() && store.is_there())? { return .Nothing }
     // Whoever wants a few hits does not want to compare the whole way.
     commits.surveyed = true
     let looker = Looker.new(finder.case, finder.converts, st.sizes)
