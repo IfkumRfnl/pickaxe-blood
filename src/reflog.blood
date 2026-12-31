@@ -76,7 +76,7 @@ priv fn mapped(spec: str, name: str) -> Option<str> fails { Handoff } {
 }
 
 /// The ref that a branch follows: `@{upstream}`.
-priv fn Refs.upstream(rs: Refs, c: Config, branch: str) -> str needs { std.sys.Fs } fails { Handoff } {
+priv fn upstream(c: Config, branch: str) -> str fails { Handoff } {
     let none = "the branch $branch follows none"
     let (remotes, merges) = (c.each("branch.$branch.remote"), c.each("branch.$branch.merge"))
     if remotes.len() == 0 || merges.len() != 1 { fail Handoff { why: none } }
@@ -109,7 +109,7 @@ pub fn Refs.look_back(rs: Refs, c: Config, name: str, mut full: str) -> Meant ne
             if !here.starts_with("refs/heads/") { fail Handoff { why: "HEAD is on no branch" } }
             branch = here[11..].clone()
         }
-        full = rs.upstream(c, branch)?
+        full = upstream(c, branch)?
         // The short name is what git looks for then, and it may be the name of something else as well.
         for start in ["refs/heads/", "refs/remotes/"] { if full.starts_with(start) && !full.ends_with("/HEAD") { return .Name { name: full[start.len()..].clone() } } }
         fail Handoff { why: odd }

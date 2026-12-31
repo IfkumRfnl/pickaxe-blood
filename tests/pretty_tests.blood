@@ -19,7 +19,7 @@ priv fn printed(options: Vec<str>, raws: Vec<str>, diff: bool, refs: [RefLabel],
             for raw in raws {
                 let c = Commit {
                     oid, raw, parents: parent[0..if diff { 40 } else { 20 }], oid_short: 7, tree_short: 8,
-                    parent_shorts: [9u8, 10][0..if diff { 2 } else { 1 }], refs, mark: '>',
+                    parent_shorts: [9u8, 10][0..if diff { 2 } else { 1 }], refs, mark: '>', source: "topic",
                 }
                 p.commit(f, c, people, diff, false, mut out)?
                 if diff { out.push_str("FILE\n") }
@@ -174,8 +174,19 @@ test "odd commits" {
     assert !printed(["--pretty=raw"], [utf8.clone()], false, [], "").contains("encoding")
 }
 
+test "how a commit was reached: its side of A...B and its name" {
+    assert printed(["--oneline", "--left-right"], [RAW], false, [], "") == "> abababa subject line folded.\n"
+    assert printed(["--oneline", "--source", "--left-right"], [RAW], false, [], "") == "> abababa\ttopic subject line folded.\n"
+    assert printed(["--source"], [RAW], false, [], "").starts_with("commit $ID\ttopic\nAuthor: ")
+    assert printed(["--source", "--format=%h%m%S"], [RAW], false, [], "") == "abababa>topic\n"
+    assert one("%S") == "topic" && one("% S%+S") == " topic\ntopic" && one("%%S") == "%S"
+    // The last user format has a say even when a named one follows.
+    assert printed(["--format=%S", "--oneline"], [RAW], false, [], "") == "abababa\ttopic subject line folded.\n"
+    assert printed(["--format=%%S", "--oneline"], [RAW], false, [], "") == "abababa subject line folded.\n"
+}
+
 test "refused" {
-    for f in ["%G?", "%N", "%S", "%(trailers)", "%(describe)", "%C(always,nonsense)", "%<(5)%w(3)", "email", "nonsense", "%<(5)%<(6)%s", "%<|(-5)%s"] {
+    for f in ["%G?", "%N", "%(trailers)", "%(describe)", "%C(always,nonsense)", "%<(5)%w(3)", "email", "nonsense", "%<(5)%<(6)%s", "%<|(-5)%s"] {
         assert printed(["--format=$f"], [RAW], false, [], "").starts_with("unsupported: ")
     }
     for o in ["--notes", "--graph", "--show-signature", "--date=%Y", "--color-words", "--color=sometimes"] {

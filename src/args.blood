@@ -180,8 +180,6 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
         else if a.starts_with("--remotes=") { q.revs.push(RevArg { kind: .Remotes, text: ref_pattern("refs/remotes/", a[10..].clone()), negated, except: std.mem.take(mut except) }) }
         else if long_value(args, mut i, "--exclude")? is .Some(v) { except.push(v) }
         else if a == "--not" { negated = !negated }
-        else if a == "--left-right" { choosing = false; style.sides = true }
-        else if a == "--source" { choosing = false; style.source = true }
         else if a == "--left-only" { q.walk.left_only = true }
         else if a == "--right-only" { q.walk.right_only = true }
         else if a == "--cherry-pick" { picks = true }

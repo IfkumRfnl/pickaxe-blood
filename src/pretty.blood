@@ -125,6 +125,8 @@ pub fn Style.option(mut s: Style, arg: [u8]) -> bool fails { Unsupported } {
     if arg == b"--color=auto" { s.colours.when = .Auto; return true }
     if arg == b"--color" || arg == b"--color=always" { s.colours.when = .Always; return true }
     if arg == b"-z" { s.nul = true; return true }
+    if arg == b"--left-right" { s.sides = true; return true }
+    if arg == b"--source" { s.source = true; return true }
     for other in PRETTY_REFUSED {
         if arg.starts_with(other) { fail Unsupported { what: other.clone() } }
     }
