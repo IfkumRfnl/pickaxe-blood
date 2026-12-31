@@ -146,8 +146,10 @@ def changes(name):
     return found
 
 
-def moment(rng, edges, live):
+def moment(rng, edges, live, first=0):
     k = rng.random()
+    if first:   # only years with the rules of today
+        return max(first, (rng.choice(edges) if edges and k < 0.5 else rng.randrange(first, 2100000000)) + rng.choice([0, 1, rng.randrange(-4000, 4000), rng.randrange(-15 * 86400, 15 * 86400), rng.randrange(8) * 86400]))
     if live:   # git's own clock has a say in dates like 12/01/2026
         return live + (rng.randrange(-300, 300) if k < 0.2 else rng.randrange(-700 * 86400, 0))
     if edges and k < 0.5:
@@ -201,14 +203,15 @@ def main():
         rng = random.Random(seed)
         name = o.zone if o.zone is not None else rng.choice(every) if every else ZONES[seed % len(ZONES)] if rng.random() < 0.8 else rng.choice(ODD_ZONES)
         if os.name == "nt": name = None
-        edges = changes(name) if name else []
+        first = 1230000000 if o.how == "clock" else 0
+        edges = [t for t in changes(name) if t > first] if name else []
         cases, usual = [], []
         few = [moment(rng, edges, 1) for _ in range(12)]
         if gits:
             import time
             few = [moment(rng, edges, int(time.time())) for _ in range(12)]
         while len(cases) < (o.count if not gits else 4000):
-            now = rng.choice(few) if gits else moment(rng, edges, None)
+            now = rng.choice(few) if gits else moment(rng, edges, None, first)
             m = Maker(rng, now)
             usually = rng.random() < 0.3
             text = m.usual() if usually else m.text()

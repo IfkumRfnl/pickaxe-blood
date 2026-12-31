@@ -14,7 +14,7 @@ pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fa
         let blank = std.bytes.find_byte(d, at, end, ' ')
         let now = std.num.parse_i64(std.text.from_utf8_lossy(d[at..blank])) ?? 0
         let zone: Option<pickaxe.Zone> = .None
-        if how == "apple" { let z = pickaxe.Zone.find(now); z.apple = true; zone = .Some(move z) }
+        if how == "apple" { zone = .Some(pickaxe.Zone.find(now, true)) }
         if how == "clock" { zone = .Some(pickaxe.Zone { source: .Clock, now }) }
         if how == "nowhere" { zone = .Some(pickaxe.Zone.nowhere(now)) }
         try { out.push_i64(pickaxe.Ages.read(d[blank + 1..end], now, version, move zone)?) } catch { pickaxe.Unclear { why } => { out.push_str("? $why") } }

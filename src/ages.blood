@@ -167,7 +167,7 @@ priv fn Ages.either(mut a: Ages, text: [u8]) -> i64 needs { std.sys.Env, std.sys
     a.about(text)?
 }
 
-priv fn Ages.need_zone(mut a: Ages) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } { if a.zone is .None { a.zone = .Some(Zone.find(a.now)) } }
+priv fn Ages.need_zone(mut a: Ages) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } { if a.zone is .None { a.zone = .Some(Zone.find(a.now, std.os.target() is .MacOs)) } }
 
 /// `match_multi_number`: `num`, which ends at `end`, and one or two more behind the same sign. The end of the last; 0 when that makes neither a time
 /// nor a date.

@@ -53,8 +53,8 @@ pub struct Zone {
 
 pub fn Zone.nowhere(now: i64) -> Zone { Zone { source: .Nowhere, now } }
 
-/// The local time zone, by the variable `TZ` or that of the machine.
-pub fn Zone.find(now: i64) -> Zone needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+/// The local time zone, by the variable `TZ` or that of the machine. `apple`: as macOS has it.
+pub fn Zone.find(now: i64, apple: bool) -> Zone needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let name = std.sys.Env.var("TZ")
     if std.os.target() is .Windows {
         // What stands in `TZ` there goes by rules of its own.
@@ -62,7 +62,10 @@ pub fn Zone.find(now: i64) -> Zone needs { std.sys.Env, std.sys.Fs, std.sys.Cloc
         return Zone { source: .Clock, now }
     }
     let z = Zone.named(name, now)
+    z.apple = apple
     if z.source is .File {
+        // The clocks of Greenland change before the day begins, which macOS does not understand.
+        if apple && z.rule is .Some(r) { if r.begin is .Some(b) && r.end is .Some(e) && (b.at < 0 || e.at < 0) { return Zone.nowhere(now) } }
         let known = try { z.shift(now)?.seconds == zone_asked(now)? } catch { Unclear { .. } => false }
         if !known { return Zone.nowhere(now) }
     }
@@ -88,7 +91,7 @@ priv fn Zone.named(name: Option<str>, now: i64) -> Zone needs { std.sys.Env, std
 priv fn Zone.ruled(text: [u8], now: i64) -> Zone {
     let rule = zone_rule(text)
     if rule is .None { return Zone.nowhere(now) }
-    Zone { source: .File, now, rule, apple: std.os.target() is .MacOs }
+    Zone { source: .File, now, rule }
 }
 
 /// Reads a file as `zic` writes it. One of the first version, one with leap seconds and a damaged one are not known here.
@@ -100,7 +103,7 @@ priv fn Zone.read(move d: Vec<u8>, now: i64) -> Zone {
     let changes = std.bytes.load_u32_be(d, start + 32).to_u64()
     let kinds = std.bytes.load_u32_be(d, start + 36).to_u64()
     let from = start + 44
-    let z = Zone { source: .File, now, from, changes, apple: std.os.target() is .MacOs }
+    let z = Zone { source: .File, now, from, changes }
     for k in 0..kinds {
         let at = from + changes * 9 + k * 6
         z.shifts.push(Shift { seconds: std.bytes.load_i32_be(d, at).to_i64(), summer: d[at + 4] != 0 })
@@ -337,15 +340,19 @@ priv fn Zone.moment_beside(z: Zone, wall: i64, t: i64, summer: bool) -> i64 fail
     fail Unclear { why: "no daylight saving time anywhere near" }
 }
 
-/// macOS takes the shift that was, or will be, the last of its kind to come into force, provided that the moment this gives has one of the other kind.
+/// macOS goes by the last shift of each kind that came, or will come, into force: it moves the time from the one to the other and takes what
+/// the clocks showed then.
 priv fn Zone.agrees_with_apple(z: Zone, t: i64, s: Shift) -> bool {
-    if z.filed(t).summer == s.summer { return false }
-    if z.rule is .Some(r) { if r.begin is .Some(_) { return s.seconds == (if s.summer { r.summer } else { r.usual }) } }
+    z.last_shift(s.summer) is .Some(x) && x == s && z.last_shift(!s.summer) is .Some(y) && y == z.filed(t)
+}
+
+priv fn Zone.last_shift(z: Zone, summer: bool) -> Option<Shift> {
+    if z.rule is .Some(r) { if r.begin is .Some(_) { return .Some(Shift { seconds: if summer { r.summer } else { r.usual }, summer }) } }
     let k = z.changes
     while k > 0 {
         k -= 1
-        let last = z.shift_from(k)
-        if last.summer == s.summer { return last.seconds == s.seconds }
+        let s = z.shift_from(k)
+        if s.summer == summer { return .Some(s) }
     }
-    false
+    .None
 }
