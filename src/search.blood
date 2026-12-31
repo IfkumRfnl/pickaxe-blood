@@ -263,7 +263,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
                 if st.locate(ref.oid) == 0 { let _ = r.load_oid(st, ref.oid)?; r.tidy() }
                 continue
             }
-            if peel_to_commit(mut r, st, ref.oid)? is .Some(c) { named.call(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() }); named.add(c, flags) }
+            if peel_to_commit(mut r, st, ref.oid)? is .Some(c) { if named.keeps_names { named.call(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() }) }; named.add(c, flags) }
             r.tidy()
         }
         if a.kind == .All {
