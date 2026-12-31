@@ -79,8 +79,9 @@ class Text:
 
 
 def build(rng, root, count):
-    s, commits, state, ended, texts = gen_repo.Store("sha1"), [], {}, {}, {}
-    ends = rng.sample([end for end, _ in LINES.values()], 5) + [b".txt", b".own"]
+    s, commits, state, ended, texts, links = gen_repo.Store("sha1"), [], {}, {}, {}, set()
+    there = rng.sample(sorted(LINES), 5)
+    ends = [LINES[name][0] for name in there] + [b".txt", b".own"]
     for i in range(count):
         for _ in range(rng.choice([1, 2, 3])):
             name = b"f%d" % rng.randrange(3) + rng.choice(ends)
@@ -91,11 +92,14 @@ def build(rng, root, count):
             elif rng.random() < 0.03:
                 del state[name]
                 continue
+            elif rng.random() < 0.05:   # a file becomes a link, or a link a file: git shows one as gone and the other as new
+                links ^= {name}
             else:
                 state[name] = [x.replace(b"\n", b"") for x in texts[name].next(state[name])]
             ended[name] = rng.random() < 0.93
         who = b"C <c@example.com> %d +0000\n" % (1700000000 + i)
-        tree = s.tree({n: (gen_repo.FILE, s.put(b"blob", b"\n".join(x) + (b"\n" if ended[n] else b""))) for n, x in state.items()})
+        blob = lambda n, x: (gen_repo.LINK, s.put(b"blob", x[0] or b"a")) if n in links else (gen_repo.FILE, s.put(b"blob", b"\n".join(x) + (b"\n" if ended[n] else b"")))
+        tree = s.tree({n: blob(n, x) for n, x in state.items()})
         commits.append(s.put(b"commit", b"tree " + tree.encode() + b"\n" + (b"parent " + commits[-1].encode() + b"\n" if commits else b"") + b"author " + who + b"committer " + who + b"\n%d\n" % i))
     top = os.path.join(root, "r/.git")
     for d in ("objects/info", "objects/pack", "refs/heads"):
@@ -104,11 +108,11 @@ def build(rng, root, count):
         with open(os.path.join(top, name), "w") as f:
             f.write(content)
     s.write_pack(os.path.join(top, "objects"), list(s.objects), rng, "none")
-    return commits
+    return there
 
 
-def setup(rng, work):
-    """Which driver a file has, and what the drivers say."""
+def setup(rng, work, there):
+    """Which driver a file has, and what the drivers say. `there`: the languages of which there are files."""
     rules, items = [], []
     for name, (end, _) in LINES.items():
         if rng.random() < 0.8:
@@ -122,7 +126,7 @@ def setup(rng, work):
     if rng.random() < 0.15:
         items.append(("diff.own.binary", "false"))
     if rng.random() < 0.25:
-        items.append(("diff.%s.wordRegex" % rng.choice(sorted(LINES)), word()))
+        items.append(("diff.%s.wordRegex" % rng.choice(there), word()))
     if rng.random() < 0.3:
         items.append(("diff.wordRegex", word()))
     if rng.random() < 0.1:
@@ -172,11 +176,11 @@ def main():
     try:
         while time.time() < end and count["DIFFERENT"] < 10:
             rng, root = random.Random("words%d" % seed), os.path.join(top, "s%d" % seed)
-            commits = build(rng, root, o.commits)
+            there = build(rng, root, o.commits)
             work = os.path.join(root, "r")
             for i in range(60):
                 if i % 5 == 0:
-                    items, rules = setup(rng, work)
+                    items, rules = setup(rng, work, there)
                 args = question(rng)
                 where = {**env, **(locales.language(rng, known) if rng.random() < 0.4 else {"LC_ALL": rng.choice(["C.UTF-8", "C"])})}
                 mine = {**where, "PICKAXE_CACHE_DIR": os.path.join(root, "cache")}
