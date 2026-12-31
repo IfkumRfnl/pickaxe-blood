@@ -236,6 +236,8 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
             .Ok(run_search(q, move question, style, place, st, names, from, store, files, mut r, mut sink, move known, mut shows)?)
         }
     } catch { e => .Err(e) }
+    // Hits are printed already, so git has to end this answer. Without this it would have to end the next ones as well.
+    if answer is .Err(e) { if e.why == INDEX_DAMAGED && sink.started { store.forget() } }
     Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
     store.release()
     std.sync.Shared.release(move signals)

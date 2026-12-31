@@ -742,7 +742,8 @@ priv fn Finder.go(
             let end = std.num.min(from + step, batch.len())
             // The lists of files are there only once somebody has asked for them, which nobody does where a rare text has no hits.
             let listed = index.whole || index.segments.len() == 0
-            let part = batch[from..(if shower is .Some(s) { if listed && s.shown < ENDLESS.to_i64() && !q.reverse { f.stops_before(h, batch, from, end, st.sizes.moved) } else { end } } else { end })]
+            let part = batch[from..(if shower is .Some(s) { if listed && cuts < MOST_CUTS && s.shown < ENDLESS.to_i64() && !q.reverse { f.stops_before(h, batch, from, end, st.sizes.moved) } else { end } } else { end })]
+            if part.len() < end - from { cuts += 1 }
             from += part.len()
             if part.len() == step { step *= 4 }
             st.is_heard()?
@@ -758,8 +759,8 @@ priv fn Finder.go(
     f.warn(mut sink)
 }
 
-/// How often a batch may end early for the sake of one large file. Each has its price, and there are histories in which every commit
-/// changes such a file.
+/// How often a batch, or a part of one, may end early for the sake of one large commit. Each has its price, and there are histories in which
+/// every commit changes a large file, or moves many.
 const MOST_CUTS: u64 = 8
 
 /// How far to go before the first commit with a file that is too large for the index to keep its text, and so has to be unpacked.

@@ -186,6 +186,9 @@ pub fn IndexFiles.open(mut s: IndexFiles, z: Sizes) needs { std.sys.Fs } {
     s.head = .Some(move head)
 }
 
+/// Nobody finds this index any more, so the next search writes another one.
+pub fn IndexFiles.forget(s: IndexFiles) needs { std.sys.Fs } { if !s.dir.is_empty() { std.sys.Fs.remove("${s.dir}/head") ?? () } }
+
 /// The same index for somebody else, with nothing opened.
 pub fn IndexFiles.twin(s: IndexFiles) -> IndexFiles {
     IndexFiles { home: s.home.clone(), dir: s.dir.clone(), common_dir: s.common_dir.clone(), real: s.real, head: s.head.clone(), opened: false, names: [], maps: Vec.new_linear<std.ReadMap>() }

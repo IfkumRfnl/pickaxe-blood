@@ -664,7 +664,9 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         if weight is .Some(w) { if endless && !stretch && question.sieve is .None && question.limits.is_empty() && (st.packed() < st.sizes.vast || stake.base == 0) {
             let there = w.price_of_all(w.commits, false) / 100 * st.sizes.price
             // A patch or two fill the screen, so the first hit is worth as much as if only a few were wanted.
-            let some = if q.shape.patch { std.num.max(Stake.first_few(w, q.look == .Lines, st.sizes).now(0, ENDLESS), st.sizes.glance) } else { st.sizes.glance }
+            // Otherwise the longer the index takes to its first hits, the longer is the glance, up to about two milliseconds.
+            let glance = std.num.clamp(w.price_of_batches() / 30, st.sizes.glance, st.sizes.glance / 3 * 10 + 1)
+            let some = if q.shape.patch { std.num.max(Stake.first_few(w, q.look == .Lines, st.sizes).now(0, ENDLESS), glance) } else { glance }
             let soon = w.price_of_batches() < st.sizes.soon && !q.shape.patch
             stake = Stake { base: if w.some >= w.total / 2 && !soon { l.work() + std.num.min(some, there / 6) } else { 0 }, most: 0, gap: 0 }
         } }
