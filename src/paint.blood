@@ -368,7 +368,8 @@ priv fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x:
     let text = p.options.as_text
     if by_content {
         let differs = !same
-        if !same && (text || !binary) {
+        // A submodule that is to be shown as a log is not compared.
+        if !same && (text || !binary) && !(p.shape.modules && x.old_mode == 0o160000 && x.new_mode == 0o160000) {
             if !compared { p.hunker.compare(a, b, p.shape.hunks.to_count())?; compared = true }
             differs = p.hunker.come() + p.hunker.gone() > 0
         }

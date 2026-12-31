@@ -59,6 +59,12 @@ test "details: a file is left out when nothing in it counts" {
             assert painted(["-Sfoo", "--pickaxe-all", "-a", "-b", "--name-only"], "*.c -diff\n", "", NAME, NAME, (FILE, 1), (FILE, 2), ("-", "-"), ["foo\n", x.0.clone()]) == x.1
         }
     }
+    provide { std.sys.Host } {
+        // A submodule that would be shown as a log is not compared at all, so this does not leave it out.
+        for x in [("short", ""), ("log", "$NAME\n"), ("diff", "$NAME\n")] {
+            assert painted(["-G^", "-I^$", "--submodule=${x.0}", "--name-only"], "", "", NAME, NAME, (0o160000, 1), (0o160000, 2), ("-", "-"), []) == x.1
+        }
+    }
     // Up to 2.50 git listed such a file all the same, and nobody has read what 2.51 does.
     for x in [(2_050u64, false), (2_052, true), (2_098, true)] {
         let s = plain_shape()?
