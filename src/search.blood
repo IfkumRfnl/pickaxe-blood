@@ -785,11 +785,11 @@ priv fn Finder.go(
             if (try st.is_still_heard()) is .Err(e) { if f.leaves_it_whole(e) { sink.closed = true; over = true } else { fail e } }
         }
         if sink.closed && f.writer.made {
-            // It is worth more than the little that is left to do, where the next search finds most commits in there. An index with a few of
-            // them would only be in the way of the first look.
+            // It is worth more than the little that is left to do, where the next search finds most commits in there. A first index with a
+            // few of them would only be in the way of the first look. To one that is there already every commit is a gain.
             let there = through
             for c in commits[through..] { if h.done.byte(c.to_u64()) != 0 { there += 1 } }
-            if there * 2 < commits.len() { f.writer.drop_file() }
+            if index.segments.len() == 0 && there * 2 < commits.len() { f.writer.drop_file() }
         }
         if over { break }
         if f.writer.at > limit { f.writer.drop_file() }
