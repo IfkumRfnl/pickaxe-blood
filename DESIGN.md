@@ -995,6 +995,7 @@ Before that, the fuzzers and reading the code again found seven mistakes in it, 
 
 - **Whole histories.** `-G^` finds nearly every commit, so `pickaxe -G^ -p` prints all patches of a history and is one comparison with git. express whole, long ranges of git and rust, and git's own repository with its real `.gitattributes`: with `-U0` to `-U10`, `--stat`, `--raw`, `--no-renames`, all algorithms, `-z` and settings at random (`history.py`).
 - **Hostile pairs of files** (`patches.py`): repeated, blank and indented lines for the sliding, few different lines, no newline at the end, CR, NUL, huge lines, names in other scripts and with quotes, in histories of hundreds of commits, so that each start of git compares thousands of them.
+- **Changed words** (`words.py`): lines whose words are changed, moved, joined and broken elsewhere, in files of the languages and with more than 60 patterns for a word, in ten installed locales and names of others. **Trailers and notes** (`trailers.py`): messages made of lines that are trailers, nearly are, belong to the line before, are comments or end the message, under settings at random. The general fuzzers draw some of both.
 - **The parts against git's own code,** compiled in: 103,000 pairs of files against three versions of git and 316,000 more against the newest, in every algorithm, and 434 million lines under the patterns of 30 languages. Zero differences.
 
 All fuzzers draw the new options now. The final program had 206,364 comparisons in its first 20 minutes, with four at a time, and 73,360 more questions that it handed to git cleanly: no wrong answer. 3,977 of them were whole histories or hostile pairs, with 802,000 commits and 2.1 million files. The seven states before it in this round had about 190,000.
@@ -1037,7 +1038,7 @@ git's own test scripts pass with `git log` replaced by this program, 28 of them,
 
 What the comparisons found is worth more than their number. The order in which a tag's commits were read changes the answer in a history with odd dates. git can walk *further* with a path limit than without one. For `A...B` git reads commits ahead to find where the sides part, and that decides which side of a merge it follows under a path limit. `é?` makes a whole character optional in one locale and its last byte in another. A name whose commit is gone is not a file name, even if there is such a file. None of these would have shown on a well-kept repository, and the last three were in the first version, whose 890,000 comparisons had not met them.
 
-To run it again: `patches.py`, `history.py`, `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `cuts.py`, `config_fuzz.py`, `setups.py`, `folders.py`, `converters.py`, `few.py`, `alone.py`, `settling.py`, `damage.py`, `readers.py`, `locales.py`, `rules.py`, `shapes.py`, `ways.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
+To run it again: `patches.py`, `history.py`, `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `cuts.py`, `config_fuzz.py`, `setups.py`, `folders.py`, `converters.py`, `few.py`, `alone.py`, `settling.py`, `damage.py`, `readers.py`, `locales.py`, `rules.py`, `shapes.py`, `ways.py`, `words.py`, `trailers.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
 
 ### In a pager, compared
 
