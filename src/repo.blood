@@ -127,13 +127,13 @@ priv fn GitDir.open(d: str) -> Option<GitDir> needs { std.sys.Fs } fails { Hando
 }
 
 /// The variables that change what git would look at. With any of them set, git answers.
-const FOREIGN: [str; 32] = [
+const FOREIGN: [str; 31] = [
     "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_NAMESPACE", "GIT_GRAFT_FILE", "GIT_REPLACE_REF_BASE", "GIT_SHALLOW_FILE", "GIT_INDEX_FILE",
     "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
     "GIT_PRINT_SHA1_ELLIPSIS", "GIT_DIFF_OPTS", "GIT_ATTR_SOURCE", "GIT_CEILING_DIRECTORIES", "GIT_NOTES_REF",
     "GIT_NOTES_DISPLAY_REF", "GIT_REF_PARANOIA", "GIT_TEST_DATE_NOW",
-    "GIT_REFERENCE_BACKEND", "GIT_FLUSH", "GIT_NO_LAZY_FETCH", "GIT_COMMIT_GRAPH_PARANOIA",
+    "GIT_REFERENCE_BACKEND", "GIT_FLUSH", "GIT_COMMIT_GRAPH_PARANOIA",
     // Refs and objects in another place, how alike files of one name have to be, and how much git may load.
     "GIT_REF_STORAGE_FORMAT", "GIT_OBJECT_STORAGE_FORMAT", "GIT_BASENAME_FACTOR", "GIT_ALLOC_LIMIT", "GIT_MMAP_LIMIT",
     "GIT_EXTERNAL_DIFF_TRUST_EXIT_CODE",
@@ -296,17 +296,115 @@ pub struct Refs {
     git_dir: str
     common_dir: str
     packed: Vec<u8>
+    /// The file says that its names are in order.
+    sorted: bool
+    /// There is a long one, and `packed` is empty: each question looks into it anew.
+    long: bool
+    /// Something in it besides the real one is called HEAD.
+    second_head: bool
     head: Option<Vec<u8>>
     /// Where that leads, once somebody has followed it: the commit, or nothing when there is none yet.
     tip: Option<Option<[u8; 20]>>
 }
 
-pub fn Refs.open(r: Repo) -> Refs needs { std.sys.Fs } fails { Handoff } {
-    let packed = if r.has("packed-refs") { read_if_there("${r.common_dir}/packed-refs")? ?? [] } else { [] }
+/// `most`: a packed-refs file that is longer is not read, but looked into, if its names are in order.
+pub fn Refs.open(r: Repo, most: u64) -> Refs needs { std.sys.Fs } fails { Handoff } {
+    let rs = Refs { git_dir: r.git_dir.clone(), common_dir: r.common_dir.clone(), packed: [], sorted: false, long: false, second_head: false, head: .Some(r.head.clone()), tip: .None }
+    if !r.has("packed-refs") { return rs }
+    let path = "${r.common_dir}/packed-refs"
+    let why = "a file of the repository does not open"
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch { std.sys.IoError { kind, .. } => { if is_absent(kind) || is_dir(path) { return rs }; fail Handoff { why } } }
+    let taken = try rs.take_packed(fd, most)
+    std.sys.Fs.close_quiet(move fd)
+    match taken { .Ok(what) => { if !what.is_empty() { fail Handoff { why: what } } }, .Err(_) => fail Handoff { why } }
+    rs
+}
+
+/// Reads the file, or looks into a long one. Says why git has to answer, or nothing.
+priv fn Refs.take_packed(mut rs: Refs, fd: view std.os.Fd, most: u64) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = std.sys.Fs.size(fd)?
+    if size > most {
+        let map = std.sys.Fs.mmap_ro_fd(fd)?
+        let p = map.view_of()
+        rs.sorted = says_sorted(p)
+        rs.long = rs.sorted
+        let why = if rs.long { rs.look_through(p) } else { "" }
+        std.ReadMap.close(move map) ?? ()
+        if rs.long { return why }
+    }
+    let b = std.bytes.Bytes.new()
+    while b.len() < size { if std.sys.Fs.read_at(fd, b.len(), size - b.len(), mut b)? == 0 { break } }
+    rs.packed = b.into_vec()
+    rs.sorted = says_sorted(rs.packed)
+    let p = std.mem.replace(mut rs.packed, [])
+    let why = rs.look_through(p)
+    rs.packed = move p
+    why
+}
+
+/// What makes a difference to every question.
+priv fn Refs.look_through(mut rs: Refs, p: [u8]) -> str {
     // Git stops at a file that was cut short, whatever it is looking for.
-    if packed.len() > 0 && packed[packed.len() - 1] != '\n' { fail Handoff { why: "packed-refs is damaged" } }
-    if std.bytes.find(packed, 0, packed.len(), b" refs/replace/") < packed.len() { fail Handoff { why: "the repository has replacement refs" } }
-    Refs { git_dir: r.git_dir.clone(), common_dir: r.common_dir.clone(), packed, head: .Some(r.head.clone()), tip: .None }
+    if p.len() > 0 && p[p.len() - 1] != '\n' { return "packed-refs is damaged" }
+    for name in ["refs/HEAD", "refs/tags/HEAD", "refs/heads/HEAD", "refs/remotes/HEAD", "refs/remotes/HEAD/HEAD"] { if find_packed(p, rs.sorted, name) is .Some(_) { rs.second_head = true } }
+    let start = " refs/replace/"
+    if if rs.sorted { starts_with_at(p, first_from(p, start[1..]) + 40, start) } else { std.bytes.find(p, 0, p.len(), start) < p.len() } { return "the repository has replacement refs" }
+    ""
+}
+
+/// Whether the first line has the word `sorted`, as every git since 2.16 writes it.
+priv fn says_sorted(p: [u8]) -> bool {
+    let what = b"# pack-refs with:"
+    if !starts_with_at(p, 0, what) { return false }
+    let end = std.bytes.find_byte(p, 0, p.len(), '\n')
+    std.bytes.find(p[..end], what.len(), end, b" sorted ") < end
+}
+
+/// Where the line that `at` is in begins, or the one before if that says what a tag leads to.
+priv fn start_of_record(p: [u8], at: u64) -> u64 {
+    let i = at
+    loop {
+        while i > 0 && p[i - 1] != '\n' { i -= 1 }
+        if i == 0 || p[i] != '^' { return i }
+        i -= 1
+    }
+}
+
+/// Where the first packed ref stands whose name is not before `name`. Only for a file in order.
+priv fn first_from(p: [u8], name: [u8]) -> u64 {
+    let lo = std.bytes.find_byte(p, 0, p.len(), '\n') + 1
+    let hi = p.len()
+    while lo < hi {
+        let at = start_of_record(p, lo + (hi - lo) / 2)
+        let end = std.bytes.find_byte(p, at, p.len(), '\n')
+        if at + 41 <= end && std.bytes.cmp(p[at + 41..end], name) is .Less {
+            lo = end + 1
+            while lo < hi && p[lo] == '^' { lo = std.bytes.find_byte(p, lo, p.len(), '\n') + 1 }
+        } else { hi = at }
+    }
+    hi
+}
+
+/// The line of a packed ref begins with its id, here in hex.
+priv fn find_packed(p: [u8], sorted: bool, name: str) -> Option<Vec<u8>> {
+    let what = std.bytes.Bytes.new()
+    what.push_byte(' ')
+    what.push_str(name)
+    what.push_byte('\n')
+    let at = if sorted { first_from(p, name) + 40 } else { std.bytes.find(p, 0, p.len(), what) }
+    if at < 40 || !starts_with_at(p, at, what) { return .None }
+    .Some(p[at - 40..at].to_vec())
+}
+
+/// The same, wherever the file is.
+priv fn Refs.find(rs: Refs, name: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handoff } {
+    if !rs.long { return find_packed(rs.packed, rs.sorted, name) }
+    let map = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str("${rs.common_dir}/packed-refs"))? } catch { std.sys.IoError { .. } => fail Handoff { why: "a file of the repository does not open" } }
+    let p = map.view_of()
+    // Another git may have written it anew meanwhile.
+    let found = find_packed(p, says_sorted(p), name)
+    std.ReadMap.close(move map) ?? ()
+    found
 }
 
 priv fn is_per_worktree(name: str) -> bool {
@@ -319,14 +417,8 @@ pub fn Refs.lookup(rs: Refs, name: str) -> Option<Ref> needs { std.sys.Fs } fail
     let dir = if is_per_worktree(name) { rs.git_dir.clone() } else { rs.common_dir.clone() }
     // One that does not open must not give way to an older one that is packed.
     if read_if_there("$dir/$name")? is .Some(d) { return .Some(parse_ref(name, d)?) }
-    let what = std.bytes.Bytes.new()
-    what.push_byte(' ')
-    what.push_str(name)
-    what.push_byte('\n')
-    let p: [u8] = rs.packed
-    let at = std.bytes.find(p, 0, p.len(), what)
-    if at >= p.len() || at < 40 { return .None }
-    .Some(parse_ref(name, p[at - 40..at])?)
+    let .Some(id) = rs.find(name)? else { return .None }
+    .Some(parse_ref(name, id)?)
 }
 
 /// Follows symbolic refs to an object id; `.None` for a ref that is missing or not born yet.
@@ -357,15 +449,7 @@ pub fn Refs.refuse_second_head(rs: Refs) needs { std.sys.Fs } fails { Handoff } 
         let path = "${rs.common_dir}/$name"
         if path_exists(path) && (!is_dir(path) || path_exists("$path/HEAD")) { fail Handoff { why } }
     }
-    let p: [u8] = rs.packed
-    let at = std.bytes.find(p, 0, p.len(), b"/HEAD\n")
-    while at < p.len() {
-        for name in ["refs/HEAD", "refs/tags/HEAD", "refs/heads/HEAD", "refs/remotes/HEAD", "refs/remotes/HEAD/HEAD"] {
-            let end = at + 5
-            if end > name.len() && p[end - name.len() - 1] == ' ' && std.bytes.eq(p[end - name.len()..end], name) { fail Handoff { why } }
-        }
-        at = std.bytes.find(p, at + 1, p.len(), b"/HEAD\n")
-    }
+    if rs.second_head { fail Handoff { why } }
 }
 
 /// Follows HEAD, which nearly everybody asks for.
@@ -379,7 +463,9 @@ pub fn Refs.all(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
         loose.retain { r => !is_per_worktree(r.name) }
         list_loose(rs.git_dir, "refs", mut loose)?
     }
-    let p: [u8] = rs.packed
+    let whole: Vec<u8> = if rs.long { read_if_there("${rs.common_dir}/packed-refs")? ?? [] } else { [] }
+    let p: [u8] = if rs.long { whole } else { rs.packed }
+    if p.len() > 0 && p[p.len() - 1] != '\n' { fail Handoff { why: "packed-refs is damaged" } }
     let at: u64 = 0
     while at < p.len() {
         let e = std.bytes.find_byte(p, at, p.len(), '\n')
@@ -424,10 +510,11 @@ pub fn Refs.other_heads(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Hando
     names.sort()
     for n in names { dirs.push("${rs.common_dir}/worktrees/$n") }
     // Linked worktrees name their git directory in full, so the last parts are enough to tell.
+    let one = Refs { git_dir: "", common_dir: rs.common_dir.clone(), packed: rs.packed.clone(), sorted: rs.sorted, long: rs.long, second_head: rs.second_head, head: .None, tip: .None }
     for i in 0..dirs.len() {
         let mine = if i == 0 { rs.git_dir == rs.common_dir } else { rs.git_dir.ends_with("/worktrees/${names[i - 1]}") }
         if mine { continue }
-        let one = Refs { git_dir: dirs[i].clone(), common_dir: rs.common_dir.clone(), packed: rs.packed.clone(), head: .None, tip: .None }
+        one.git_dir = dirs[i].clone()
         if one.resolve("HEAD")? is .Some(oid) { out.push(Ref { name: "HEAD", oid, target: "" }) }
     }
     out

@@ -246,7 +246,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { Handoff } {
     let watch = Stopwatch.start()
     let repo = place.repo
-    let refs = Refs.open(repo)?
+    let refs = Refs.open(repo, st.sizes.refs)?
     if !repo.work_tree.is_empty() { refs.follow_head()? }
     // git looks for HEAD by name when no revision is given, and for `HEAD:.gitmodules` when it meets a submodule.
     if place.config.flag("core.warnambiguousrefs", true)? { refs.refuse_second_head()? }

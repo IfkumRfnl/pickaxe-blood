@@ -1,0 +1,95 @@
+/// What `--author`, `--committer` and `--grep` want, on messages made for it. tools/fuzz/messages.py asks git the same.
+namespace pickaxe
+
+const HEADER: str = "tree 0123\nauthor Ann Lee <ann@one.org> 1700000000 +0100\ncommitter Bob <bob@two.org> 1700000001 +0100\n"
+
+/// Whether only git can read one of these patterns.
+priv fn is_refused(options: [str]) -> bool { let got: Option<RegexVerdict> = try asked(options, HEADER); got is .None }
+
+/// The filter that these options make, with this mailmap.
+priv fn filter(options: [str], people: str, stops: bool) -> Sieve fails { Handoff, Unsupported } {
+    let w = Wish.new()
+    let fold = false
+    for a in options { if a == "-i" { fold = true } else { assert w.option(a) } }
+    let syntax = if w.syntax == .Usual { Syntax.Basic } else { w.syntax }
+    let m = Mailmap.new()
+    m.add(std.bytes.of_str(people))?
+    let s = Sieve { sought: [], inverted: w.inverted, all: w.all, people: move m, maps: !people.is_empty(), stops, foreign: false, args: w.args.clone(), dir: "", vars: .None }
+    let vars = std.sys.EnvMap.from([("LC_ALL", "C.UTF-8")]) ?? std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(vars) } { for p in w.patterns { s.sought.push(Sought { field: p.0, re: seek(std.bytes.of_str(p.1), syntax, fold, Sizes.usual())?, folds: fold }) } }
+    s
+}
+
+priv fn asked(options: [str], raw: str) -> RegexVerdict fails { Handoff, Unsupported } {
+    let s = filter(options, "", false)?
+    let x = s.scratch()
+    s.says(mut x, std.bytes.of_str(raw))
+}
+
+test "messages: people are looked for up to the end of the address" {
+    let raw = "${HEADER}\nAnn wrote this in 1700000000\n"
+    for yes in ["Ann", "ann@one", "Ann Lee <ann@one.org>", "^Ann", "org>$", "A.*L", "l\\{0,1\\}ee"] { assert asked(["--author=$yes"], raw)? == .Yes }
+    for no in ["Bob", "aNN", "17000", "+0100", "author", "org$"] { assert asked(["--author=$no"], raw)? == .No }
+    assert asked(["--committer=Bob"], raw)? == .Yes && asked(["--committer=Ann"], raw)? == .No
+    assert asked(["--author=ANN", "-i"], raw)? == .Yes && asked(["--author=ANN"], raw)? == .No
+    // One of several names is enough, but each field that is named has to have one.
+    assert asked(["--author=Eve", "--author=Lee"], raw)? == .Yes
+    assert asked(["--author=Ann", "--committer=Eve"], raw)? == .No && asked(["--author=Ann", "--committer=Bob"], raw)? == .Yes
+}
+
+test "messages: one of the patterns, all of them, or none" {
+    let raw = "${HEADER}\nFix the parser\n\nIt lost a line. See #12.\n"
+    assert asked(["--grep=parser"], raw)? == .Yes && asked(["--grep=Ann"], raw)? == .No && asked(["--grep=tree"], raw)? == .No
+    assert asked(["--grep=lexer", "--grep=lost"], raw)? == .Yes
+    assert asked(["--grep=lexer", "--grep=lost", "--all-match"], raw)? == .No && asked(["--grep=#12", "--grep=lost", "--all-match"], raw)? == .Yes
+    assert asked(["--grep=parser", "--invert-grep"], raw)? == .No && asked(["--grep=lexer", "--invert-grep"], raw)? == .Yes
+    // What is turned round is the message alone.
+    assert asked(["--grep=lexer", "--invert-grep", "--author=Bob"], raw)? == .No && asked(["--grep=lexer", "--invert-grep", "--author=Ann"], raw)? == .Yes
+    // A pattern is looked for in one line, not across two.
+    assert asked(["--grep=^It.*#12.$$"], raw)? == .Yes && asked(["--grep=parser.*It"], raw)? == .No && asked(["--grep=^$$"], raw)? == .Yes
+}
+
+test "messages: the four ways to read a pattern" {
+    let raw = "${HEADER}\na+b (c|d) x{2} xx\n"
+    for a in ["--grep=a+b", "--grep=(c|d)", "--grep=x{2}", "--grep=x\\{2\\}$$"] { assert asked([a.clone()], raw)? == .Yes && asked([a.clone(), "--basic-regexp"], raw)? == .Yes }
+    for a in ["--grep=a\\+b", "--grep=(c|d)", "--grep=x{2}$$", "--grep=\\(c"] { assert asked([a.clone(), "-E"], raw)? == .Yes }
+    assert asked(["--grep=a+b", "-E"], raw)? == .No && asked(["--grep=x\\{2\\}$$", "-F"], raw)? == .No && asked(["--grep=x{2} x", "-F"], raw)? == .Yes
+    // The last one that says how counts, and only for what has an operator.
+    assert asked(["-F", "--grep=x{2}$$", "-E"], raw)? == .Yes
+    assert asked(["-P", "--grep=xx"], raw)? == .Yes && is_refused(["-P", "--grep=x+"])
+    assert is_refused(["--grep=["]) && is_refused(["--grep=a\nb"])
+}
+
+test "messages: the letters that a library of Perl takes for k and s" {
+    assert asked(["--grep=mask", "-i"], "${HEADER}\nma\u{17f}k\n")? == .Unsure && asked(["--grep=mask", "-i"], "${HEADER}\nmas\u{212a}\n")? == .Unsure
+    assert asked(["--grep=mask", "-i"], "${HEADER}\nMASK \u{e9}\n")? == .Yes && asked(["--grep=mask", "-i"], "${HEADER}\nma \u{e9} sk\n")? == .No
+    assert asked(["--grep=mask"], "${HEADER}\nma\u{17f}k\n")? == .No
+}
+
+test "messages: the mailmap counts, and before 2.51 only up to the first person whom it leaves alone" {
+    let raw = "${HEADER}\nmessage\n"
+    let both = "Zoe <zoe@new.org> <ann@one.org>\nYan <yan@new.org> <bob@two.org>\n"
+    let second = "Yan <yan@new.org> <bob@two.org>\n"
+    for old in [false, true] {
+        for a in [("--author=Zoe <zoe@new.org>", RegexVerdict.Yes), ("--author=Ann", .No), ("--committer=Yan", .Yes), ("--committer=Bob", .No)] {
+            let s = filter([a.0.clone()], both, old)?
+            let x = s.scratch()
+            assert s.says(mut x, std.bytes.of_str(raw)) == a.1
+        }
+        let s = filter(["--committer=Yan"], second, old)?
+        let x = s.scratch()
+        assert s.says(mut x, std.bytes.of_str(raw)) == (if old { RegexVerdict.No } else { RegexVerdict.Yes })
+    }
+}
+
+test "messages: what cannot be read here is left to git" {
+    assert asked(["--grep=x"], "tree 0\nauthor A <a> 1 +0000\ncommitter C <c> 1 +0000\nencoding UTF-16\n\nx\n")? == .Unsure
+}
+
+test "messages: the options that make a filter" {
+    let w = Wish.new()
+    for a in ["-E", "--all-match", "--invert-grep"] { assert w.option(a) && w.is_empty() }
+    for a in ["--grep", "--author", "-S", "--all", "--greps=x", "-i"] { assert !w.option(a) }
+    assert w.option("--grep=a=b") && !w.is_empty() && !w.names_people() && w.option("--committer=") && w.names_people()
+    assert w.args.len() == 5
+}

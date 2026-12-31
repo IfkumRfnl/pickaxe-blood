@@ -97,11 +97,15 @@ SETTINGS = {
     "PICKAXE_PATIENCE": _some("1", "50000"),
     "BLOOD_THREADS": [(6, None), (1, "2"), (1, "9")],
     # From which size of the packs on a search for all hits looks at the newest first, and what is worth a git of its own.
+    # And how large they are where it glances at the newest for a common text.
     "PICKAXE_VAST": _some("1", usual=1),
+    "PICKAXE_WIDE": _some("1", usual=1),
     "PICKAXE_SHOWN": _some("1", "700000"),
     # What a reader keeps, buffers that are given back, cells for a regular expression, bytes printed at once.
     "PICKAXE_MEMORY": _some("1", "3000"),
     "PICKAXE_SPARE": _some("1", "500"),
+    # From which length on packed refs are looked into instead of read.
+    "PICKAXE_REFS": _some("1", usual=1),
     "PICKAXE_CELLS": _some("1", "400"),
     "PICKAXE_PRINT": _some("1", "200"),
     # What is printed of the files: how much one core unpacks for a hit, or a part of one, before another core is worth it. With

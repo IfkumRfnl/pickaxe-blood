@@ -376,10 +376,37 @@ test "macOS: characters that a combining one may join, and those that stand alon
 
 test "revisions: a file with the name of a branch may be meant as the branch" {
     let id = "0123456789012345678901234567890123456789"
-    let refs = Refs { git_dir: "/nowhere", common_dir: "/nowhere", packed: std.bytes.of_str("$id refs/heads/na\u{ef}ve\n$id refs/tags/(x)\n$id refs/remotes/\u{e9}/HEAD\n"), head: .None, tip: .None }
+    let refs = Refs { git_dir: "/nowhere", common_dir: "/nowhere", packed: std.bytes.of_str("$id refs/heads/na\u{ef}ve\n$id refs/tags/(x)\n$id refs/remotes/\u{e9}/HEAD\n"), sorted: false, long: false, second_head: false, head: .None, tip: .None }
     provide { std.sys.MemFs } {
         for w in ["na\u{ef}ve", "heads/na\u{ef}ve", "refs/heads/na\u{ef}ve", "(x)", "\u{e9}", "HEAD:(y)", "a..(y)", "(y)~1"] { assert may_be_revision(refs, w)? }
         for w in ["(y)", "./na\u{ef}ve", "../(x)", "a b/(x)", "src/", ".gitignore"] { assert !may_be_revision(refs, w)? }
+    }
+}
+
+test "refs: a file in order is searched like one that is in none" {
+    let names: Vec<str> = []
+    for k in 0..40 { names.push("refs/heads/b${k * 7 % 40}"); names.push("refs/heads/b${k * 7 % 40}/x"); names.push("refs/tags/v$k") }
+    names.sort()
+    for most in [0u64, 1, 2, 3, 40, 119, 120] {
+        let text = "# pack-refs with: peeled fully-peeled sorted \n"
+        for i in 0..most {
+            let id = "0123456789012345678901234567890123450000".clone()
+            let n = "${1000 + i}"
+            text = "$text${id[0..36]}$n ${names[i]}\n"
+            if names[i].starts_with("refs/tags/") { text = "$text^$id\n" }
+        }
+        let sorted = Refs { git_dir: "/nowhere", common_dir: "/nowhere", packed: std.bytes.of_str(text), sorted: true, long: false, second_head: false, head: .None, tip: .None }
+        let plain = Refs { git_dir: "/nowhere", common_dir: "/nowhere", packed: std.bytes.of_str(text), sorted: false, long: false, second_head: false, head: .None, tip: .None }
+        provide { std.sys.MemFs } {
+            let asked = names.clone()
+            for n in ["refs/heads/a", "refs/heads/b", "refs/heads/b1/", "refs/heads/z", "refs/tags", "refs/tags/v", "refs/tags/v99", "a", "z"] { asked.push(n.clone()) }
+            for n in asked {
+                let one = sorted.lookup(n)?
+                let two = plain.lookup(n)?
+                assert (one is .Some(_)) == (two is .Some(_))
+                if one is .Some(a) { if two is .Some(b) { assert a.oid == b.oid } }
+            }
+        }
     }
 }
 
@@ -427,19 +454,18 @@ priv fn stops_at_one(more: Vec<str>) -> bool fails { Handoff, Unsupported } {
 
 test "-n: a hit is only enough when git will not leave it out" {
     for a in ["--oneline", "-p", "--stat", "--skip=2", "--name-only", "--find-renames=90", "--full-index", "-U0", "--pickaxe-all"] { assert stops_at_one([a.clone()])? }
-    for a in ["--author=A", "--committer=C", "--grep=x", "--diff-filter=A", "--reverse"] {
-        assert !stops_at_one([a.clone()])?
-        assert !stops_at_one([a.clone(), "--format=%h"])?
+    // Messages have been read and letters looked at before a commit counts as a hit.
+    for a in ["--author=A", "--committer=C", "--grep=x", "--diff-filter=A"] {
+        assert stops_at_one([a.clone()])? && stops_at_one([a.clone(), "--format=%h"])? && stops_at_one([a.clone(), "-p", "--stat"])?
     }
-    // How a pattern for messages is read says nothing where there is none.
     for a in ["--invert-grep", "-E", "-F", "-P", "--all-match", "--perl-regexp"] {
-        assert stops_at_one([a.clone(), "-p"])?
-        assert !stops_at_one([a.clone(), "--grep=x"])? && !stops_at_one(["--author=A", a.clone()])?
+        assert stops_at_one([a.clone(), "-p"])? && stops_at_one([a.clone(), "--grep=x"])? && stops_at_one(["--author=A", a.clone()])?
     }
-    // And what is about patches says nothing where none is shown.
-    assert stops_at_one(["-W", "--stat"])? && !stops_at_one(["-W", "-p"])? && !stops_at_one(["-p", "--word-diff"])?
-    assert !stops_at_one(["--stat", "--author", "A"])?
-    assert !stops_at_one(["--diff-filter", "A", "-p"])?
+    // The newest is the last one then.
+    assert !stops_at_one(["--reverse"])? && !stops_at_one(["--reverse", "--author=A"])?
+    // git only shows what it is given here. Where it looks at the letters again, it may drop a hit.
+    assert stops_at_one(["-W", "--stat"])? && stops_at_one(["-W", "-p"])? && stops_at_one(["-p", "--word-diff", "--grep=x"])?
+    assert !stops_at_one(["--diff-filter=A", "-p", "-W"])? && !stops_at_one(["--diff-filter", "A", "-p", "--word-diff"])?
 }
 
 test "messages of which git may show what is left over" {
