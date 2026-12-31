@@ -119,27 +119,30 @@ const UNCHANGED: u8 = 0
 pub fn Painter.pair_up(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) needs { std.sys.Fs } fails { NeedsGit } {
     if s.paired { return }
     s.paired = true
-    if !p.options.git_renames || s.came == 0 || s.went == 0 { return }
+    if !p.may_pair(s) { return }
+    let copies = p.options.copies
     let gone: Vec<RenameFile> = []
     let come: Vec<RenameFile> = []
     let gone_at: Vec<u64> = []
     let come_at: Vec<u64> = []
     for i in 0..s.rows.len() {
         let x = s.rows[i]
-        if x.state != 'A' && x.state != 'D' { continue }
+        if x.state != 'A' && x.state != 'D' && !copies { continue }
         let new = x.state == 'A'
         let mode = if new { x.new_mode } else { x.old_mode }
         let kind = p.about(s.name(x), mode)?.stored
-        let f = RenameFile { path_from: x.from, path_to: x.to, mode, oid: if new { x.new } else { x.old }, text: if kind == AS_TEXT { .Text } else if kind == AS_BINARY { .Binary } else { .Auto } }
+        let f = RenameFile { path_from: x.from, path_to: x.to, mode, oid: if new { x.new } else { x.old }, text: if kind == AS_TEXT { .Text } else if kind == AS_BINARY { .Binary } else { .Auto }, stays: !new && x.state != 'D' }
         if new { come.push(f); come_at.push(i) } else { gone.push(f); gone_at.push(i) }
     }
     let matches: Vec<RenameMatch> = []
-    let found = try rename_detect(mut p.rename, s.names, gone, come, RenameOptions { min_score: p.options.alike, limit: p.options.rename_limit }, mut matches) { f, want, mut out => read_for_rename(mut r, st, f, want, mut out)? }
+    let found = try rename_detect(mut p.rename, s.names, gone, come, RenameOptions { min_score: p.options.alike, limit: p.options.rename_limit, copies }, mut matches) { f, want, mut out => read_for_rename(mut r, st, f, want, mut out)? }
     if found is .Err(e) { fail NeedsGit { why: e.why.clone() } }
     let used: Vec<bool> = Vec.filled(gone.len(), false)
+    let shared = false
     for n in 0..come.len() {
         if matches[n].from == RENAME_NONE { continue }
         let from = matches[n].from.to_u64()
+        if used[from] { shared = true }
         used[from] = true
         let x = s.rows[come_at[n]]
         let was = s.rows[gone_at[from]]
@@ -153,16 +156,17 @@ pub fn Painter.pair_up(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) n
         let stays = std.bytes.eq(s.name(x), s.name(was))
         // To the filter such a one is neither.
         if stays && p.shape.picks() { fail NeedsGit { why: "a tree that is not in order" } }
-        x.state = if !stays { 'R' } else if x.old_mode == x.new_mode && std.bytes.eq(x.old, x.new) { UNCHANGED } else { 'M' }
+        x.state = if !stays { if gone[from].stays { 'C' } else { 'R' } } else if x.old_mode == x.new_mode && std.bytes.eq(x.old, x.new) { UNCHANGED } else { 'M' }
         x.score = if stays { 0 } else { matches[n].score }
         // Each has said that it knows all about the side where it had no file.
         x.known = (x.known & (NEW_COUNTED | NEW_BINARY)) | (was.known & (OLD_COUNTED | OLD_BINARY)) | ((x.known | was.known) & HOPELESS)
         s.rows[come_at[n]] = x
     }
+    if shared { p.name_copies(mut r, st, mut s, gone, come_at, matches)? }
     let kept: Vec<Row> = Vec.with_capacity(s.rows.len())
     let n: u64 = 0
     for i in 0..s.rows.len() {
-        if n < gone_at.len() && gone_at[n] == i { n += 1; if used[n - 1] { continue } }
+        if n < gone_at.len() && gone_at[n] == i { n += 1; if used[n - 1] && !gone[n - 1].stays { continue } }
         if s.rows[i].state == UNCHANGED { continue }
         kept.push(s.rows[i])
     }
@@ -293,9 +297,9 @@ pub fn Painter.paint(mut p: Painter, mut r: Reader, st: Store, s: Sheet, from: u
     out
 }
 
-priv fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x: Row, mut out: Painted) needs { std.sys.Fs } fails { NeedsGit } {
+pub fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x: Row, mut out: Painted) needs { std.sys.Fs } fails { NeedsGit } {
     let old_about = p.about(s.old_name(x), x.old_mode)?
-    let new_about = if x.state == 'R' || x.old_mode == 0 { p.about(s.name(x), x.new_mode)? } else if is_regular(x.new_mode) == is_regular(x.old_mode) { old_about.clone() } else { p.about(s.name(x), x.new_mode)? }
+    let new_about = if x.has_moved() || x.old_mode == 0 { p.about(s.name(x), x.new_mode)? } else if is_regular(x.new_mode) == is_regular(x.old_mode) { old_about.clone() } else { p.about(s.name(x), x.new_mode)? }
     if old_about.kind == AS_CONVERTED || new_about.kind == AS_CONVERTED { p.paint_converted(mut r, st, s, x, old_about, new_about, mut out)?; return }
     if !p.shape.takes(x.state) { return }
     // Where there is no file the id is null, and a broken tree can have that for a file as well.
@@ -514,14 +518,14 @@ priv fn Painter.paint_names(mut p: Painter, st: Store, s: Sheet, x: Row, mut out
             }
         }
         out.raw.push_byte(x.state)
-        if x.state == 'R' {
+        if x.has_moved() {
             let n = x.score.to_u64() * 100 / RENAME_MAX_SCORE
             if n < 100 { out.raw.push_byte('0') }
             if n < 10 { out.raw.push_byte('0') }
             out.raw.push_u64(n)
         }
         out.raw.push_byte(gap)
-        if x.state == 'R' {
+        if x.has_moved() {
             if nul { out.raw.push_bytes(s.old_name(x)) } else { push_quoted(mut out.raw, s.old_name(x), high) }
             out.raw.push_byte(gap)
         }
@@ -539,8 +543,8 @@ priv fn Painter.paint_names(mut p: Painter, st: Store, s: Sheet, x: Row, mut out
         out.summary.push_byte('\n')
         return
     }
-    if x.state == 'R' {
-        out.summary.push_str(" rename ")
+    if x.has_moved() {
+        out.summary.push_str(if x.state == 'C' { " copy " } else { " rename " })
         push_renamed(mut out.summary, s.old_name(x), name, high)
         out.summary.push_str(" (")
         out.summary.push_u64(x.score.to_u64() * 100 / RENAME_MAX_SCORE)
@@ -551,7 +555,7 @@ priv fn Painter.paint_names(mut p: Painter, st: Store, s: Sheet, x: Row, mut out
     push_mode(mut out.summary, x.old_mode)
     out.summary.push_str(" => ")
     push_mode(mut out.summary, x.new_mode)
-    if x.state != 'R' { out.summary.push_byte(' '); push_quoted(mut out.summary, name, high) }
+    if !x.has_moved() { out.summary.push_byte(' '); push_quoted(mut out.summary, name, high) }
     out.summary.push_byte('\n')
 }
 
@@ -568,17 +572,17 @@ priv fn note_about(x: Row) -> str {
 priv fn Painter.paint_counts(mut p: Painter, s: Sheet, x: Row, binary: bool, come: u64, gone: u64, mut out: Painted) fails { NeedsGit } {
     let (high, nul) = (p.shape.high, p.shape.nul)
     let from = out.stats.text.len()
-    if x.state == 'R' { push_renamed(mut out.stats.text, s.old_name(x), s.name(x), high) } else { push_quoted(mut out.stats.text, s.name(x), high) }
+    if x.has_moved() { push_renamed(mut out.stats.text, s.old_name(x), s.name(x), high) } else { push_quoted(mut out.stats.text, s.name(x), high) }
     let note = if p.shape.notes { note_about(x) } else { "" }
     if !note.is_empty() { out.stats.text.push_str(" ("); out.stats.text.push_str(note); out.stats.text.push_byte(')') }
     if p.shape.numbers {
         if binary { out.numbers.push_str("-\t-\t") } else { out.numbers.push_u64(come); out.numbers.push_byte('\t'); out.numbers.push_u64(gone); out.numbers.push_byte('\t') }
         if nul {
-            if x.state == 'R' { out.numbers.push_byte(0); out.numbers.push_bytes(s.old_name(x)); out.numbers.push_byte(0) }
+            if x.has_moved() { out.numbers.push_byte(0); out.numbers.push_bytes(s.old_name(x)); out.numbers.push_byte(0) }
             out.numbers.push_bytes(s.name(x))
             out.numbers.push_byte(0)
         } else {
-            if x.state == 'R' { out.numbers.push_bytes(out.stats.text.view_of()[from..]) } else { push_quoted(mut out.numbers, s.name(x), high) }
+            if x.has_moved() { out.numbers.push_bytes(out.stats.text.view_of()[from..]) } else { push_quoted(mut out.numbers, s.name(x), high) }
             out.numbers.push_byte('\n')
         }
     }
@@ -629,13 +633,13 @@ priv fn Painter.paint_plain(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8]
         out.push_str("\nnew mode ")
         push_mode(mut out, new_mode)
         out.push_byte('\n')
-    } else { must = x.state == 'R' }
-    if x.state == 'R' {
+    } else { must = x.has_moved() }
+    if x.has_moved() {
         out.push_str("similarity index ")
         out.push_u64(x.score.to_u64() * 100 / RENAME_MAX_SCORE)
-        out.push_str("%\nrename from ")
+        out.push_str(if x.state == 'C' { "%\ncopy from " } else { "%\nrename from " })
         push_quoted(mut out, s.old_name(x), high)
-        out.push_str("\nrename to ")
+        out.push_str(if x.state == 'C' { "\ncopy to " } else { "\nrename to " })
         push_quoted(mut out, s.name(x), high)
         out.push_byte('\n')
     }

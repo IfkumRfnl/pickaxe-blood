@@ -196,7 +196,7 @@ def question(rng, n):
     there, known, paths = build.known
     look = rng.choice([b"-Gfoo", b"-Gfoo", b"-Gfoo", b"-G.", b"-G^", b"-Sfoo", b"-Gbar", b"-Gfoo$", b"-GSubproject", b"-SSubproject"])
     more = rng.choice([[], [], [b"--stat"], [b"-p"], [b"--numstat"], [b"-p", b"--stat"], [b"--name-only"], [b"-a"], [b"--pickaxe-all", b"--stat"], [b"-p", b"--no-textconv"]])
-    more = more + rng.choice([[], [], [b"-n1"], [b"-n2"], [b"-n%d" % rng.randint(3, 40)]]) + rng.choice([[], [], [], [b"--reverse"], [b"--skip=%d" % rng.randint(1, 5)], [b"--no-renames"], [b"--full-diff"]])
+    more = more + rng.choice([[], [], [b"-n1"], [b"-n2"], [b"-n%d" % rng.randint(3, 40)]]) + rng.choice([[], [], [], [b"--reverse"], [b"--skip=%d" % rng.randint(1, 5)], [b"--no-renames"], [b"-C"], [b"--full-diff"]])
     tip = rng.choice([[], [], [], [b"t%d" % rng.randrange(n)], [b"t%d..t%d" % (rng.randrange(n), n - 1)], [b"HEAD~%d" % rng.randrange(max(1, n // 2))]])
     limit = [b"--"] + rng.choice([[rng.choice(known or [b"a"])], [rng.choice(paths)], [b"*.c"], [b"mod", b"a"], [b":!a"], [b".gitattributes"], [rng.choice(known or [b"a"]), rng.choice(paths)]]) if rng.random() < 0.4 else []
     cwd = rng.choice(there) if there and rng.random() < 0.12 else b""

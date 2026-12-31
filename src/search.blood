@@ -571,14 +571,16 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
     // Options that make git pair or diff files differently: then it gets every commit that could count.
     let loose = !q.git_does.is_empty() && (place.config.get("diff.context") is .Some(_) && q.look == .Lines
         || q.show_args.any { a => (a.starts_with("-M") && a.len() > 2) || a.starts_with("-U") || a.starts_with("--unified") || a.starts_with("--find-renames=") })
-    let by_default = place.config.renames()?
+    let pairs = q.shape.pairing != .None
+    let copies = q.shape.pairing == .Copies
+    if copies && loose { fail Handoff { why: "copies, and other options that change what git compares" } }
     Finder {
         case: Case {
             counts: Counts.new(), records, probe: make_probe(q, sizes)?,
             options: JudgeOptions {
-                lines: q.look == .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), git_renames: loose || (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, alike: q.shape.alike, trims: q.shape.hunks.context == 0, crowd: sizes.crowd, inside: [], attrs: .None, loose,
+                lines: q.look == .Lines, as_text: q.as_text, renames: !loose && pairs, git_renames: loose || pairs, copies, harder: q.shape.harder, rename_limit: place.config.rename_limit()?, alike: q.shape.alike, trims: q.shape.hunks.context == 0, crowd: sizes.crowd, inside: [], attrs: .None, loose,
                 // One that moved has come and gone. With --pickaxe-all it is enough that another file is a hit.
-                came: q.shape.all || q.shape.takes('A') || q.shape.takes('R'), went: q.shape.all || q.shape.takes('D') || q.shape.takes('R'), stayed: q.shape.all || q.shape.takes('M') || q.shape.takes('T'),
+                came: q.shape.all || q.shape.takes('A') || q.shape.takes('R') || q.shape.takes('C'), went: q.shape.all || q.shape.takes('D') || q.shape.takes('R'), stayed: q.shape.all || q.shape.takes('M') || q.shape.takes('T'),
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
@@ -835,7 +837,7 @@ priv fn Finder.telling_paths(f: Finder, h: History, commits: [u32]) -> Vec<u32> 
             if counts.value(old) != 0 || counts.value(new) != 0 || counts.is_unsure(old) || counts.is_unsure(new) { held = true }
         }
         // A patch does not show all that came and went.
-        if !held || !(options.lines || (came && went) || h.is_patch(c.to_u64())) { continue }
+        if !held || !(options.lines || (came && (went || options.copies)) || h.is_patch(c.to_u64())) { continue }
         for i in 0..list.len() / 12 {
             let p = nth(list, i * 3)
             if options.inside[p.to_u64()] != 0 && !seen[p.to_u64()] { seen[p.to_u64()] = true; paths.push(p) }

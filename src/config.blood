@@ -324,7 +324,7 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
     if c.flag("log.showsignature", false)? { fail Handoff { why: "log.showSignature is set" } }
     if c.get("log.follow") is .Some(v) { if lower_text(v) != "false" { fail Handoff { why: "log.follow is set" } } }
     if !c.flag("log.showroot", true)? { fail Handoff { why: "log.showRoot is off" } }
-    let _ = c.renames()?
+    let _ = c.pairing()?
     let _ = c.rename_limit()?
     let _ = c.abbrev()?
     if c.flag("diff.relative", false)? { fail Handoff { why: "diff.relative is set" } }
@@ -515,13 +515,13 @@ priv fn read_abbrev(v: str) -> Option<u64> fails { Handoff } {
     .Some(n)
 }
 
-/// `diff.renames`: whether renames are looked for.
-pub fn Config.renames(c: Config) -> bool fails { Handoff } {
+/// `diff.renames`: whether renames are looked for, or copies as well.
+pub fn Config.pairing(c: Config) -> Pairing fails { Handoff } {
     if c.get("diff.renames") is .Some(v) {
         let w = lower_text(v)
-        if w == "copies" || w == "copy" { fail Handoff { why: "diff.renames asks for copies" } }
+        if w == "copies" || w == "copy" { return .Copies }
     }
-    c.flag("diff.renames", true)?
+    if c.flag("diff.renames", true)? { .Renames } else { .None }
 }
 
 pub fn Config.rename_limit(c: Config) -> i64 fails { Handoff } {

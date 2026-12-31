@@ -12,6 +12,9 @@ pub struct JudgeOptions {
     renames: bool
     /// Git looks for renames when it shows the commits, whether or not we do.
     git_renames: bool
+    /// It looks for copies as well, and `harder`: among all files of the parent.
+    copies: bool
+    harder: bool
     rename_limit: i64
     /// How alike files have to be to be paired, out of 60000, or 0 for the usual half.
     alike: u64
@@ -49,6 +52,8 @@ pub fn JudgeOptions.skips(o: JudgeOptions, r: Records, file: u32, path_kind: u8)
 pub fn JudgeOptions.is_easy(o: JudgeOptions, h: History, c: u64) -> bool {
     let d = h.done.byte(c)
     if d == 0 { return false }
+    // `CROWD` is about renames alone. A copy may come from any file in the list, so at most half of it squared are compared.
+    if o.copies { return !o.harder && !h.is_patch(c) && (o.rename_limit <= 0 || h.pair_count(c) <= o.rename_limit.to_u64() * 2) }
     !o.git_renames || o.rename_limit <= 0 || ((d & CROWD) == 0 && o.rename_limit.to_u64() >= o.crowd)
 }
 
@@ -80,10 +85,13 @@ pub struct Tally {
     went: u32
     holds: u32
     may_hold: u32
+    /// With copies: files that both sides have, and those of them that may have held the text before.
+    both: u32
+    held: u32
 }
 
 @inline
-pub fn Tally.new() -> Tally { Tally { changed: 0, close: 0, ask: 0, came: 0, went: 0, holds: 0, may_hold: 0 } }
+pub fn Tally.new() -> Tally { Tally { changed: 0, close: 0, ask: 0, came: 0, went: 0, holds: 0, may_hold: 0, both: 0, held: 0 } }
 
 /// All that is known when commits are judged.
 pub struct Case {
@@ -121,6 +129,7 @@ pub fn Case.count(k: Case, list: [u8], add: u32, mut t: Tally) {
             continue
         }
         let kind = o.kind(path)
+        if o.copies { t.both += add; if k.held(path, old, kind) { t.held += add } }
         if kind_for(old, kind) == AS_CONVERTED || kind_for(new, kind) == AS_CONVERTED {
             if k.silent.contains(text_key(path, old)) && k.silent.contains(text_key(path, new)) { continue }
             if k.has_texts { t.close += add } else { t.ask += add }
@@ -134,6 +143,16 @@ pub fn Case.count(k: Case, list: [u8], add: u32, mut t: Tally) {
         if x != k.counts.value(new) { t.changed += add } else if x != 0 && o.lines { if o.loose { t.ask += add } else { t.close += add } }
     }
 }
+
+/// Whether a copy of this file may be a hit for what is no longer in it.
+priv fn Case.held(k: Case, path: u32, old: u32, kind: u8) -> bool {
+    if kind_for(old, kind) == AS_CONVERTED { return !k.silent.contains(text_key(path, old)) }
+    k.counts.any && !k.options.skips(k.records, old, kind) && (k.counts.is_unsure(old) || k.counts.value(old) != 0)
+}
+
+/// Whether git pairs up files of a commit, and what they hold can make a difference.
+@inline
+priv fn Tally.pairs_up(t: Tally, o: JudgeOptions) -> bool { o.renames && t.came > 0 && (t.went > 0 || t.both > 0) }
 
 /// The tally of a commit, and on the way those of the commits its list builds on.
 pub fn Case.tally(k: Case, h: History, commit: u64, mut known: Map<u32, Tally>) -> Tally {
@@ -159,8 +178,8 @@ pub fn Case.tally(k: Case, h: History, commit: u64, mut known: Map<u32, Tally>) 
 pub fn Tally.verdict(t: Tally, k: Case) -> Option<Verdict> {
     let o = k.options
     if t.changed > 0 { return .Some(.Yes) }
-    let held = t.holds + t.may_hold > 0
-    if held && o.renames && t.came > 0 && t.went > 0 { return .None }
+    let held = t.holds + t.may_hold + t.held > 0
+    if held && t.pairs_up(o) { return .None }
     if t.holds > 0 { return .Some(.Yes) }
     if t.close > 0 || (t.may_hold > 0 && k.has_texts) { return .None }
     .Some(if t.ask + t.may_hold > 0 { .AskGit } else { .No })
@@ -168,7 +187,7 @@ pub fn Tally.verdict(t: Tally, k: Case) -> Option<Verdict> {
 
 /// Far too many files that came and went: git gives up on renames and says so.
 priv fn Tally.is_crowded(t: Tally, o: JudgeOptions) -> bool {
-    o.git_renames && o.rename_limit > 0 && t.came.to_u64() * t.went.to_u64() > (o.rename_limit * o.rename_limit).to_u64()
+    o.git_renames && o.rename_limit > 0 && t.came.to_u64() * (t.went + t.both).to_u64() > (o.rename_limit * o.rename_limit).to_u64()
 }
 
 pub struct Judge {
@@ -435,8 +454,8 @@ pub fn Judge.commit(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u
             if v == .AskGit { ask = true }
         }
     }
-    if t.holds + t.may_hold > 0 {
-        let v = j.moved(h, st, k, settled, ps, k.options.renames && t.came > 0 && t.went > 0, false)?
+    if t.holds + t.may_hold > 0 || (t.held > 0 && t.came > 0) {
+        let v = j.moved(h, st, k, settled, ps, t.pairs_up(k.options), false)?
         if v != .No { return v }
     }
     if ask { .AskGit } else { .No }
@@ -460,6 +479,13 @@ priv fn Judge.moved(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u
         if o.inside[path.to_u64()] == 0 { continue }
         if new == 0 { j.gone.push(rename_file(h, path, old, o.stored_kind(path), mut j.names)); j.gone_file.push(old); j.gone_path.push(path) }
         else if old == 0 { j.come.push(rename_file(h, path, new, o.stored_kind(path), mut j.names)); j.come_file.push(new); j.come_path.push(path) }
+        else if o.copies && pairing {
+            let f = rename_file(h, path, old, o.stored_kind(path), mut j.names)
+            f.stays = true
+            j.gone.push(f)
+            j.gone_file.push(old)
+            j.gone_path.push(path)
+        }
     }
     // A file on one side is a sure hit if nothing on the other side could make up for it, whatever
     // git pairs it with.
@@ -472,7 +498,7 @@ priv fn Judge.moved(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u
             for f in j.come_file { if c.value(f) != 0 && !there.contains(c.value(f)) { return .Yes } }
             there.clear()
             for f in j.come_file { let _ = there.insert(c.value(f)) }
-            for f in j.gone_file { if c.value(f) != 0 && !there.contains(c.value(f)) { return .Yes } }
+            for n in 0..j.gone.len() { let v = c.value(j.gone_file[n]); if v != 0 && !j.gone[n].stays && !there.contains(v) { return .Yes } }
         }
     }
     let used: Vec<bool> = Vec.filled(j.gone.len(), false)
@@ -480,7 +506,7 @@ priv fn Judge.moved(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u
     if pairing {
         let r = Reader.new(0)
         std.mem.swap(mut r, mut j.reader)
-        let needed = try rename_detect(mut j.rename, j.names, j.gone, j.come, RenameOptions { min_score: o.alike, limit: o.rename_limit }, mut j.matches) { f, want, mut out =>
+        let needed = try rename_detect(mut j.rename, j.names, j.gone, j.come, RenameOptions { min_score: o.alike, limit: o.rename_limit, copies: o.copies }, mut j.matches) { f, want, mut out =>
             if f.mode == 0o160000 {
                 let text = std.bytes.Bytes.new()
                 text.push_str("Subproject commit ")
@@ -507,7 +533,7 @@ priv fn Judge.moved(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u
         if v == .AskGit { ask = true }
     }
     for n in 0..j.gone.len() {
-        if used[n] { continue }
+        if used[n] || j.gone[n].stays { continue }
         let v = j.pair(h, st, k, settled, j.gone_file[n], 0, j.gone_path[n], NONE)?
         if v == .Yes { return .Yes }
         if v == .AskGit { ask = true }

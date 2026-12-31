@@ -56,7 +56,7 @@ def question(rng, commits, files, words, lines, often=False):
     if often and few:
         more += prints.some(rng, True, 0)
     if rng.random() < 0.25:
-        more += rng.choice([["--no-renames"], ["--first-parent"], ["--skip=%d" % rng.randrange(40)], ["-a"], ["--reverse"], ["--no-merges"]])
+        more += rng.choice([["--no-renames"], ["-C"], ["-C", "--name-status"], ["--first-parent"], ["--skip=%d" % rng.randrange(40)], ["-a"], ["--reverse"], ["--no-merges"]])
     near, far = sorted(rng.sample(range(len(commits)), 2)) if rng.random() < 0.7 else (0, rng.randrange(1, 40))
     far = min(far, near + rng.choice([5, 50, 500, 6000]))
     tip = rng.choice([[], [], [commits[near]], [commits[far] + b".." + commits[near]]])

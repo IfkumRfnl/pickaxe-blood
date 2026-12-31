@@ -54,6 +54,7 @@ MANNERS = [
     (0.07, lambda rng: [b"--inter-hunk-context=" + lines_around(rng)]),
     (0.08, lambda rng: [pick(rng, [(8, b"--abbrev=%d" % rng.randint(4, 40)), (2, b"--no-abbrev"), (1, b"--abbrev"), (0.5, b"--abbrev=%d" % rng.choice([0, 1, 3, 41, 99]))])]),
     (0.12, lambda rng: [rng.choice([b"-M", b"--find-renames", b"-M%d%%" % rng.randint(0, 100), b"-M%d" % rng.randint(1, 99), b"--find-renames=%d%%" % rng.randint(20, 100), b"-M100%", b"-M0.%d" % rng.randint(1, 99)])]),
+    (0.08, lambda rng: [rng.choice([b"-C", b"-C", b"--find-copies", b"-C%d%%" % rng.randint(0, 100), b"-C%d" % rng.randint(1, 99), b"--find-copies=%d%%" % rng.randint(20, 100), b"--find-copies-harder"])]),
     (0.09, lambda rng: [b"--no-renames"]), (0.08, lambda rng: [b"--pickaxe-all"]), (0.08, lambda rng: [rng.choice([b"-a", b"--text"])]),
     (0.06, lambda rng: [b"-z"]), (0.01, lambda rng: [b"-l%d" % rng.choice([0, 1, 2, 5])]), (0.01, lambda rng: [b"--no-rename-empty"]),
     (0.02, lambda rng: [b"--no-textconv"]), (0.01, lambda rng: [b"--no-ext-diff"]), (0.01, lambda rng: [b"--no-color"]), (0.02, lambda rng: [b"--full-diff"]),
@@ -63,8 +64,8 @@ MANNERS = [
 # What git may go on doing itself. The way there has to be clean: nothing printed before, and the rest of the answer the same.
 # Two blanks lie between two arguments.
 STAYS = [b"--word-diff", b"--word-diff=porcelain", b"--color-words", b"-W", b"--function-context", b"--binary", b"--dirstat", b"--dirstat=lines,0", b"--cumulative", b"--check", b"-R",
-         b"--diff-filter=A", b"--diff-filter=d", b"--diff-filter=M", b"--diff-filter=R", b"--diff-filter=T", b"--author=Bob", b"--grep=e", b"--invert-grep", b"--color=always", b"--color-moved", b"-w", b"-b",
-         b"--ignore-blank-lines", b"--ignore-cr-at-eol", b"--ignore-space-at-eol", b"-I^a", b"--submodule=log", b"--submodule=diff", b"--submodule=short", b"--ext-diff", b"--textconv", b"-B", b"-C", b"-C  -C", b"-D",
+         b"--diff-filter=A", b"--diff-filter=d", b"--diff-filter=M", b"--diff-filter=R", b"--diff-filter=C", b"--diff-filter=T", b"--author=Bob", b"--grep=e", b"--invert-grep", b"--color=always", b"--color-moved", b"-w", b"-b",
+         b"--ignore-blank-lines", b"--ignore-cr-at-eol", b"--ignore-space-at-eol", b"-I^a", b"--submodule=log", b"--submodule=diff", b"--submodule=short", b"--ext-diff", b"--textconv", b"-B", b"-C  -C", b"-D",
          b"-m", b"-c", b"--cc", b"--dd", b"--diff-merges=first-parent", b"--remerge-diff", b"--anchored=foo", b"--output-indicator-new=>", b"--line-prefix=> ", b"--relative", b"--ws-error-highlight=all",
          b"--ignore-submodules", b"--patch-with-stat  --patch-with-raw", b"--quiet", b"--graph", b"--log-size", b"--exit-code", b"-O.order", b"--rotate-to=b", b"--skip-to=b", b"--ita-visible-in-index", b"--no-diff-merges"]
 WRONG = [b"-Ux", b"-U", b"-U-1", b"--unified=", b"--unified", b"--stat=x", b"--stat=-1", b"--stat-width=x", b"--abbrev=x", b"-Mx", b"-M%", b"--diff-algorithm=nope", b"--diff-algorithm", b"--inter-hunk-context=-1",
@@ -111,7 +112,7 @@ ALGORITHMS = ["histogram", "patience", "minimal", "myers", "default"]
 SETTINGS = [
     (2, "diff.noprefix", ["true", "true", "false"]), (2, "diff.mnemonicPrefix", ["true", "true", "false"]), (1.5, "diff.srcPrefix", ["x/", "/", "/x/", "", "old\t", "q\"", "\u00fc/"]), (1.5, "diff.dstPrefix", ["y/", "/y", "", "new "]),
     (4, "diff.context", ["0", "1", "2", "5", "10", "40", "1k"]), (3, "diff.interHunkContext", ["0", "1", "2", "3", "7", "30"]), (4, "diff.algorithm", ALGORITHMS),
-    (2, "diff.renames", ["false", "true", "copies", "copy"]), (2, "diff.renameLimit", ["0", "1", "2", "4", "100"]), (0.7, "diff.relative", ["true", "false"]), (1, "diff.submodule", ["log", "diff", "short"]),
+    (3, "diff.renames", ["false", "true", "copies", "copies", "copy"]), (2, "diff.renameLimit", ["0", "1", "2", "4", "100"]), (0.7, "diff.relative", ["true", "false"]), (1, "diff.submodule", ["log", "diff", "short"]),
     (1, "diff.wsErrorHighlight", ["all", "none", "old,new"]), (2, "diff.suppressBlankEmpty", ["true", "false"]), (1, "diff.ignoreSubmodules", ["all", "none", "dirty", "untracked"]),
     (4, "diff.indentHeuristic", ["false", "false", "true"]), (2, "diff.statNameWidth", ["1", "5", "10", "20", "50", "200"]), (2, "diff.statGraphWidth", ["1", "3", "10", "25", "300"]),
     (1, "diff.colorMoved", ["zebra", "no", "plain", "default"]), (1, "diff.orderFile", [".order", "/nowhere/order"]), (0.7, "diff.external", ["/bin/true", "echo", "false"]),

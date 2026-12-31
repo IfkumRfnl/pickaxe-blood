@@ -335,6 +335,7 @@ class Maker:
               b"--ancestry-path", b"--parents", b"--children", b"--remove-empty", b"--exclude-first-parent-only")
         maybe(0.05, b"--no-renames", b"-M", b"-C", b"-M50%", b"-M90%", b"-M100%", b"--find-renames=30", [b"-C", b"-C"], b"--find-copies-harder",
               b"--find-copies", b"-l1", b"-l0", b"--no-rename-empty", b"-B", [b"-B", b"-M"], b"-D", b"--rename-empty")
+        maybe(0.04, b"-C", b"-C", b"-C70%", b"--find-copies=30%", [b"-C", b"--name-status"], [b"-C", b"-p"], [b"-C", b"--diff-filter=C"], [b"--find-copies", b"--stat"], [b"-M", b"-C20"])
         maybe(0.05, b"--abbrev-commit", b"--no-abbrev-commit", b"--abbrev=4", b"--abbrev=10", b"--abbrev=12", b"--no-abbrev", b"--abbrev", b"--abbrev=99",
               b"--full-index", b"--abbrev=0")
         maybe(0.03, b"--decorate", b"--decorate=short", b"--decorate=full", b"--no-decorate", b"--decorate=auto", b"--clear-decorations", b"--decorate-refs=refs/tags/*",
@@ -365,7 +366,7 @@ class Maker:
         for chance, choices in ((0.2, [b"-p"]), (0.15, [b"--stat", b"--name-only", b"--name-status", b"--numstat"]), (0.15, [b"--skip=%d" % rng.randint(1, 12)]),
                                 (0.15, [b"--reverse"]), (0.15, [b"-i"]), (0.06, [b"--diff-filter=" + rng.choice([b"A", b"M", b"D", b"AM", b"R", b"d"])]),
                                 (0.06, [b"--author=" + person, b"--grep=" + word, b"--grep=Fix", b"--invert-grep"]), (0.06, [b"--find-renames=30", b"-M90%", b"-U0", b"-U5"]),
-                                (0.05, [b"--no-merges", b"--first-parent", b"--pickaxe-all"]), (0.05, [b"--no-renames", b"--no-textconv", b"--text", b"-z"])):
+                                (0.05, [b"--no-merges", b"--first-parent", b"--pickaxe-all"]), (0.05, [b"--no-renames", b"-C", b"--find-copies=40", b"--no-textconv", b"--text", b"-z"])):
             if rng.random() < chance:
                 out.append([rng.choice(choices)])
         return out

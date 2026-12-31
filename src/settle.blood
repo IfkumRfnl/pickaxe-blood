@@ -132,8 +132,9 @@ priv fn Looker.open(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], lis
     w.folders = std.mem.take(mut w.diffs.folders)
     w.folded = w.folders.len() > 0
     if w.folders.len() > 0 && w.case.options.git_renames {
+        let copies = w.case.options.copies
         let came = w.folders.any { f => f.came } || for i in 0..w.diffs.pairs.len() / 3 { if w.diffs.pairs[i * 3 + 1] == 0 { break true } } else { false }
-        let went = w.folders.any { f => !f.came } || for i in 0..w.diffs.pairs.len() / 3 { if w.diffs.pairs[i * 3 + 2] == 0 { break true } } else { false }
+        let went = w.folders.any { f => !f.came } || for i in 0..w.diffs.pairs.len() / 3 { if w.diffs.pairs[i * 3 + 2] == 0 || (copies && w.diffs.pairs[i * 3 + 1] != 0) { break true } } else { false }
         if came && went { return w.open(st, limits, trees, .None, true)? }
     }
     w.look_over()?
@@ -144,7 +145,8 @@ priv fn Looker.look_over(mut w: Looker) -> u8 needs { std.sys.Fs } fails { Hando
     w.take_list()?
     if w.changed.len() + w.came.len() + w.went.len() + w.folders.len() == 0 { return MISS }
     let o = w.case.options
-    if o.git_renames && o.rename_limit > 0 && w.came.len() * w.went.len() > (o.rename_limit * o.rename_limit).to_u64() { return HARD }
+    let sources = if o.copies { w.diffs.pairs.len() / 3 - w.came.len() } else { w.went.len() }
+    if o.git_renames && o.rename_limit > 0 && w.came.len() * sources > (o.rename_limit * o.rename_limit).to_u64() { return HARD }
     if w.converts {
         // git converts every such file before it looks at any, and stops if that fails.
         for i in 0..w.diffs.pairs.len() / 3 { w.learn(w.diffs.pairs[i * 3])? }
@@ -311,9 +313,9 @@ priv fn Looker.pair_of_lines(mut w: Looker, st: Store, path: u32, old: u32, new:
     if o.skips(w.case.records, old, kind) || o.skips(w.case.records, new, kind) { MISS } else { HIT }
 }
 
-/// Whether files that came may be paired with some that went.
+/// Whether files that came may be paired with some that went, or with copies, with some that both sides have.
 @inline
-priv fn Looker.pairs_up(w: Looker) -> bool { w.case.options.renames && w.came.len() > 0 && w.went.len() > 0 }
+priv fn Looker.pairs_up(w: Looker) -> bool { w.case.options.renames && w.came.len() > 0 && (w.went.len() > 0 || (w.case.options.copies && w.diffs.pairs.len() / 3 > w.came.len())) }
 
 /// Gets ready to look at the files of a commit: those that both sides have first.
 priv fn Looker.begin_files(mut w: Looker) {
@@ -321,6 +323,8 @@ priv fn Looker.begin_files(mut w: Looker) {
     // Of files that came and went, one whose count nothing on the other side has is a hit whatever git
     // pairs it with.
     let few_came = w.came.len() < w.went.len()
+    // Of one that may be a copy that is only known when all others have been counted, see `moves`.
+    if w.pairing && w.case.options.copies { few_came = true }
     w.few = if few_came { w.came.clone() } else { w.went.clone() }
     w.early = w.pairing && w.few.len() <= FEW
     if !w.case.options.stayed { w.changed.clear() }
@@ -463,11 +467,21 @@ priv fn Looker.moves(mut w: Looker, st: Store) -> u8 needs { std.sys.Fs } fails 
         w.count(st, old | new, path)?
         if w.case.counts.value(old | new) != 0 || w.case.counts.is_unsure(old | new) { held = true }
     }
+    let copies = w.case.options.copies && w.pairs_up()
+    if copies {
+        // One that came may be a copy of what a file was that both sides have.
+        for i in 0..w.judge.pairs.len() / 12 {
+            let (path, old, new) = w.triple(i.to_u32())
+            if old == 0 || new == 0 { continue }
+            w.count(st, old, path)?
+            if w.case.counts.value(old) != 0 || w.case.counts.is_unsure(old) { held = true }
+        }
+    }
     if !held { return MISS }
     // In git's order, which decides between files that are equally alike.
     for i in 0..w.judge.pairs.len() / 12 {
         let (path, old, new) = w.triple(i.to_u32())
-        if old != 0 && new != 0 { continue }
+        if old != 0 && new != 0 && !copies { continue }
         w.learn(path)?
         list.push_u32_le(path)
         list.push_u32_le(old)
@@ -475,6 +489,10 @@ priv fn Looker.moves(mut w: Looker, st: Store) -> u8 needs { std.sys.Fs } fails 
     }
     let t = Tally.new()
     w.case.count(list, 1, mut t)
+    // Those that both sides have were settled before.
+    t.changed = 0
+    t.close = 0
+    t.ask = 0
     w.judge.pairs = move list
     let v: Verdict = match t.verdict(w.case) { .Some(x) => x, .None => w.judge.commit(w.h, st, w.case, Map.new(), t)? }
     if v == .Yes { return HIT }

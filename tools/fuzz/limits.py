@@ -121,7 +121,7 @@ def question():
     more = []
     for _ in range(rng.choice([0, 0, 1, 1, 2])):
         more += rng.choice([[b"--first-parent"], [b"--no-merges"], [b"--merges"], [b"--reverse"], [b"-n%d" % rng.choice([1, 2, 5, 30])], [b"--skip=%d" % rng.randrange(40)],
-                            [b"--since=%d" % rng.choice(dates)], [b"--until=%d" % rng.choice(dates)], [b"--no-renames"], [b"--stat"], [b"--full-diff"], [b"-i"], [b"--pickaxe-regex"]])
+                            [b"--since=%d" % rng.choice(dates)], [b"--until=%d" % rng.choice(dates)], [b"--no-renames"], [b"-C"], [b"-C40%", b"--name-status"], [b"--stat"], [b"--full-diff"], [b"-i"], [b"--pickaxe-regex"]])
     if o.few_hits and b"--reverse" not in more and rng.random() < 0.9:
         more = [x for x in more if not x.startswith(b"-n")] + [b"-n%d" % rng.choice([1, 1, 2, 3, 5, 5, 10, 20, 60])]
         if rng.random() < 0.5:

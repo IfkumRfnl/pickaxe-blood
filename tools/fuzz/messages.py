@@ -127,7 +127,7 @@ def question(rng, n):
     for chance, more in ((0.25, [b"-i"]), (0.2, [rng.choice([b"-E", b"-F", b"-P", b"--basic-regexp", b"--extended-regexp", b"--fixed-strings"])]), (0.15, [b"--invert-grep"]), (0.15, [b"--all-match"]), (0.08, [rng.choice([b"--no-mailmap", b"--mailmap"])]),
                          (0.3, [b"--diff-filter=" + rng.choice([b"A", b"D", b"M", b"R", b"T", b"d", b"a", b"AM", b"AD", b"mr", b"Aa", b"A*", b"C", b"m"])]),
                          (0.7, [b"-n%d" % rng.choice([1, 1, 2, 3, 5, 9, 60])]), (0.15, [b"--skip=%d" % rng.randrange(6)]), (0.15, [b"--reverse"]), (0.05, [b"--first-parent"]), (0.04, [b"--no-merges"]), (0.04, [b"--merges", b"--first-parent"]),
-                         (0.05, [b"--pickaxe-all"]), (0.05, [b"--no-renames"]), (0.04, [b"--word-diff"]), (0.03, [b"--color=always"]), (0.03, [b"--since=@%d" % (START + rng.randrange(60))])):
+                         (0.05, [b"--pickaxe-all"]), (0.05, [b"--no-renames"]), (0.04, [b"-C"]), (0.04, [b"--word-diff"]), (0.03, [b"--color=always"]), (0.03, [b"--since=@%d" % (START + rng.randrange(60))])):
         if rng.random() < chance:
             a += more
     a += rng.choice([[b"--format=%h %an %cn"], [b"--format=%h %aN %cE"], [b"--oneline"], [], [b"--format=%H", b"--name-status"], [b"--oneline", b"-p"], [b"--stat"], [b"--format="], [b"--format=", b"--name-only"], [b"--raw"]])
