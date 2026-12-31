@@ -1,6 +1,6 @@
 {
   "title": "pickaxe",
-  "date": "2026-12-30",
+  "date": "2026-12-31",
   "machine": {
     "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
     "cores": 4,
@@ -17,27 +17,31 @@
       "version": "git version 2.98.0"
     }
   ],
-  "source": "ec4d13b85a2d1f1eea45bec32803e4b32158a21666d1e7791b394051b1a75ba4",
+  "source": "b27adb36b60776d47e2f2c38c0555514b2b59602c2530ecd637c5e620e10f929",
   "parity": {
-    "sha256": "ede5e89c30b5c381834df02096cf78a485df596fe89a2d85fa0b2df2e5f7fe73",
-    "bytes": 2503582
+    "sha256": "425a600715a1ea732e67d7a3e4aaa56238296cb9e09c883104f86c20c21d7c26",
+    "bytes": 2658041
   },
   "method": {
     "rounds": [
       "express, whole history: pickaxe 5, git 5",
       "express, newest five, : pickaxe 15, git 15",
+      "express, a part of it, : pickaxe 15, git 15",
       "express, one file, : pickaxe 15, git 15",
       "express, small folder, : pickaxe 15, git 15",
       "git, whole history: pickaxe 5, git 3",
       "git, newest five, : pickaxe 15, git 15",
+      "git, a part of it, : pickaxe 15, git 15",
       "git, one file, : pickaxe 15, git 15",
       "git, small folder, : pickaxe 15, git 15",
       "rust, whole history: pickaxe 5, git 1",
       "rust, newest five, : pickaxe 15, git 15",
+      "rust, a part of it, : pickaxe 15, git 15",
       "rust, one file, : pickaxe 15, git 15",
       "rust, small folder, : pickaxe 15, git 15",
       "snapshots, whole history: pickaxe 5, git 1",
       "snapshots, newest five, : pickaxe 15, git 5",
+      "snapshots, a part of it, : pickaxe 15, git 3",
       "snapshots, one file, : pickaxe 15, git 5",
       "snapshots, small folder, : pickaxe 15, git 5",
       "snapshots, one file, main line, : pickaxe 15, git 5",
@@ -51,6 +55,7 @@
       "first: the index does not exist, and building and saving it counts. later: it does",
       "one file, small folder: without any index, and with the one that a search of the whole history has left",
       "newest five: the common word with -n5, once with -S and once with -G",
+      "a part of it: the common word in the newest 200 commits, in the last 30 days, and its newest five hits by one author and with a word in the message",
       "a workload of several searches is their geometric mean",
       "in rust and with all 3,000 snapshots git ran each search of the whole history once, in the first of the three runs"
     ]
@@ -62,29 +67,29 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 102929746.25649963,
-          "p25": 101746360.5504934,
-          "p75": 105259915.81355044,
+          "ns": 93543952.46750665,
+          "p25": 92736949.83686851,
+          "p75": 95991868.67451218,
           "samples": 5
         },
         {
           "name": "git log",
-          "ns": 342561504.2781687,
-          "p25": 341995004.73578054,
-          "p75": 343671519.2953646,
+          "ns": 320338909.52729535,
+          "p25": 312281033.7047041,
+          "p75": 323817099.5448563,
           "samples": 5
         }
       ],
-      "speedup": 3.3281098684971955,
+      "speedup": 3.4244748172103163,
       "sizes": {
-        "repository": 11635989,
-        "packs": 11176258,
-        "index": 5929239
+        "repository": 11635935,
+        "packs": 11176155,
+        "index": 5947273
       },
       "memory": {
         "first": {
-          "all": 113,
-          "own": 100
+          "all": 108,
+          "own": 94
         },
         "later": {
           "all": 13,
@@ -102,20 +107,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 8457452.395041926,
-          "p25": 8331177.103850183,
-          "p75": 8520780.253551563,
+          "ns": 7784714.462162711,
+          "p25": 7781348.043898271,
+          "p75": 8090497.934682936,
           "samples": 5
         },
         {
           "name": "git log",
-          "ns": 342561504.2781687,
-          "p25": 341995004.73578054,
-          "p75": 343671519.2953646,
+          "ns": 320338909.52729535,
+          "p25": 312281033.7047041,
+          "p75": 323817099.5448563,
           "samples": 5
         }
       ],
-      "speedup": 40.504100795056324,
+      "speedup": 41.14973144927661,
       "searches": {
         "common": "log -Sfunction --format=%h %ad %s --date=short",
         "rare": "log -Sunsatisfiable --format=%h %ad %s --date=short",
@@ -126,36 +131,36 @@
       },
       "ms": {
         "pickaxe/first": {
-          "common": 136.5,
-          "rare": 127.98,
-          "absent": 124.43,
-          "recent": 128.65,
-          "regex": 129.44,
-          "folder": 33.42
+          "common": 129.87,
+          "rare": 116.87,
+          "absent": 115.07,
+          "recent": 118.2,
+          "regex": 114.62,
+          "folder": 29.97
         },
         "pickaxe/later": {
-          "common": 18.6,
-          "rare": 5.95,
-          "absent": 3.5,
-          "recent": 5.67,
-          "regex": 7.53,
-          "folder": 21.21
+          "common": 16.97,
+          "rare": 5.56,
+          "absent": 3.15,
+          "recent": 5.73,
+          "regex": 6.87,
+          "folder": 18.48
         },
         "pickaxe/no index": {
-          "common": 83.63,
-          "rare": 65.28,
-          "absent": 64.68,
-          "recent": 64.63,
-          "regex": 67.84,
-          "folder": 30.8
+          "common": 66.51,
+          "rare": 55.75,
+          "absent": 52.56,
+          "recent": 57.55,
+          "regex": 56.93,
+          "folder": 28.67
         },
         "git": {
-          "common": 485.54,
-          "rare": 372.36,
-          "absent": 357.73,
-          "recent": 306.85,
-          "regex": 838.12,
-          "folder": 97.74
+          "common": 446.3,
+          "rare": 354.1,
+          "absent": 339.9,
+          "recent": 283.87,
+          "regex": 795.04,
+          "folder": 93.31
         }
       }
     },
@@ -165,20 +170,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 5076645.415523522,
-          "p25": 5020624.017924491,
-          "p75": 5282281.707140322,
+          "ns": 4413118.8806029195,
+          "p25": 4135470.7904125517,
+          "p75": 4558110.655445176,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 9023868.41790262,
-          "p25": 8799338.74576041,
-          "p75": 9265910.025734529,
+          "ns": 8098163.548752648,
+          "p25": 7744982.989948458,
+          "p75": 8297327.130842958,
           "samples": 15
         }
       ],
-      "speedup": 1.777525842224308
+      "speedup": 1.8350204850240242
     },
     {
       "name": "express, newest five, with index",
@@ -186,36 +191,104 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 5176900.494409274,
-          "p25": 5033677.64876746,
-          "p75": 5274572.729869852,
+          "ns": 4625550.014874994,
+          "p25": 4595523.305532808,
+          "p75": 4678120.496039642,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 9023868.41790262,
-          "p25": 8799338.74576041,
-          "p75": 9265910.025734529,
+          "ns": 8098163.548752648,
+          "p25": 7744982.989948458,
+          "p75": 8297327.130842958,
           "samples": 15
         }
       ],
-      "speedup": 1.743102543239498,
+      "speedup": 1.7507460783496689,
       "searches": {
         "newest": "log -Sfunction -n5 --format=%h %ad %s --date=short",
         "newest, -G": "log -Gfunction -n5 --format=%h %ad %s --date=short"
       },
       "ms": {
         "pickaxe/no index": {
-          "newest": 5.02,
-          "newest, -G": 5.24
+          "newest": 4.47,
+          "newest, -G": 4.47
         },
         "pickaxe/with index": {
-          "newest": 5.06,
-          "newest, -G": 5.27
+          "newest": 4.56,
+          "newest, -G": 4.68
         },
         "git": {
-          "newest": 8.93,
-          "newest, -G": 9.08
+          "newest": 8.2,
+          "newest, -G": 8.21
+        }
+      }
+    },
+    {
+      "name": "express, a part of it, no index",
+      "unit": "ns/search",
+      "results": [
+        {
+          "name": "pickaxe",
+          "ns": 5994369.659781244,
+          "p25": 5817096.865991115,
+          "p75": 6187718.650431506,
+          "samples": 15
+        },
+        {
+          "name": "git log",
+          "ns": 10966165.625019463,
+          "p25": 10589472.672233935,
+          "p75": 11088954.777835678,
+          "samples": 15
+        }
+      ],
+      "speedup": 1.829410971865165
+    },
+    {
+      "name": "express, a part of it, with index",
+      "unit": "ns/search",
+      "results": [
+        {
+          "name": "pickaxe",
+          "ns": 6567792.037331035,
+          "p25": 6336299.657365879,
+          "p75": 6731388.237112559,
+          "samples": 15
+        },
+        {
+          "name": "git log",
+          "ns": 10966165.625019463,
+          "p25": 10589472.672233935,
+          "p75": 11088954.777835678,
+          "samples": 15
+        }
+      ],
+      "speedup": 1.6696883157518188,
+      "searches": {
+        "stretch": "log -Sfunction --format=%h %ad %s --date=short HEAD~200..",
+        "month": "log -Sfunction --format=%h %ad %s --date=short --since=2026-10-03",
+        "author": "log -Sfunction -n5 --author=Douglas Christopher Wilson --format=%h %ad %s --date=short",
+        "message": "log -Sfunction -n5 --grep=fix --format=%h %ad %s --date=short"
+      },
+      "ms": {
+        "pickaxe/no index": {
+          "stretch": 5.91,
+          "month": 3.84,
+          "author": 8.97,
+          "message": 7.21
+        },
+        "pickaxe/with index": {
+          "stretch": 8.57,
+          "month": 3.75,
+          "author": 8.84,
+          "message": 7.02
+        },
+        "git": {
+          "stretch": 26.64,
+          "month": 6.19,
+          "author": 11.57,
+          "message": 8.15
         }
       }
     },
@@ -225,20 +298,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 17561477.999999996,
-          "p25": 16904313.499999996,
-          "p75": 18331909.5,
+          "ns": 12344655.999999993,
+          "p25": 11611953.500000006,
+          "p75": 13319314.999999993,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 31705034.000000026,
-          "p25": 30681626.5,
-          "p75": 32047901.50000003,
+          "ns": 29249458.999999974,
+          "p25": 28988989.000000004,
+          "p75": 29636498,
           "samples": 15
         }
       ],
-      "speedup": 1.805373898483945
+      "speedup": 2.3694025171701822
     },
     {
       "name": "express, one file, with index",
@@ -246,32 +319,32 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 17263349.99999999,
-          "p25": 16579652.000000007,
-          "p75": 18001287.5,
+          "ns": 13139752.999999985,
+          "p25": 12052295.500000011,
+          "p75": 14117975.999999981,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 31705034.000000026,
-          "p25": 30681626.5,
-          "p75": 32047901.50000003,
+          "ns": 29249458.999999974,
+          "p25": 28988989.000000004,
+          "p75": 29636498,
           "samples": 15
         }
       ],
-      "speedup": 1.8365516542270213,
+      "speedup": 2.2260280691729903,
       "searches": {
         "file": "log -Sfunction --format=%h %ad %s --date=short -- lib/response.js"
       },
       "ms": {
         "pickaxe/no index": {
-          "file": 17.56
+          "file": 12.34
         },
         "pickaxe/with index": {
-          "file": 17.26
+          "file": 13.14
         },
         "git": {
-          "file": 31.71
+          "file": 29.25
         }
       }
     },
@@ -281,20 +354,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 20674051.000000022,
-          "p25": 20476896.99999999,
-          "p75": 22075505.499999966,
+          "ns": 12884595.000000002,
+          "p25": 11777510.499999996,
+          "p75": 13220547.000000002,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 45461212.00000002,
-          "p25": 44779461.99999999,
-          "p75": 46637088.00000001,
+          "ns": 40314450.99999996,
+          "p25": 35446501.000000045,
+          "p75": 43302705.99999997,
           "samples": 15
         }
       ],
-      "speedup": 2.1989503653638067
+      "speedup": 3.128887714359664
     },
     {
       "name": "express, small folder, with index",
@@ -302,32 +375,32 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 19567381.999999993,
-          "p25": 19070336.49999998,
-          "p75": 20101237.5,
+          "ns": 15729864.000000026,
+          "p25": 15005061.499999996,
+          "p75": 16518068.499999989,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 45461212.00000002,
-          "p25": 44779461.99999999,
-          "p75": 46637088.00000001,
+          "ns": 40314450.99999996,
+          "p25": 35446501.000000045,
+          "p75": 43302705.99999997,
           "samples": 15
         }
       ],
-      "speedup": 2.323316016419572,
+      "speedup": 2.5629243202611223,
       "searches": {
         "small": "log -Sfunction --format=%h %ad %s --date=short -- examples"
       },
       "ms": {
         "pickaxe/no index": {
-          "small": 20.67
+          "small": 12.88
         },
         "pickaxe/with index": {
-          "small": 19.57
+          "small": 15.73
         },
         "git": {
-          "small": 45.46
+          "small": 40.31
         }
       }
     },
@@ -337,37 +410,37 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 2218970629.597801,
-          "p25": 2207019443.0080004,
-          "p75": 2233576782.362132,
+          "ns": 2172025938.5484295,
+          "p25": 2129426916.6644506,
+          "p75": 2183098537.131208,
           "samples": 5
         },
         {
           "name": "git log",
-          "ns": 13443404647.895834,
-          "p25": 13348372681.000725,
-          "p75": 13530713900.887535,
+          "ns": 12817439290.752232,
+          "p25": 12522227580.611471,
+          "p75": 12889091129.466507,
           "samples": 3
         }
       ],
-      "speedup": 6.058396838867811,
+      "speedup": 5.901144670177447,
       "sizes": {
-        "repository": 343074911,
-        "packs": 337244480,
-        "index": 130647196
+        "repository": 341075234,
+        "packs": 335244744,
+        "index": 129861912
       },
       "memory": {
         "first": {
-          "all": 790,
-          "own": 409
+          "all": 793,
+          "own": 395
         },
         "later": {
-          "all": 32,
-          "own": 11
+          "all": 48,
+          "own": 13
         },
         "git": {
-          "all": 2378,
-          "own": 2085
+          "all": 2377,
+          "own": 2086
         }
       }
     },
@@ -377,20 +450,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 79129474.35219583,
-          "p25": 79057674.13052176,
-          "p75": 80261842.72740853,
+          "ns": 74831616.15029523,
+          "p25": 73943432.8863813,
+          "p75": 77909633.67780775,
           "samples": 5
         },
         {
           "name": "git log",
-          "ns": 13443404647.895834,
-          "p25": 13348372681.000725,
-          "p75": 13530713900.887535,
+          "ns": 12817439290.752232,
+          "p25": 12522227580.611471,
+          "p75": 12889091129.466507,
           "samples": 3
         }
       ],
-      "speedup": 169.89124163849297,
+      "speedup": 171.2837427566592,
       "searches": {
         "common": "log -Srepository --format=%h %ad %s --date=short",
         "rare": "log -Sx5ad87f88 --format=%h %ad %s --date=short",
@@ -401,36 +474,36 @@
       },
       "ms": {
         "pickaxe/first": {
-          "common": 2727.18,
-          "rare": 2681.63,
-          "absent": 2732.34,
-          "recent": 2621.74,
-          "regex": 2681.89,
-          "folder": 896.83
+          "common": 2691.1,
+          "rare": 2617.55,
+          "absent": 2528.24,
+          "recent": 2508.04,
+          "regex": 2588.82,
+          "folder": 840.17
         },
         "pickaxe/later": {
-          "common": 287.12,
-          "rare": 33.19,
-          "absent": 20.21,
-          "recent": 217.07,
-          "regex": 34.66,
-          "folder": 154.21
+          "common": 302.37,
+          "rare": 30.89,
+          "absent": 19.39,
+          "recent": 231.42,
+          "regex": 31.92,
+          "folder": 142.6
         },
         "pickaxe/no index": {
-          "common": 1697.81,
-          "rare": 1608.61,
-          "absent": 1649.53,
-          "recent": 1626.18,
-          "regex": 1628.27,
-          "folder": 775.75
+          "common": 1647.28,
+          "rare": 1572.36,
+          "absent": 1550.82,
+          "recent": 1573.69,
+          "regex": 1552.07,
+          "folder": 712.74
         },
         "git": {
-          "common": 14456.78,
-          "rare": 14107.9,
-          "absent": 13285.46,
-          "recent": 14780.72,
-          "regex": 27639.84,
-          "folder": 5377.08
+          "common": 13951.81,
+          "rare": 12992.74,
+          "absent": 12269.2,
+          "recent": 14181.35,
+          "regex": 26783.15,
+          "folder": 4909.1
         }
       }
     },
@@ -440,20 +513,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 22745759.736234374,
-          "p25": 22354627.918077417,
-          "p75": 23151144.45605442,
+          "ns": 19590468.168210197,
+          "p25": 18382698.567781784,
+          "p75": 21133138.860920303,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 54207006.291275024,
-          "p25": 53235352.99448943,
-          "p75": 54878563.25899134,
+          "ns": 56633922.40914461,
+          "p25": 49283695.1279155,
+          "p75": 59323353.86251783,
           "samples": 15
         }
       ],
-      "speedup": 2.383169738882028
+      "speedup": 2.890891729736479
     },
     {
       "name": "git, newest five, with index",
@@ -461,36 +534,104 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 22356219.129907668,
-          "p25": 21850271.371506326,
-          "p75": 23499461.486704625,
+          "ns": 20086524.161754318,
+          "p25": 18421289.58000119,
+          "p75": 21590744.722701974,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 54207006.291275024,
-          "p25": 53235352.99448943,
-          "p75": 54878563.25899134,
+          "ns": 56633922.40914461,
+          "p25": 49283695.1279155,
+          "p75": 59323353.86251783,
           "samples": 15
         }
       ],
-      "speedup": 2.4246947114039537,
+      "speedup": 2.819498383746166,
       "searches": {
         "newest": "log -Srepository -n5 --format=%h %ad %s --date=short",
         "newest, -G": "log -Grepository -n5 --format=%h %ad %s --date=short"
       },
       "ms": {
         "pickaxe/no index": {
-          "newest": 20.42,
-          "newest, -G": 24.94
+          "newest": 17.32,
+          "newest, -G": 22.26
         },
         "pickaxe/with index": {
-          "newest": 20.18,
-          "newest, -G": 25.07
+          "newest": 18.7,
+          "newest, -G": 20.9
         },
         "git": {
-          "newest": 51.35,
-          "newest, -G": 56.38
+          "newest": 47.93,
+          "newest, -G": 59.68
+        }
+      }
+    },
+    {
+      "name": "git, a part of it, no index",
+      "unit": "ns/search",
+      "results": [
+        {
+          "name": "pickaxe",
+          "ns": 24858744.376301557,
+          "p25": 24147638.20653267,
+          "p75": 26025808.848560393,
+          "samples": 15
+        },
+        {
+          "name": "git log",
+          "ns": 70579110.83016953,
+          "p25": 68173906.00346005,
+          "p75": 75164939.80709323,
+          "samples": 15
+        }
+      ],
+      "speedup": 2.8392065891089135
+    },
+    {
+      "name": "git, a part of it, with index",
+      "unit": "ns/search",
+      "results": [
+        {
+          "name": "pickaxe",
+          "ns": 25213337.270631123,
+          "p25": 24384661.904124603,
+          "p75": 26246996.567886293,
+          "samples": 15
+        },
+        {
+          "name": "git log",
+          "ns": 70579110.83016953,
+          "p25": 68173906.00346005,
+          "p75": 75164939.80709323,
+          "samples": 15
+        }
+      ],
+      "speedup": 2.7992768300601423,
+      "searches": {
+        "stretch": "log -Srepository --format=%h %ad %s --date=short HEAD~200..",
+        "month": "log -Srepository --format=%h %ad %s --date=short --since=2026-11-21",
+        "author": "log -Srepository -n5 --author=Junio C Hamano --format=%h %ad %s --date=short",
+        "message": "log -Srepository -n5 --grep=fix --format=%h %ad %s --date=short"
+      },
+      "ms": {
+        "pickaxe/no index": {
+          "stretch": 55.57,
+          "month": 31.66,
+          "author": 11.27,
+          "message": 20.03
+        },
+        "pickaxe/with index": {
+          "stretch": 56.07,
+          "month": 30.15,
+          "author": 11.94,
+          "message": 19.19
+        },
+        "git": {
+          "stretch": 303.37,
+          "month": 143.3,
+          "author": 14.07,
+          "message": 39.66
         }
       }
     },
@@ -500,20 +641,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 32387093.999999993,
-          "p25": 31478316.500000007,
-          "p75": 33493172.999999985,
+          "ns": 24461847.000000007,
+          "p25": 23800770.499999996,
+          "p75": 24977960.500000022,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 60735212.00000009,
-          "p25": 60233121.500000015,
-          "p75": 62003520.500000015,
+          "ns": 53303101.000000075,
+          "p25": 50884136.99999999,
+          "p75": 55220900.00000003,
           "samples": 15
         }
       ],
-      "speedup": 1.8752905709910281
+      "speedup": 2.17903010349137
     },
     {
       "name": "git, one file, with index",
@@ -521,32 +662,32 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 32641507.00000002,
-          "p25": 32177113.5,
-          "p75": 33036744.00000002,
+          "ns": 25340722.000000004,
+          "p25": 24513678.500000022,
+          "p75": 26251470.999999993,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 60735212.00000009,
-          "p25": 60233121.500000015,
-          "p75": 62003520.500000015,
+          "ns": 53303101.000000075,
+          "p25": 50884136.99999999,
+          "p75": 55220900.00000003,
           "samples": 15
         }
       ],
-      "speedup": 1.860674263599412,
+      "speedup": 2.103456286683547,
       "searches": {
         "file": "log -Srepository --format=%h %ad %s --date=short -- odb/source-files.c"
       },
       "ms": {
         "pickaxe/no index": {
-          "file": 32.39
+          "file": 24.46
         },
         "pickaxe/with index": {
-          "file": 32.64
+          "file": 25.34
         },
         "git": {
-          "file": 60.74
+          "file": 53.3
         }
       }
     },
@@ -556,20 +697,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 68262796.00000007,
-          "p25": 67239168.50000004,
-          "p75": 69484414.99999994,
+          "ns": 65286232.999999955,
+          "p25": 61385988.999999985,
+          "p75": 67389231.99999994,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 265939289.0000003,
-          "p25": 259429128.00000018,
-          "p75": 270116986.0000001,
+          "ns": 230743078.0000004,
+          "p25": 216691570,
+          "p75": 237230111.49999985,
           "samples": 15
         }
       ],
-      "speedup": 3.895815943431324
+      "speedup": 3.534329787414761
     },
     {
       "name": "git, small folder, with index",
@@ -577,32 +718,32 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 74479022.99999991,
-          "p25": 72049002.50000006,
-          "p75": 75537931.00000007,
+          "ns": 52926797.999999985,
+          "p25": 50684300.49999994,
+          "p75": 54934617.50000002,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 265939289.0000003,
-          "p25": 259429128.00000018,
-          "p75": 270116986.0000001,
+          "ns": 230743078.0000004,
+          "p25": 216691570,
+          "p75": 237230111.49999985,
           "samples": 15
         }
       ],
-      "speedup": 3.5706602783981287,
+      "speedup": 4.359664418013734,
       "searches": {
         "small": "log -Srepository --format=%h %ad %s --date=short -- odb"
       },
       "ms": {
         "pickaxe/no index": {
-          "small": 68.26
+          "small": 65.29
         },
         "pickaxe/with index": {
-          "small": 74.48
+          "small": 52.93
         },
         "git": {
-          "small": 265.94
+          "small": 230.74
         }
       }
     },
@@ -612,37 +753,37 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 9172114417.491701,
-          "p25": 9121480159.477728,
-          "p75": 9241446045.26617,
+          "ns": 8758028897.764372,
+          "p25": 8620858518.945385,
+          "p75": 8765810517.4021,
           "samples": 5
         },
         {
           "name": "git log",
-          "ns": 66475306461.9786,
-          "p25": 66475306461.9786,
-          "p75": 66475306461.9786,
+          "ns": 62429457668.23089,
+          "p25": 62429457668.23089,
+          "p75": 62429457668.23089,
           "samples": 1
         }
       ],
-      "speedup": 7.247544397746142,
+      "speedup": 7.128254359170591,
       "sizes": {
-        "repository": 1255146235,
-        "packs": 1225976766,
-        "index": 439133213
+        "repository": 1255138717,
+        "packs": 1225969199,
+        "index": 438903010
       },
       "memory": {
         "first": {
-          "all": 2004,
-          "own": 679
+          "all": 1983,
+          "own": 658
         },
         "later": {
-          "all": 256,
-          "own": 107
+          "all": 320,
+          "own": 108
         },
         "git": {
-          "all": 3476,
-          "own": 2464
+          "all": 3483,
+          "own": 2472
         }
       }
     },
@@ -652,20 +793,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 385712506.37697506,
-          "p25": 381659318.6640086,
-          "p75": 394879240.31958437,
+          "ns": 341956635.05837405,
+          "p25": 339605978.327183,
+          "p75": 345891158.15926546,
           "samples": 5
         },
         {
           "name": "git log",
-          "ns": 66475306461.9786,
-          "p25": 66475306461.9786,
-          "p75": 66475306461.9786,
+          "ns": 62429457668.23089,
+          "p25": 62429457668.23089,
+          "p75": 62429457668.23089,
           "samples": 1
         }
       ],
-      "speedup": 172.34418216403162,
+      "speedup": 182.56542282787936,
       "searches": {
         "common": "log -Sprevious --format=%h %ad %s --date=short",
         "rare": "log -Sx8bca9d6e188853fc --format=%h %ad %s --date=short",
@@ -676,36 +817,36 @@
       },
       "ms": {
         "pickaxe/first": {
-          "common": 12472.27,
-          "rare": 11980.33,
-          "absent": 11855.75,
-          "recent": 11993.05,
-          "regex": 12175.93,
-          "folder": 2304.23
+          "common": 11677.28,
+          "rare": 11349.62,
+          "absent": 11451.72,
+          "recent": 11689.72,
+          "regex": 11582.43,
+          "folder": 2215.39
         },
         "pickaxe/later": {
-          "common": 769.79,
-          "rare": 176.41,
-          "absent": 109.25,
-          "recent": 226.16,
-          "regex": 255.21,
-          "folder": 4123.11
+          "common": 683.32,
+          "rare": 159.49,
+          "absent": 91.62,
+          "recent": 197.56,
+          "regex": 219.38,
+          "folder": 3759.27
         },
         "pickaxe/no index": {
-          "common": 8918.57,
-          "rare": 8591.5,
-          "absent": 8568.38,
-          "recent": 8595.09,
-          "regex": 8596.44,
-          "folder": 2266.99
+          "common": 8418.18,
+          "rare": 8065.75,
+          "absent": 7879.25,
+          "recent": 8050.11,
+          "regex": 7983.24,
+          "folder": 2135.5
         },
         "git": {
-          "common": 102670.28,
-          "rare": 82853.98,
-          "absent": 84538.34,
-          "recent": 82746.3,
-          "regex": 177180.7,
-          "folder": 8184.37
+          "common": 93956.26,
+          "rare": 77618.15,
+          "absent": 82932.92,
+          "recent": 78422.72,
+          "regex": 173427.26,
+          "folder": 7197.18
         }
       }
     },
@@ -715,20 +856,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 40599806.50014781,
-          "p25": 38673340.27055905,
-          "p75": 41869722.246183306,
+          "ns": 32251090.00790391,
+          "p25": 28949917.453002967,
+          "p75": 34623034.94482842,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 104481135.86324924,
-          "p25": 103464746.154293,
-          "p75": 106120110.14804292,
+          "ns": 98274577.20901303,
+          "p25": 95239016.37642029,
+          "p75": 106301947.7362389,
           "samples": 15
         }
       ],
-      "speedup": 2.573439256733129
+      "speedup": 3.047170721514481
     },
     {
       "name": "rust, newest five, with index",
@@ -736,36 +877,104 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 42987996.51503408,
-          "p25": 41903454.42652731,
-          "p75": 44747548.88398591,
+          "ns": 33628190.67338656,
+          "p25": 31611063.332908258,
+          "p75": 35494770.436030485,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 104481135.86324924,
-          "p25": 103464746.154293,
-          "p75": 106120110.14804292,
+          "ns": 98274577.20901303,
+          "p25": 95239016.37642029,
+          "p75": 106301947.7362389,
           "samples": 15
         }
       ],
-      "speedup": 2.4304723256109257,
+      "speedup": 2.92238670119079,
       "searches": {
         "newest": "log -Sprevious -n5 --format=%h %ad %s --date=short",
         "newest, -G": "log -Gprevious -n5 --format=%h %ad %s --date=short"
       },
       "ms": {
         "pickaxe/no index": {
-          "newest": 40.59,
-          "newest, -G": 42.12
+          "newest": 29.68,
+          "newest, -G": 31.4
         },
         "pickaxe/with index": {
-          "newest": 42.4,
-          "newest, -G": 43.18
+          "newest": 33.53,
+          "newest, -G": 32.73
         },
         "git": {
-          "newest": 106.65,
-          "newest, -G": 101.48
+          "newest": 97.48,
+          "newest, -G": 94.08
+        }
+      }
+    },
+    {
+      "name": "rust, a part of it, no index",
+      "unit": "ns/search",
+      "results": [
+        {
+          "name": "pickaxe",
+          "ns": 66588540.18604341,
+          "p25": 62978732.13956416,
+          "p75": 68680902.53259102,
+          "samples": 15
+        },
+        {
+          "name": "git log",
+          "ns": 356908492.2590939,
+          "p25": 349240620.22186726,
+          "p75": 371398475.51339996,
+          "samples": 15
+        }
+      ],
+      "speedup": 5.359908645870869
+    },
+    {
+      "name": "rust, a part of it, with index",
+      "unit": "ns/search",
+      "results": [
+        {
+          "name": "pickaxe",
+          "ns": 111874012.72038029,
+          "p25": 106105535.80629879,
+          "p75": 116424502.30279742,
+          "samples": 15
+        },
+        {
+          "name": "git log",
+          "ns": 356908492.2590939,
+          "p25": 349240620.22186726,
+          "p75": 371398475.51339996,
+          "samples": 15
+        }
+      ],
+      "speedup": 3.190271659881877,
+      "searches": {
+        "stretch": "log -Sprevious --format=%h %ad %s --date=short HEAD~200..",
+        "month": "log -Sprevious --format=%h %ad %s --date=short --since=2026-11-25",
+        "author": "log -Sprevious -n5 --author=Jonathan Brouwer --format=%h %ad %s --date=short",
+        "message": "log -Sprevious -n5 --grep=fix --format=%h %ad %s --date=short"
+      },
+      "ms": {
+        "pickaxe/no index": {
+          "stretch": 101.18,
+          "month": 56.85,
+          "author": 116.92,
+          "message": 27.04
+        },
+        "pickaxe/with index": {
+          "stretch": 515.16,
+          "month": 214.23,
+          "author": 50.66,
+          "message": 26.49
+        },
+        "git": {
+          "stretch": 2949.92,
+          "month": 1303.49,
+          "author": 72.01,
+          "message": 55.69
         }
       }
     },
@@ -775,20 +984,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 154144403.9999999,
-          "p25": 149071431.99999982,
-          "p75": 156096171,
+          "ns": 132863908.99999982,
+          "p25": 126480652.99999994,
+          "p75": 141933930.00000012,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 451423745.0000007,
-          "p25": 441894619.9999999,
-          "p75": 458264856.5000001,
+          "ns": 385947662.0000006,
+          "p25": 360798850.0000001,
+          "p75": 426864481.5000001,
           "samples": 15
         }
       ],
-      "speedup": 2.9285769271260795
+      "speedup": 2.9048344648658584
     },
     {
       "name": "rust, one file, with index",
@@ -796,32 +1005,32 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 158959185.99999973,
-          "p25": 154917797,
-          "p75": 161962119.50000012,
+          "ns": 131351504.99999994,
+          "p25": 128917682.99999999,
+          "p75": 138012355.00000006,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 451423745.0000007,
-          "p25": 441894619.9999999,
-          "p75": 458264856.5000001,
+          "ns": 385947662.0000006,
+          "p25": 360798850.0000001,
+          "p75": 426864481.5000001,
           "samples": 15
         }
       ],
-      "speedup": 2.839872022243505,
+      "speedup": 2.9382812324837904,
       "searches": {
         "file": "log -Sprevious --format=%h %ad %s --date=short -- compiler/rustc_span/src/symbol.rs"
       },
       "ms": {
         "pickaxe/no index": {
-          "file": 154.14
+          "file": 132.86
         },
         "pickaxe/with index": {
-          "file": 158.96
+          "file": 131.35
         },
         "git": {
-          "file": 451.42
+          "file": 385.95
         }
       }
     },
@@ -831,20 +1040,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 346197501.9999999,
-          "p25": 343886965.0000001,
-          "p75": 348425107.0000001,
+          "ns": 310651935.0000001,
+          "p25": 304973202.5000003,
+          "p75": 313448558.50000036,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 1988648776.9999983,
-          "p25": 1962799588.5000005,
-          "p75": 2013466205.4999995,
+          "ns": 1841532181.0000017,
+          "p25": 1726702897.0000014,
+          "p75": 1889279768.9999993,
           "samples": 15
         }
       ],
-      "speedup": 5.744260907463159
+      "speedup": 5.927959795260895
     },
     {
       "name": "rust, small folder, with index",
@@ -852,32 +1061,32 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 372790026.9999998,
-          "p25": 366635627.5000001,
-          "p75": 380209686.0000002,
+          "ns": 322913952.9999998,
+          "p25": 320954091.99999976,
+          "p75": 339819606.5000001,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 1988648776.9999983,
-          "p25": 1962799588.5000005,
-          "p75": 2013466205.4999995,
+          "ns": 1841532181.0000017,
+          "p25": 1726702897.0000014,
+          "p75": 1889279768.9999993,
           "samples": 15
         }
       ],
-      "speedup": 5.334501013891123,
+      "speedup": 5.702857259314535,
       "searches": {
         "small": "log -Sprevious --format=%h %ad %s --date=short -- compiler/rustc_trait_selection"
       },
       "ms": {
         "pickaxe/no index": {
-          "small": 346.2
+          "small": 310.65
         },
         "pickaxe/with index": {
-          "small": 372.79
+          "small": 322.91
         },
         "git": {
-          "small": 1988.65
+          "small": 1841.53
         }
       }
     },
@@ -887,29 +1096,29 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 3579778003.890348,
-          "p25": 3555779656.1341534,
-          "p75": 3605041015.0973005,
+          "ns": 3296646187.5968676,
+          "p25": 3262816526.989293,
+          "p75": 3346953985.374012,
           "samples": 5
         },
         {
           "name": "git log",
-          "ns": 145114950455.9674,
-          "p25": 145114950455.9674,
-          "p75": 145114950455.9674,
+          "ns": 137629158520.37698,
+          "p25": 137629158520.37698,
+          "p75": 137629158520.37698,
           "samples": 1
         }
       ],
-      "speedup": 40.53741609068013,
+      "speedup": 41.74823462650795,
       "sizes": {
-        "repository": 876397116,
-        "packs": 869889721,
-        "index": 286436632
+        "repository": 874088231,
+        "packs": 867580836,
+        "index": 286437357
       },
       "memory": {
         "first": {
-          "all": 1363,
-          "own": 942
+          "all": 1304,
+          "own": 865
         },
         "later": {
           "all": 67,
@@ -923,20 +1132,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 98849541.27535729,
-          "p25": 98004644.98604843,
-          "p75": 100191509.57567072,
+          "ns": 91903632.69618194,
+          "p25": 91706023.60568136,
+          "p75": 94930231.06016895,
           "samples": 5
         },
         {
           "name": "git log",
-          "ns": 145114950455.9674,
-          "p25": 145114950455.9674,
-          "p75": 145114950455.9674,
+          "ns": 137629158520.37698,
+          "p25": 137629158520.37698,
+          "p75": 137629158520.37698,
           "samples": 1
         }
       ],
-      "speedup": 1468.0386836771681,
+      "speedup": 1497.5377412485532,
       "searches": {
         "common": "log --all -Srepository --format=%h %ad %s --date=short",
         "rare": "log --all -Sx5ad87f88 --format=%h %ad %s --date=short",
@@ -947,36 +1156,36 @@
       },
       "ms": {
         "pickaxe/first": {
-          "common": 4420.09,
-          "rare": 4346.44,
-          "absent": 4340.43,
-          "recent": 4275.78,
-          "regex": 4436.61,
-          "folder": 1306.29
+          "common": 4119.74,
+          "rare": 3994.88,
+          "absent": 4028.81,
+          "recent": 4040.3,
+          "regex": 4065.62,
+          "folder": 1192.1
         },
         "pickaxe/later": {
-          "common": 231.97,
-          "rare": 44.4,
-          "absent": 28.57,
-          "recent": 330.69,
-          "regex": 53.96,
-          "folder": 174.29
+          "common": 223.21,
+          "rare": 43.42,
+          "absent": 27.39,
+          "recent": 295.39,
+          "regex": 52.65,
+          "folder": 151.05
         },
         "pickaxe/no index": {
-          "common": 2793.35,
-          "rare": 2985.42,
-          "absent": 3005.84,
-          "recent": 3023.18,
-          "regex": 2968.06,
-          "folder": 1149.35
+          "common": 2513.67,
+          "rare": 2769.03,
+          "absent": 2675.83,
+          "recent": 2725.08,
+          "regex": 2693.96,
+          "folder": 1058.68
         },
         "git": {
-          "common": 236114.4,
-          "rare": 235624.84,
-          "absent": 235613.06,
-          "recent": 243706.95,
-          "regex": 424272.7,
-          "folder": 6889.97
+          "common": 226956.62,
+          "rare": 238505.95,
+          "absent": 220549.12,
+          "recent": 228101.57,
+          "regex": 407211.49,
+          "folder": 6128.68
         }
       }
     },
@@ -986,20 +1195,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 27075739.12926134,
-          "p25": 26696502.83179084,
-          "p75": 27637473.03891662,
+          "ns": 22356069.069118895,
+          "p25": 21810341.579134412,
+          "p75": 23637412.171148144,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 1281778119.82839,
-          "p25": 1212003624.7141562,
-          "p75": 1293092240.6656218,
+          "ns": 1157437156.2069325,
+          "p25": 1074303974.5881014,
+          "p75": 1171849451.5617135,
           "samples": 5
         }
       ],
-      "speedup": 47.34046644891568
+      "speedup": 51.77283862509331
     },
     {
       "name": "snapshots, newest five, with index",
@@ -1007,36 +1216,104 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 27242650.822595626,
-          "p25": 26841865.995779634,
-          "p75": 27826903.864064194,
+          "ns": 22994373.805279944,
+          "p25": 21767773.917065993,
+          "p75": 24282995.125430785,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 1281778119.82839,
-          "p25": 1212003624.7141562,
-          "p75": 1293092240.6656218,
+          "ns": 1157437156.2069325,
+          "p25": 1074303974.5881014,
+          "p75": 1171849451.5617135,
           "samples": 5
         }
       ],
-      "speedup": 47.05041841101807,
+      "speedup": 50.335667585831935,
       "searches": {
         "newest": "log --all -Srepository -n5 --format=%h %ad %s --date=short",
         "newest, -G": "log --all -Grepository -n5 --format=%h %ad %s --date=short"
       },
       "ms": {
         "pickaxe/no index": {
-          "newest": 27.21,
-          "newest, -G": 27.22
+          "newest": 22.22,
+          "newest, -G": 23.39
         },
         "pickaxe/with index": {
-          "newest": 26.83,
-          "newest, -G": 27.78
+          "newest": 23.03,
+          "newest, -G": 23.06
         },
         "git": {
-          "newest": 938.8,
-          "newest, -G": 1761.88
+          "newest": 826.44,
+          "newest, -G": 1543.67
+        }
+      }
+    },
+    {
+      "name": "snapshots, a part of it, no index",
+      "unit": "ns/search",
+      "results": [
+        {
+          "name": "pickaxe",
+          "ns": 41964822.47118206,
+          "p25": 39900315.48387166,
+          "p75": 44168606.670173824,
+          "samples": 15
+        },
+        {
+          "name": "git log",
+          "ns": 3003383426.9202967,
+          "p25": 2976966733.18307,
+          "p75": 3003953654.277542,
+          "samples": 3
+        }
+      ],
+      "speedup": 71.56907261987752
+    },
+    {
+      "name": "snapshots, a part of it, with index",
+      "unit": "ns/search",
+      "results": [
+        {
+          "name": "pickaxe",
+          "ns": 64478693.22736341,
+          "p25": 62358816.8179957,
+          "p75": 65968183.06909143,
+          "samples": 15
+        },
+        {
+          "name": "git log",
+          "ns": 3003383426.9202967,
+          "p25": 2976966733.18307,
+          "p75": 3003953654.277542,
+          "samples": 3
+        }
+      ],
+      "speedup": 46.57947108713617,
+      "searches": {
+        "stretch": "log --all -Srepository --format=%h %ad %s --date=short HEAD~200..",
+        "month": "log --all -Srepository --format=%h %ad %s --date=short --since=2026-11-21",
+        "author": "log --all -Srepository -n5 --author=Junio C Hamano --format=%h %ad %s --date=short",
+        "message": "log --all -Srepository -n5 --grep=fix --format=%h %ad %s --date=short"
+      },
+      "ms": {
+        "pickaxe/no index": {
+          "stretch": 73.62,
+          "month": 72.07,
+          "author": 21.53,
+          "message": 26.67
+        },
+        "pickaxe/with index": {
+          "stretch": 168.09,
+          "month": 164.67,
+          "author": 22.84,
+          "message": 26.09
+        },
+        "git": {
+          "stretch": 207375.4,
+          "month": 210435.1,
+          "author": 32.27,
+          "message": 55.43
         }
       }
     },
@@ -1046,20 +1323,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 70558262.99999991,
-          "p25": 68758743.50000003,
-          "p75": 75781230.99999988,
+          "ns": 58297752.99999991,
+          "p25": 56815541.500000015,
+          "p75": 63893371.999999985,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 199347434.99999997,
-          "p25": 197851585.9999997,
-          "p75": 220528082.00000036,
+          "ns": 173767763.00000027,
+          "p25": 172124733.0000002,
+          "p75": 177185162.00000006,
           "samples": 5
         }
       ],
-      "speedup": 2.8252883011023133
+      "speedup": 2.9806940071944203
     },
     {
       "name": "snapshots, one file, with index",
@@ -1067,32 +1344,32 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 74494689.99999999,
-          "p25": 72027134.5,
-          "p75": 78028286.50000004,
+          "ns": 60035210.00000004,
+          "p25": 55795604.00000004,
+          "p75": 64045523.49999994,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 199347434.99999997,
-          "p25": 197851585.9999997,
-          "p75": 220528082.00000036,
+          "ns": 173767763.00000027,
+          "p25": 172124733.0000002,
+          "p75": 177185162.00000006,
           "samples": 5
         }
       ],
-      "speedup": 2.67599522865321,
+      "speedup": 2.894430834838425,
       "searches": {
         "file": "log --all -Srepository --format=%h %ad %s --date=short -- odb/source-files.c"
       },
       "ms": {
         "pickaxe/no index": {
-          "file": 70.56
+          "file": 58.3
         },
         "pickaxe/with index": {
-          "file": 74.49
+          "file": 60.04
         },
         "git": {
-          "file": 199.35
+          "file": 173.77
         }
       }
     },
@@ -1102,20 +1379,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 100626434.99999991,
-          "p25": 97978157.50000012,
-          "p75": 102822736.49999991,
+          "ns": 90550306.99999985,
+          "p25": 85002443.50000003,
+          "p75": 94495236.00000001,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 435583291.9999999,
-          "p25": 431356183.9999994,
-          "p75": 442925359.00000006,
+          "ns": 393520266.0000001,
+          "p25": 391319979.99999964,
+          "p75": 394378014.0000002,
           "samples": 5
         }
       ],
-      "speedup": 4.328716325883952
+      "speedup": 4.345874454075576
     },
     {
       "name": "snapshots, small folder, with index",
@@ -1123,32 +1400,32 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 91292838.0000001,
-          "p25": 90465765.49999994,
-          "p75": 94905759.99999997,
+          "ns": 69796595.99999994,
+          "p25": 65566716.000000015,
+          "p75": 73582435.99999997,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 435583291.9999999,
-          "p25": 431356183.9999994,
-          "p75": 442925359.00000006,
+          "ns": 393520266.0000001,
+          "p25": 391319979.99999964,
+          "p75": 394378014.0000002,
           "samples": 5
         }
       ],
-      "speedup": 4.771275617480524,
+      "speedup": 5.638101118856863,
       "searches": {
         "small": "log --all -Srepository --format=%h %ad %s --date=short -- odb"
       },
       "ms": {
         "pickaxe/no index": {
-          "small": 100.63
+          "small": 90.55
         },
         "pickaxe/with index": {
-          "small": 91.29
+          "small": 69.8
         },
         "git": {
-          "small": 435.58
+          "small": 393.52
         }
       }
     },
@@ -1158,20 +1435,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 32354268.99999999,
-          "p25": 32062716.5,
-          "p75": 33725755.000000045,
+          "ns": 25295253.000000015,
+          "p25": 24166464.499999985,
+          "p75": 26356088,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 60747535.99999998,
-          "p25": 59326872.00000009,
-          "p75": 61430759.00000003,
+          "ns": 51052224.00000006,
+          "p25": 50303647.000000075,
+          "p75": 51588804.999999985,
           "samples": 5
         }
       ],
-      "speedup": 1.8775740536743388
+      "speedup": 2.0182531481302055
     },
     {
       "name": "snapshots, one file, main line, with index",
@@ -1179,32 +1456,32 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 34516726.00000002,
-          "p25": 33647549.00000001,
-          "p75": 35413186.50000003,
+          "ns": 25952295.000000007,
+          "p25": 25389534.499999996,
+          "p75": 27371158,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 60747535.99999998,
-          "p25": 59326872.00000009,
-          "p75": 61430759.00000003,
+          "ns": 51052224.00000006,
+          "p25": 50303647.000000075,
+          "p75": 51588804.999999985,
           "samples": 5
         }
       ],
-      "speedup": 1.7599449032332886,
+      "speedup": 1.9671564306740519,
       "searches": {
         "file, main line": "log -Srepository --format=%h %ad %s --date=short -- odb/source-files.c"
       },
       "ms": {
         "pickaxe/no index": {
-          "file, main line": 32.35
+          "file, main line": 25.3
         },
         "pickaxe/with index": {
-          "file, main line": 34.52
+          "file, main line": 25.95
         },
         "git": {
-          "file, main line": 60.75
+          "file, main line": 51.05
         }
       }
     },
@@ -1214,20 +1491,20 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 72195166.99999997,
-          "p25": 71346444.50000001,
-          "p75": 74434338.99999994,
+          "ns": 60163093.99999996,
+          "p25": 57919350.499999985,
+          "p75": 63460497.499999985,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 258458590.9999997,
-          "p25": 258305345.0000004,
-          "p75": 258954671.0000004,
+          "ns": 232454761.99999973,
+          "p25": 231892363.00000036,
+          "p75": 232736855.9999998,
           "samples": 5
         }
       ],
-      "speedup": 3.5799985198455158
+      "speedup": 3.863743477022639
     },
     {
       "name": "snapshots, small folder, main line, with index",
@@ -1235,32 +1512,32 @@
       "results": [
         {
           "name": "pickaxe",
-          "ns": 72126908.99999997,
-          "p25": 71065824.0000001,
-          "p75": 77219708.49999997,
+          "ns": 58015881.999999955,
+          "p25": 56915395.999999985,
+          "p75": 63367375.000000075,
           "samples": 15
         },
         {
           "name": "git log",
-          "ns": 258458590.9999997,
-          "p25": 258305345.0000004,
-          "p75": 258954671.0000004,
+          "ns": 232454761.99999973,
+          "p25": 231892363.00000036,
+          "p75": 232736855.9999998,
           "samples": 5
         }
       ],
-      "speedup": 3.5833864861725853,
+      "speedup": 4.006743567218368,
       "searches": {
         "small, main line": "log -Srepository --format=%h %ad %s --date=short -- odb"
       },
       "ms": {
         "pickaxe/no index": {
-          "small, main line": 72.2
+          "small, main line": 60.16
         },
         "pickaxe/with index": {
-          "small, main line": 72.13
+          "small, main line": 58.02
         },
         "git": {
-          "small, main line": 258.46
+          "small, main line": 232.45
         }
       }
     }
