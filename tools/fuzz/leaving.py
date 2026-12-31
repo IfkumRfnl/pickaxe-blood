@@ -204,7 +204,7 @@ while time.time() < end and bad < 6:
                 d = os.read(r, want - got)
                 if not d: break
                 got += len(d)
-            if rng.random() < .5: time.sleep(rng.random() ** 3 / 100)
+            if rng.random() < .5: time.sleep(rng.choice([rng.random() ** 3 / 100, .005]))   # one that does something with it first
             os.close(r)
             try: said = p.communicate(timeout=20)[1]
             except subprocess.TimeoutExpired:

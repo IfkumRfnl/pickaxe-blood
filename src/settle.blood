@@ -503,7 +503,7 @@ priv fn Looker.moves(mut w: Looker, st: Store) -> u8 needs { std.sys.Fs } fails 
     t.close = 0
     t.ask = 0
     w.judge.pairs = move list
-    let v: Verdict = match t.verdict(w.case) { .Some(x) => x, .None => w.judge.commit(w.h, st, w.case, Map.new(), t)? }
+    let v: Verdict = match t.verdict(w.case) { .Some(x) => x, .None => w.judge.commit(w.h, st, w.case, Map.new(), t, { => true })? }
     if v == .Yes { return HIT }
     if v == .AskGit { return HARD }
     // Something is in them, and only what the attributes say about their paths made it count for nothing.

@@ -447,8 +447,9 @@ pub fn Judge.compare_lines(mut j: Judge, re: Regex, trims: bool, mut ta: Vec<u8>
     .No
 }
 
-/// A commit that its tally does not settle; `j.pairs` holds its pairs.
-pub fn Judge.commit(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u64, Verdict>, t: Tally) -> Verdict needs { std.sys.Fs } fails { Handoff } {
+/// A commit that its tally does not settle; `j.pairs` holds its pairs. Many large files may have moved in it, and that takes long. So `wanted` is
+/// asked now and then whether anybody still reads.
+pub fn Judge.commit(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u64, Verdict>, t: Tally, wanted: () -> bool) -> Verdict needs { std.sys.Fs } fails { Handoff } {
     let ask = t.ask > 0
     let ps = std.mem.take(mut j.pairs)
     if t.close > 0 {
@@ -462,14 +463,14 @@ pub fn Judge.commit(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u
         }
     }
     if t.holds + t.may_hold > 0 || (t.held > 0 && t.came > 0) {
-        let v = j.moved(h, st, k, settled, ps, t.pairs_up(k.options), false)?
+        let v = j.moved(h, st, k, settled, ps, t.pairs_up(k.options), false, wanted)?
         if v != .No { return v }
     }
     if ask { .AskGit } else { .No }
 }
 
 /// Files that came and went, paired up as renames where git would.
-priv fn Judge.moved(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u64, Verdict>, ps: [u8], pairing: bool, all: bool) -> Verdict needs { std.sys.Fs } fails { Handoff } {
+priv fn Judge.moved(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u64, Verdict>, ps: [u8], pairing: bool, all: bool, wanted: () -> bool) -> Verdict needs { std.sys.Fs } fails { Handoff } {
     let o = k.options
     let c = k.counts
     j.names.clear()
@@ -513,6 +514,7 @@ priv fn Judge.moved(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u
     if pairing {
         let r = Reader.new(0)
         std.mem.swap(mut r, mut j.reader)
+        let seen: u64 = 0
         let needed = try rename_detect(mut j.rename, j.names, j.gone, j.come, RenameOptions { min_score: o.alike, limit: o.rename_limit, copies: o.copies }, mut j.matches) { f, want, mut out =>
             if f.mode == 0o160000 {
                 let text = std.bytes.Bytes.new()
@@ -524,6 +526,8 @@ priv fn Judge.moved(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u
             }
             // How long it is can be told without unpacking it.
             if want == .Size { return r.size_of(st, f.oid)? }
+            seen += 1
+            if seen % 8 == 0 && !wanted() { fail Handoff { why: HALTED } }
             let slot = r.load_oid(st, f.oid)?
             if want == .Content { out.push_bytes(r.data[slot]) }
             let n = r.data[slot].len()
@@ -613,7 +617,7 @@ priv fn settle_pairs(h: History, st: Store, k: Case, commits: [(u64, Tally)], wo
 
 /// Judges many commits on all cores. Answers one verdict each, in order. `crowded` gets the commits
 /// with too many files for renames, and the limit that they needed.
-pub fn judge_all(h: History, st: Store, k: Case, commits: [u32], workers: u64, mut crowded: Vec<(u64, u64)>) -> Vec<Verdict> needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+pub fn judge_all(h: History, st: Store, k: Case, commits: [u32], workers: u64, mut crowded: Vec<(u64, u64)>) -> Vec<Verdict> needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let out: Vec<Verdict> = Vec.filled(commits.len(), .No)
     // What the numbers settle, commit by commit; then the rest.
     let hard: Vec<(u64, Tally)> = []
@@ -655,7 +659,7 @@ pub fn judge_all(h: History, st: Store, k: Case, commits: [u32], workers: u64, m
                     if t.verdict(k) is .None {
                         j.pairs.clear()
                         h.expand(c, mut j.pairs)
-                        done.push((places[i], j.commit(h, st, k, settled, t)?))
+                        done.push((places[i], j.commit(h, st, k, settled, t, { => (try st.is_heard()) is .Ok(_) })?))
                     }
                     // How alike files have to be is up to the options then, so only git can say.
                     if t.is_crowded(k.options) && k.options.loose { much.push((places[i], 1)) }
@@ -663,7 +667,7 @@ pub fn judge_all(h: History, st: Store, k: Case, commits: [u32], workers: u64, m
                         let ps: Vec<u8> = []
                         h.expand(c, mut ps)
                         j.needed = 0
-                        let _ = j.moved(h, st, k, settled, ps, true, true)?
+                        let _ = j.moved(h, st, k, settled, ps, true, true, { => (try st.is_heard()) is .Ok(_) })?
                         if j.needed > 0 { much.push((places[i], j.needed)) }
                     }
                 }
