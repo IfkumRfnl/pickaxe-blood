@@ -22,7 +22,6 @@ pub fn TrailerRules.usual() -> TrailerRules { TrailerRules { separators: b":", c
 
 /// Fails where git has something to say about them, or compares letters in another way.
 pub fn TrailerRules.read(c: Config, asked: [TrailerOptions]) -> TrailerRules needs { std.sys.Env } fails { Handoff } {
-    if c.version < 2_046 { fail Handoff { why: "%(trailers) of an old git" } }
     let r = TrailerRules.usual()
     r.spares_links = c.version >= 2_056
     let seen: Vec<str> = []

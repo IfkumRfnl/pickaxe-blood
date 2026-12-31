@@ -175,7 +175,7 @@ Anything else runs `git log` with the same arguments, before a byte is printed. 
 There are two shades of this:
 
 - **All of it goes to git:** options that change the walk or draw it (`--graph`, `--follow`, `--topo-order`, `-L`), `--all-match` with several patterns, replace refs, grafts, shallow and partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, `A...B` with path limits, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
-- **Only the printing goes to git:** `--word-diff` and `-W` with a patch, `--binary`, `--dirstat`, `--diff-filter`, `--author`, `--grep` and their like. What says how `--grep` and `--author` read their patterns (`-E`, `-F`, `-P`, `--all-match`, `--invert-grep`) means nothing where neither is there, and `-W` nothing without a patch. Many type `-E` with `-G`, as they would for `grep`. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
+- **Only the printing goes to git:** `-W` with a patch, `--binary`, `--dirstat`, `--diff-filter`, `--author`, `--grep` and their like. What says how `--grep` and `--author` read their patterns (`-E`, `-F`, `-P`, `--all-match`, `--invert-grep`) means nothing where neither is there, and `-W` nothing without a patch. Many type `-E` with `-G`, as they would for `grep`. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
 
 ## What was measured
 
@@ -900,6 +900,31 @@ When stdout is a terminal, `src/pager.blood` does what git's `pager.c`, `color.c
 A search on a terminal costs a thread, which is less than a millisecond, and its first hit waits for the pager to start: `less` takes 2 to 3 ms on Linux, where git has it running by then.
 
 **On Windows** `less` and `sh` are not on the `PATH` outside of Git Bash. They are looked up beside git's own `git.exe`, in `usr/bin`, and these folders come first in the pager's `PATH`, as `git.exe` does it. If there is no `less`, the answer goes to the terminal as it is. Git Bash's own window gives its programs a pipe with a certain name in the place of a terminal, and to read that name takes a call that safe Blood has not. The shell knows, so the function in the README says it with `PICKAXE_TERMINAL=1`. It says nothing of stderr, so there a complaint of git's stands beside the pager and not in it. And git translates colours for a console that does not know them, which safe Blood can neither do nor find out: without a pager such a console shows the codes. Git Bash's window knows them. After a Ctrl-C a search there goes on in the background for as long as `less` is open, as it is not told that nobody reads.
+
+### Changed words
+
+`--word-diff` and `--color-words` were left to git at first, which then looks at all files of every hit once more. They are painted here now (`src/words.blood`). The patch is made as always, and its hunks are then read as git's `fn_out_consume` reads them: lines that went and lines that came are collected, and at the next line that both files have, the two texts are cut into words, compared like two files with a word on each line, and printed with marks. The comparison is the one that the lines go through, with the options that git gives it there and nowhere else: no context, no indent heuristic, always Myers.
+
+What a word is comes from `--word-diff-regex`, else from the language that `.gitattributes` names for the old file, else for the new one, else from `diff.wordRegex`, and else it is what stands between blanks. git's own patterns for 28 languages are in `src/words_patterns.blood`, written by `tools/heads.mjs` from its sources, release by release. They run in the engine that `-G` uses. As in git, each search begins anew behind the word before, as if a line began there.
+
+Oddities that are kept, all of them seen in git first:
+
+| What | Example |
+|---|---|
+| A `diff.cpp.wordRegex` counts only where one byte is one character. In a locale for UTF-8 git puts its own pattern for the language over it. For drivers that git does not know a setting always counts | `LC_ALL=C.UTF-8` |
+| A NUL ends the line that it is in: mark, colour and line break are not printed, and the next words follow at once. Lines that did not change are printed whole | `--text` |
+| Nothing is said about a last line without a line break | |
+| `--word-diff=color` and `--color-words` turn on all colours, those of the commit's header too, with or without a patch. `--word-diff` behind them keeps the colours as marks, and `--color-words` takes back the pattern of a `--word-diff-regex` before it | |
+| `--stat` counts lines as ever, and `diff.colorMoved` finds nothing that moved | |
+| `diff.suppressBlankEmpty` takes a blank from `--word-diff=porcelain` before 2.53, and none since | |
+
+In a locale that may or may not be installed (`en_US.UTF-8`) a pattern is asked twice, once for UTF-8 and once for bytes, when the text has more than ASCII in it. The commit goes to git if the two cut it differently, and always where the locale is neither. For git's own patterns that is rare as long as the text is UTF-8: letters in Perl, and a sign behind a backslash or `?` in three others. A pattern with a reference to a group (`\1`), or with a range that ends beyond ASCII, sends the search to git.
+
+### Trailers and notes
+
+`%(trailers)` with its options is `src/trailers.blood`: which paragraph is a block (all of it trailers, or one that git made or the settings know and no more than three other lines for each), where the message ends (comments, scissors, `Conflicts:`), and `trailer.separators` and `trailer.NAME.key`. A setting that git warns about sends the search to git, and so does `core.commentChar=auto`. Behind a line that is no trailer git takes away all blanks at the end of what it has printed of this commit, with a `separator`; where that reaches back into the text before the placeholder the commit is left to it.
+
+Without a `refs/notes/commits`, `--notes` and `%N` have nothing to show, and that is known here. With one, or with a name behind `--notes=`, the search goes to git. `%N` is no placeholder at all when notes are off, and `--standard-notes` alone turns them off.
 
 ### The text after the second `@@`
 
