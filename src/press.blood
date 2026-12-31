@@ -31,6 +31,7 @@ priv fn weight_of(mut r: Reader, st: Store, s: Shape, lines: bool, x: Row) -> u6
 pub fn Press.paint(mut p: Press, st: Store, mut sheets: Vec<Sheet>, mut r: Reader) -> Vec<Painted> needs { std.sys.Fs, std.tasks.Tasks } {
     let s = p.easels[0].painter.shape.clone()
     let lines = p.easels[0].painter.options.lines
+    if s.more.turned { for i in 0..sheets.len() { sheets[i].turn() } }
     let weights: Vec<u64> = []
     let all: u64 = 0
     for x in sheets {

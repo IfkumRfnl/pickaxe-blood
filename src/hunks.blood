@@ -149,6 +149,9 @@ pub fn Hunker.new() -> Hunker {
     }
 }
 
+/// Another one for another core.
+pub fn Hunker.like(h: Hunker) -> Hunker { let other = Hunker.new(); other.set_patterns(h.patterns); other }
+
 /// Finds the lines that differ. That is enough for `--stat`; what is to be printed goes to [[Hunker.print]] next.
 /// Both files must be at most `XDIFF_MAX_SIZE` long. Fails where git would fail too.
 pub fn Hunker.compare(mut h: Hunker, a: [u8], b: [u8], o: HunkOptions) fails { NeedsGit } {

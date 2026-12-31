@@ -1,0 +1,89 @@
+/// `--dirstat`: which part of the changes of a commit lies in which folder. A port of `show_dirstat` in git's diff.c.
+namespace pickaxe
+
+/// The files of a commit, with how much has changed in each.
+pub struct Folders { names: Vec<u8>, files: Vec<(u32, u32, u64)> }
+
+pub fn Folders.new() -> Folders { Folders { names: [], files: [] } }
+
+pub fn Folders.add(mut f: Folders, name: [u8], damage: u64) {
+    let from = f.names.len().to_u32()
+    f.names.push_bytes(name)
+    f.files.push((from, f.names.len().to_u32(), damage))
+}
+
+/// Takes over the files of another part of the same commit.
+pub fn Folders.join(mut f: Folders, o: Folders) {
+    let base = f.names.len().to_u32()
+    f.names.push_bytes(o.names)
+    for x in o.files { f.files.push((x.0 + base, x.1 + base, x.2)) }
+}
+
+priv fn Folders.name(f: Folders, k: u64) -> [u8] { f.names[f.files[k].0.to_u64()..f.files[k].1.to_u64()] }
+
+/// Appends the lines for the folders.
+pub fn Folders.print(f: Folders, d: Details, mut out: std.bytes.Bytes) {
+    let all: u64 = 0
+    for x in f.files { all += x.2 }
+    // Files that only moved have not changed.
+    if all == 0 { return }
+    let s = Folders { names: f.names.clone(), files: f.files.clone() }
+    s.files.sort_by { x, y => f.names[x.0.to_u64()..x.1.to_u64()].cmp(f.names[y.0.to_u64()..y.1.to_u64()]) }
+    let at: u64 = 0
+    let _ = s.gather(mut at, d, all, 0, 0, mut out)
+}
+
+/// The files from number `at` on whose names begin like that one's first `len` bytes: a folder, with those in it. Answers how much has
+/// changed in it that no line speaks of yet.
+priv fn Folders.gather(f: Folders, mut at: u64, d: Details, all: u64, first: u64, len: u64, mut out: std.bytes.Bytes) -> u64 {
+    let sum: u64 = 0
+    // A file counts for two, so that one folder with nothing beside it is known.
+    let sources: u64 = 0
+    let base = f.name(first)[0..len]
+    while at < f.files.len() {
+        let name = f.name(at)
+        if !starts_with_at(name, 0, base) { break }
+        let slash = std.bytes.find_byte(name, len, name.len(), '/')
+        if slash < name.len() {
+            sum += f.gather(mut at, d, all, at, slash + 1, mut out)
+            sources += 1
+        } else {
+            sum += f.files[at].2
+            at += 1
+            sources += 2
+        }
+    }
+    if len == 0 || sources == 1 || sum == 0 { return sum }
+    let part = sum * 1000 / all
+    if part < d.least { return sum }
+    if part < 1000 { out.push_byte(' ') }
+    if part < 100 { out.push_byte(' ') }
+    out.push_byte(' ')
+    out.push_u64(part / 10)
+    out.push_byte('.')
+    out.push_u64(part % 10)
+    out.push_str("% ")
+    out.push_bytes(base)
+    out.push_byte('\n')
+    if d.cumulative { sum } else { 0 }
+}
+
+/// How many bytes went and came between two versions, as git counts them: in pieces that end with their line, or after 64 bytes, wherever
+/// they are in the file. The part of `diffcore_count_changes` that the search for renames has no use for.
+pub struct Damage { counts: Vec<u32>, a: Vec<u64>, b: Vec<u64>, there: Vec<u32> }
+
+pub fn Damage.new() -> Damage { Damage { counts: [], a: [], b: [], there: [] } }
+
+/// `a_text` and `b_text`: a carriage return in front of a line break is passed over.
+pub fn Damage.between(mut d: Damage, a: [u8], a_text: bool, b: [u8], b_text: bool) -> u64 {
+    if d.counts.len() == 0 { d.counts = Vec.filled(RENAME_HASHES, 0); d.there = Vec.filled(RENAME_HASHES, 0) }
+    d.a.clear()
+    d.b.clear()
+    rename_chunks(a, a_text, mut d.counts, mut d.a)
+    rename_chunks(b, b_text, mut d.counts, mut d.b)
+    let new: u64 = 0
+    for x in d.b { d.there[x >> 32] = x.to_u32(); new += x & 0xffffffff }
+    let kept = rename_shared(d.a, d.there)
+    for x in d.b { d.there[x >> 32] = 0 }
+    a.len() - kept + new - kept
+}

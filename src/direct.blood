@@ -429,6 +429,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         if q.max_count == 0 && q.git_does.is_empty() { return .Some(0) }
         if list.len() == 0 { continue }
         if q.reverse { list.reverse() }
+        if q.shape.more.says { sink.told.looked = own_oid(commits.id(list[list.len() - 1].to_u64())) }
         any = true
         commits.show_only(list, true)?
         watch.lap("walk")
@@ -448,7 +449,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         }
         if budget is .Some(b) { if bytes > 0 && commits.files.blobs.len() > b.bytes / bytes { return .None } }
         let batch = [i.to_u32() for i in 0..list.len()]
-        if finder.show_some(mut commits.files, mut index, st, q, place, question.limits, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)? { break }
+        if finder.show_some(mut commits.files, mut index, st, q, place, question.scope, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)? { break }
     }
     watch.lap("done")
     if !any {

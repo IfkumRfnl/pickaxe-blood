@@ -9,6 +9,9 @@ namespace pickaxe
 /// blanks there, how many there are between two words, and all of them.
 @derive(Copy, Eq) pub enum Blanks { Nothing, LastReturn, AtEnd, Amount, All }
 
+/// How much is passed over, compared with the others.
+pub fn Blanks.rank(b: Blanks) -> u64 { match b { .Nothing => 0, .LastReturn => 1, .AtEnd => 2, .Amount => 3, .All => 4 } }
+
 /// git's `isspace`, which knows no form feed.
 @inline
 pub fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }

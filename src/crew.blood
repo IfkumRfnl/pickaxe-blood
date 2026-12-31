@@ -85,7 +85,9 @@ pub linear struct Crew {
 /// The side of a helper.
 linear struct Kit {
     looker: Looker
+    /// Those of the walk, and which files are looked at.
     limits: PathSpec
+    scope: PathSpec
     packs: Vec<str>
     places: Vec<ObjectDir>
     sizes: Sizes
@@ -145,12 +147,12 @@ pub fn Crew.send_out(c: Crew, move e: Errand) { let _ = c.errand_door.send(move 
 pub fn Crew.nudge(c: Crew) { c.offer(Job { ticket: 0, at: 0, trees: [], list: .None, room: 0, part: NO_PART, files: [], sheet: .None }) }
 
 /// One more helper. False when there is no thread to be had.
-pub fn Crew.hire(c: Crew, st: Store, limits: PathSpec, move looker: Looker) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Threads } {
+pub fn Crew.hire(c: Crew, st: Store, limits: PathSpec, scope: PathSpec, move looker: Looker) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Threads } {
     looker.judge.reader.helps = true
     let own = std.sync.Channel.new<std.sys.Thread<()>>(0)
     let hand = own.sink()
     let kit = Kit {
-        looker: move looker, limits: limits.clone(), packs: c.packs.clone(), places: st.places.clone(), sizes: st.sizes, signals: std.sync.Shared.share(st.signals), jobs: c.jobs.share(), errands: c.errands.share(), paints: c.paints.share(),
+        looker: move looker, limits: limits.clone(), scope: scope.clone(), packs: c.packs.clone(), places: st.places.clone(), sizes: st.sizes, signals: std.sync.Shared.share(st.signals), jobs: c.jobs.share(), errands: c.errands.share(), paints: c.paints.share(),
         notes: c.notes.sink(), reports: c.reports.sink(), own: move own,
     }
     let made = std.sys.Thread.spawn(move kit) { move k => k.help() }
@@ -221,7 +223,7 @@ priv fn Kit.work(mut k: Kit, mut maps: Vec<std.ReadMap>) needs { std.sys.Fs } fa
 
 /// Does a job and says so. False when the look is over.
 priv fn Kit.do_one(mut k: Kit, st: Store, j: Job) -> bool needs { std.sys.Fs } {
-    let n = k.looker.do_job(st, k.limits, j)
+    let n = k.looker.do_job(st, k.scope, j)
     // One that was called off has nothing to say.
     if n.got == OPEN && st.is_dismissed() { return false }
     let _ = k.notes.send(move n)

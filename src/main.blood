@@ -180,7 +180,9 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
             abbrev_commit: config.flag("log.abbrevcommit", false)?, mailmap: config.flag("log.mailmap", true)?, own_formats: own, colours: Colours.read(config)?,
         })?
     } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" }, Handoff { why } => fail Handoff { why } }
-    let q = Query.parse(args[i..], mut style, Shape.new(config)?)?
+    let shape = Shape.new(config)?
+    shape.more.here = repo.prefix.clone()
+    let q = Query.parse(args[i..], mut style, move shape)?
     if config.get("core.fsyncobjectfiles") is .Some(_) {
         let english = DateLocale.Messages.is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), "", env_or_empty("LANG"), env_or_empty("LANGUAGE"))
         if !english || !q.git_does.is_empty() { fail Handoff { why: "git has something to say about core.fsyncObjectFiles" } }
@@ -220,7 +222,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
     store.release()
     std.sync.Shared.release(move signals)
     shows.release()
-    match answer { .Ok(code) => code, .Err(e) => fail e }
+    match answer { .Ok(code) => if q.shape.more.says && code == 0 { sink.told.exit_code(q.max_count) } else { code }, .Err(e) => fail e }
 }
 
 /// Answers, or says why git has to. Then nothing has been printed.
