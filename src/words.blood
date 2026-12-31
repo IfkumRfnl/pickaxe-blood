@@ -152,7 +152,7 @@ priv fn Words.compile(mut w: Words, wide: [u8], narrow: [u8]) -> u32 fails { Nee
 
 /// What a word is to the driver that the `diff` attribute of a file names, see [[Heads.rule]].
 priv fn Words.of_driver(mut w: Words, driver: str) -> u32 fails { NeedsGit } {
-    if driver.is_empty() || driver == "default" { return WORD_UNSAID }
+    if driver.is_empty() { return WORD_UNSAID }
     let at = w.names.find_index({ n => n == driver }) ?? w.names.len()
     if at == w.names.len() {
         let number = w.learn(driver) catch { NeedsGit { .. } => WORD_REFUSED }
@@ -165,9 +165,10 @@ priv fn Words.of_driver(mut w: Words, driver: str) -> u32 fails { NeedsGit } {
 
 @cold
 priv fn Words.learn(mut w: Words, driver: str) -> u32 fails { NeedsGit } {
-    if w.version < HEADS_FIRST || w.version > HEADS_LAST { fail NeedsGit { why: "another git may have other drivers" } }
+    if driver != "default" && (w.version < HEADS_FIRST || w.version > HEADS_LAST) { fail NeedsGit { why: "another git may have other drivers" } }
+    let known = driver == "default"
     let own: Option<str> = .None
-    for s in w.settings { if s.name == driver { own = s.text.clone() } }
+    for s in w.settings { if s.name == driver { known = true; own = s.text.clone() } }
     for p in WORD_PATTERNS {
         if p.name != driver || p.from > w.version || w.version > p.to { continue }
         let wide: Vec<u8> = std.bytes.of_str(p.text)
@@ -180,18 +181,18 @@ priv fn Words.learn(mut w: Words, driver: str) -> u32 fails { NeedsGit } {
         w.rules[(number - 1).to_u64()].letters = p.text.contains("[:")
         return number
     }
-    // A name that is no driver is that of `default`, which has none.
-    if own is .Some(text) { w.compile(text, text)? } else { WORD_UNSAID }
+    if own is .Some(text) { return w.compile(text, text)? }
+    // A name that is no driver is that of `default`.
+    if known { WORD_UNSAID } else { w.of_driver("default")? }
 }
 
 /// The rule for the file at hand. `half` as for `Painter.paint_patch`.
-priv fn Words.rule(mut w: Words, half: u8) -> u32 fails { NeedsGit } {
+pub fn Words.rule(mut w: Words, half: u8) -> u32 fails { NeedsGit } {
     if w.asked != WORD_UNSAID { return w.asked }
-    let old = w.old.clone()
-    let new = w.new.clone()
-    if half != 2 { let n = w.of_driver(old)?; if n != WORD_UNSAID { return n } }
-    if half != 1 { let n = w.of_driver(new)?; if n != WORD_UNSAID { return n } }
-    w.usual
+    // That is the driver of a side that is not there as well.
+    let n = w.of_driver(if half == 2 { "default" } else { w.old.clone() })?
+    if n == WORD_UNSAID { n = w.of_driver(if half == 1 { "default" } else { w.new.clone() })? }
+    if n == WORD_UNSAID { w.usual } else { n }
 }
 
 /// The patch of a pair with marked words, see `Painter.paint_patch`.
@@ -210,7 +211,7 @@ pub fn Painter.paint_words(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8],
 }
 
 /// Appends hunks with marked words.
-priv fn Words.push(mut w: Words, hunks: [u8], rule: u32, k: Colours, coloured: bool, mut out: std.bytes.Bytes) fails { NeedsGit } {
+pub fn Words.push(mut w: Words, hunks: [u8], rule: u32, k: Colours, coloured: bool, mut out: std.bytes.Bytes) fails { NeedsGit } {
     w.gone.clear()
     w.come.clear()
     let at: u64 = 0

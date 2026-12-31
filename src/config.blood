@@ -330,7 +330,7 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
         let v = c.values[i]
         c.refuse_odd(i)?
         // This is the driver of all files that have none.
-        if k.starts_with("diff.default.") && !k.ends_with("funcname") { fail Handoff { why: "$k is set" } }
+        if k.starts_with("diff.default.") && !k.ends_with("funcname") && !k.ends_with(".wordregex") { fail Handoff { why: "$k is set" } }
         if (k == "i18n.logoutputencoding" || k == "i18n.commitencoding") && !is_utf8_name(v) { fail Handoff { why: "$k is not UTF-8" } }
         if k == "log.diffmerges" || k == "diff.orderfile" || k == "log.excludedecoration" || k == "log.initialdecorationset" {
             fail Handoff { why: "$k is set" }
