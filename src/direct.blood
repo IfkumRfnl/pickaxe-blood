@@ -207,7 +207,7 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
                 if !g.dates_are_sound() { fail Handoff { why: GRAPH_DAMAGED } }
             }
             let budget = if possible { Budget.of(way, again, mut store) } else { Option<Budget>.None }
-            if possible { answer = search_directly(q, question, style, place, st, names, from, mut store, graph, budget, again, mut r, mut sink, mut known, move looked, mut shows)? }
+            if possible && (again || !known.weighed) { answer = search_directly(q, question, style, place, st, names, from, mut store, graph, budget, again, mut r, mut sink, mut known, move looked, mut shows)? }
         }
         .Ok(answer)
     } catch { e => .Err(e) }

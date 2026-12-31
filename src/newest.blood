@@ -614,6 +614,9 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         let narrow = within is .Some(_)
         let weight = known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), st.sizes)
         stake = if narrow { Stake.narrow(l.work(), graph.len() == 0, weight, st.packed(), st.sizes) } else { Stake.ask(st, weight, endless, wanted, !question.limits.is_empty() || (endless && question.sieve is .Some(_)), graph.len() == 0, !store.home.is_empty()) }
+        // How much more the rest is likely to cost can be told from the hits so far, unless a filter for messages leaves some of them out.
+        // In a few files the direct way is the quickest of all where the graph has filters for paths, and otherwise mostly the index is.
+        if !endless && question.sieve is .None && !(narrow && l.commits.filter is .Some(_)) { if weight is .Some(w) { stake = if question.limits.is_empty() { Stake.first_few(w, st.sizes.price * (if q.look == .Lines { 2 } else { 1 })) } else { Stake.first_few_under(w, narrow, st.sizes.price) } } }
         // The index has the first hits of a common text after some tens of milliseconds, and a glance may have one after two or three.
         if endless && !stretch && question.sieve is .None && question.limits.is_empty() && !store.home.is_empty() && (st.packed() < st.sizes.vast || stake.base == 0) {
             stake = Stake { base: 0, most: 0, gap: 0 }
@@ -626,7 +629,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
             // Where nothing is excluded each commit has to be read for that, and the first few hits of a common text are found before.
             later = question.limits.is_empty() && !endless && !l.walk.limited && stake.now(0, wanted) >= LEAST
             if !later { if l.room_to_the_end(w, st.sizes.price, q.skip) is .Some(room) {
-                stake = Stake { base: std.num.max(stake.base, l.work() + room), most: stake.most, gap: stake.gap }
+                stake = stake.at_least(l.work() + room)
                 short = true
             } else if !question.limits.is_empty() && l.front.at >= l.queue.len() {
                 // It is a long one, and nothing is there to compare yet. That is only worth going on with for a common text.
@@ -642,7 +645,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
             // index is, unless this look goes on for as long as that takes, or half as long where it takes long.
             let some = if endless { there / 6 } else { there / 2 + std.num.min(there / 2, st.sizes.bet * 2) }
             stake = Stake { base: std.num.max(stake.base, l.work() + some), most: std.num.max(stake.most, there / 2), gap: stake.gap }
-            if l.way_to_the_end(if weight is .Some(w) { w.commits } else { st.packed() / 10_000 }) <= there { stake = Stake { base: std.num.max(stake.base, l.work() + there * 3), most: stake.most, gap: stake.gap } }
+            if l.way_to_the_end(if weight is .Some(w) { w.commits } else { st.packed() / 10_000 }) <= there { stake = stake.at_least(l.work() + there * 3) }
         }
         // All hits: where the history is short the direct way is through before this look has found the first few in one file. And with
         // many branches it has to compare one commit after the other before it gets anywhere, which the direct way does on all cores,
@@ -678,7 +681,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
                 later = false
                 let .Some(w) = known.weight else { break }
                 let .Some(room) = l.room_to_the_end(w, st.sizes.price, q.skip) else { break }
-                stake = Stake { base: std.num.max(stake.base, l.work() + room), most: stake.most, gap: stake.gap }
+                stake = stake.at_least(l.work() + room)
             },
             .Complete => { crew.send_home(st); return if l.end(true, q, question, style, place, st, names, from, finder, shower, mut shows, mut r, mut sink, mut watch)? is .Some(code) { .Done { code } } else { .Nothing } },
             .Through => { crew.send_home(st); if l.end(false, q, question, style, place, st, names, from, finder, shower, mut shows, mut r, mut sink, mut watch)? is .Some(code) { return .Done { code } }; break },
@@ -691,11 +694,12 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     known.compared = l.commits.compared
     std.mem.swap(mut known.converted, mut finder.case.converted)
     known.spent = l.work()
+    if stake.price > 0 { known.weighed = true }
     known.hits = if shower is .Some(s) { s.shown.to_u64() } else { finder.sure }
     // Those hits that are certain can be shown while the others are looked for.
     if l.hits.len() > 0 && !l.broken { shows.begin(st.sizes) }
     watch.lap("nothing yet")
-    if goes_on && !l.broken && q.git_does.is_empty() && !q.reverse {
+    if goes_on && !l.broken && !known.weighed && q.git_does.is_empty() && !q.reverse {
         let used = if l.told < l.places.len() { l.places[l.told].to_u64() } else { l.used }
         let counted = if l.told < l.ranks.len() { l.ranks[l.told].to_i64() } else { l.passed }
         // The rest may have nothing more to compare.

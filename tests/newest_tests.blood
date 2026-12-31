@@ -251,3 +251,23 @@ test "counts: what is read bit by bit adds up to the same" {
     for b in 0u32..12 { assert parts.value(b) == whole.value(b) }
     assert whole.value(9) == 1 && whole.value(11) == 6
 }
+
+test "stake: the look for a few hits goes on while what is missing costs less than the index" {
+    let common = Weight { some: 400_000_000, total: 410_000_000, tables: 20_000_000, commits: 55_000, gaps: 0, part: 99 }
+    let half = common
+    half.part = 50
+    let rare = Weight { some: 4_000_000, total: 410_000_000, tables: 20_000_000, commits: 55_000, gaps: 0, part: 1 }
+    let price = common.price_of_all(55_000, false)
+    let s = Stake.first_few(common, 100)
+    // One of three takes less than the index, and the second one more: with two at hand all may take twice as long.
+    assert s.now(0, 3) > price / 3 && s.now(0, 3) < price / 2
+    assert s.now(2, 3) > price / 10 * 19 && s.now(2, 3) <= price * 2
+    for found in 0u64..9 { assert s.now(found + 1, 10) >= s.now(found, 10) && s.now(found, 10) <= price * 2 }
+    assert s.now(4, 4) <= price * 2
+    // The rarer it is the sooner the index has its turn, and of a rare text all that is wanted.
+    assert Stake.first_few(half, 100).now(0, 1) < s.now(0, 1) && Stake.first_few(half, 100).now(0, 10) == 0
+    assert Stake.first_few(rare, 100).now(0, 1) == 0
+    assert s.at_least(7).now(0, 3) == s.now(0, 3) && Stake.first_few(rare, 100).at_least(7).now(0, 1) == 7
+    let none = Weight { some: 0, total: 0, tables: 0, commits: 0, gaps: 0, part: 1 }
+    let _ = Stake.first_few(none, 100).now(0, std.u64.MAX / 2)
+}

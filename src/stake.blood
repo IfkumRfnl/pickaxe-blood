@@ -17,11 +17,20 @@ pub const ENDLESS: u64 = 20
 /// More than that is a bet on the last hit being near. Before the first is found, one is taken to come
 /// every `gap` bytes, and with each hit the real distance counts for more. The bet is on while the last
 /// one is expected before `most` bytes, a part of what the other way costs.
+///
+/// With a `price`, what the other way costs, another rule holds: what has been spent on the hits so far says what those cost that are
+/// still missing, and the look goes on as long as that is less than half as much again as the price. It ends at twice the price in any case.
 @derive(Copy)
-pub struct Stake { base: u64, most: u64, gap: u64 }
+pub struct Stake { base: u64, most: u64, gap: u64, price: u64 = 0 }
 
 /// How much may be spent when this many hits have been met and so many are wanted.
 pub fn Stake.now(b: Stake, found: u64, wanted: u64) -> u64 {
+    if b.price > 0 {
+        let left = std.num.max(wanted, found + 1) - found
+        let far = std.num.min(b.price / 2 * 3 / left * (found + 1), b.price * 2)
+        let gap = b.gap / (found + 1)
+        return std.num.max(b.base, if far > gap { far - gap } else { 0 })
+    }
     let far = b.most / std.num.max(wanted, 1) * (found + 1)
     // What was taken for granted before the first hit counts for less and less.
     let gap = b.gap / (found + 1) / (found + 1)
@@ -43,6 +52,24 @@ pub fn Stake.of(w: Weight, bet: u64) -> Stake {
         gap: std.num.min(w.total / 300, bet) * 100 / part * 100 / part * 100 / part * 100 / part,
     }
 }
+
+/// For the first few hits in the whole history. A text that is in every block is taken to be a tenth of the price away, one in half of
+/// them a little more than half of it, and to look for one in every fourth is not worth it at all when more than one is wanted. For `-G`
+/// the other way costs about twice as much, as it has to compare lines.
+pub fn Stake.first_few(w: Weight, percent: u64) -> Stake { Stake.against(w.price_of_all(w.commits, false) / 100 * percent, w.part, 50) }
+
+/// The same under some paths. `narrow`: they have few files, so the direct way may go on from there. The index is all the quicker at them.
+pub fn Stake.first_few_under(w: Weight, narrow: bool, percent: u64) -> Stake {
+    if narrow { Stake.against((w.price_of_all(w.commits, true) + 4_600_000) / 500 * percent, w.part, 50) } else { Stake.against((w.worth() + 2_000_000) / 300 * percent, w.part, 30) }
+}
+
+/// `doubt`: how much it counts, in percent, that a text of this part of all blocks is not in the others.
+priv fn Stake.against(price: u64, part: u64, doubt: u64) -> Stake {
+    Stake { base: 0, most: 0, gap: price / 10_000 * doubt * (10_000 / std.num.clamp(part, 1, 100) - 80), price: std.num.max(price, 1) }
+}
+
+/// The same with more to spend at first.
+pub fn Stake.at_least(s: Stake, base: u64) -> Stake { let t = s; t.base = std.num.max(s.base, base); t }
 
 /// For a search that wants all hits: hardly anything of what is to come. What is found out counts for the rest of
 /// it as well, unless that writes an index, which is why there may be more without one.
