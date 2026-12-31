@@ -235,6 +235,8 @@ def question(rng, n, version=2098, ordered=False, odd=False):
     settings = []
     alone = bool(limit) and rng.random() < 0.22
     if alone:   # without any order, which goes by other ways
+        if rng.random() < 0.6:   # and from one place, where a walk passes over what changes nothing
+            revs, more = [rng.choice(["t%d" % (n - 1), ref()])], [m for m in more if m.startswith("-n") or m == "--no-merges"]
         more += orders.choice(rng) + rng.choice([[], [], ["--skip=%d" % rng.randrange(1, 6)], ["--reverse", "-n%d" % rng.randrange(1, 6)], ["--full-diff"], ["--first-parent"]])
     if ordered or (rng.random() < 0.3 and not alone):
         groups, settings = orders.some(rng, version, bool(limit))
