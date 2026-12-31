@@ -64,9 +64,8 @@ priv fn is_empty_line(line: [u8], blanks: Blanks) -> bool { if blanks == .Nothin
 /// Whether all lines of a change are empty, or all match one of the patterns.
 priv fn Hunker.is_skipped(mut h: Hunker, a: [u8], b: [u8], c: Change, o: HunkOptions) -> bool fails { NeedsGit } {
     if o.skips_empty {
-        let only = true
-        for i in c.a..c.a + c.gone { if !is_empty_line(h.a_line(a, i), o.blanks) { only = false; break } }
-        if only { for i in c.b..c.b + c.come { if !is_empty_line(h.b_line(b, i), o.blanks) { only = false; break } } }
+        let only = for i in c.a..c.a + c.gone { if !is_empty_line(h.a_line(a, i), o.blanks) { break false } } else { true }
+        if only { only = for i in c.b..c.b + c.come { if !is_empty_line(h.b_line(b, i), o.blanks) { break false } } else { true } }
         if only { return true }
     }
     if !o.skips_matching { return false }

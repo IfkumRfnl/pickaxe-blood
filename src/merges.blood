@@ -179,8 +179,7 @@ priv fn joined_files(mut r: Reader, st: Store, limits: PathSpec, trees: [u8]) ->
                 }
                 if !found { modes.push(0); here.push_bytes(none) }
             }
-            let apart = true
-            for k in 1..n { if modes[k] == modes[0] && std.bytes.eq(here[0..20], here[k * 20..k * 20 + 20]) { apart = false; break } }
+            let apart = for k in 1..n { if modes[k] == modes[0] && std.bytes.eq(here[0..20], here[k * 20..k * 20 + 20]) { break false } } else { true }
             if !apart { continue }
             let path = paths[at].clone()
             path.push_bytes(name)
