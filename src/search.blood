@@ -13,8 +13,18 @@ pub struct Place {
     vars: Option<Vec<str>> = .None
 }
 
-/// What git printed, byte for byte.
-pub struct GitSaid { ok: bool, out: std.bytes.Bytes, quiet: bool, err: str }
+/// What git printed, byte for byte. `needed`: the limit it would have taken where there were too many files for renames; to say so is still quiet.
+pub struct GitSaid { ok: bool, out: std.bytes.Bytes, quiet: bool, err: str, needed: u64 }
+
+/// What git says at the end when there were too many files to look for renames, up to the limit that it would have taken, and behind that.
+const CROWDED: str = "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your diff.renameLimit variable to at least "
+const CROWDED_END: str = " and retry the command.\n"
+
+/// That limit, if it is all that git has said.
+priv fn limit_needed(err: str) -> u64 {
+    if !err.starts_with(CROWDED) || !err.ends_with(CROWDED_END) || err.len() < CROWDED.len() + CROWDED_END.len() { return 0 }
+    std.num.parse_u64(err[CROWDED.len()..err.len() - CROWDED_END.len()]) ?? 0
+}
 
 pub fn git_command(dir: str, args: [str], vars: Option<Vec<str>>) -> std.sys.Command {
     let cmd = std.sys.command("git")
@@ -38,7 +48,9 @@ pub fn read_all(move child: std.sys.IoChild, input: [u8]) -> GitSaid needs { std
     while (child.read_stdout_some(mut out) ?? 0) > 0 {}
     try {
         let end = std.sys.IoChild.close(move child)?
-        GitSaid { ok: end.status == .Code { code: 0 }, out: move out, quiet: end.stderr.is_empty(), err: lossy(end.stderr) }
+        let err = lossy(end.stderr)
+        let needed = limit_needed(err)
+        GitSaid { ok: end.status == .Code { code: 0 }, out: move out, quiet: err.is_empty() || needed > 0, err: move err, needed }
     } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
 }
 
@@ -104,9 +116,11 @@ pub struct Sink {
     failed: u8
     /// What git says about the settings, before anything else. A git that takes over says it itself.
     word: str
+    /// The limit that git would have taken for renames, if some commit had too many files, for the very end.
+    needed: u64
 }
 
-pub fn Sink.new() -> Sink { Sink { out: std.bytes.Bytes.new(), started: false, closed: false, known: 0, sent: 0, sum: 0, failed: 0, word: "" } }
+pub fn Sink.new() -> Sink { Sink { out: std.bytes.Bytes.new(), started: false, closed: false, known: 0, sent: 0, sum: 0, failed: 0, word: "", needed: 0 } }
 
 pub fn Sink.speak(mut s: Sink) needs { std.sys.Stdio } { if !s.word.is_empty() { std.sys.Stdio.eprintln(s.word); s.word = "" } }
 
@@ -187,6 +201,22 @@ pub struct Question {
     passed: Vec<u8>
     limits: PathSpec
     walk: WalkOptions
+    /// Which messages, authors and committers are asked for, if any are.
+    sieve: Option<Sieve>
+}
+
+/// Makes the filter for messages ready.
+pub fn Question.listen(mut x: Question, q: Query, style: Style, place: Place, st: Store, mut r: Reader) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Handoff } {
+    if q.wish.is_empty() { return }
+    if q.wish.patterns.any({ p => p.0 == .Message }) && style.shows_notes() && x.refs.lookup("refs/notes/commits")? is .Some(_) { fail Handoff { why: "git searches the notes as well" } }
+    let people: Option<Mailmap> = .None
+    if q.wish.names_people() && style.maps_people() {
+        refuse_odd_mailmap(q, place, x.refs)?
+        people = .Some(load_mailmap(place, st, x.refs, mut r)?)
+    }
+    let s = Sieve.new(q.wish, place, move people, st.sizes)?
+    s.let_git_read()?
+    x.sieve = .Some(move s)
 }
 
 /// Whether this is about a stretch of the history that has an end: something is excluded, or all before some day.
@@ -216,7 +246,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { Handoff } {
     let watch = Stopwatch.start()
     let repo = place.repo
-    let refs = Refs.open(repo)?
+    let refs = Refs.open(repo, st.sizes.refs)?
     if !repo.work_tree.is_empty() { refs.follow_head()? }
     // git looks for HEAD by name when no revision is given, and for `HEAD:.gitmodules` when it meets a submodule.
     if place.config.flag("core.warnambiguousrefs", true)? { refs.refuse_second_head()? }
@@ -314,7 +344,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     // graph says about them is still to be checked.
     if !st.places.any({ d => d.graph || d.graphs }) && tip_flags.len() == 1 && tip_flags[0] == 0 { passed.clear() }
     watch.lap("question")
-    Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, bases_of: move bases_of, passed: move passed, limits: move limits, walk }
+    Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, bases_of: move bases_of, passed: move passed, limits: move limits, walk, sieve: .None }
 }
 
 /// Answers a question with the index, and with the history of the whole repository.
@@ -345,7 +375,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
             }
         }
     }
-    let Question { refs, tip_ids, tip_flags, bases_of, passed, limits, walk } = move question
+    let Question { refs, tip_ids, tip_flags, bases_of, passed, limits, walk, sieve } = move question
     let Loaded { index, history: h, records } = move loaded
     h.extend(st, tip_ids, place.config.flag("core.commitgraph", true)?, workers)?
     watch.lap("commits")
@@ -411,6 +441,13 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
 
     // Counting from the front, as git does: --skip first, then -n, which with --reverse counts
     // every commit looked at and otherwise only those shown.
+    // The filter for messages comes before that. Without an index only what it leaves has to be searched. With one nearly everything is
+    // known by the time the hits are, and there are fewer of those to ask about.
+    if sieve is .Some(s) { if store.home.is_empty() || q.skip > 0 || (q.reverse && q.max_count >= 0) {
+        looked = s.choose(st, h, looked, workers)?
+        sieve = .None
+        watch.lap("messages")
+    } }
     let commits: Vec<u32> = []
     for i in 0..looked.len() {
         if i.to_i64() < q.skip { continue }
@@ -431,6 +468,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let finder = Finder.new(q, place, move records, near, st.sizes, if store.home.is_empty() { "" } else { store.dir }, !store.home.is_empty())?
     std.mem.swap(mut finder.case.converted, mut known.converted)
     finder.known = move known
+    finder.sieve = move sieve
     if q.full_diff { limits = PathSpec.none() }
     let hits: Vec<u32> = []
     let searched = try finder.go(mut h, mut index, st, q, place, limits, commits, workers, mut shower, mut r, mut sink, mut hits, mut watch)
@@ -529,6 +567,8 @@ struct Finder {
     ruled: bool
     lacking: bool
     unlinked: u64
+    /// The filter for messages, if hits are still to go through it.
+    sieve: Option<Sieve>
 }
 
 /// `dir` is where the index is, or empty. `keeps`: write down what is found out, for the index.
@@ -542,10 +582,12 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             counts: Counts.new(), records, probe: make_probe(q, sizes)?,
             options: JudgeOptions {
                 lines: q.look == .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), git_renames: loose || (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, alike: q.shape.alike, trims: q.shape.hunks.context == 0, crowd: sizes.crowd, inside: [], attrs: .None, loose,
+                // One that moved has come and gone. With --pickaxe-all it is enough that another file is a hit.
+                came: q.shape.all || q.shape.takes('A') || q.shape.takes('R'), went: q.shape.all || q.shape.takes('D') || q.shape.takes('R'), stayed: q.shape.all || q.shape.takes('M') || q.shape.takes('T'),
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
-        whole_records: Records.new(), keep: 0, pending: [], asked: [], last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0,
+        whole_records: Records.new(), keep: 0, pending: [], asked: [], last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None,
         writer: Writer.new(dir, if keeps { part_file(dir) } else { "" }, sizes),
     }
 }
@@ -675,7 +717,8 @@ pub fn Finder.show_some(
             if at < judged.len() && judged[at] == batch[i] { found.push(batch[i]); at += 1 } else if known[i] == HIT { found.push(batch[i]); f.sure += 1 }
         }
     }
-    f.complain(q, batch, found, if shower is .Some(s) { q.max_count - s.shown } else { 0 })?
+    if f.sieve is .Some(_) { f.sift(h, st, mut found, workers)? }
+    f.complain(q, batch, found, q.max_count - (if shower is .Some(s) { s.shown } else { hits.len().to_i64() }))?
     let trouble = ""
     if f.doubtful.len() > 0 && q.git_does.is_empty() && q.max_count >= 0 && !q.reverse {
         // Behind the last hit that is wanted nobody has to be asked, and no program run that may fail.
@@ -691,6 +734,13 @@ pub fn Finder.show_some(
     let none: Vec<Option<Painted>> = []
     let done = show_batch(mut shower, q, place, st, h, found, Facts { limits, case: .Some(f.case), known: .Some(f.known), keeps: false }, mut none, mut r, mut sink)?
     sink.flush()
+    if f.crowded.len() > 0 {
+        // git gets no further than to the last one that it shows.
+        let end = batch.len()
+        if done { if shower is .Some(s) { for i in 0..batch.len() { if batch[i] == s.last { end = i } } } }
+        for i in 0..std.num.min(end + 1, batch.len()) { for m in f.crowded { if m.0 == batch[i] { f.needed = std.num.max(f.needed, m.1) } } }
+        f.crowded.clear()
+    }
     if found.len() > 0 { st.talking.store(true, .Relaxed) }
     if !trouble.is_empty() && !done && !sink.closed {
         sink.speak()
@@ -701,12 +751,32 @@ pub fn Finder.show_some(
     done || sink.closed
 }
 
+/// Leaves out what the filter for messages does not want. git never compares those commits, so it has nothing to say about them either.
+priv fn Finder.sift(mut f: Finder, h: History, st: Store, mut found: Vec<u32>, workers: u64) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
+    let .Some(s) = std.mem.replace(mut f.sieve, .None) else { return }
+    let some = found.clone()
+    let there: Set<u32> = Set.new()
+    for c in found { there.insert(c) }
+    for m in f.crowded { if there.insert(m.0) { some.push(m.0) } }
+    let kept: Set<u32> = Set.new()
+    for c in s.choose(st, h, some, workers)? { kept.insert(c) }
+    f.sieve = .Some(move s)
+    let unsure: Set<u32> = Set.new()
+    for c in f.doubtful { unsure.insert(c) }
+    for c in found { if !kept.contains(c) && !unsure.contains(c) { f.sure -= 1 } }
+    found.retain { c => kept.contains(c) }
+    f.doubtful.retain { c => kept.contains(c) }
+    f.crowded.retain { m => kept.contains(m.0) }
+}
+
 /// Takes note of the limit that git would ask for. It looks for renames as far as the last hit that is wanted, and says
 /// nothing about too many files behind it. `left`: how many hits of this batch are wanted, when there is a limit.
 priv fn Finder.complain(mut f: Finder, q: Query, batch: [u32], found: [u32], left: i64) fails { Handoff } {
     if f.crowded.len() == 0 { return }
     let limited = q.max_count >= 0 && !q.reverse && !f.exact
-    if !q.git_does.is_empty() || (limited && (left <= 0 || f.doubtful.len() > 0)) { fail Handoff { why: "there are too many files to look for renames" } }
+    if (q.git_drops && !q.by_letter) || (limited && (q.git_drops || left <= 0 || f.doubtful.len() > 0)) { fail Handoff { why: "there are too many files to look for renames" } }
+    // Which of the hits are shown is only known afterwards, see `show_some`.
+    if limited && q.shape.picks() { return }
     let behind: Set<u32> = Set.new()
     if limited && found.len() >= left.to_u64() {
         let at: u64 = 0
@@ -722,13 +792,11 @@ pub fn Finder.cut(f: Finder, q: Query, mut hits: Vec<u32>) {
     if q.max_count >= 0 && !q.reverse && !q.git_drops && f.sure == hits.len() { hits.truncate(q.max_count.to_u64()) }
 }
 
-/// Says what git says at the end when there were too many files for renames.
-pub fn Finder.warn(f: Finder, mut sink: Sink) needs { std.sys.Stdio } {
-    if f.needed == 0 || sink.closed { return }
-    sink.speak()
-    std.sys.Stdio.eprintln("warning: exhaustive rename detection was skipped due to too many files.")
-    std.sys.Stdio.eprintln("warning: you may want to set your diff.renameLimit variable to at least ${f.needed} and retry the command.")
-}
+/// Takes note of what git says at the end when there were too many files for renames.
+pub fn Finder.warn(f: Finder, mut sink: Sink) { if !sink.closed { sink.needed = std.num.max(sink.needed, f.needed) } }
+
+/// Says it. Everything is printed by then, and nobody else will take over any more.
+pub fn Sink.warn(s: Sink) needs { std.sys.Stdio } { if s.needed > 0 && !s.closed { std.sys.Stdio.write_err_bytes("$CROWDED${s.needed}$CROWDED_END") ?? () } }
 
 /// Texts of which every hit holds at least one; none when nothing is known.
 pub fn Probe.texts(p: Probe) -> Vec<Vec<u8>> {
@@ -1079,24 +1147,31 @@ pub fn make_probe(q: Query, sizes: Sizes) -> Probe needs { std.sys.Env } fails {
         let needle = Needle.new(text, q.fold)
         return if std.bytes.find_byte(text, 0, text.len(), '\n') < text.len() { .WholeText { needle: move needle } } else { .Text { needle: move needle } }
     }
-    let mac = std.os.target() is .MacOs
     // From the first byte on that is no character macOS finds nothing more in a whole file.
-    if mac && q.look != .Lines { fail Handoff { why: "--pickaxe-regex on macOS" } }
+    if std.os.target() is .MacOs && q.look != .Lines { fail Handoff { why: "--pickaxe-regex on macOS" } }
+    let re = regex_for_locale(text, q.fold, false, false, sizes)?
+    if q.look == .Lines { return .Lines { re: move re } }
+    if re.facts.line_local { .Matches { re: move re } } else { .WholeMatches { re: move re } }
+}
+
+/// Compiles a pattern so that it means what it means to git's library here, in the locale that is set, or refuses it. `basic`: the syntax
+/// without REG_EXTENDED. `literal`: a text without any operator, with a backslash in front of what would be one.
+pub fn regex_for_locale(text: [u8], fold: bool, basic: bool, literal: bool, sizes: Sizes) -> Regex needs { std.sys.Env } fails { Handoff } {
+    let mac = std.os.target() is .MacOs
     if mac && !is_utf8_or_bytes(locale_name()) && text.any({ c => c >= 128 }) { fail Handoff { why: "a pattern that may be no text in the locale of macOS" } }
-    if mac && !plain_operators(text) { fail Handoff { why: "a regular expression that macOS reads in its own way" } }
+    if mac && !basic && !literal && !plain_operators(text) { fail Handoff { why: "a regular expression that macOS reads in its own way" } }
     let (characters, _) = head_locale()
     let certain = characters == .Bytes || characters == .Utf8
-    if q.fold && !certain {
+    if fold && !certain {
         let name = locale_name()
         if !name.is_empty() && parts_i(name) { fail Handoff { why: "-i in a locale where i and I are two letters" } }
     }
-    let re = try { Regex.compile(text, q.fold, characters != .Bytes && characters != .Windows)? } catch { _ => fail Handoff { why: "the regular expression is not done here" } }
+    let re = try { Regex.compile_as(text, fold, characters != .Bytes && characters != .Windows, basic)? } catch { _ => fail Handoff { why: "the regular expression is not done here" } }
     re.most_cells = sizes.cells
     // A repeat after a character of several bytes is about all of them, or about the last alone.
     if !certain && characters != .Windows && repeats_bytes(text) { fail Handoff { why: "a repeated character that depends on the locale" } }
     if !certain { re.distrust(match characters { .Either => .Either, .Windows => .Letters, .Mac => if is_utf8_or_bytes(locale_name()) { .Mac } else { .MacAny }, _ => if std.os.target() is .Linux && is_narrow_name(locale_name()) { .Narrow } else { .Any } }, text) }
-    if q.look == .Lines { return .Lines { re: move re } }
-    if re.facts.line_local { .Matches { re: move re } } else { .WholeMatches { re: move re } }
+    re
 }
 
 priv fn with_paths(q: Query, mut args: Vec<str>) {
@@ -1252,6 +1327,7 @@ pub fn join_shown(dir: str, args: [str], vars: Option<Vec<str>>, lines: [u8], fo
     if said.len() > 1 && said.any({ s => s.out.is_empty() }) { said = [run_and_read(dir, args, lines, vars)?] }
     if said.any({ s => !s.ok || !s.quiet }) { fail Handoff { why: "git log did not take the commits" } }
     let printer = Printer.new(0)
+    for s in said { sink.needed = std.num.max(sink.needed, s.needed) }
     for s in said { if format is .Some(f) { printer.add_foreign(f, s.out, mut sink.out) } else { sink.out.push_bytes(s.out) } }
     sink.flush()
     sink.failed
@@ -1404,7 +1480,9 @@ struct Shower {
     least: Option<u64>
     /// The flags of the walk per commit; none when nothing was on the left of `A...B`.
     flags: Vec<u8>
+    /// How many commits have been shown, and the last of them, by its number in the history at hand.
     shown: i64
+    last: u32
     /// Paints the files, once there are any to paint: with the names of the packs, the folder of each, and how wide a table may be.
     press: Option<Press>
     packs: Vec<str>
@@ -1439,7 +1517,7 @@ pub fn Shower.new(
     let abbrev = Abbrev.new(st, names, from, place.config.flag("core.multipackindex", true)?)?
     let least: Option<u64> = if q.abbrev is .Some(n) { .Some(n) } else { place.config.abbrev()? }
     let printer = Printer.new(place.now)
-    Shower { format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, shown: 0, press: .None, packs: names.to_vec(), homes: from.to_vec(), columns: if q.shape.stat { columns_wanted()? } else { 80 }, past: [], trail: Trail.new(DrawingStyle.of(q, place.config)?) }
+    Shower { format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, shown: 0, last: NONE, press: .None, packs: names.to_vec(), homes: from.to_vec(), columns: if q.shape.stat { columns_wanted()? } else { 80 }, past: [], trail: Trail.new(DrawingStyle.of(q, place.config)?) }
 }
 
 /// What a search knows about the hits that it wants printed: their files are in the history under these limits, with what was
@@ -1567,6 +1645,14 @@ priv fn Shower.show_coloured(mut s: Shower, q: Query, place: Place, st: Store, h
     q.max_count >= 0 && !q.reverse && s.shown >= q.max_count
 }
 
+/// Whether git shows anything of a commit under `--diff-filter`.
+priv fn Shower.is_picked(_s: Shower, q: Query, place: Place, h: History, c: u32) -> bool needs { std.sys.Process } fails { Handoff } {
+    let trouble = ""
+    let kept = git_filters(q, place, h, [c], [c], mut trouble)?
+    if !trouble.is_empty() { fail Handoff { why: "a converter fails" } }
+    kept.len() > 0
+}
+
 /// Has git print a few commits in a row that cannot be printed here as it would.
 priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, commits: [u32], why: str, mut sink: Sink) needs { std.sys.Process } fails { Handoff } {
     if q.walk.kin { fail Handoff { why: why.clone() } }
@@ -1592,7 +1678,10 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
     for n in 0..hits.len() {
         let c = hits[n]
         if q.max_count >= 0 && !q.reverse && s.shown >= q.max_count { break }
+        // Of which files it shows any only git can say when it is to show them.
+        if q.shape.picks() && n < painted.len() { if painted[n].is_blank() || (!painted[n].why.is_empty() && painted[n].why != HALTED && !s.is_picked(q, place, h, c)?) { continue } }
         s.shown += 1
+        s.last = c
         table.clear()
         if n < painted.len() {
             let p = painted[n]
@@ -1644,7 +1733,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             let first = s.shown == 1
             let cut = try { s.printer.bare(s.format, one, s.people, mut text)? } catch { NeedsGit { why } => fail Handoff { why } }
             s.trail.weave(s.format, first, text, cut, mut sink.out)
-            if n < painted.len() {
+            if n < painted.len() && q.shape.shows() {
                 let margin = s.trail.drawing.margin()
                 try { if q.shape.stat { painted[n].stats.print(q.shape, s.columns - s.trail.drawing.margin_width(margin).to_i64(), mut table)? } } catch { NeedsGit { why } => fail Handoff { why } }
                 let files = std.bytes.Bytes.new()
@@ -1656,7 +1745,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             continue
         }
         let why = try {
-            s.printer.commit(s.format, one, s.people, painted.len() > 0, q.shape.stat && q.shape.patch, mut sink.out)?
+            s.printer.commit(s.format, one, s.people, painted.len() > 0 && q.shape.shows(), q.shape.stat && q.shape.patch, mut sink.out)?
             ""
         } catch { NeedsGit { why } => why.clone() }
         if !why.is_empty() {

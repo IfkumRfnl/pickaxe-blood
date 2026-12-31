@@ -1,0 +1,412 @@
+/// Which commits `--author`, `--committer` and `--grep` ask for. git reads the message of a commit before it compares any file, and
+/// so does this program: what a filter leaves out need not be searched, and `-n` can stop at the right hit.
+///
+/// The rules are those of git's `commit_match` and `grep.c`. They come to this: of each field that is named one pattern has to be
+/// found in its line, up to the address and without the date; and in the lines of the message one of the `--grep`, or each of them with
+/// `--all-match`, or none with `--invert-grep`. Where that depends on something that cannot be known here, such as another encoding, the
+/// answer is `Unsure`, and git is asked about that commit.
+namespace pickaxe
+
+@derive(Copy, Eq, Show)
+pub enum Field { Author, Committer, Message }
+
+@derive(Copy, Eq, Show)
+pub enum Syntax { Usual, Basic, Extended, Fixed, Perl }
+
+/// What the command line asks of the header and the message.
+pub struct Wish {
+    patterns: Vec<(Field, str)>
+    syntax: Syntax
+    fold: bool
+    inverted: bool
+    all: bool
+    /// The options themselves, for a git that is asked.
+    args: Vec<str>
+}
+
+pub fn Wish.new() -> Wish { Wish { patterns: [], syntax: .Usual, fold: false, inverted: false, all: false, args: [] } }
+
+/// Takes in an option, with its value behind a `=`; false when it is none of these.
+pub fn Wish.option(mut w: Wish, a: str) -> bool {
+    let fields: [(str, Field); 3] = [("--author=", .Author), ("--committer=", .Committer), ("--grep=", .Message)]
+    for f in fields {
+        if a.starts_with(f.0) { w.patterns.push((f.1, a[f.0.len()..].clone())); w.args.push(a.clone()); return true }
+    }
+    if a == "-E" || a == "--extended-regexp" { w.syntax = .Extended }
+    else if a == "-F" || a == "--fixed-strings" { w.syntax = .Fixed }
+    else if a == "-P" || a == "--perl-regexp" { w.syntax = .Perl }
+    else if a == "--basic-regexp" { w.syntax = .Basic }
+    else if a == "--all-match" { w.all = true }
+    else if a == "--invert-grep" { w.inverted = true }
+    else { return false }
+    w.args.push(a.clone())
+    true
+}
+
+/// Whether it leaves any commit out. How a pattern is read means nothing without one.
+pub fn Wish.is_empty(w: Wish) -> bool { w.patterns.len() == 0 }
+
+/// `folds`: a text without operators whose case does not matter.
+priv struct Sought { field: Field, re: Regex, folds: bool }
+
+/// Whether a line matches. Many a git looks for plain texts with the library of Perl, to which the sign for kelvin is a `k` and the long s
+/// an `s` when the case does not matter. Others do not, and nobody can see which.
+priv fn Sought.is_in(p: Sought, mut x: RegexScratch, line: [u8]) -> RegexVerdict {
+    let v = p.re.matches(mut x, line)
+    if v != .No || !p.folds { return v }
+    if std.bytes.find(line, 0, line.len(), b"\xe2\x84\xaa") < line.len() || std.bytes.find(line, 0, line.len(), b"\xc5\xbf") < line.len() { .Unsure } else { .No }
+}
+
+/// The filter, ready for use. Threads can share it, and each brings a `SieveScratch`.
+pub struct Sieve {
+    priv sought: Vec<Sought>
+    priv inverted: bool
+    priv all: bool
+    /// Names and addresses count as the mailmap has them.
+    priv people: Mailmap
+    priv maps: bool
+    priv stops: bool
+    /// Only git can tell, whatever the commit.
+    priv foreign: bool
+    /// The options for that git, where it runs, and its variables, see `Place.vars`.
+    priv args: Vec<str>
+    priv dir: str
+    priv vars: Option<Vec<str>>
+}
+
+pub struct SieveScratch { priv regex: Vec<RegexScratch>, priv buffer: Vec<u8>, priv found: Vec<RegexVerdict> }
+
+/// Whether git's `is_fixed` takes a character for one that means itself.
+priv fn is_special(c: u8) -> bool { pretty_among(b"$()*+.?[\\^{|", c) }
+
+/// A text as a pattern of the extended syntax.
+priv fn as_pattern(text: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for c in text { if is_special(c) { out.push('\\') }; out.push(c) }
+    out
+}
+
+/// The library of macOS has more operators in the basic syntax than others. True when a pattern has none that it could read in another way.
+priv fn is_plain_basic(p: [u8]) -> bool {
+    for i in 0..p.len() {
+        let c = p[i]
+        if c == '\\' || c == '[' || c == '{' { return false }
+        if c == '^' && i > 0 || c == '$' && i + 1 < p.len() { return false }
+        if c == '*' && (i == 0 || p[i - 1] == '*' || p[i - 1] == '^') { return false }
+    }
+    true
+}
+
+/// Compiles one of the patterns as git would, or says why only git can.
+priv fn seek(text: [u8], syntax: Syntax, fold: bool, sizes: Sizes) -> Regex needs { std.sys.Env } fails { Handoff } {
+    if std.bytes.find_byte(text, 0, text.len(), '\n') < text.len() { fail Handoff { why: "a pattern of several lines" } }
+    if fold && follows_locale(text) { fail Handoff { why: "-i with a text that is not ASCII" } }
+    // One without any operator is the same in every syntax.
+    let literal = syntax == .Fixed || !text.any({ c => is_special(c) })
+    if !literal && syntax == .Perl { fail Handoff { why: "a pattern of Perl" } }
+    let basic = !literal && syntax == .Basic
+    if basic && std.os.target() is .MacOs && !is_plain_basic(text) { fail Handoff { why: "a basic pattern on macOS" } }
+    regex_for_locale(if literal { as_pattern(text) } else { text.to_vec() }, fold, basic, literal, sizes)?
+}
+
+/// `people`: the mailmap, unless there is none or it does not count.
+pub fn Sieve.new(w: Wish, place: Place, move people: Option<Mailmap>, sizes: Sizes) -> Sieve needs { std.sys.Env } fails { Handoff } {
+    let syntax = w.syntax
+    if syntax == .Usual {
+        let named = place.config.get("grep.patterntype") ?? "default"
+        syntax = if named == "basic" { .Basic } else if named == "extended" { .Extended } else if named == "fixed" { .Fixed } else if named == "perl" { .Perl }
+            else if place.config.flag("grep.extendedregexp", false)? { .Extended } else { .Basic }
+    }
+    let s = Sieve { sought: [], inverted: w.inverted, all: w.all, people: Mailmap.new(), maps: false, stops: place.config.version < 2_051, foreign: false, args: w.args.clone(), dir: place.dir.clone(), vars: place.vars.clone() }
+    if w.fold { s.args.push("-i") }
+    if move people is .Some(m) { s.maps = !m.is_empty(); s.people = move m }
+    for p in w.patterns {
+        match try seek(std.bytes.of_str(p.1), syntax, w.fold, sizes) {
+            .Ok(re) => s.sought.push(Sought { field: p.0, re: move re, folds: w.fold && (syntax == .Fixed || !std.bytes.of_str(p.1).any({ c => is_special(c) })) }),
+            .Err(_) => { s.foreign = true },
+        }
+    }
+    s
+}
+
+pub fn Sieve.scratch(s: Sieve) -> SieveScratch { SieveScratch { regex: [p.re.scratch() for p in s.sought], buffer: [], found: [] } }
+
+/// Whether any of the patterns is about people, so that the mailmap counts.
+pub fn Wish.names_people(w: Wish) -> bool { w.patterns.any { p => p.0 != .Message } }
+
+/// One or the other.
+@inline
+priv fn either(a: RegexVerdict, b: RegexVerdict) -> RegexVerdict { if a == .Yes || b == .Yes { .Yes } else if a == .Unsure || b == .Unsure { .Unsure } else { .No } }
+/// Both.
+@inline
+priv fn both(a: RegexVerdict, b: RegexVerdict) -> RegexVerdict { if a == .No || b == .No { .No } else if a == .Unsure || b == .Unsure { .Unsure } else { .Yes } }
+
+/// git's `apply_mailmap_to_header`: the lines of the author and the committer as the mailmap has them. Behind a line that it has changed git
+/// goes on one byte too far. If that is the last one of the header, it takes the first lines of the message for a part of it. False when
+/// it would read past the end.
+///
+/// `stops`: before 2.51 it took the end of a line that it left as it was for the end of the header. So a committer counted by another name
+/// only if the author did.
+priv fn map_people(m: Mailmap, msg: [u8], stops: bool, mut out: Vec<u8>) -> bool {
+    out.clear()
+    let at: u64 = 0
+    while at < msg.len() && msg[at] != '\n' {
+        let end = std.bytes.find_byte(msg, at, msg.len(), '\n')
+        let skip: u64 = if starts_with_at(msg, at, b"author ") { 7 } else if starts_with_at(msg, at, b"committer ") { 10 } else { 0 }
+        let changed = false
+        if skip > 0 {
+            let person = msg[at + skip..end]
+            let who = pretty_ident(person)
+            if who.valid { if mailmap_lookup(m, who.name, who.email) is .Some(hit) {
+                if end == msg.len() { return false }
+                changed = true
+                out.push_bytes(msg[at..at + skip])
+                out.push_bytes(hit.name)
+                out.push_bytes(b" <")
+                out.push_bytes(hit.email)
+                out.push('>')
+                let left = std.bytes.find_byte(person, 0, person.len(), '<')
+                out.push_bytes(person[std.bytes.find_byte(person, left + 1, person.len(), '>') + 1..])
+            } }
+        }
+        if !changed { out.push_bytes(msg[at..end]) }
+        if end < msg.len() { out.push('\n') }
+        at = end + 1
+        if stops { if skip > 0 && !changed { break } }
+        else if changed && at < msg.len() && msg[at] == '\n' { out.push('\n'); at += 1 }
+    }
+    if at < msg.len() { out.push_bytes(msg[at..]) }
+    true
+}
+
+/// What the filter says about a commit; `raw` is the whole object.
+pub fn Sieve.says(s: Sieve, mut x: SieveScratch, raw: [u8]) -> RegexVerdict {
+    if s.foreign { return .Unsure }
+    let msg = pretty_message(raw)
+    if (try pretty_encoding(msg)) is .Err(_) { return .Unsure }
+    if !s.maps { return s.reads(mut x, msg) }
+    let buffer = std.mem.take(mut x.buffer)
+    let answer = if map_people(s.people, msg, s.stops, mut buffer) { s.reads(mut x, buffer) } else { RegexVerdict.Unsure }
+    x.buffer = move buffer
+    answer
+}
+
+/// The same for a text in which names and addresses are as they count.
+priv fn Sieve.reads(s: Sieve, mut x: SieveScratch, text: [u8]) -> RegexVerdict {
+    let n = s.sought.len()
+    x.found.clear()
+    for _ in 0..n { x.found.push(.No) }
+    let at: u64 = 0
+    let body = false
+    while at < text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        if end == at { body = true }
+        if body {
+            let line = text[at..end]
+            for i in 0..n {
+                if s.sought[i].field != .Message || x.found[i] == .Yes { continue }
+                x.found[i] = either(x.found[i], s.sought[i].is_in(mut x.regex[i], line))
+                // Then nothing else matters any more.
+                if s.inverted && x.found[i] == .Yes { return .No }
+            }
+        } else if text[at] == 'a' || text[at] == 'c' {
+            let field: Field = if starts_with_at(text, at, b"author ") { .Author } else if starts_with_at(text, at, b"committer ") { .Committer } else { .Message }
+            if field != .Message {
+                let from = at + (if field == .Author { 7 } else { 10 })
+                // Without the date: up to the last `>`, if there is one behind the first byte.
+                let to = end
+                while to > from + 1 && text[to - 1] != '>' { to -= 1 }
+                if to <= from + 1 { to = end }
+                for i in 0..n { if s.sought[i].field == field { x.found[i] = either(x.found[i], s.sought[i].is_in(mut x.regex[i], text[from..to])) } }
+            }
+        }
+        at = end + 1
+    }
+    let answer: RegexVerdict = .Yes
+    for field in [Field.Author, .Committer] {
+        let (named, one) = (false, RegexVerdict.No)
+        for i in 0..n { if s.sought[i].field == field { named = true; one = either(one, x.found[i]) } }
+        if named { answer = both(answer, one) }
+    }
+    let (asked, any, every) = (false, RegexVerdict.No, RegexVerdict.Yes)
+    for i in 0..n { if s.sought[i].field == .Message { asked = true; any = either(any, x.found[i]); every = both(every, x.found[i]) } }
+    if !asked { return answer }
+    let told: RegexVerdict = if s.inverted { if any == .Yes { .No } else if any == .No { .Yes } else { .Unsure } } else if s.all { every } else { any }
+    both(answer, told)
+}
+
+/// What has been heard about a commit: nothing yet, that it is left out or counts, that only git can tell, or that it cannot be read.
+pub const UNHEARD: u8 = 0
+pub const LEFT_OUT: u8 = 1
+pub const COUNTS: u8 = 2
+pub const DOUBTED: u8 = 3
+pub const UNREAD: u8 = 4
+
+/// Reads the messages of these commits, 20 bytes each, and appends what is to be said of each.
+pub fn Sieve.hear(s: Sieve, mut x: SieveScratch, mut r: Reader, st: Store, ids: [u8], mut out: Vec<u8>) needs { std.sys.Fs } {
+    for i in 0..ids.len() / 20 {
+        if s.foreign { out.push(DOUBTED); continue }
+        match try r.load_oid(st, ids[i * 20..i * 20 + 20]) {
+            .Ok(slot) => {
+                if r.kinds[slot] != KIND_COMMIT { out.push(UNREAD) }
+                else { out.push(match s.says(mut x, r.data[slot]) { .Yes => COUNTS, .No => LEFT_OUT, .Unsure => DOUBTED }) }
+            },
+            .Err(_) => out.push(UNREAD),
+        }
+        r.tidy()
+    }
+}
+
+/// The filter at work along a walk: what it has said of each commit, by its number there, and what that has cost, in bytes to unpack.
+pub struct Ear {
+    priv sieve: Sieve
+    priv scratch: SieveScratch
+    priv reader: Reader
+    priv said: Vec<u8>
+    priv rounds: u64
+    pub work: u64
+}
+
+pub fn Ear.new(move sieve: Sieve, sizes: Sizes) -> Ear {
+    let scratch = sieve.scratch()
+    // Its rounds are none of those in which trees are compared.
+    Ear { sieve: move sieve, scratch: move scratch, reader: Reader.new(sizes.reader(1_000_000)), said: [], rounds: 1 << 40, work: 0 }
+}
+
+@inline
+pub fn Ear.heard(e: Ear, c: u32) -> u8 { if c.to_u64() < e.said.len() { e.said[c.to_u64()] } else { UNHEARD } }
+
+priv fn Ear.note(mut e: Ear, c: u32, got: u8) {
+    while e.said.len() <= c.to_u64() { e.said.push(UNHEARD) }
+    e.said[c.to_u64()] = got
+}
+
+/// Hears a commit that somebody has unpacked for another reason.
+pub fn Ear.listen(mut e: Ear, c: u32, raw: [u8]) {
+    if e.sieve.foreign || e.heard(c) != UNHEARD { return }
+    e.note(c, match e.sieve.says(mut e.scratch, raw) { .Yes => COUNTS, .No => LEFT_OUT, .Unsure => DOUBTED })
+}
+
+/// What it costs to find a commit and to unpack it, beside its few bytes.
+pub const MESSAGE: u64 = 1_500
+
+/// To hear so many commits is worth waking other cores for.
+const MANY_MESSAGES: u64 = 512
+
+/// Hears these commits, whose ids are in `ids`: with the crew, if somebody helps in it, else on so many cores, or alone.
+pub fn Ear.hear(mut e: Ear, st: Store, list: [u32], ids: [u8], cores: u64, crew: Option<view Crew>, helpers: u64) needs { std.sys.Fs, std.tasks.Tasks } {
+    let n = list.len()
+    let before = e.reader.work
+    let out: Vec<u8> = []
+    if crew is .Some(c) { if helpers > 0 && n >= MANY_MESSAGES / 4 { out = e.hear_with(st, c, ids, helpers) } }
+    else if cores > 1 && n >= MANY_MESSAGES && !e.sieve.foreign {
+        let sieve = e.sieve
+        let parts: Vec<Vec<u8>> = std.tasks.run_workers(cores) { w =>
+            let (x, r, part) = (sieve.scratch(), Reader.new(st.sizes.reader(1_000_000)), Vec.new<u8>())
+            sieve.hear(mut x, mut r, st, ids[n * w / cores * 20..n * (w + 1) / cores * 20], mut part)
+            part
+        }
+        for p in parts { out.push_bytes(p) }
+    }
+    if out.len() == 0 { e.sieve.hear(mut e.scratch, mut e.reader, st, ids, mut out) }
+    e.work += n * MESSAGE + e.reader.work - before
+    for i in 0..n { e.note(list[i], out[i]) }
+}
+
+/// The same together with the helpers. As with trees nobody is waited for: they begin at the front, this one at the back.
+priv fn Ear.hear_with(mut e: Ear, st: Store, c: Crew, ids: [u8], helpers: u64) -> Vec<u8> needs { std.sys.Fs } {
+    let n = ids.len() / 20
+    let step: u64 = std.num.clamp(n / (helpers * 4), 32, 256)
+    let pieces = (n + step - 1) / step
+    e.rounds += 1
+    st.set_round(e.rounds)
+    let out: Vec<u8> = Vec.filled(n, UNHEARD)
+    let there: Vec<bool> = Vec.filled(pieces, false)
+    for k in 0..pieces - 1 {
+        c.send_out(Errand { round: e.rounds, piece: k, tasks: [], first: 0, trees: [], ids: ids[k * step * 20..(k + 1) * step * 20].to_vec() })
+        if k < helpers { c.nudge() }
+    }
+    let left = pieces
+    let at = pieces
+    let mine: Vec<u8> = []
+    while left > 0 {
+        while c.reports.try_recv() is .Ok(x) {
+            e.work += x.work
+            if x.round != e.rounds || there[x.piece] { continue }
+            there[x.piece] = true
+            left -= 1
+            for i in 0..x.said.len() { out[x.piece * step + i] = x.said[i] }
+        }
+        if left == 0 { break }
+        // From the back, and what the others have not finished by then as well.
+        at = if at == 0 { pieces - 1 } else { at - 1 }
+        if there[at] { continue }
+        mine.clear()
+        e.sieve.hear(mut e.scratch, mut e.reader, st, ids[at * step * 20..std.num.min((at + 1) * step, n) * 20], mut mine)
+        there[at] = true
+        left -= 1
+        for i in 0..mine.len() { out[at * step + i] = mine[i] }
+    }
+    // What is still on its way is of no use any more.
+    e.rounds += 1
+    st.set_round(e.rounds)
+    out
+}
+
+/// Has git say what only it can tell of these commits.
+pub fn Ear.clear_doubts(mut e: Ear, list: [u32], ids: [u8]) needs { std.sys.Process } fails { Handoff } {
+    if list.len() == 0 { return }
+    let answers = e.sieve.ask(ids)?
+    // To start it costs a millisecond or two.
+    e.work += 1_000_000 + list.len() * MESSAGE
+    for i in 0..list.len() { e.note(list[i], if answers[i] { COUNTS } else { LEFT_OUT }) }
+}
+
+/// A pattern that only git can read may be none, and git says so before it looks at any commit.
+pub fn Sieve.let_git_read(s: Sieve) needs { std.sys.Process } fails { Handoff } { if s.foreign { let _ = s.ask([])? } }
+
+/// Asks git about these commits, 20 bytes each; answers for each whether it counts.
+pub fn Sieve.ask(s: Sieve, ids: [u8]) -> Vec<bool> needs { std.sys.Process } fails { Handoff } {
+    let lines = std.bytes.Bytes.new()
+    for i in 0..ids.len() / 20 { push_hex(mut lines, ids[i * 20..i * 20 + 20], 40); lines.push_byte('\n') }
+    let args: Vec<str> = ["log"]
+    for a in s.args { args.push(a.clone()) }
+    for a in ["-s", "--no-color", "--format=%H", "--no-walk=unsorted", "--stdin"] { args.push(a.clone()) }
+    let said = run_and_read(s.dir, args, lines, s.vars)?
+    if !said.ok || !said.quiet { fail Handoff { why: "git has something to say about the messages" } }
+    let yes = Oids.new()
+    for line in lossy(said.out).lines() {
+        let raw: Vec<u8> = []
+        if !push_unhex_oid(line, 0, mut raw) { fail Handoff { why: "git has something to say about the messages" } }
+        let _ = yes.add(raw, 0)
+    }
+    [yes.find(ids, i * 20) != NONE for i in 0..ids.len() / 20]
+}
+
+/// Those of these commits that count, in the same order. git gets to every one of them, so none may be missing.
+pub fn Sieve.choose(s: Sieve, st: Store, h: History, list: [u32], workers: u64) -> Vec<u32> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
+    let few = if list.len() < MANY_MESSAGES || s.foreign { 1 } else { workers }
+    let parts: Vec<Vec<u8>> = std.tasks.run_workers(few) { w =>
+        let ids: Vec<u8> = []
+        for c in list[list.len() * w / few..list.len() * (w + 1) / few] { ids.push_bytes(h.commits.id(c.to_u64())) }
+        let (x, r, out) = (s.scratch(), Reader.new(st.sizes.reader(1_000_000)), Vec.new<u8>())
+        s.hear(mut x, mut r, st, ids, mut out)
+        out
+    }
+    let said: Vec<u8> = []
+    for p in parts { said.push_bytes(p) }
+    let open: Vec<u8> = []
+    for i in 0..list.len() {
+        if said[i] == UNREAD { fail Handoff { why: OBJECT_MISSING } }
+        if said[i] == DOUBTED { open.push_bytes(h.commits.id(list[i].to_u64())) }
+    }
+    let answers: Vec<bool> = if open.len() > 0 { s.ask(open)? } else { [] }
+    let n: u64 = 0
+    let out: Vec<u32> = []
+    for i in 0..list.len() {
+        let yes = said[i] == COUNTS
+        if said[i] == DOUBTED { yes = answers[n]; n += 1 }
+        if yes { out.push(list[i]) }
+    }
+    out
+}

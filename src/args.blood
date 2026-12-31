@@ -37,10 +37,14 @@ pub struct Query {
     abbrev: Option<u64> = .None
     /// What is shown of the files of a hit.
     shape: Shape
+    /// What is asked of the message, the author and the committer.
+    wish: Wish
     /// What else to show or to filter by, for git to do on the commits we found, all printing included. Empty most of the time.
     git_does: str
-    /// One of these options can make git leave out some of the hits.
+    /// One of these options can make git leave out some of the hits. `by_letter`: only `--diff-filter` does, which whoever settles a commit by
+    /// itself knows as well.
     git_drops: bool = false
+    by_letter: bool = false
     /// git prints the hits as well, but because of `diff.colorMoved`: it is given a few of them at a time, as they are found.
     git_colours: bool = false
     /// The arguments without everything that chooses commits, for that same purpose.
@@ -75,11 +79,10 @@ priv fn long_value(args: [str], mut i: u64, name: str) -> Option<str> fails { Ha
 priv fn git_can_finish(a: str) -> bool {
     if only_shows(a) { return true }
     for exact in ["--no-prefix", "--full-index", "--binary", "--word-diff", "--minimal", "--patience", "--histogram",
-        "--pickaxe-all", "--all-match", "--invert-grep", "--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "-E", "-F", "-P",
-        "--function-context", "-W", "--no-ext-diff", "--full-diff", "--find-renames", "--no-indent-heuristic", "--indent-heuristic"] {
+        "--pickaxe-all", "--function-context", "-W", "--no-ext-diff", "--full-diff", "--find-renames", "--no-indent-heuristic", "--indent-heuristic"] {
         if a == exact { return true }
     }
-    for start in ["--stat=", "--diff-filter=", "--author=", "--committer=", "--grep=", "--unified=", "--word-diff=", "--diff-algorithm=", "--dirstat",
+    for start in ["--stat=", "--diff-filter=", "--unified=", "--word-diff=", "--diff-algorithm=", "--dirstat",
         "--find-renames=", "--stat-width=", "--stat-name-width=", "--stat-count="] {
         if a.starts_with(start) { return true }
     }
@@ -91,27 +94,27 @@ priv fn git_can_finish(a: str) -> bool {
     false
 }
 
-/// Those that say how the pattern of `--grep` or `--author` is read. Without one of these they say nothing.
-priv fn is_about_messages(a: str) -> bool {
-    ["-E", "-F", "-P", "--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "--all-match", "--invert-grep"].any { exact => a == exact }
-}
-
 /// Those that say what a patch looks like and nothing of anything else.
 priv fn is_about_patches(a: str) -> bool { a == "-W" || a == "--function-context" || a == "--word-diff" }
 
-/// Those of them that only say what is shown of a hit. All others may make git drop some.
+/// Those of them that only say what is shown of a hit. All others may make git drop some: `-M` and `-U` change which files are pairs and which
+/// lines of theirs differ, and a `*` in `--diff-filter` lets one file decide about all.
 priv fn only_shows(a: str) -> bool {
-    ["-p", "-u", "--patch", "--stat", "--shortstat", "--numstat", "--summary", "--compact-summary", "--name-only", "--name-status", "--raw", "--patch-with-stat", "--patch-with-raw", "-s", "--no-patch"].any { exact => a == exact }
+    for exact in ["-p", "-u", "--patch", "--stat", "--shortstat", "--numstat", "--summary", "--compact-summary", "--name-only", "--name-status", "--raw", "--patch-with-stat", "--patch-with-raw", "-s", "--no-patch",
+        "--binary", "--word-diff", "-W", "--function-context", "--no-prefix", "--default-prefix", "--full-index", "--no-full-index", "--minimal", "--patience", "--histogram", "--indent-heuristic", "--no-indent-heuristic", "--no-ext-diff"] {
+        if a == exact { return true }
+    }
+    for start in ["--word-diff=", "--dirstat", "--stat=", "--stat-", "--diff-algorithm=", "--src-prefix=", "--dst-prefix=", "--ws-error-highlight=", "--inter-hunk-context="] { if a.starts_with(start) { return true } }
+    false
 }
 
 /// Reads the arguments that follow `git log`. Everything not known here for certain is a `Handoff`.
 pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fails { Handoff } {
-    let q = Query { look: .None, text: "", revs: [], paths: [], walk: WalkOptions {}, ages: [], shape: move shape, git_does: "", show_args: [] }
+    let q = Query { look: .None, text: "", revs: [], paths: [], walk: WalkOptions {}, ages: [], shape: move shape, wish: Wish.new(), git_does: "", show_args: [] }
     // Whether git could leave out some of the hits if it is to print them.
     let drops = false
     let negated = false
-    let by_message = false
-    let (about_messages, about_patches) = ("", "")
+    let about_patches = ""
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
@@ -191,8 +194,9 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
             }
             let taken = try { style.option(one)? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }
             if !taken {
-                if is_about_messages(one) || is_about_patches(one) {
-                    if is_about_patches(one) { about_patches = one } else { about_messages = one }
+                if q.wish.option(one) { q.before_options = q.revs.len(); i += 1; continue }
+                if is_about_patches(one) {
+                    about_patches = one
                     for k in first..i + 1 { q.show_args.push(args[k].clone()) }
                     q.before_options = q.revs.len()
                     i += 1
@@ -200,10 +204,9 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
                 }
                 if one == "--full-diff" { q.full_diff = true }
                 if one.starts_with("-M") || one.starts_with("--find-renames") { q.renames = .Some(true) }
-                if !only_shows(one) { drops = true }
                 let ours = q.shape.option(one)
+                if !only_shows(one) && !(ours && (one == "--pickaxe-all" || one.starts_with("--diff-filter="))) { drops = true }
                 if !ours && one != "--full-diff" && !git_can_finish(one) { fail Handoff { why: "the option $a is not done here" } }
-                if one.starts_with("--author=") || one.starts_with("--committer=") || one.starts_with("--grep=") { by_message = true }
                 if !ours && one != "--full-diff" && q.git_does.is_empty() { q.git_does = one }
             }
         }
@@ -215,19 +218,23 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     q.shape.colours = style.colours.clone()
     q.shape.nul = style.nul
     q.shape.settle()?
-    if by_message && !about_messages.is_empty() { drops = true; if q.git_does.is_empty() { q.git_does = about_messages } }
-    if q.shape.patch && !about_patches.is_empty() { drops = true; if q.git_does.is_empty() { q.git_does = about_patches } }
+    q.wish.fold = q.fold
+    // git marks in colours what it has found there, so then it prints. Otherwise it need not look again.
+    if !q.wish.is_empty() && style.colours.are_on() { for a in q.wish.args { q.show_args.push(a.clone()) }; if q.git_does.is_empty() { q.git_does = q.wish.args[0].clone() } }
+    if q.shape.patch && !about_patches.is_empty() && q.git_does.is_empty() { q.git_does = about_patches }
     q.git_colours = q.git_does.is_empty() && q.shape.patch && q.shape.moved && style.colours.are_on()
     // Whatever git is to print, it looks at the files of each commit once more by its own rules.
-    q.git_drops = drops && !q.git_does.is_empty()
+    q.by_letter = !drops && q.shape.picks() && !q.git_does.is_empty()
+    q.git_drops = (drops || q.by_letter) && !q.git_does.is_empty()
     if q.pickaxe_regex && q.look == .Lines { fail Handoff { why: "-G and --pickaxe-regex are both given" } }
-    // These would count commits before the message has a say.
-    if by_message && (q.skip > 0 || (q.reverse && q.max_count >= 0)) { fail Handoff { why: "a limit on the number of commits together with one on messages" } }
     q
 }
 
-/// Whether the files of the hits are shown here.
-pub fn Query.paints(q: Query) -> bool { q.git_does.is_empty() && !q.git_colours && q.shape.shows() }
+/// Whether the files of the hits are shown here, or have a say in which hits count.
+pub fn Query.paints(q: Query) -> bool { q.git_does.is_empty() && !q.git_colours && (q.shape.shows() || q.shape.picks()) }
 
 /// Whether so many certain hits are all that git needs to print what is asked for.
-pub fn Query.has_enough(q: Query, sure: u64) -> bool { q.max_count >= 0 && !q.reverse && !q.git_drops && sure >= q.max_count.to_u64() }
+pub fn Query.has_enough(q: Query, sure: u64) -> bool { !q.git_drops && q.has_settled(sure) }
+
+/// The same for those that have been settled one by one, by their letters as well.
+pub fn Query.has_settled(q: Query, sure: u64) -> bool { q.max_count >= 0 && !q.reverse && sure >= q.max_count.to_u64() }

@@ -746,7 +746,7 @@ pub fn Regex.distrust(mut re: Regex, doubt: RegexDoubt, pattern: [u8]) {
     re.facts.wary_everywhere = everywhere
     // macOS has its own idea of what is a letter, and of what lies between two characters, and so has any locale that is not for UTF-8.
     if doubt == .Either || (doubt == .Mac || doubt == .Narrow) && !re.facts.ctype_matters && std.bytes.find_non_ascii(pattern, 0, pattern.len()) == pattern.len() {
-        let bytes = Regex.compile(pattern, re.icase, false) catch { RegexError.Unsupported { .. } => return }
+        let bytes = Regex.compile_as(pattern, re.icase, false, re.basic) catch { RegexError.Unsupported { .. } => return }
         bytes.most_cells = re.most_cells
         re.twin.push(move bytes)
     }

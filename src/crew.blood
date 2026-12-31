@@ -61,11 +61,12 @@ pub const NO_PART: u64 = 0xFFFF_FFFF_FFFF_FFFF
 /// `painted`: the files of a hit, as they are shown.
 pub struct Note { at: u64, part: u64, got: u8, work: u64, heft: u64, counts: Vec<Counted>, painted: Option<Painted> }
 
-/// Trees to compare ahead of a walk under path limits: which round and which piece of it.
-pub struct Errand { round: u64, piece: u64, tasks: Vec<Task>, first: u32, trees: Vec<u8> }
+/// Trees to compare ahead of a walk under path limits: which round and which piece of it. Or commits whose messages are to be read,
+/// 20 bytes each in `ids`.
+pub struct Errand { round: u64, piece: u64, tasks: Vec<Task>, first: u32, trees: Vec<u8>, ids: Vec<u8> }
 
 /// What was found there, and whether something went wrong.
-pub struct Report { round: u64, piece: u64, found: TreeDiffs, done: Vec<(u32, u32)>, trouble: Option<Handoff>, work: u64 }
+pub struct Report { round: u64, piece: u64, found: TreeDiffs, done: Vec<(u32, u32)>, trouble: Option<Handoff>, work: u64, said: Vec<u8> }
 
 /// The side of the one who answers.
 pub linear struct Crew {
@@ -86,6 +87,7 @@ pub linear struct Crew {
 linear struct Kit {
     looker: Looker
     limits: PathSpec
+    sieve: Option<Sieve>
     packs: Vec<str>
     places: Vec<ObjectDir>
     sizes: Sizes
@@ -145,12 +147,12 @@ pub fn Crew.send_out(c: Crew, move e: Errand) { let _ = c.errand_door.send(move 
 pub fn Crew.nudge(c: Crew) { c.offer(Job { ticket: 0, at: 0, trees: [], list: .None, room: 0, part: NO_PART, files: [], sheet: .None }) }
 
 /// One more helper. False when there is no thread to be had.
-pub fn Crew.hire(c: Crew, st: Store, limits: PathSpec, move looker: Looker) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Threads } {
+pub fn Crew.hire(c: Crew, st: Store, limits: PathSpec, sieve: Option<Sieve>, move looker: Looker) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Threads } {
     looker.judge.reader.helps = true
     let own = std.sync.Channel.new<std.sys.Thread<()>>(0)
     let hand = own.sink()
     let kit = Kit {
-        looker: move looker, limits: limits.clone(), packs: c.packs.clone(), places: st.places.clone(), sizes: st.sizes, signals: std.sync.Shared.share(st.signals), jobs: c.jobs.share(), errands: c.errands.share(), paints: c.paints.share(),
+        looker: move looker, limits: limits.clone(), sieve: sieve.clone(), packs: c.packs.clone(), places: st.places.clone(), sizes: st.sizes, signals: std.sync.Shared.share(st.signals), jobs: c.jobs.share(), errands: c.errands.share(), paints: c.paints.share(),
         notes: c.notes.sink(), reports: c.reports.sink(), own: move own,
     }
     let made = std.sys.Thread.spawn(move kit) { move k => k.help() }
@@ -201,6 +203,7 @@ priv fn Kit.work(mut k: Kit, mut maps: Vec<std.ReadMap>) needs { std.sys.Fs } fa
     let st = Store.new(move packs, k.places, k.sizes, k.signals)
     let scout = Scout.new(k.sizes.reader(5_000_000))
     scout.reader.helps = true
+    let strainer: Option<SieveScratch> = .None
     while !st.is_dismissed() {
         let got = std.sync.Shared.with(k.jobs) { x => (try x.recv()).ok() }
         let .Some(j) = got else { return }
@@ -208,6 +211,16 @@ priv fn Kit.work(mut k: Kit, mut maps: Vec<std.ReadMap>) needs { std.sys.Fs } fa
             let next = std.sync.Shared.with(k.errands) { x => x.try_recv().ok() }
             let .Some(e) = next else { break }
             if !st.is_round(e.round) || st.is_dismissed() { continue }
+            if e.ids.len() > 0 {
+                let .Some(sieve) = k.sieve else { continue }
+                if strainer is .None { strainer = .Some(sieve.scratch()) }
+                let .Some(x) = std.mem.replace(mut strainer, .None) else { continue }
+                let (before, said) = (scout.reader.work, Vec.new<u8>())
+                sieve.hear(mut x, mut scout.reader, st, e.ids, mut said)
+                strainer = .Some(move x)
+                let _ = k.reports.send(Report { round: e.round, piece: e.piece, found: TreeDiffs.new(), done: [], trouble: .None, work: scout.reader.work - before, said: move said })
+                continue
+            }
             let _ = k.reports.send(scout.run(st, k.limits, e))
         }
         while true {
@@ -244,6 +257,7 @@ pub fn Looker.do_job(mut w: Looker, st: Store, limits: PathSpec, j: Job) -> Note
     let got = if j.part == NO_PART { w.settle(st, limits, j.trees, j.list, j.room) } else { w.do_part(st, limits, j.trees, j.list, j.at, j.files, mut counts) }
     let work = w.judge.reader.work - before + 1024
     let painted: Option<Painted> = if got == HIT && j.part == NO_PART { w.paint(st, limits, j.trees, st.sizes.look) } else { .None }
+    if painted is .Some(p) { if w.picks && p.is_blank() && !w.judge.reader.is_stopped(st) { painted = .None; got = MISS } }
     // A commit costs something even if it is small.
     Note { at: j.at, part: j.part, got: if painted is .Some(_) && w.judge.reader.is_stopped(st) { OPEN } else { got }, work, heft: if got == HIT && w.weighs { w.heft(st) } else { 0 }, counts: move counts, painted: move painted }
 }
