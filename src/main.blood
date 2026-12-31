@@ -237,7 +237,7 @@ pub fn respond(args: [str], screen: Option<view Screen>) -> u8
     // Whoever was reading has had enough.
     if first is .Err(e) { if e.why == HALTED { sink.speak(); return sink.failed } }
     match first {
-        .Ok(code) => { sink.speak(); code },
+        .Ok(code) => { sink.speak(); sink.warn(); code },
         // Too late to start over, so not even PICKAXE_NO_GIT can keep git out.
         .Err(e) => { if !sink.started { fail e }; run_git_from(args, sink.sent, sink.sum, screen) },
     }

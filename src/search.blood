@@ -13,8 +13,18 @@ pub struct Place {
     vars: Option<Vec<str>> = .None
 }
 
-/// What git printed, byte for byte.
-pub struct GitSaid { ok: bool, out: std.bytes.Bytes, quiet: bool, err: str }
+/// What git printed, byte for byte. `needed`: the limit it would have taken where there were too many files for renames; to say so is still quiet.
+pub struct GitSaid { ok: bool, out: std.bytes.Bytes, quiet: bool, err: str, needed: u64 }
+
+/// What git says at the end when there were too many files to look for renames, up to the limit that it would have taken, and behind that.
+const CROWDED: str = "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your diff.renameLimit variable to at least "
+const CROWDED_END: str = " and retry the command.\n"
+
+/// That limit, if it is all that git has said.
+priv fn limit_needed(err: str) -> u64 {
+    if !err.starts_with(CROWDED) || !err.ends_with(CROWDED_END) || err.len() < CROWDED.len() + CROWDED_END.len() { return 0 }
+    std.num.parse_u64(err[CROWDED.len()..err.len() - CROWDED_END.len()]) ?? 0
+}
 
 pub fn git_command(dir: str, args: [str], vars: Option<Vec<str>>) -> std.sys.Command {
     let cmd = std.sys.command("git")
@@ -38,7 +48,9 @@ pub fn read_all(move child: std.sys.IoChild, input: [u8]) -> GitSaid needs { std
     while (child.read_stdout_some(mut out) ?? 0) > 0 {}
     try {
         let end = std.sys.IoChild.close(move child)?
-        GitSaid { ok: end.status == .Code { code: 0 }, out: move out, quiet: end.stderr.is_empty(), err: lossy(end.stderr) }
+        let err = lossy(end.stderr)
+        let needed = limit_needed(err)
+        GitSaid { ok: end.status == .Code { code: 0 }, out: move out, quiet: err.is_empty() || needed > 0, err: move err, needed }
     } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
 }
 
@@ -104,9 +116,11 @@ pub struct Sink {
     failed: u8
     /// What git says about the settings, before anything else. A git that takes over says it itself.
     word: str
+    /// The limit that git would have taken for renames, if some commit had too many files, for the very end.
+    needed: u64
 }
 
-pub fn Sink.new() -> Sink { Sink { out: std.bytes.Bytes.new(), started: false, closed: false, known: 0, sent: 0, sum: 0, failed: 0, word: "" } }
+pub fn Sink.new() -> Sink { Sink { out: std.bytes.Bytes.new(), started: false, closed: false, known: 0, sent: 0, sum: 0, failed: 0, word: "", needed: 0 } }
 
 pub fn Sink.speak(mut s: Sink) needs { std.sys.Stdio } { if !s.word.is_empty() { std.sys.Stdio.eprintln(s.word); s.word = "" } }
 
@@ -699,7 +713,7 @@ pub fn Finder.show_some(
         }
     }
     if f.sieve is .Some(_) { f.sift(h, st, mut found, workers)? }
-    f.complain(q, batch, found, if shower is .Some(s) { q.max_count - s.shown } else { 0 })?
+    f.complain(q, batch, found, q.max_count - (if shower is .Some(s) { s.shown } else { hits.len().to_i64() }))?
     let trouble = ""
     if f.doubtful.len() > 0 && q.git_does.is_empty() && q.max_count >= 0 && !q.reverse {
         // Behind the last hit that is wanted nobody has to be asked, and no program run that may fail.
@@ -755,7 +769,7 @@ priv fn Finder.sift(mut f: Finder, h: History, st: Store, mut found: Vec<u32>, w
 priv fn Finder.complain(mut f: Finder, q: Query, batch: [u32], found: [u32], left: i64) fails { Handoff } {
     if f.crowded.len() == 0 { return }
     let limited = q.max_count >= 0 && !q.reverse && !f.exact
-    if !q.git_does.is_empty() || (limited && (left <= 0 || f.doubtful.len() > 0)) { fail Handoff { why: "there are too many files to look for renames" } }
+    if (q.git_drops && !q.by_letter) || (limited && (q.git_drops || left <= 0 || f.doubtful.len() > 0)) { fail Handoff { why: "there are too many files to look for renames" } }
     // Which of the hits are shown is only known afterwards, see `show_some`.
     if limited && q.shape.picks() { return }
     let behind: Set<u32> = Set.new()
@@ -773,13 +787,11 @@ pub fn Finder.cut(f: Finder, q: Query, mut hits: Vec<u32>) {
     if q.max_count >= 0 && !q.reverse && !q.git_drops && f.sure == hits.len() { hits.truncate(q.max_count.to_u64()) }
 }
 
-/// Says what git says at the end when there were too many files for renames.
-pub fn Finder.warn(f: Finder, mut sink: Sink) needs { std.sys.Stdio } {
-    if f.needed == 0 || sink.closed { return }
-    sink.speak()
-    std.sys.Stdio.eprintln("warning: exhaustive rename detection was skipped due to too many files.")
-    std.sys.Stdio.eprintln("warning: you may want to set your diff.renameLimit variable to at least ${f.needed} and retry the command.")
-}
+/// Takes note of what git says at the end when there were too many files for renames.
+pub fn Finder.warn(f: Finder, mut sink: Sink) { if !sink.closed { sink.needed = std.num.max(sink.needed, f.needed) } }
+
+/// Says it. Everything is printed by then, and nobody else will take over any more.
+pub fn Sink.warn(s: Sink) needs { std.sys.Stdio } { if s.needed > 0 && !s.closed { std.sys.Stdio.write_err_bytes("$CROWDED${s.needed}$CROWDED_END") ?? () } }
 
 /// Texts of which every hit holds at least one; none when nothing is known.
 pub fn Probe.texts(p: Probe) -> Vec<Vec<u8>> {
@@ -1310,6 +1322,7 @@ pub fn join_shown(dir: str, args: [str], vars: Option<Vec<str>>, lines: [u8], fo
     if said.len() > 1 && said.any({ s => s.out.is_empty() }) { said = [run_and_read(dir, args, lines, vars)?] }
     if said.any({ s => !s.ok || !s.quiet }) { fail Handoff { why: "git log did not take the commits" } }
     let printer = Printer.new(0)
+    for s in said { sink.needed = std.num.max(sink.needed, s.needed) }
     for s in said { if format is .Some(f) { printer.add_foreign(f, s.out, mut sink.out) } else { sink.out.push_bytes(s.out) } }
     sink.flush()
     sink.failed

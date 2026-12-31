@@ -503,7 +503,7 @@ priv fn may_look(q: Query, question: Question, way: str) -> bool {
     if q.reverse && (q.max_count <= 0 || q.max_count > 256 || !q.git_does.is_empty()) { return false }
     // A stretch of the history is looked through to its end, and then all hits are there for git to show or to drop.
     let whole = is_whole(q, question)
-    (way.is_empty() || way == "newest") && (whole || !q.git_drops) && (whole || q.max_count > 0 || q.git_does.is_empty()) && question.bases_of.len() == 0 && question.tip_flags.len() > 0 && !(q.full_diff && !question.limits.is_empty())
+    (way.is_empty() || way == "newest") && (whole || !q.git_drops || q.by_letter) && (whole || q.max_count > 0 || q.git_does.is_empty()) && question.bases_of.len() == 0 && question.tip_flags.len() > 0 && !(q.full_diff && !question.limits.is_empty())
 }
 
 /// Answers a question from the newest commits, if there are enough hits among them.
@@ -548,8 +548,13 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let looker = Looker.new(finder.case, finder.converts, st.sizes)
     finder.case.options.attrs = .None
     looker.weighs = !q.git_does.is_empty()
-    if q.paints() { looker.painter = .Some(Painter.new(q, place, names, from)?) }
     looker.picks = q.shape.picks()
+    if q.paints() || looker.picks {
+        let p = Painter.new(q, place, names, from)?
+        // When git shows them nothing is wanted but whether there is anything to show.
+        if !q.paints() { p.shape.show_nothing() }
+        looker.painter = .Some(move p)
+    }
     let l = Newest {
         commits: move commits, walk: move walk, options: o, queue: [], places: [], ranks: [], walked: false, cut_short: false, chunk: if question.limits.is_empty() { 8 } else { 1 }, refusal: .None, passed: 0, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
         front: Front { state: [], at: 0, hits: 0 }, told: 0, waiting: 0, hits: [], looker: move looker,
@@ -725,7 +730,7 @@ priv fn Newest.end(
     if !over && l.broken { return .None }
     // Nothing to show, but git should still get to complain about its options.
     let (none, any) = (l.hits.len() == 0, if l.queue.len() > 0 { l.queue[0] } else { NONE })
-    if !q.git_does.is_empty() && none && (q.max_count >= 0 || any == NONE) { return .None }
+    if !q.git_does.is_empty() && none && any == NONE { return .None }
     // Without a hit there may still be something to say about names and formats.
     if q.git_does.is_empty() && shower is .None { let _ = Shower.new(q, style, place, st, names, from, question.refs, [], mut r)? }
     watch.lap("done")
@@ -799,7 +804,7 @@ priv fn Newest.deliver(
             shows.add(l.commits.id(list[k].to_u64()), if at[k] < l.hefts.len() { l.hefts[at[k]] } else { 0 })
         }
         finder.sure += list.len()
-        over = q.has_enough(finder.sure)
+        over = q.has_settled(finder.sure)
     } else {
         let painted: Vec<Option<Painted>> = []
         for i in at { painted.push(if i < l.shown.len() { std.mem.replace(mut l.shown[i], .None) } else { .None }) }
