@@ -48,7 +48,7 @@ def alike(want, got):
     return a[:-1] == b[:-1] and len(b[-1].split()) == 1 == len(b[1].split()) if len(a) == len(b) == 3 else False
 
 
-def lines_alike(rng, repo, top, path + "-lines", env, ours, theirs, seed, tally):
+def lines_alike(rng, repo, top, path, env, ours, theirs, seed, tally):
     lines, wrong = [], 0
     while len(lines) < 250:
         args = [a.decode("latin-1") for a in walks.question(rng, len(repo.commits)).args]
