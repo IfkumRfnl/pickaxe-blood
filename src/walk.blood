@@ -26,6 +26,9 @@ pub struct WalkOptions {
     min_parents: u64 = 0
     /// `--no-merges` makes this 1.
     max_parents: u64 = std.u64.MAX
+    /// `--left-only` and `--right-only`.
+    left_only: bool = false
+    right_only: bool = false
 }
 
 /// What a walk asks about commits, which it knows by number. How they are found and compared is
@@ -80,6 +83,8 @@ pub struct Walk {
     first_parent: bool
     /// Something is excluded: then git makes the whole list before it shows anything.
     limited: bool
+    /// Some commits were named as the left side of `A...B`.
+    sided: bool
     /// The commits that were named to be excluded.
     bottoms: Vec<u32>
     /// The commits whose files it asked about, together with those of their parents.
@@ -265,6 +270,7 @@ priv fn Walk.limit<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
 /// `get_commit_action`, for what can be told without the message.
 priv fn Walk.wanted<S: Commits>(w: Walk, s: S, o: WalkOptions, c: u64) -> bool {
     if w.has(c, UNINTERESTING) { return false }
+    if if w.has(c, LEFT) { o.right_only } else { o.left_only } { return false }
     if o.min_age != -1 && s.date(c) > o.min_age { return false }
     let n = w.parent_count(s, c)
     if n < o.min_parents || n > o.max_parents { return false }
@@ -276,7 +282,7 @@ priv fn Walk.wanted<S: Commits>(w: Walk, s: S, o: WalkOptions, c: u64) -> bool {
 pub fn Walk.start<S: Commits>(s: S, tips: [Tip], read: [u32], o: WalkOptions) -> Walk {
     let n = s.size()
     let w = Walk {
-        flags: Vec.filled(n, 0), only: Vec.filled(n, NONE), first_parent: o.first_parent, limited: false, bottoms: [], asked: [], heap: [], counter: 0, lowest: std.i64.MAX,
+        flags: Vec.filled(n, 0), only: Vec.filled(n, NONE), first_parent: o.first_parent, limited: o.left_only || o.right_only, sided: tips.any({ t => (t.flags & LEFT) != 0 }), bottoms: [], asked: [], heap: [], counter: 0, lowest: std.i64.MAX,
         out: [], list: [], slop: SLOP, date: std.i64.MAX, cached: NONE,
     }
     for c in read { w.set(c.to_u64(), PARSED) }
@@ -327,6 +333,9 @@ pub fn Walk.step<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
     if w.wanted(s, o, c.to_u64()) { w.out.push(c) }
     true
 }
+
+/// The flags of these commits, or nothing when there is no left side.
+pub fn Walk.sides(w: Walk, list: [u32]) -> Vec<u8> { if w.sided { [w.flags[c.to_u64()] for c in list] } else { [] } }
 
 /// The commits git would look at, in git's order. `sums` is empty without path limits, see
 /// `AllCommits.sums`.
@@ -391,22 +400,4 @@ pub fn path_sums(h: History, visited: [u32], edge: [(u32, u64)], inside: [u8]) -
         sums[c] = (if from == NONE { 0 } else { sums[from.to_u64()] }) + pair_sum(h, c, inside, mut known)
     }
     sums
-}
-
-/// The merge bases of two commits: common ancestors that no other common ancestor descends from.
-pub fn merge_bases(h: History, a: u32, b: u32) -> Vec<u32> {
-    let mark: Vec<u8> = Vec.filled(h.len(), 0)
-    mark[a.to_u64()] |= 1
-    mark[b.to_u64()] |= 2
-    let out: Vec<u32> = []
-    let c = std.num.max(a.to_u64(), b.to_u64()) + 1
-    while c > 0 {
-        c -= 1
-        if mark[c] == 0 { continue }
-        if mark[c] == 3 { out.push(c.to_u32()) }
-        let down: u8 = if mark[c] >= 3 { 7 } else { mark[c] }
-        let ps = h.parents_of(c)
-        for n in 0..ps.len() / 4 { mark[nth(ps, n).to_u64()] |= down }
-    }
-    out
 }

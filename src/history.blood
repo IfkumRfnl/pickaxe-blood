@@ -41,15 +41,6 @@ pub fn History.len(h: History) -> u64 { h.dates.size() / 8 }
 @inline
 pub fn History.date(h: History, c: u64) -> i64 { h.dates.time(c) }
 
-/// Whether some commit is older than its parent.
-pub fn History.has_odd_dates(h: History) -> bool {
-    for c in 0..h.len() {
-        let ps = h.parents_of(c)
-        for n in 0..ps.len() / 4 { if h.date(nth(ps, n).to_u64()) > h.date(c) { return true } }
-    }
-    false
-}
-
 @inline
 pub fn History.parents_of(h: History, c: u64) -> [u8] {
     let from: u64 = if c == 0 { 0 } else { h.parent_ends.at(c - 1).to_u64() }

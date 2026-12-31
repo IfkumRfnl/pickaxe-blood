@@ -1,0 +1,310 @@
+/// Where the two sides of `A...B` part: a port of what git's commit-reach.c does to find it. It paints the ancestors of both
+/// sides, from the top down, until everything it has still to look at is common. Where that ends has changed twice, and which of
+/// the common commits are ancestors of others is found in one of two ways.
+///
+/// The answer alone would be easier to have. But all commits that git reads on the way count as read when its walk begins, and in a
+/// history with odd dates that shows, see `Walk.start`. So this reads the same ones, no more and no fewer.
+namespace pickaxe
+
+const SIDE_A: u8 = 1
+const SIDE_B: u8 = 2
+/// An ancestor of something that is common.
+const STALE: u8 = 4
+const FOUND: u8 = 8
+const WAITS: u8 = 16
+
+/// The number of a commit that the commit-graph has none for: it comes before all that have one.
+const UNNUMBERED: u64 = 0x7FFF_FFFF_FFFF_FFFF
+
+/// When the way down ends.
+@derive(Copy, Eq)
+pub enum Descent {
+    /// Up to git 2.54: as soon as all that wait are stale. A commit may wait several times.
+    AllStale
+    /// 2.55: once the last one is done with that was not stale when it was put there.
+    LastFresh
+    /// Since 2.56: also as soon as one side has nothing left, where the numbers of the commit-graph say that this is enough.
+    SideDone
+}
+
+/// `version` is git's, 2098 for 2.98.
+pub fn Descent.of(version: u64) -> Descent { if version < 2_055 { .AllStale } else if version == 2_055 { .LastFresh } else { .SideDone } }
+
+/// The way down from one commit and some others.
+struct Fork {
+    s: LazyCommits
+    descent: Descent
+    /// What the commit-graph has: a number for each commit, and whether that is a date.
+    numbered: bool
+    dated: bool
+    flags: Vec<u8>
+    /// Those that wait: number, date, the order in which they came, the commit. The last one of all that are not stale, see `.LastFresh`.
+    queue: std.BinaryHeap<(u64, i64, u64, u32)>
+    came: u64
+    last: u32
+    /// How often each commit waits, and how many are waiting that are not stale. For `.SideDone` those of one side, of the other and of both.
+    waits: Vec<u32>
+    fresh: u64
+    of_a: u64
+    of_b: u64
+    of_both: u64
+}
+
+/// `dated`: git may use the dates in the commit-graph as numbers.
+priv fn Fork.new(move s: LazyCommits, descent: Descent, dated: bool) -> Fork {
+    let top = s.layers.len()
+    let numbered = top > 0 && s.layers[top - 1].count > 0 && s.layers[top - 1].level(0) != 0
+    let all = dated && top > 0 && !s.layers.any({ g => g.offsets == 0 })
+    Fork { s: move s, descent, numbered, dated: all, flags: [], queue: std.BinaryHeap.new(), came: 0, last: NONE, waits: [], fresh: 0, of_a: 0, of_b: 0, of_both: 0 }
+}
+
+priv fn Fork.make_room(mut f: Fork) { while f.flags.len() < f.s.size() { f.flags.push(0); f.waits.push(0) } }
+
+/// Reads a commit. Its parents have a number then.
+priv fn Fork.read(mut f: Fork, c: u32) needs { std.sys.Fs } fails { Handoff } { f.s.read(c.to_u64())?; f.make_room() }
+
+priv fn Fork.number(f: Fork, c: u32) -> u64 { f.s.generation(c.to_u64(), f.dated) }
+
+/// Counts one that waits, or no longer does.
+priv fn Fork.count(mut f: Fork, flags: u8, more: bool) {
+    let side = flags & (SIDE_A | SIDE_B | STALE)
+    let step = if more { 1u64 } else { std.u64.MAX }
+    if side == SIDE_A { f.of_a = f.of_a.wrapping_add(step) }
+    if side == SIDE_B { f.of_b = f.of_b.wrapping_add(step) }
+    if side == SIDE_A | SIDE_B { f.of_both = f.of_both.wrapping_add(step) }
+}
+
+/// Paints a commit that has been read and puts it in the queue. `by_date`: dates alone say what comes next.
+priv fn Fork.put(mut f: Fork, c: u32, paint: u8, by_date: bool) {
+    let k = c.to_u64()
+    let before = f.flags[k]
+    let after = before | paint
+    f.flags[k] = after
+    match f.descent {
+        .AllStale => {
+            if (after & STALE) == 0 { f.fresh += 1 } else if (before & STALE) == 0 { f.fresh -= f.waits[k].to_u64() }
+            f.waits[k] += 1
+        },
+        .LastFresh => {
+            if (before & WAITS) != 0 { return }
+            f.flags[k] |= WAITS
+            if (after & STALE) == 0 && (f.last == NONE || !f.is_behind(f.last, c, by_date)) { f.last = c }
+        },
+        .SideDone => {
+            if (before & WAITS) != 0 { f.count(before, false); f.count(after, true); return }
+            f.flags[k] |= WAITS
+            f.count(after, true)
+        },
+    }
+    f.came += 1
+    f.queue.push((if by_date { 0 } else { f.number(c) }, f.s.date(k), std.u64.MAX - f.came, c))
+}
+
+/// Whether `a` comes after `b`.
+priv fn Fork.is_behind(f: Fork, a: u32, b: u32, by_date: bool) -> bool {
+    let (x, y) = if by_date { (0u64, 0u64) } else { (f.number(a), f.number(b)) }
+    if x != y { x < y } else { f.s.date(a.to_u64()) < f.s.date(b.to_u64()) }
+}
+
+/// `paint_down_to_common`: the common ancestors of `one` and any of the others, in the order in which they are found, as far as git finds
+/// them. `least`: no commit with a smaller number is of interest, or 0.
+priv fn Fork.descend(mut f: Fork, one: u32, others: [u32], least: u64) -> Vec<u32> needs { std.sys.Fs } fails { Handoff } {
+    f.queue.clear()
+    f.came = 0
+    f.last = NONE
+    f.fresh = 0
+    f.of_a = 0
+    f.of_b = 0
+    f.of_both = 0
+    let out: Vec<u32> = []
+    if others.len() == 0 { f.flags[one.to_u64()] |= SIDE_A; return [one] }
+    let by_date = least == 0 && !f.dated && f.descent != .SideDone
+    // Below this number a commit comes after all that descend from it.
+    let ceiling: u64 = if f.dated { UNNUMBERED } else { 0x3FFF_FFFF }
+    let before = UNNUMBERED
+    f.put(one, SIDE_A, by_date)
+    for c in others { f.put(c, SIDE_B, by_date) }
+    while true {
+        if f.descent == .AllStale && f.fresh == 0 || f.descent == .LastFresh && f.last == NONE { break }
+        let .Some(next) = f.queue.pop() else { break }
+        let c = next.3
+        let k = c.to_u64()
+        let number = f.number(c)
+        if least > 0 && number > before { fail Handoff { why: "the numbers of the commit-graph are not in order" } }
+        before = number
+        if number < least { break }
+        let flags = f.flags[k]
+        match f.descent {
+            .AllStale => { f.waits[k] -= 1; if (flags & STALE) == 0 { f.fresh -= 1 } },
+            .LastFresh => { f.flags[k] &= ~WAITS; if f.last == c { f.last = NONE } },
+            .SideDone => {
+                f.flags[k] &= ~WAITS
+                if f.of_both == 0 && (f.of_a == 0 && f.of_b == 0 || (f.of_a == 0 || f.of_b == 0) && number < ceiling) { break }
+                f.count(flags, false)
+            },
+        }
+        let paint = flags & (SIDE_A | SIDE_B | STALE)
+        if paint == SIDE_A | SIDE_B {
+            if (flags & FOUND) == 0 { f.flags[k] |= FOUND; out.push(c) }
+            paint |= STALE
+        }
+        for n in 0..f.s.parent_count(k) {
+            let p = f.s.parent(k, n)
+            if (f.flags[p.to_u64()] & paint) == paint { continue }
+            f.read(p)?
+            f.put(p, paint, by_date)
+        }
+    }
+    f.by_date(mut out)
+    out
+}
+
+/// Newest first; those of the same date stay as they are.
+priv fn Fork.by_date(f: Fork, mut list: Vec<u32>) { list.sort_by { x, y => f.s.date(y.to_u64()).cmp(f.s.date(x.to_u64())) } }
+
+priv fn Fork.wash(mut f: Fork) { for i in 0..f.flags.len() { f.flags[i] = 0; f.waits[i] = 0 } }
+
+/// Every merge base of two commits, in git's order.
+priv fn Fork.bases(mut f: Fork, a: u32, b: u32) -> Vec<u32> needs { std.sys.Fs } fails { Handoff } {
+    f.make_room()
+    if a == b { return [a] }
+    f.read(a)?
+    f.read(b)?
+    f.wash()
+    let list = f.descend(a, [b], 0)?
+    list.retain { c => (f.flags[c.to_u64()] & STALE) == 0 }
+    if list.len() < 2 { return list }
+    f.wash()
+    let some = list.any { c => f.number(c) < UNNUMBERED }
+    let left = if f.numbered && some { f.independent_by_number(list)? } else { f.independent(list)? }
+    f.by_date(mut left)
+    left
+}
+
+/// `remove_redundant_no_gen`: those of them that are not ancestors of others, found by going down from each.
+priv fn Fork.independent(mut f: Fork, list: [u32]) -> Vec<u32> needs { std.sys.Fs } fails { Handoff } {
+    let gone: Vec<bool> = Vec.filled(list.len(), false)
+    for i in 0..list.len() {
+        if gone[i] { continue }
+        let least = f.number(list[i])
+        let others: Vec<u32> = []
+        let at: Vec<u64> = []
+        for j in 0..list.len() {
+            if i == j || gone[j] { continue }
+            others.push(list[j])
+            at.push(j)
+            least = std.num.min(least, f.number(list[j]))
+        }
+        let _ = f.descend(list[i], others, least)?
+        if (f.flags[list[i].to_u64()] & SIDE_B) != 0 { gone[i] = true }
+        for j in 0..others.len() { if (f.flags[others[j].to_u64()] & SIDE_A) != 0 { gone[at[j]] = true } }
+        f.wash()
+    }
+    [list[i] for i in 0..list.len() if !gone[i]]
+}
+
+/// `remove_redundant_with_gen`: the same in one go, where the commit-graph numbers the commits.
+priv fn Fork.independent_by_number(mut f: Fork, list: [u32]) -> Vec<u32> needs { std.sys.Fs } fails { Handoff } {
+    let order = list.to_vec()
+    f.by_number(mut order)
+    let lowest: u64 = 0
+    let least = f.number(order[0])
+    let starts: Vec<u32> = []
+    for c in list {
+        f.flags[c.to_u64()] |= FOUND
+        for n in 0..f.s.parent_count(c.to_u64()) {
+            let p = f.s.parent(c.to_u64(), n)
+            f.read(p)?
+            if (f.flags[p.to_u64()] & STALE) == 0 { f.flags[p.to_u64()] |= STALE; starts.push(p) }
+        }
+    }
+    f.by_number(mut starts)
+    // The way it goes then is up to the sorting of the C library.
+    for i in 1..starts.len() { if !f.is_behind(starts[i - 1], starts[i], false) { fail Handoff { why: "two commits have the same number and date" } } }
+    for c in starts { f.flags[c.to_u64()] &= ~STALE }
+    let left = list.len()
+    let stack: Vec<u32> = []
+    let i = starts.len()
+    while i > 0 && left > 1 {
+        i -= 1
+        stack.clear()
+        stack.push(starts[i])
+        f.flags[starts[i].to_u64()] |= STALE
+        while stack.len() > 0 {
+            let c = stack[stack.len() - 1]
+            let k = c.to_u64()
+            f.read(c)?
+            if (f.flags[k] & FOUND) != 0 {
+                f.flags[k] &= ~FOUND
+                left -= 1
+                if left <= 1 { break }
+                if c == order[lowest] {
+                    while lowest < order.len() - 1 && (f.flags[order[lowest].to_u64()] & STALE) != 0 { lowest += 1 }
+                    least = f.number(order[lowest])
+                }
+            }
+            let next = NONE
+            if f.number(c) >= least {
+                for n in 0..f.s.parent_count(k) { let p = f.s.parent(k, n); if (f.flags[p.to_u64()] & STALE) == 0 { next = p; break } }
+            }
+            if next == NONE { let _ = stack.pop() ?? NONE } else { f.flags[next.to_u64()] |= STALE; stack.push(next) }
+        }
+    }
+    [c for c in list if (f.flags[c.to_u64()] & STALE) == 0]
+}
+
+/// Smallest number first, and the oldest first among equals.
+priv fn Fork.by_number(f: Fork, mut list: Vec<u32>) {
+    list.sort_by { x, y =>
+        let c = f.number(x).cmp(f.number(y))
+        if c is .Equal { f.s.date(x.to_u64()).cmp(f.s.date(y.to_u64())) } else { c }
+    }
+}
+
+/// The commits that a command line names, 20 bytes each, with their flags for the walk, and those that git has read by then.
+pub struct Named {
+    ids: Vec<u8>
+    flags: Vec<u8>
+    /// Pairs of them that are the two sides of an `A...B`.
+    sides: Vec<(u64, u64)>
+    passed: Vec<u8>
+    /// What there is to know about some of the last ones, as `Scout.note` writes it down, so that nobody has to unpack them again.
+    notes: Vec<u8>
+}
+
+pub fn Named.new() -> Named { Named { ids: [], flags: [], sides: [], passed: [], notes: [] } }
+
+pub fn Named.add(mut x: Named, id: [u8], flags: u8) { x.ids.push_bytes(id); x.flags.push(flags) }
+
+/// Whether all commits that these lead to are for certain on the same side of `A...B`: then no two of them can have the same change on both.
+pub fn Named.is_one_sided(x: Named) -> bool {
+    let gone = Oids.new()
+    for i in 0..x.flags.len() { if (x.flags[i] & UNINTERESTING) != 0 { let _ = gone.add(x.ids, i * 20) } }
+    let (left, right) = (false, false)
+    for i in 0..x.flags.len() {
+        if gone.find(x.ids, i * 20) != NONE { continue }
+        if (x.flags[i] & LEFT) != 0 { left = true } else { right = true }
+    }
+    !(left && right)
+}
+
+/// Puts in front of the two sides of each `A...B` what they have in common, as git does. That is excluded, and wanted where the two
+/// are excluded.
+pub fn Named.part(mut x: Named, st: Store, graph: [GraphLayer], version: u64, dated: bool) needs { std.sys.Fs } fails { Handoff } {
+    if x.sides.len() == 0 { return }
+    if graph.len() > 0 && graph[graph.len() - 1].count == 0 { fail Handoff { why: "a layer of the commit-graph is empty" } }
+    let all = PathSpec.none()
+    let f = Fork.new(LazyCommits.new(st, all, false, graph.to_vec(), std.u64.MAX, 1), Descent.of(version), dated)
+    let ids = std.mem.take(mut x.ids)
+    let flags = std.mem.take(mut x.flags)
+    for i in 0..flags.len() {
+        for two in x.sides {
+            if two.0 != i { continue }
+            let (a, b) = (f.s.name(ids, two.0 * 20), f.s.name(ids, two.1 * 20))
+            for c in f.bases(a, b)? { x.add(f.s.id(c.to_u64()), flags[two.1] ^ (UNINTERESTING | BOTTOM)) }
+        }
+        x.add(ids[i * 20..i * 20 + 20], flags[i])
+    }
+    x.sides.clear()
+    f.s.write_down(mut x.passed, mut x.notes)
+}

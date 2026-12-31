@@ -152,11 +152,14 @@ pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, graph: [GraphLayer],
         if i >= name.len() { break }
         let op = name.byte(i)
         i += 1
+        // To the commit that a tag names, and that is where this is already.
+        let peel = if op == '^' { ["{commit}", "{}", "{object}"].any { x => name[i..].starts_with(x) } } else { false }
         let n: u64 = 0
         let digits: u64 = 0
-        while i < name.len() && name.byte(i) >= '0' && name.byte(i) <= '9' && digits < 9 { n = n * 10 + (name.byte(i) - '0').to_u64(); i += 1; digits += 1 }
+        if peel { i = (name.find_from("}", i) ?? i) + 1 }
+        while !peel && i < name.len() && name.byte(i) >= '0' && name.byte(i) <= '9' && digits < 9 { n = n * 10 + (name.byte(i) - '0').to_u64(); i += 1; digits += 1 }
         if i < name.len() && name.byte(i) != '^' && name.byte(i) != '~' { fail Handoff { why: "the revision $name is not simple" } }
-        if digits == 0 { n = 1 }
+        if digits == 0 && !peel { n = 1 }
         if op == '^' && n == 0 { continue }
         let left: u64 = if op == '~' { n } else { 1 }
         while left > 0 {
@@ -174,4 +177,50 @@ pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, graph: [GraphLayer],
         }
     }
     oid
+}
+
+/// Adds the commits of `A..B`, `A...B`, `^A`, `A^@`, `A^!`, `A^-2` or a plain name. Answers the word that git then makes sure is no file.
+pub fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, graph: [GraphLayer], text: str, flags: u8, mut x: Named) -> str needs { std.sys.Fs } fails { Handoff } {
+    let dots = text.find("..") ?? text.len()
+    let against = flags ^ (UNINTERESTING | BOTTOM)
+    if dots < text.len() {
+        if text == ".." { fail Handoff { why: ".. is no revision" } }
+        let both = dots + 2 < text.len() && text.byte(dots + 2) == '.'
+        let a: str = text[0..dots].clone()
+        let b: str = text[(if both { dots + 3 } else { dots + 2 })..].clone()
+        let one = resolve_commit(mut r, st, refs, graph, if a.is_empty() { "HEAD" } else { a }, mut x.passed)?
+        let two = resolve_commit(mut r, st, refs, graph, if b.is_empty() { "HEAD" } else { b }, mut x.passed)?
+        if both { x.sides.push((x.flags.len(), x.flags.len() + 1)) }
+        x.add(one, if both { flags | LEFT } else { against })
+        x.add(two, flags)
+        return text.clone()
+    }
+    let not = text.starts_with("^")
+    let name: str = if not { text[1..].clone() } else { text.clone() }
+    let (own, other) = if not { (against, flags) } else { (flags, against) }
+    // What stands behind the name: the parents alone, or it without them, or without one of them.
+    let end = std.num.min(std.num.min(name.find("^@") ?? name.len(), name.find("^!") ?? name.len()), name.find("^-") ?? name.len())
+    let base: str = name[0..end].clone()
+    let oid = resolve_commit(mut r, st, refs, graph, base, mut x.passed)?
+    if end < name.len() {
+        let what = name.byte(end + 1)
+        let digits: str = name[end + 2..].clone()
+        let only = if what == '-' && !digits.is_empty() { if is_plain_number(digits) { std.num.parse_u64(digits) ?? 0 } else { 0 } } else { 1 }
+        if only == 0 || (what != '-' && !digits.is_empty()) { fail Handoff { why: "the revision $text is not simple" } }
+        let links: Vec<u8> = []
+        commit_links(r.data[r.load_oid(st, oid)?], mut links)?
+        r.tidy()
+        let count = links.len() / 20 - 1
+        if what == '-' && only > count { fail Handoff { why: "there is no revision $text" } }
+        for k in 1..=count { if what != '-' || k == only { x.add(links[k * 20..k * 20 + 20], if what == '@' { own } else { other }) } }
+        // Whether there is a file with that name git does not ask then.
+        if what == '@' { return "" }
+    }
+    x.add(oid, own)
+    base
+}
+
+priv fn is_plain_number(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    s.len() > 0 && s.len() < 9
 }

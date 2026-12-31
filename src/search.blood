@@ -181,10 +181,11 @@ pub struct Question {
     /// The commits to start from, 20 bytes each, with their flags for the walk.
     tip_ids: Vec<u8>
     tip_flags: Vec<u8>
-    /// Pairs of them whose merge bases are excluded.
+    /// Always empty: what the two sides of `A...B` have in common is among the commits above.
     bases_of: Vec<(u64, u64)>
-    /// Commits that were read on the way to these.
+    /// Commits that were read on the way to these, and what some of them hold, see [[Named]].
     passed: Vec<u8>
+    notes: Vec<u8>
     limits: PathSpec
     walk: WalkOptions
 }
@@ -192,8 +193,9 @@ pub struct Question {
 /// Whether this is about a stretch of the history that has an end: something is excluded, or all before some day.
 pub fn Question.is_stretch(x: Question) -> bool { x.walk.max_age != -1 || x.tip_flags.any { f => (f & UNINTERESTING) != 0 } }
 
-/// Whether a name leads back over so many commits that the commit-graph is worth opening for it.
+/// Whether a name leads back over so many commits that the commit-graph is worth opening for it, or `A...B` along both sides.
 priv fn goes_far(name: str) -> bool {
+    if name.contains("...") { return true }
     for i in 0..name.len() { if name.byte(i) == '~' && i + 2 < name.len() && name.byte(i + 1) >= '1' && name.byte(i + 1) <= '9' && name.byte(i + 2) >= '0' && name.byte(i + 2) <= '9' { return true } }
     false
 }
@@ -224,10 +226,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
 
     // Names to commits, and bare words to paths.
     let paths: Vec<str> = q.paths.clone()
-    let tip_ids: Vec<u8> = []
-    let tip_flags: Vec<u8> = []
-    let bases_of: Vec<(u64, u64)> = []
-    let passed: Vec<u8> = []
+    let named = Named.new()
     let every: Vec<Ref> = []
     if q.revs.any({ a => a.kind != .Name }) { every = refs.all()? }
     for n in 0..q.revs.len() {
@@ -237,13 +236,14 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
             let text = a.text.clone()
             let word: str = if text.starts_with("^") { text[1..].clone() } else { text.clone() }
             let word_is_path = !q.dashdash && path_exists(join(place.dir, word))
-            let as_rev = try { r.name_tips(st, refs, graph, text, flags, mut tip_ids, mut tip_flags, mut bases_of, mut passed)?; "" } catch { Handoff { why } => why.clone() }
+            let no_file = ""
+            let as_rev = try { no_file = r.name_tips(st, refs, graph, text, flags, mut named)?; "" } catch { Handoff { why } => why.clone() }
             if as_rev.is_empty() {
-                if word_is_path { fail Handoff { why: "$text is both a revision and a file" } }
+                if word_is_path || (!q.dashdash && !no_file.is_empty() && no_file != word && path_exists(join(place.dir, no_file))) { fail Handoff { why: "$text is both a revision and a file" } }
                 continue
             }
             // Without `--`, everything from the first word that is no revision on is a path.
-            if q.dashdash || !word_is_path || text.starts_with("^") || !(as_rev.starts_with("there is no revision") || as_rev.ends_with("is not simple")) { fail Handoff { why: as_rev } }
+            if q.ignores_missing || q.dashdash || !word_is_path || text.starts_with("^") || !(as_rev.starts_with("there is no revision") || as_rev.ends_with("is not simple")) { fail Handoff { why: as_rev } }
             if (as_rev.ends_with("is not simple") && may_be_revision(refs, word)?) || looks_described(word) { fail Handoff { why: as_rev } }
             if q.before_options > n { fail Handoff { why: "an option comes after a path" } }
             for k in n..q.revs.len() {
@@ -252,21 +252,28 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
             }
             break
         }
-        let first = tip_ids.len() / 20
+        let first = named.flags.len()
         let start = if a.kind == .Branches { "refs/heads/" } else if a.kind == .Tags { "refs/tags/" } else if a.kind == .Remotes { "refs/remotes/" } else { "refs/" }
+        let whole = a.kind == .All || a.kind == .Glob
         for ref in every {
-            if !ref.name.starts_with(start) { continue }
-            if peel_to_commit(mut r, st, ref.oid)? is .Some(c) { tip_ids.push_bytes(c); tip_flags.push(flags) }
+            let inside = if a.text.is_empty() { ref.name.starts_with(start) } else { wild_match(a.text, ref.name, false, false) }
+            if !inside || (a.except.len() > 0 && a.is_left_out(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() })) {
+                // Git complains about one that leads to nothing even if it is not asked for.
+                if (inside || !a.text.is_empty()) && st.kind(ref.oid)? == 0 { let _ = r.load_oid(st, ref.oid)?; r.tidy() }
+                continue
+            }
+            if peel_to_commit(mut r, st, ref.oid)? is .Some(c) { named.add(c, flags) }
             r.tidy()
         }
         if a.kind == .All {
-            if refs.resolve("HEAD")? is .Some(o) { tip_ids.push_bytes(o); tip_flags.push(flags) }
+            if !a.is_left_out("HEAD") { if refs.resolve("HEAD")? is .Some(o) { named.add(o, flags) } }
             let others = refs.other_heads()?
+            others.retain { x => !a.is_left_out(x.name) }
             let dates: Vec<(i64, [u8; 20])> = []
             // Most of them are on a branch. Then git has come by that commit before, and does not take it a second time. What stands
             // before this `--all` does not count: that may be wanted, and this excluded.
             let there = Oids.new()
-            if others.len() > 0 { for k in first..tip_ids.len() / 20 { let _ = there.add(tip_ids, k * 20) } }
+            if others.len() > 0 { for k in first..named.flags.len() { let _ = there.add(named.ids, k * 20) } }
             for ref in others {
                 if there.find(ref.oid, 0) != NONE { continue }
                 let slot = r.load_oid(st, ref.oid)?
@@ -279,15 +286,13 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
                 for d in dates { if d.0 == date && !std.bytes.eq(d.1, ref.oid) { fail Handoff { why: "the heads of two worktrees have the same date" } } }
                 dates.push((date, ref.oid))
                 r.tidy()
-                tip_ids.push_bytes(ref.oid)
-                tip_flags.push(flags)
+                named.add(ref.oid, flags)
             }
         }
     }
     if q.revs.len() == 0 || (paths.len() > 0 && q.paths.len() == 0 && q.revs.len() == paths.len()) {
         let .Some(o) = refs.resolve("HEAD")? else { fail Handoff { why: "there are no commits yet" } }
-        tip_ids.push_bytes(o)
-        tip_flags.push(0)
+        named.add(o, 0)
     }
 
     // The limits.
@@ -310,11 +315,14 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
         }
     }
     q.paths = move paths
+    if named.sides.len() > 0 { named.part(st, graph, place.config.version, (place.config.get("commitgraph.generationversion") ?? "2") == "2")? }
+    if q.cherry && !named.is_one_sided() { fail Handoff { why: "both sides may have the same change" } }
     // The way to a commit leads over those that come after it, and a walk that starts there alone meets none of them. What a
     // graph says about them is still to be checked.
-    if !st.places.any({ d => d.graph || d.graphs }) && tip_flags.len() == 1 && tip_flags[0] == 0 { passed.clear() }
+    if !st.places.any({ d => d.graph || d.graphs }) && named.flags.len() == 1 && named.flags[0] == 0 { named.passed.clear() }
     watch.lap("question")
-    Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, bases_of: move bases_of, passed: move passed, limits: move limits, walk }
+    let Named { ids: tip_ids, flags: tip_flags, sides: bases_of, passed, notes } = move named
+    Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, bases_of: move bases_of, passed: move passed, notes: move notes, limits: move limits, walk }
 }
 
 /// Answers a question with the index, and with the history of the whole repository.
@@ -323,9 +331,6 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let workers = std.tasks.Tasks.width()
     let near = st.sizes.near
     let watch = Stopwatch.start()
-    // To find where the two sides part, git reads commits ahead of its walk, and what it has read
-    // decides which side of a merge it follows under path limits.
-    if question.bases_of.len() > 0 && !question.limits.is_empty() { fail Handoff { why: "a symmetric range with path limits" } }
     let loaded = Loaded { index: Index.none(store.dir, st.sizes), history: History.new(), records: Records.new() }
     if files.len() > 0 {
         // Whoever reads with `| head` may have enough by now.
@@ -345,20 +350,15 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
             }
         }
     }
-    let Question { refs, tip_ids, tip_flags, bases_of, passed, limits, walk } = move question
+    let Question { refs, tip_ids, tip_flags, passed, limits, walk, .. } = move question
     let Loaded { index, history: h, records } = move loaded
     h.extend(st, tip_ids, place.config.flag("core.commitgraph", true)?, workers)?
     watch.lap("commits")
     st.is_heard()?
     let tips: Vec<Tip> = []
     for i in 0..tip_flags.len() {
-        for m in bases_of { if m.0 == i {
-            let a = h.commits.find(tip_ids, i * 20)
-            for b in merge_bases(h, a, h.commits.find(tip_ids, m.1 * 20)) { tips.push(Tip { commit: b, flags: UNINTERESTING | BOTTOM }) }
-        } }
         tips.push(Tip { commit: h.commits.find(tip_ids, i * 20), flags: tip_flags[i] })
     }
-    if bases_of.len() > 0 && h.has_odd_dates() { fail Handoff { why: "a symmetric range in a history with odd dates" } }
     let read: Vec<u32> = []
     for i in 0..passed.len() / 20 { let c = h.commits.find(passed, i * 20); if c != NONE { read.push(c) } }
     let looked: Vec<u32> = []
@@ -366,7 +366,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     if limits.is_empty() {
         let (list, w) = walk_commits(h, tips, read, walk, [])
         looked = move list
-        flags = move w.flags
+        if w.sided { flags = move w.flags }
     } else {
         // Which commits are looked at depends on the files of those passed on the way. A walk without
         // limits passes nearly all of them. But where dates run backwards, git may stop later when
@@ -398,7 +398,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
             for c in w.asked { if !within[c.to_u64()] { passes.push(c); more = true } }
             if more { passes.sort(); continue }
             looked = move list
-            flags = move w.flags
+            if w.sided { flags = move w.flags }
             break
         }
     }
@@ -912,32 +912,6 @@ priv fn Finder.read_on(mut f: Finder, mut h: History, index: Index, st: Store, c
     if f.last { f.case.counts.add(f.case.records.base, found) } else { f.case.counts.add_some(f.case.records.base, found, wanted) }
 }
 
-/// `A..B`, `A...B`, `^A` and plain names.
-priv fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, graph: [GraphLayer], text: str, flags: u8, mut ids: Vec<u8>, mut out: Vec<u8>, mut bases_of: Vec<(u64, u64)>, mut passed: Vec<u8>) needs { std.sys.Fs } fails { Handoff } {
-    let dots = text.find("..") ?? text.len()
-    let against = flags ^ (UNINTERESTING | BOTTOM)
-    if dots < text.len() {
-        if text == ".." { fail Handoff { why: ".. is no revision" } }
-        let both = dots + 2 < text.len() && text.byte(dots + 2) == '.'
-        let a: str = text[0..dots].clone()
-        let b: str = text[(if both { dots + 3 } else { dots + 2 })..].clone()
-        let x = resolve_commit(mut r, st, refs, graph, if a.is_empty() { "HEAD" } else { a }, mut passed)?
-        let y = resolve_commit(mut r, st, refs, graph, if b.is_empty() { "HEAD" } else { b }, mut passed)?
-        if both && flags != 0 { fail Handoff { why: "a symmetric range is excluded" } }
-        if both { bases_of.push((out.len(), out.len() + 1)) }
-        ids.push_bytes(x)
-        out.push(if both { LEFT } else { against })
-        ids.push_bytes(y)
-        out.push(flags)
-        return
-    }
-    let not = text.starts_with("^")
-    let name: str = if not { text[1..].clone() } else { text.clone() }
-    let x = resolve_commit(mut r, st, refs, graph, name, mut passed)?
-    ids.push_bytes(x)
-    out.push(if not { against } else { flags })
-}
-
 /// How git's regular expressions see characters here.
 @derive(Copy, Eq)
 enum Locale { Bytes, Utf8, Unknown }
@@ -1099,8 +1073,9 @@ priv fn with_paths(q: Query, mut args: Vec<str>) {
     for p in q.paths { args.push(p.clone()) }
 }
 
-/// `%S` and `%m` say how a commit was reached, which git cannot know when it is handed commits.
+/// `%S` and `%m` say how a commit was reached, and so do the marks in front of it. Git cannot know that when it is handed commits.
 priv fn tells_the_way(format: [u8]) -> bool {
+    if format.starts_with("--left-right") || format.starts_with("--cherry") { return true }
     for i in 0..format.len() {
         if format[i] != '%' || i + 1 >= format.len() { continue }
         let k = i + 1
@@ -1110,11 +1085,14 @@ priv fn tells_the_way(format: [u8]) -> bool {
     false
 }
 
+/// Whether what is printed of a commit may say so.
+pub fn Query.asks_the_way(q: Query, place: Place) -> bool {
+    for a in q.show_args { if tells_the_way(a) { return true } }
+    if place.config.get("format.pretty") is .Some(v) { tells_the_way(v) } else { false }
+}
+
 pub fn refuse_ways(q: Query, place: Place) fails { Handoff } {
-    if !q.git_does.is_empty() {
-        for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } }
-        if place.config.get("format.pretty") is .Some(v) { if tells_the_way(v) { fail Handoff { why: "a format asks how a commit was reached" } } }
-    }
+    if !q.git_does.is_empty() && q.asks_the_way(place) { fail Handoff { why: "a format asks how a commit was reached" } }
 }
 
 /// For a commit without any message git's `%B` prints what is left over from the commits before.
@@ -1434,6 +1412,13 @@ pub fn Shower.new(
     Shower { format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, shown: 0, press: .None, packs: names.to_vec(), homes: from.to_vec(), columns: if q.shape.stat { columns_wanted()? } else { 80 }, past: [] }
 }
 
+/// Tells it on which side of `A...B` the next commits are: the flags of the walk, in the order of their numbers.
+pub fn take_sides(mut shower: Option<Shower>, move flags: Vec<u8>) {
+    let .Some(s) = std.mem.replace(mut shower, .None) else { return }
+    s.flags = move flags
+    shower = .Some(move s)
+}
+
 /// What a search knows about the hits that it wants printed: their files are in the history under these limits, with what was
 /// counted in them. `known` has the hits of a first look, about whose files this search knows nothing. `keeps`: what is printed may
 /// be wanted once more.
@@ -1531,7 +1516,7 @@ priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h:
 /// Has git print these hits in its colours: the first one at once, and then more and more of them at a time, shared among the cores.
 priv fn Shower.show_coloured(mut s: Shower, q: Query, place: Place, st: Store, h: History, hits: [u32], mut sink: Sink) -> bool
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
-    if s.flags.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
+    if s.flags.len() > 0 || s.format.pluses { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
     let left = if q.max_count >= 0 && !q.reverse { std.num.min(std.num.max(q.max_count - s.shown, 0).to_u64(), hits.len()) } else { hits.len() }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
     for a in q.show_args { args.push(a.clone()) }
@@ -1561,7 +1546,7 @@ priv fn Shower.show_coloured(mut s: Shower, q: Query, place: Place, st: Store, h
 
 /// Has git print a few commits in a row that cannot be printed here as it would.
 priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, commits: [u32], why: str, mut sink: Sink) needs { std.sys.Process } fails { Handoff } {
-    if s.flags.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
+    if s.flags.len() > 0 || s.format.pluses { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
     for a in q.show_args { args.push(a.clone()) }
     with_paths(q, mut args)

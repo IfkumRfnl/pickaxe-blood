@@ -414,7 +414,7 @@ pub fn Refs.all(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
     out
 }
 
-/// The heads of the other linked worktrees, and of the main one when this is a linked one.
+/// The heads of the other linked worktrees, and of the main one when this is a linked one, by the names that git has for them.
 pub fn Refs.other_heads(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
     let out: Vec<Ref> = []
     let entries = try { std.sys.Fs.list("${rs.common_dir}/worktrees")? } catch { std.sys.IoError { .. } => return out }
@@ -428,7 +428,7 @@ pub fn Refs.other_heads(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Hando
         let mine = if i == 0 { rs.git_dir == rs.common_dir } else { rs.git_dir.ends_with("/worktrees/${names[i - 1]}") }
         if mine { continue }
         let one = Refs { git_dir: dirs[i].clone(), common_dir: rs.common_dir.clone(), packed: rs.packed.clone(), head: .None, tip: .None }
-        if one.resolve("HEAD")? is .Some(oid) { out.push(Ref { name: "HEAD", oid, target: "" }) }
+        if one.resolve("HEAD")? is .Some(oid) { out.push(Ref { name: if i == 0 { "main-worktree/HEAD" } else { "worktrees/${names[i - 1]}/HEAD" }, oid, target: "" }) }
     }
     out
 }

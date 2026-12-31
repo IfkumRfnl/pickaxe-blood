@@ -207,6 +207,13 @@ pub fn LazyCommits.tree(s: LazyCommits, c: u64) -> [u8] {
     s.layers[k].tree(at - s.layers[k].first)
 }
 
+/// The number that git compares commits by, see [[GraphLayer.generation]]. A commit that is not in the graph has none.
+pub fn LazyCommits.generation(s: LazyCommits, c: u64, dated: bool) -> u64 {
+    if s.from[c] >= OTHER { return UNNUMBERED }
+    let k = s.layer(s.from[c].to_u64())
+    s.layers[k].generation(s.from[c].to_u64() - s.layers[k].first, dated)
+}
+
 /// Gives a commit the next number.
 priv fn LazyCommits.number(mut s: LazyCommits, from: u32) -> u32 {
     s.from.push(from)
@@ -353,13 +360,32 @@ pub fn LazyCommits.take_commits(mut s: LazyCommits) {
     for k in 0..s.scouts.len() {
         s.scouts[k].trouble = .None
         let d = std.mem.take(mut s.scouts[k].commits)
-        let at: u64 = 0
-        while at < d.len() {
-            let c = s.name(d, at)
-            let n = std.bytes.load_u32_le(d, at + 28).to_u64()
-            s.fill(c.to_u64(), std.bytes.load_u64_le(d, at + 20).to_i64(), d[at + 32..at + 52 + n * 20])
-            at += 52 + n * 20
-        }
+        s.take_notes(d)
+    }
+}
+
+/// Takes in commits that were written down with `Scout.note`.
+pub fn LazyCommits.take_notes(mut s: LazyCommits, d: [u8]) {
+    let at: u64 = 0
+    while at < d.len() {
+        let c = s.name(d, at)
+        let n = std.bytes.load_u32_le(d, at + 28).to_u64()
+        s.fill(c.to_u64(), std.bytes.load_u64_le(d, at + 20).to_i64(), d[at + 32..at + 52 + n * 20])
+        at += 52 + n * 20
+    }
+}
+
+/// Appends the ids of all commits that have been read, and to `notes` those that are not in the graph, for `take_notes`.
+pub fn LazyCommits.write_down(s: LazyCommits, mut ids: Vec<u8>, mut notes: Vec<u8>) {
+    for c in 0..s.size() {
+        if (s.state[c] & CHECKED) == 0 { continue }
+        ids.push_bytes(s.id(c))
+        if s.from[c] < OTHER { continue }
+        notes.push_bytes(s.id(c))
+        notes.push_u64_le(s.date(c).to_u64())
+        notes.push_u32_le(s.parent_count(c).to_u32())
+        notes.push_bytes(s.tree(c))
+        for n in 0..s.parent_count(c) { notes.push_bytes(s.id(s.parent(c, n).to_u64())) }
     }
 }
 

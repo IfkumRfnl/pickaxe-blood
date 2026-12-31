@@ -181,7 +181,7 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
     // For tests: `direct` forces this way, `index` forbids it. `far` compares everything ahead at once,
     // and `short` gives up early on.
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
-    let possible = way != "index" && !question.limits.is_empty() && !q.full_diff && question.bases_of.len() == 0 && question.tip_flags.len() > 0
+    let possible = way != "index" && !question.limits.is_empty() && !q.full_diff && question.tip_flags.len() > 0
 
     let maps = Vec.new_linear<std.ReadMap>()
     let answer: Result<Option<u8>, Handoff> = try {
@@ -197,7 +197,9 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
         let graph = open_graph(files)?
         // Names beyond ASCII are not asked for in the filters here, but git does it, and has something to say about damaged ones.
         if question.limits.is_beyond_ascii() { for g in graph { if !g.filters_are_sound() { fail Handoff { why: FILTERS_DAMAGED } } } }
-        let looked = if again { Looked.Nothing } else { look_first(q, question, style, place, st, names, from, mut store, graph, possible, mut r, mut sink, mut known, mut shows)? }
+        // The first look does not say on which side of `A...B` a commit is.
+        let sided = question.tip_flags.any({ f => (f & LEFT) != 0 }) && q.asks_the_way(place)
+        let looked = if again || sided { Looked.Nothing } else { look_first(q, question, style, place, st, names, from, mut store, graph, possible, mut r, mut sink, mut known, mut shows)? }
         let answer: Option<u8> = .None
         if looked is .Done { code } { answer = .Some(code) } else {
             for g in graph {
@@ -226,6 +228,7 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
 pub fn LazyCommits.take_tips(mut commits: LazyCommits, question: Question) -> (Vec<Tip>, Vec<u32>) needs { std.sys.Fs } fails { Handoff } {
     let tips: Vec<Tip> = []
     let read: Vec<u32> = []
+    commits.take_notes(question.notes)
     for i in 0..question.tip_flags.len() {
         let c = commits.name(question.tip_ids, i * 20)
         commits.read(c.to_u64())?
@@ -447,6 +450,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             watch.lap("large files")
         }
         if budget is .Some(b) { if bytes > 0 && commits.files.blobs.len() > b.bytes / bytes { return .None } }
+        if walk.sided { take_sides(mut shower, walk.sides(list)) }
         let batch = [i.to_u32() for i in 0..list.len()]
         if finder.show_some(mut commits.files, mut index, st, q, place, question.limits, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)? { break }
     }
