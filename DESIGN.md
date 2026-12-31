@@ -1203,6 +1203,12 @@ A part of the questions of `compare.py`, `few.py`, `patches.py` and `history.py`
 
 Eleven mistakes were planted, one at a time. Eight were found within 75 seconds of asking. For the other three the questions had to become sharper first: a format with colours that another option had replaced, one setting under both of its names, an attribute beside the setting whose place it takes.
 
+### Copies and followed files, compared
+
+The scores were compared with git first, without any search: `tools/rename_fuzz.py` makes histories whose files move, are copied and change, and asks git for the pairs with `-M`, `-C` and `-C -C`, at several likenesses and limits. In 4,521 sets with files on both sides no pair was different. Then the searches: `settling.py --copies` for commits of any kind and `following.py` for files that move on branches that are merged again, both with git 2.98, 2.56.1 and 2.46.0, and `limits.py --follow` for the files of real repositories.
+
+Thirteen mistakes were planted, one at a time: a used source preferred, letters given before `-S` had its say, what a file held before the commit forgotten, the index trusted about copies, folders left closed, one name for all commits in git 2.56, the old filter kept under a new name, nothing compared again after a move, the most alike file taken before one that is gone, carriage returns without a look at the attributes, and three in the search among all files. Twelve were found within 50 seconds of asking. For the other one the questions had to become sharper: a copy without the text, of a file that changes in the same commit and keeps it.
+
 ### On a terminal, compared
 
 `terminal.py` gives git and this program a pseudo terminal each, with the same size, settings, variables, pager, arguments and keys, and compares bytes, stderr and exit codes, which processes are left and the state of the terminal. The finished program had 18,012 such comparisons with git 2.98, 2.56.1 and 2.46.0, 8,113 of them answered here, and a part of them typed into bash 5.2, bash 3.2 and zsh with the function of the README: nothing that is not in the list of differences below. In 2,439 of them somebody pressed Ctrl-C, Ctrl-\ or `q` at any moment, or sent a SIGTERM or SIGHUP. No process was left, except where git leaves the same one (Ctrl-\ ends the shell between git and its `less`), and the terminal was always as before. 134 more times the shell was a real one with job control, for Ctrl-Z and `fg`. The states before it had 42,695 more.
