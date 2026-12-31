@@ -23,6 +23,8 @@ pub struct DrawingStyle {
     pub kinds: u64 = 12
     pub coloured: bool = false
     pub first_parent: bool = false
+    /// How many commits stand before the first one, which the graph never sees.
+    pub skip: u64 = 0
     pub version: u64 = 0
 }
 
@@ -36,22 +38,24 @@ pub fn Rows.new() -> Rows { Rows { commits: [], ends: [], parents: [], marks: []
 /// Takes in what a walk has shown since the last time: `out` is all so far.
 priv fn Rows.follow(mut r: Rows, out: [u32], kin: Kin) {
     let have = r.commits.len()
+    // More may be known by now about the parents of the last two.
+    if have >= 1 { for k in (if have >= 3 { r.ends[have - 3].to_u64() } else { 0 })..r.parents.len() { r.marks[k] = kin.marks[k] } }
     for i in have..out.len() { r.commits.push(out[i]); r.ends.push(kin.ends[i]) }
     for k in r.parents.len()..kin.parents.len() { r.parents.push(kin.parents[k]); r.marks.push(kin.marks[k]) }
 }
 
-/// Whether there is no line down from a commit.
-priv fn Rows.is_root(r: Rows, i: u64) -> bool {
-    for k in (if i == 0 { 0 } else { r.ends[i - 1].to_u64() })..r.ends[i].to_u64() { if r.marks[k] == COMES { return false } }
+/// Whether there is no line down from a commit, as far as git can say when it knows `ahead` commits behind it.
+priv fn Rows.is_root(r: Rows, i: u64, ahead: u64) -> bool {
+    for k in (if i == 0 { 0 } else { r.ends[i - 1].to_u64() })..r.ends[i].to_u64() { if (r.marks[k] >> (ahead * 2).to_u8()) & 3 == COMES { return false } }
     true
 }
 
 /// The parents that a commit has a line to.
-priv fn Rows.lines_of(r: Rows, i: u64, first_only: bool, mut out: Vec<u32>) {
+priv fn Rows.lines_of(r: Rows, i: u64, ahead: u64, first_only: bool, mut out: Vec<u32>) {
     out.clear()
     let from: u64 = if i == 0 { 0 } else { r.ends[i - 1].to_u64() }
     for k in from..r.ends[i].to_u64() {
-        if r.marks[k] == COMES { out.push(r.parents[k]) }
+        if (r.marks[k] >> (ahead * 2).to_u8()) & 3 == COMES { out.push(r.parents[k]) }
         if first_only { return }
     }
 }
@@ -98,9 +102,9 @@ pub struct Drawing {
 }
 
 pub fn Drawing.new(move style: DrawingStyle) -> Drawing {
-    let kinds = style.kinds
+    let (kinds, skip) = (style.kinds, style.skip)
     Drawing {
-        style: move style, commit: NONE, parents: [], at: 0, width: 0, row: 0, stage: .Padding, before: .Padding, column: 0, column_before: 0, layout: 0, added: 0, added_before: 0,
+        style: move style, commit: NONE, parents: [], at: skip, width: 0, row: 0, stage: .Padding, before: .Padding, column: 0, column_before: 0, layout: 0, added: 0, added_before: 0,
         lanes: [], next: [], mapping: [], old: [], mapped: 0, colour: kinds - 1, is_root: false, depth: 0, cascades: false, had_lane: false, open: false,
     }
 }
@@ -203,15 +207,16 @@ priv fn Drawing.dashes(g: Drawing) -> i64 { g.parents.len().to_i64() + g.layout 
 
 priv fn Drawing.needs_room(g: Drawing) -> bool { g.parents.len() >= 3 && g.column + 1 < g.lanes.len() && g.row.to_i64() < g.dashes() * 2 }
 
-/// `graph_update`: goes on to commit number `i`. `ahead`: how many of those behind it git knows by now, up to two.
-priv fn Drawing.update(mut g: Drawing, rows: Rows, i: u64, ahead: u64) {
+/// `graph_update`: goes on to commit number `i`. `wants`: how many of those behind it git asks for, up to two.
+priv fn Drawing.update(mut g: Drawing, rows: Rows, i: u64, wants: u64) {
+    let ahead = std.num.min(rows.commits.len() - 1 - i, wants)
     g.commit = rows.commits[i]
-    rows.lines_of(i, g.style.first_parent, mut g.parents)
+    rows.lines_of(i, wants, g.style.first_parent, mut g.parents)
     g.column_before = g.column
     g.take_columns()
     if g.style.version >= 2_056 {
-        let next_is_root = ahead >= 2 && rows.is_root(i + 1)
-        g.is_root = ahead > 0 && rows.is_root(i) && !(g.had_lane && g.lanes[g.column].joins) && (g.column + 1 >= g.lanes.len() || g.style.version < 2_098)
+        let next_is_root = ahead >= 2 && rows.is_root(i + 1, 1)
+        g.is_root = ahead > 0 && rows.is_root(i, wants) && !(g.had_lane && g.lanes[g.column].joins) && (g.column + 1 >= g.lanes.len() || g.style.version < 2_098)
             && (g.find_next(rows.commits[i + 1]) < 0 || g.depth > 0)
         if g.is_root {
             if g.depth == 0 && next_is_root { g.cascades = true }
@@ -424,10 +429,9 @@ priv fn Drawing.padding_line(mut g: Drawing, mut out: std.bytes.Bytes) {
 /// Goes on to commit number `i`, past all before it. `left`: how many more than this one git still wants to know, or -1 for all.
 pub fn Drawing.reach(mut g: Drawing, rows: Rows, i: u64, left: i64) {
     while g.at <= i {
-        let ahead = std.num.min(rows.commits.len() - 1 - g.at, 2)
-        if left >= 0 { ahead = std.num.min(ahead, left.to_u64()) }
+        let wants: u64 = if g.style.version < 2_056 { 0 } else if left >= 0 { std.num.min(left.to_u64(), 2) } else { 2 }
         let k = g.at
-        g.update(rows, k, ahead)
+        g.update(rows, k, wants)
         g.at += 1
     }
 }
@@ -525,6 +529,8 @@ pub fn Query.settle_order(mut q: Query) fails { Handoff } {
         if q.walk.order == .Dates { q.walk.order = .Lines }
         q.walk.kin = true
         q.walk.draws = true
+        // A parent may be among those that are passed over.
+        if q.skip > 0 && q.walk.first_parent { fail Handoff { why: "a graph of first parents that does not begin with the first commit" } }
         if q.shape.nul && q.shape.shows() { fail Handoff { why: "a graph beside names with a NUL" } }
     }
     if !q.walk.kin { return }
@@ -535,7 +541,7 @@ pub fn Query.settle_order(mut q: Query) fails { Handoff } {
 /// With the settings.
 pub fn DrawingStyle.of(q: Query, c: Config) -> DrawingStyle fails { Handoff } {
     let d = q.drawing
-    let s = DrawingStyle { on: d.on, lanes: d.lanes, flat: d.flat, coloured: q.shape.colours.are_on(), first_parent: q.walk.first_parent, version: q.shape.version }
+    let s = DrawingStyle { on: d.on, lanes: d.lanes, flat: d.flat, coloured: q.shape.colours.are_on(), first_parent: q.walk.first_parent, skip: std.num.max(q.skip, 0).to_u64(), version: q.shape.version }
     if !d.on { return s }
     if q.shape.version >= 2_056 && !d.asked_last && c.get("log.graphindent") is .Some(_) { s.flat = !c.flag("log.graphindent", true)? }
     let lines: Vec<str> = [x.clone() for x in USUAL_LINES]
@@ -551,10 +557,10 @@ pub fn DrawingStyle.of(q: Query, c: Config) -> DrawingStyle fails { Handoff } {
 }
 
 /// The rows of a graph so far, and what is to be known about the hits: which row each is, by its number in the history, and who its
-/// parents are where the history says something else.
-pub struct Trail { drawing: Drawing, rows: Rows, row_of: Vec<u32>, heirs: Map<u32, Vec<u32>> }
+/// parents are where the history says something else. `idle`: merges that are shown although they have everything from one parent.
+pub struct Trail { drawing: Drawing, rows: Rows, row_of: Vec<u32>, heirs: Map<u32, Vec<u32>>, idle: Set<u32> }
 
-pub fn Trail.new(move style: DrawingStyle) -> Trail { Trail { drawing: Drawing.new(move style), rows: Rows.new(), row_of: [], heirs: Map.new() } }
+pub fn Trail.new(move style: DrawingStyle) -> Trail { Trail { drawing: Drawing.new(move style), rows: Rows.new(), row_of: [], heirs: Map.new(), idle: Set.new() } }
 
 /// Takes in how far a walk has come. `list`: the hits are numbered by their place in it.
 pub fn Trail.follow(mut t: Trail, w: Walk, list: [u32]) {
@@ -576,13 +582,17 @@ pub fn Trail.take_all(mut t: Trail, h: History, w: Walk, list: [u32], limited: b
     for i in 0..list.len() {
         let (from, to) = w.kin.run(i)
         t.heirs.insert(list[i], w.kin.parents[from..to].to_vec())
+        if h.parent_count(list[i].to_u64()) > 1 && w.only[list[i].to_u64()] != NONE { let _ = t.idle.insert(list[i]); continue }
         // Such a commit is compared with another one than the history has it compared with.
         if w.kin.strays.contains(list[i]) && (w.first_parent || to - from == 1) { fail Handoff { why: "a merge that has lost its first parent" } }
     }
 }
 
-/// How many parents a commit is shown with, if that is not what the history says.
-pub fn Trail.parent_count(t: Trail, c: u32) -> Option<u64> { match t.heirs.get_view(c) { .Some(list) => .Some(list.len()), .None => .None } }
+/// Whether a commit has a diff of its own, which a merge has not, unless only its first parent counts or it is shown with a single one.
+pub fn Trail.has_diff(t: Trail, h: History, c: u32, first_parent: bool) -> bool {
+    if t.idle.contains(c) { return false }
+    first_parent || (if t.heirs.get_view(c) is .Some(list) { list.len() } else { h.parent_count(c.to_u64()) }) < 2
+}
 
 /// Puts what `Printer.bare` and `Painted.print` have written beside the lines of the graph. `cut`: where the text beside the commit
 /// ends. `files`: whether something is shown of the files, and `table` how `--stat` is laid out for so many columns.

@@ -230,7 +230,7 @@ pub fn Walk.go_down<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
             continue
         }
         let c = w.down.ready.take()
-        if c == NONE { w.down.explore.clear(); return false }
+        if c == NONE { w.down.explore.clear(); w.end_kin(s, o); return false }
         w.down.degree[c.to_u64()] = 0
         if o.max_age != -1 && s.date(c.to_u64()) < o.max_age { continue }
         w.down.next = c

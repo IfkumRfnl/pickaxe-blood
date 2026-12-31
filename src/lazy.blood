@@ -661,8 +661,8 @@ pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u
         // Every commit counts, whatever it changes.
         let old = w.has(c, UNINTERESTING) || (o.max_age != -1 && s.date(c) < o.max_age)
         for n in 0..(if s.first_parent && !old { std.num.min(count, 1) } else { count }) { s.read(s.parent(c, n).to_u64())? }
-    } else if w.has(c, UNINTERESTING) || (o.max_age != -1 && s.date(c) < o.max_age) {
-        // These are not compared with anything.
+    } else if w.has(c, UNINTERESTING) || (o.max_age != -1 && s.date(c) < o.max_age && w.kin.turn == NONE) {
+        // These are not compared with anything. But who looks for a parent to show does not ask how old it is.
         for n in 0..count { s.read(s.parent(c, n).to_u64())? }
     } else {
         if (s.state[c] & FIRST_KNOWN) == 0 && s.filter is .Some(_) && s.from[c] < OTHER {
@@ -1219,12 +1219,13 @@ pub fn LazyCommits.first_shown(s: LazyCommits, c: u32) -> u32 {
     if s.parent_count(c.to_u64()) == 0 { NONE } else { s.parent(c.to_u64(), 0) }
 }
 
-/// Compares the merges among these commits that are shown with one parent.
+/// Compares the merges among these commits with the parent that they are shown with, which may be another one than their first.
 pub fn LazyCommits.compare_heirs(mut s: LazyCommits, list: [u32]) needs { std.sys.Fs } fails { Handoff } {
     for c in list {
-        if s.parent_count(c.to_u64()) < 2 || !s.heirs.contains(c) || s.changed.contains(c) { continue }
+        if s.parent_count(c.to_u64()) < 2 || !s.heirs.contains(c) { continue }
         let trees: Vec<u8> = s.tree(c.to_u64()).to_vec()
         let p = s.first_shown(c)
+        if s.changed.contains(c) { if p == s.parent(c.to_u64(), 0) { continue }; let _ = s.changed.remove(c) }
         if p != NONE { trees.push_bytes(s.tree(p.to_u64())) }
         let known = s.state[c.to_u64()]
         let t = Task { commit: c, at: 0, first: 0, end: if p == NONE { 0 } else { 1 }, quick: false }
@@ -1235,5 +1236,5 @@ pub fn LazyCommits.compare_heirs(mut s: LazyCommits, list: [u32]) needs { std.sy
     }
 }
 
-/// Whether a commit is known to have the same files as its first parent.
-pub fn LazyCommits.changes_nothing(s: LazyCommits, c: u32) -> bool { (s.state[c.to_u64()] & FIRST_KNOWN) == FIRST_SAME && !s.heirs.contains(c) }
+/// Whether it is known which files a commit changes, and there are any.
+pub fn LazyCommits.has_files(s: LazyCommits, c: u32) -> bool { s.changed.contains(c) }

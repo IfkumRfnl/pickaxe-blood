@@ -421,7 +421,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     if q.max_count == 0 && q.git_does.is_empty() { return 0 }
 
     // Merges have no diff of their own, except with --first-parent.
-    commits.retain { c => walk.first_parent || (trail.parent_count(c) ?? h.parent_count(c.to_u64())) < 2 }
+    commits.retain { c => trail.has_diff(h, c, walk.first_parent) }
     if commits.len() == 0 && q.git_does.is_empty() { return 0 }
     if commits.len() == 0 { fail Handoff { why: "there is no commit to look at" } }
 

@@ -390,7 +390,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             }
         }
         let walked: u64 = 0
-        let since = if at_once { used } else { walk.out.len() }
+        let since = if at_once && beyond == 0 { used } else { walk.out.len() }
         while more && walk.out.len() - used < size + beyond {
             let had = commits.passed
             let c = commits.next(mut walk, o)?
@@ -431,13 +431,14 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             if (used - 1).to_i64() < q.skip { continue }
             if q.reverse && q.max_count >= 0 && counted >= q.max_count { continue }
             counted += 1
-            if (o.first_parent || parents < 2) && !(o.sparse && commits.changes_nothing(c)) { list.push(c); places.push(used - 1) }
+            if o.kin { commits.compare_heirs([c])? }
+            // With these options git shows some that change nothing.
+            if (o.first_parent || parents < 2) && (!(o.kin || o.sparse) || commits.has_files(c)) { list.push(c); places.push(used - 1) }
         }
         if q.max_count == 0 && q.git_does.is_empty() { return .Some(0) }
         if list.len() == 0 { continue }
         if q.reverse { list.reverse() }
         any = true
-        if o.kin { commits.compare_heirs(list)? }
         commits.show_only(list, true)?
         watch.lap("walk")
         // The last hit that is wanted may stand before a file that takes longer to search than all so far. And once it is the

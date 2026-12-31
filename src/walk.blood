@@ -245,6 +245,9 @@ priv fn Walk.simplify<S: Commits>(mut w: Walk, s: S, c: u64) {
 pub fn Walk.process<S: Commits>(mut w: Walk, s: S, c: u64) {
     if w.has(c, ADDED) { return }
     w.set(c, ADDED)
+    // With --first-parent git may ask about another parent before it has read it. Then it has no parents and no files yet, and nobody
+    // comes back for them.
+    if !w.has(c, PARSED) { return }
     if w.has(c, UNINTERESTING) {
         for n in 0..w.parent_count(s, c) {
             let p = w.parent(s, c, n)
@@ -392,6 +395,7 @@ pub fn Walk.step<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
         if w.limit(s, o) { return true }
         w.look_again(s)
         for c in (if o.order == .Dates { std.mem.take(mut w.list) } else { w.sort_down(s, o.order) }) { w.show(s, o, c) }
+        w.end_kin(s, o)
         w.heap.clear()
         return false
     }
