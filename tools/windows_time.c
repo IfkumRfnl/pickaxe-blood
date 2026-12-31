@@ -1,6 +1,7 @@
 /*
  * Local time as the C library of Windows has it, to be compiled into ages_ref.c: one offset for winter and one for summer, and the days
- * of the change that Windows gives for the current year, applied to every year. Written from what that library does, and it takes
+ * of the change that Windows gives for the current year, applied to every year. Written from memory of what that library does, so it
+ * shows that we agree with the model, not that the model is right. It takes
  * this year's days from the C library here.
  *
  *   cc -O2 -c windows_time.c -o windows_time.o       then ages.py --libc windows_time.o --how clock --zone Europe/Berlin
