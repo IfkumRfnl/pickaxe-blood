@@ -385,8 +385,9 @@ priv fn Looker.go_through(mut w: Looker, st: Store, limit: u64) -> u8 needs { st
             if w.judge.reader.is_stopped(st) { return OPEN }
             let (_, old, new) = w.triple(w.order[n.to_u64()])
             let weight = w.weight(st, old, new)
-            if w.judge.reader.work + weight > limit { return HEAVY }
+            // A large one is put off before anybody asks whether there is room for it: a small one may settle the commit.
             if weight > level && w.order.len() > 1 { w.late.push(n); continue }
+            if w.judge.reader.work + weight > limit { return HEAVY }
             let v = w.one_file(st, n.to_u64())?
             if v == HIT { return HIT }
             if v == HARD { answer = HARD }
@@ -572,7 +573,7 @@ pub fn Looker.paint(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], roo
         .Ok(s) => {
             let .Some(p) = std.mem.replace(mut w.painter, .None) else { return .None }
             let sum: u64 = 0
-            for x in s.rows { sum += 64 + weight_of(mut w.judge.reader, st, p.shape, p.options.lines, x) }
+            for x in s.rows { sum += 64 + weight_of(mut w.judge.reader, st, p.shape, p.options.lines, x); if sum > room { break } }
             if sum <= room { out = .Some(p.paint(mut w.judge.reader, st, s, 0, s.rows.len())) }
             w.painter = .Some(move p)
         },

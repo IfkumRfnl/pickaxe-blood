@@ -61,7 +61,7 @@ pub fn Stake.of(w: Weight, bet: u64) -> Stake {
 
 /// For the first few hits in the whole history. For `-G` the other way costs about twice as much, as it has to compare `lines`.
 pub fn Stake.first_few(w: Weight, lines: bool, z: Sizes) -> Stake {
-    let there = w.price_of_all(w.commits, false) / 100 * z.price * (if lines { 2 } else { 1 })
+    let there = std.num.max(w.price_of_all(w.commits, false), w.price_of_batches()) / 100 * z.price * (if lines { 2 } else { 1 })
     Stake.against(there, w.part, 50, there / 4, z)
 }
 
@@ -155,6 +155,13 @@ priv fn Weight.blocks(w: Weight, versions: u64) -> u64 { w.some / 16 / 20 * std.
 pub fn Weight.price_of_all(w: Weight, commits: u64, limited: bool) -> u64 {
     if limited { LEAST / 4 + w.tables + w.some / 32 + w.gaps * 5_000 } else { LEAST + w.tables / 3 + w.blocks(commits * 3) + w.some / 24 }
 }
+
+/// What the first two batches of the index cost, 256 commits and 1,024: the blocks for so many have to be read before it says anything
+/// about the last of them. In a long history that is a small part of all blocks. In a short one with much text for each commit it is nearly
+/// everything, and more than `price_of_all` makes of it.
+pub fn Weight.price_of_batches(w: Weight) -> u64 { LEAST + w.tables / 3 + w.some / std.num.max(w.commits, BATCHES) * BATCHES / 4 }
+
+const BATCHES: u64 = 1_280
 
 /// What may be spent on so many commits to compare all of them, if that is likely to cost less than the index. What they really cost
 /// comes out on the way, and several cores share it.

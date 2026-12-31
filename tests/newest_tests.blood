@@ -274,6 +274,9 @@ test "stake: the look for a few hits goes on while what is missing costs less th
     // To compare lines takes the index longer, and few files take it less than many.
     assert Stake.first_few(common, true, z).now(0, 3) > s.now(0, 3)
     assert Stake.first_few_under(common, true, z).now(1, 3) < Stake.first_few_under(common, false, z).now(1, 3)
+    // Few commits with much in them: the first batches read nearly all of the index, so more may be spent before that. In a long history not.
+    let huge = Weight { some: 120_000_000, total: 120_000_000, tables: 1_300_000, commits: 1_300, gaps: 0, part: 99 }
+    assert Stake.first_few(huge, false, z).now(3, 20) > 9_000_000 && common.price_of_batches() < price
     // In a large repository the first hit of a common text is no further away than in a small one.
     let large = Weight { some: 2_300_000_000, total: 2_350_000_000, tables: 90_000_000, commits: 330_000, gaps: 0, part: 97 }
     assert Stake.first_few(large, false, z).now(0, 20) > 3_000_000
