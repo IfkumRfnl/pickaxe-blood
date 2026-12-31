@@ -134,6 +134,11 @@ def question():
             paths = []
     if o.full_diff and b"--follow" not in more:
         more.append(b"--full-diff")
+        # What the first look cannot settle, and the last hits first.
+        if rng.random() < 0.3:
+            more += rng.choice([[b"-C", b"-C"], [b"-C", b"--find-copies-harder", b"--no-textconv"], [b"-M", b"-l1"]])
+        if rng.random() < 0.3:
+            more = [x for x in more if x != b"--reverse" and not x.startswith((b"-n", b"--skip"))] + [b"--reverse", b"-n%d" % rng.choice([1, 2, 3, 5, 10, 30, 100, 256])]
     word = rng.choice([b"the", b"if", b"return", b"int", b"TODO", b"self", b"static", b"x", b"error", b"=", b"zq_no_such_word", b"2011", b"function", b"struct"])
     look = [rng.choice([b"-S", b"-S", b"-G"]) + word]
     if look[0].startswith(b"-G") and b"--pickaxe-regex" in more:

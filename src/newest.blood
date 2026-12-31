@@ -853,7 +853,13 @@ priv fn Newest.deliver(
             // To ask git takes longer than a small look may. And whether `--diff-filter` lets such a commit through is not known here, so
             // where git prints them nobody could say when there are enough.
             // The walk of `--full-diff` has met only some of the files that count.
-            if l.commits.wide || ((q.max_count < 0 || q.by_letter) && !is_whole(q, question)) { l.stuck = true; l.front.at = i; break }
+            if l.commits.wide || ((q.max_count < 0 || q.by_letter) && !is_whole(q, question)) {
+                l.stuck = true
+                // The hits before it are the end of the answer then, and the other way begins with its beginning.
+                if q.reverse { return false }
+                l.front.at = i
+                break
+            }
             hard = true
         }
         if l.front.state[i] != MISS { list.push(l.queue[i]); at.push(i) }
