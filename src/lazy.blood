@@ -735,6 +735,8 @@ priv fn LazyCommits.leap(s: LazyCommits, from: u32, least: i64, most: u64, seen:
 pub fn LazyCommits.next(mut s: LazyCommits, mut w: Walk, o: WalkOptions) -> u32 needs { std.sys.Fs } fails { Handoff } {
     let c = w.upcoming()
     if c == NONE || !w.is_single() || s.filter is .None || s.limits.is_empty() { return c }
+    // With --full-history the walk goes to every parent of a merge, even of one that is the same as its first.
+    if o.whole && !o.first_parent { return c }
     let from = s.from[c.to_u64()]
     if from >= OTHER || (s.state[c.to_u64()] & FIRST_KNOWN) == FIRST_DIFFERS { return c }
     let l = Leap { to: from, over: 0, youngest: std.i64.MAX, joins: false }
