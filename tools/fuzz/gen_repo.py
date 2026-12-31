@@ -61,7 +61,7 @@ ODD_ZONES = [b"-0000", b"+9999", b"-9959", b"+2400", b"+0060", b"+12", b"0100", 
 TIMEZONES = ["UTC", "UTC", "America/New_York", "Asia/Kathmandu", "Australia/Lord_Howe", "EST5EDT", "nonsense"]
 
 CONFIG = [  # settings that change what `git log` prints; the program has to honour them or hand over
-    "diff.renames=false", "diff.renames=copies", "diff.renames=true", "diff.renameLimit=2", "diff.algorithm=histogram",
+    "diff.renames=false", "diff.renames=copies", "diff.renames=copy", "diff.renames=true", "diff.renameLimit=2", "diff.algorithm=histogram",
     "diff.algorithm=patience", "diff.algorithm=minimal", "diff.context=1", "diff.interHunkContext=3", "diff.noprefix=true",
     "diff.mnemonicPrefix=true", "diff.orderFile=.order", "diff.indentHeuristic=false", "diff.statGraphWidth=5",
     "diff.ignoreSubmodules=all", "diff.submodule=log", "diff.wsErrorHighlight=all", "diff.suppressBlankEmpty=true",

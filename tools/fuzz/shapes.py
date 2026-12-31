@@ -208,7 +208,7 @@ def build(rng, root, git):
     top = os.path.join(work, ".git")
     for d in ("objects/info", "objects/pack", "refs/heads", "info"):
         os.makedirs(os.path.join(top, d))
-    config = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n" + rng.choice(["", "", "", "[diff]\n\trenameLimit = %d\n" % rng.choice([1, 8, 100]), "[diff]\n\trenames = false\n"]) + rng.choice(["", "[diff \"bin\"]\n\tbinary = true\n"])
+    config = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n" + rng.choice(["", "", "", "[diff]\n\trenameLimit = %d\n" % rng.choice([1, 8, 100]), "[diff]\n\trenames = false\n", "[diff]\n\trenames = copies\n"]) + rng.choice(["", "[diff \"bin\"]\n\tbinary = true\n"])
     if rng.random() < 0.25:
         config += "[diff \"up\"]\n\ttextconv = %s\n" % rng.choice(["tr a-z A-Z <", "sed s/foo/bar/", "head -c 100"])
     for name, text in (("HEAD", "ref: refs/heads/t%d\n" % (count - 1)), ("config", config), ("packed-refs", "# pack-refs with: peeled fully-peeled sorted \n" + "".join(sorted(("%s %s\n" % (c, r) for r, c in refs), key=lambda x: x[41:-1])))):
@@ -261,7 +261,7 @@ def question(rng, repo):
     if rng.random() < 0.8:
         more.append("-n%d" % rng.choice([1, 1, 2, 3, 4, 5, 9, 20, 60]))
     for _ in range(rng.choice([0, 0, 0, 1, 2])):
-        more += rng.choice([["-i"], ["--no-renames"], ["-a"], ["--first-parent"], ["--skip=%d" % rng.randrange(5)], ["--reverse"], ["--no-textconv"], ["--diff-filter=" + rng.choice("AMDRT")], ["--author=C"], ["--no-merges"], ["-M"], ["--grep=foo"]])
+        more += rng.choice([["-i"], ["--no-renames"], ["-a"], ["--first-parent"], ["--skip=%d" % rng.randrange(5)], ["--reverse"], ["--no-textconv"], ["--diff-filter=" + rng.choice("AMDRT")], ["--author=C"], ["--no-merges"], ["-M"], ["-C"], ["-C80%"], ["--diff-filter=C", "-C"], ["--grep=foo"]])
     n = len(repo.commits)
     tip = rng.choice([[], [], [], ["t%d" % rng.randrange(n)], ["--all"], ["t%d..t%d" % (rng.randrange(n), n - 1)]])
     limit = ["--"] + rng.choice([["src"], ["lib", "a"], ["*.c"], [":!huge*"], ["copy1", "copy2"], ["src/deep"], [b"e\xc3\xa9.c"], ["*.sub"], ["b.c"]]) if rng.random() < 0.3 else []

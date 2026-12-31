@@ -1,0 +1,124 @@
+/// What is different when git looks for copies: `-C`, `--find-copies` and `diff.renames = copies`.
+///
+/// Then a new file may come from any file that the commit touches, and several may come from the same one. That changes which
+/// versions stand against each other, and so the hits. With `--find-copies-harder` it may be any file of the parent. The rules are
+/// those of git's `diffcore-rename.c`, but the letters of the pairs are only given when `-S` or `-G` has dropped some of
+/// them, in `diff_resolve_rename_copy`.
+namespace pickaxe
+
+/// What git looks for among the files of a commit.
+@derive(Copy, Eq, Show)
+pub enum Pairing { None, Renames, Copies }
+
+/// The part of `rename_detect` that knows about copies. `deleted` has the files that went and those that stay, in git's order. Here a
+/// name counts for less than without copies: files of the same name are not looked at first.
+pub fn copy_detect(
+    mut s: RenameScratch
+    paths: [u8]
+    deleted: [RenameFile]
+    added: [RenameFile]
+    options: RenameOptions
+    mut out: Vec<RenameMatch>
+    read: (RenameFile, RenameWant, mut Vec<u8>) -> u64 fails E
+) -> u64 fails E {
+    s.narrowed = false
+    out.clear()
+    for _ in 0..added.len() { out.push(RenameMatch { from: RENAME_NONE, score: 0 }) }
+    if deleted.len() == 0 || added.len() == 0 { return 0 }
+    let min_score = if options.min_score == 0 { 30000u64 } else { options.min_score }
+    s.used.clear()
+    for f in deleted { s.used.push(f.stays) }
+    let found = copy_exact(mut s, paths, deleted, added, mut out)
+    if min_score >= RENAME_MAX_SCORE { return 0 }
+    s.left.clear()
+    for i in 0..deleted.len() { s.left.push(i.to_u32()) }
+    let dst_left = added.len() - found
+    if dst_left == 0 { return 0 }
+    let needed: u64 = 0
+    if options.limit > 0 {
+        let limit = options.limit.to_u64()
+        if deleted.len().saturating_mul(dst_left) > limit.saturating_mul(limit) {
+            needed = std.num.max(deleted.len(), dst_left)
+            // Without those that have not changed there may be few enough.
+            s.left.clear()
+            for i in 0..deleted.len() { if !deleted[i].same { s.left.push(i.to_u32()) } }
+            if s.left.len().saturating_mul(dst_left) > limit.saturating_mul(limit) { return needed }
+            s.narrowed = true
+        }
+    }
+    rename_reset(mut s, deleted.len() + added.len())
+    rename_matrix(mut s, paths, deleted, added, min_score, mut out, read)?
+    // Those that found nothing of their own share with others.
+    rename_take_best(mut s, true, mut out)
+    needed
+}
+
+/// git's `find_identical_files` with copies: a source that nobody has taken is better, and so is one with the same name.
+@overflow(wrap)
+priv fn copy_exact(
+    mut s: RenameScratch
+    paths: [u8]
+    deleted: [RenameFile]
+    added: [RenameFile]
+    mut out: Vec<RenameMatch>
+) -> u64 {
+    let size = rename_table(mut s, deleted)
+    let found: u64 = 0
+    for j in 0..added.len() {
+        let to = added[j]
+        let best: u32 = RENAME_NONE
+        let best_score: u32 = 0
+        let tries: u64 = 100
+        let i = s.heads[rename_oid_slot(to.oid, size)]
+        while i != RENAME_NONE {
+            let at = i.to_u64()
+            i = s.next[at]
+            let from = deleted[at]
+            if from.oid != to.oid { continue }
+            // Anything but a regular file only becomes the very same kind of thing.
+            if (!rename_regular(from) || !rename_regular(to)) && from.mode != to.mode { continue }
+            let score: u32 = if s.used[at] { 1 } else { 2 }
+            if std.bytes.eq(rename_base(paths, from), rename_base(paths, to)) { score += 1 }
+            if score > best_score { best = at.to_u32(); best_score = score; if score == 3 { break } }
+            tries -= 1
+            if tries == 0 { break }
+        }
+        if best != RENAME_NONE {
+            s.used[best.to_u64()] = true
+            out[j] = RenameMatch { from: best, score: RENAME_MAX_SCORE.to_u32() }
+            found += 1
+        }
+    }
+    found
+}
+
+/// Whether some of these files may belong together.
+@inline
+pub fn Painter.may_pair(p: Painter, s: Sheet) -> bool { p.options.git_renames && s.came > 0 && (s.went > 0 || (p.options.copies && s.rows.len() > s.came)) }
+
+/// A file that went and of which several were made: the last pair that is shown is the rename, and those before it are copies. But
+/// git counts the pairs before `-S` or `-G` drops any, so if one of them is no hit, all others are copies.
+pub fn Painter.name_copies(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet, gone: [RenameFile], come_at: [u64], matches: [RenameMatch]) needs { std.sys.Fs } fails { NeedsGit } {
+    let takers: Vec<Vec<u64>> = Vec.filled(gone.len(), [])
+    for n in 0..come_at.len() { let m = matches[n]; if m.from != RENAME_NONE && !gone[m.from.to_u64()].stays { takers[m.from.to_u64()].push(come_at[n]) } }
+    for rows in takers {
+        if rows.len() < 2 { continue }
+        let all = true
+        for i in rows { if all && !p.is_shown(mut r, st, s, s.rows[i])? { all = false } }
+        for i in rows { if s.rows[i].state == 'R' && !(all && i == rows[rows.len() - 1]) { s.rows[i].state = 'C' } }
+    }
+}
+
+/// Whether a pair is one that `-S` or `-G` lets through.
+pub fn Painter.is_shown(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x: Row) -> bool needs { std.sys.Fs } fails { NeedsGit } {
+    if p.shape.all { return true }
+    let shape = p.shape.clone()
+    p.shape.show_nothing()
+    p.shape.wanted = 0
+    let out = Painted.new()
+    let done = try p.paint_row(mut r, st, s, x, mut out)
+    p.shape = move shape
+    r.tidy()
+    if done is .Err(e) { fail NeedsGit { why: e.why.clone() } }
+    out.files > 0
+}

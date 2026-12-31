@@ -2,12 +2,13 @@
 """How a single commit is settled: files that come, go, move and change, many with the same number of hits, so that what one
 file says is often made up for by another.
 
-    settling.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N] [--crowds]
+    settling.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N] [--crowds] [--copies]
 
 Sizes in src/settle.blood that have no switch are reached with real ones: files that are put off because they are large, and
 more files on both sides than are worth an early answer. --prints: with -p, --stat and the like, which need a verdict about every
 file. --crowds: nearly always a small limit for renames (diff.renameLimit, -l), so that some commits have too many files for them. git
-then warns when it is done, with the limit that it would have taken, and that depends on where a search ends. Saved differences: compare.py replay.
+then warns when it is done, with the limit that it would have taken, and that depends on where a search ends. --copies: git looks for
+copies in nearly every question, because of diff.renames or an option, and most have something printed. Saved differences: compare.py replay.
 """
 import os
 import random
@@ -26,6 +27,10 @@ ENDS = [b".c", b".x", b".t", b".n", b""]
 RULES = [b"n[0-2]/** -diff", b"n[13-5]/** -diff\nn3/** diff", b"*.x -diff", b"*.t diff", b"*.n binary", b"a/** -diff", b"d/* diff", b"*.c !diff", b"/a/b/c/* diff", b"* -diff", b"[attr]own -diff\n*.c own", b"*.t diff=up", b"d/** diff=up", b"*.x diff=bin"]
 START = 1700000000
 CROWDS = False
+COPIES = False
+# git's option for copies in all its forms, alone and with what undoes it or makes more of it.
+LIKENESS = [["-C"], ["-C"], ["-C"], ["-C50%"], ["-C90%"], ["-C30"], ["-C100%"], ["-C%d" % 7], ["--find-copies"], ["--find-copies=20%"], ["--find-copies=70"], ["-M", "-C"], ["-C", "-M"], ["-C", "--no-renames"], ["--no-renames", "-C"],
+            ["-C", "-M80%"], ["-C10", "-M"], ["-C", "-C"], ["--find-copies-harder"], ["-C", "--find-copies-harder"], ["--find-copies-harder", "--no-find-copies-harder"], ["-C", "-C", "--no-find-copies-harder"], ["-C60", "-C40"], ["--find-copies-harder", "--no-renames"]]
 
 
 class Maker:
@@ -148,7 +153,9 @@ def build(rng, root, git, loose=False):
     top = os.path.join(work, ".git")
     for d in ("objects/info", "objects/pack", "refs/heads"):
         os.makedirs(os.path.join(top, d))
-    config = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n" + (small_limit(rng) if CROWDS else rng.choice(["", "", "", "[diff]\n\trenameLimit = %d\n" % rng.choice([1, 3, 70]), "[diff]\n\trenames = false\n"])) + rng.choice(["", "[diff \"bin\"]\n\tbinary = true\n"])
+    config = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n" + (small_limit(rng) if CROWDS else rng.choice(["", "", "", "[diff]\n\trenameLimit = %d\n" % rng.choice([1, 3, 70]), "[diff]\n\trenames = false\n", "[diff]\n\trenames = copies\n"])) + rng.choice(["", "[diff \"bin\"]\n\tbinary = true\n"])
+    if COPIES and rng.random() < 0.6:
+        config += "[diff]\n\trenames = %s\n" % rng.choice(["copies", "copies", "copy", "Copies", "true"])
     if rng.random() < (0.35 if CROWDS else 0.15):
         config += "[diff \"up\"]\n\ttextconv = tr a-z A-Z <\n"
     for name, text in (("HEAD", "ref: refs/heads/t%d\n" % (count - 1)), ("config", config),
@@ -183,13 +190,21 @@ def question(rng, n, *_):
         more += rng.choice([["-i"], ["--no-renames"], ["-a"], ["--first-parent"], ["--skip=%d" % rng.randrange(4)], ["--name-status"], ["-p"], ["--no-textconv"], ["--pickaxe-regex"] if look[1] == "S" else ["-i"], ["--diff-filter=" + rng.choice("AMDR")], ["--reverse"]])
     if CROWDS:
         more += rng.choice([[]] * 9 + [["-l%d" % rng.randint(1, 20)], ["-M"], ["--find-renames=%d" % rng.randint(20, 90)], ["--skip=%d" % rng.randint(1, 9)], ["--skip=%d" % rng.randint(1, 3)], ["--reverse"], ["--name-status"], ["--stat"], ["-p"], ["--raw", "-l0"]])
+    if rng.random() < (0.7 if COPIES else 0.06):
+        more += rng.choice(LIKENESS)
+    if COPIES:
+        more += rng.choice([[]] * 3 + [["-p"], ["--stat"], ["--raw"], ["--name-status"], ["--summary"], ["--numstat"], ["-p", "--stat", "--summary"], ["--pickaxe-all", "--name-status"], ["--pickaxe-all", "-p"], ["--compact-summary"], ["-z", "--raw"], ["-z", "--numstat"],
+                             ["--diff-filter=C"], ["--diff-filter=C", "--raw"], ["--diff-filter=R", "--raw"], ["--diff-filter=c", "--name-status"], ["--diff-filter=CR", "--stat"], ["--diff-filter=A", "-p"], ["--diff-filter=M"], ["--word-diff"], ["-W", "-p"], ["--diff-filter=C", "--dirstat"]])
     tip = rng.choice([[], [], ["t%d" % rng.randrange(n)], ["--all"], [rng.choice(["HEAD", "t%d" % rng.randrange(n)]) + walks.steps(rng, n)]])
     limit = ["--"] + rng.choice([["a"], ["d", "a/b"], ["*.c"], [":!a"], ["many0", "many1"], ["n0", "n1", "a"], ["*.x", "*.t"]]) if rng.random() < 0.3 else []
     return Query([x.encode() for x in [look, "--format=%h %s"] + more + tip + limit])
 
 
 def main():
-    global CROWDS
+    global CROWDS, COPIES
+    if "--copies" in sys.argv:
+        sys.argv.remove("--copies")
+        COPIES = True
     if "--crowds" in sys.argv:
         sys.argv.remove("--crowds")
         CROWDS = True

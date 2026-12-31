@@ -28,7 +28,7 @@ def build(n, locked, noisy):
     g("init","-q"); open(at(".gitattributes"),"w",newline="\n").write("".join("*.%s diff=%s\n"%(d,d) for d in DRIVERS)+rng.choice(["","","sub/*.doc -diff\n","sub/*.pdf !diff\n","sub/*.txt diff=raw\n"]))
     for d in DRIVERS:
         for k,v in DRIVERS[d]: g("config","diff.%s.%s"%(d,k),v)
-    for k,v in rng.choice([[],[],[("diff.context","1")],[("diff.algorithm",rng.choice(["patience","histogram","minimal"]))],[("diff.pdf.cachetextconv","false")],[("diff.renames","false")],[("core.quotePath","false"),("diff.doc.binary","true")],[("diff.noprefix","true")]]): g("config",k,v)
+    for k,v in rng.choice([[],[],[("diff.context","1")],[("diff.algorithm",rng.choice(["patience","histogram","minimal"]))],[("diff.pdf.cachetextconv","false")],[("diff.renames","false")],[("diff.renames","copies")],[("diff.renames","copies"),("diff.context","1")],[("core.quotePath","false"),("diff.doc.binary","true")],[("diff.noprefix","true")]]): g("config",k,v)
     g("add","-A"); g("commit","-qm","attributes"); first=g("rev-parse","HEAD"); files={}   # lines, or where a link leads, or None for a submodule
     def drop(f):
         if os.path.lexists(at(f)) and not os.path.isdir(at(f)): os.remove(at(f))
@@ -67,7 +67,7 @@ def build(n, locked, noisy):
         g("add","-A","--",".",*[":!"+f for f in files if files[f] is None]); g("commit","-q","--allow-empty","-m","c%d"%k)
     return R
 FORMS=["-p","-p","-p","--stat","--raw","--name-status","--name-only","--summary","--numstat","--shortstat","--compact-summary","-U0","-U1","-p --stat","-p --raw --numstat","--summary --stat","-p --compact-summary","--patch-with-raw"]
-MORE=["--no-textconv","--no-textconv -a","-a","--pickaxe-all","--pickaxe-all","--no-renames","-M30%","-M100%","--full-index","-z","--histogram","--patience","--minimal","--textconv","--inter-hunk-context=9","-l1","--first-parent","-i","--full-diff","--abbrev=12"]
+MORE=["--no-textconv","--no-textconv -a","-a","--pickaxe-all","--pickaxe-all","--no-renames","-C","-C20%","-C --name-status","-M30%","-M100%","--full-index","-z","--histogram","--patience","--minimal","--textconv","--inter-hunk-context=9","-l1","--first-parent","-i","--full-diff","--abbrev=12"]
 def query():
     a=[rng.choice(["-S","-G"])+rng.choice(WORDS+["FOO","NEEDLE","foo bar","ZEBRA","nowhere","pdf","PDF","line","1","^","moved","\\."])]
     if a[0][:2]=="-S" and rng.random()<.15: a.append("--pickaxe-regex")

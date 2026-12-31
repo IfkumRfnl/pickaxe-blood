@@ -53,7 +53,7 @@ pub fn Press.paint(mut p: Press, st: Store, mut sheets: Vec<Sheet>, mut r: Reade
 
     // Files that moved are paired first in what is to be divided.
     let pairs: Vec<u64> = []
-    for i in 0..sheets.len() { if weights[i] > st.sizes.canvas && sheets[i].came > 0 && sheets[i].went > 0 { pairs.push(i) } }
+    for i in 0..sheets.len() { if weights[i] > st.sizes.canvas && p.easels[0].painter.may_pair(sheets[i]) { pairs.push(i) } }
     if pairs.len() > 0 {
         let next = std.sync.Atomic.new(0u64)
         std.tasks.par_for_chunks_mut(mut p.easels[0..std.num.min(workers, pairs.len())], 1) { _, mut one =>
@@ -69,7 +69,7 @@ pub fn Press.paint(mut p: Press, st: Store, mut sheets: Vec<Sheet>, mut r: Reade
     let pieces: Vec<Piece> = []
     for i in 0..sheets.len() {
         let x = sheets[i]
-        if weights[i] <= st.sizes.canvas || (!x.paired && x.came > 0 && x.went > 0) || x.rows.len() < 2 { pieces.push(Piece { sheet: i, from: 0, to: x.rows.len() }); continue }
+        if weights[i] <= st.sizes.canvas || (!x.paired && p.easels[0].painter.may_pair(x)) || x.rows.len() < 2 { pieces.push(Piece { sheet: i, from: 0, to: x.rows.len() }); continue }
         let from: u64 = 0
         let sum: u64 = 0
         for k in 0..x.rows.len() {
@@ -136,6 +136,12 @@ pub fn sheet_of_trees(mut r: Reader, st: Store, trees: [u8], limits: PathSpec) -
     let d = TreeDiffs.new()
     let w = TreeWalker.new()
     diff_trees(mut r, st, mut w, if trees.len() > 20 { .Some(trees[20..40]) } else { .None }, trees[0..20], limits, mut d)?
+    r.tidy()
+    sheet_of_list(d)
+}
+
+/// The same from the list of what differs between two trees.
+pub fn sheet_of_list(d: TreeDiffs) -> Sheet {
     let s = Sheet.new()
     let none: [u8; 20] = [0; 20]
     for i in 0..d.pairs.len() / 3 {
@@ -143,6 +149,5 @@ pub fn sheet_of_trees(mut r: Reader, st: Store, trees: [u8], limits: PathSpec) -
         s.add(d.paths.at(d.pairs[i * 3].to_u64()), git_mode(old), if old == 0 { none[0..] } else { d.blobs.id((old & BLOB_MASK).to_u64()) },
             git_mode(new), if new == 0 { none[0..] } else { d.blobs.id((new & BLOB_MASK).to_u64()) })
     }
-    r.tidy()
     s
 }

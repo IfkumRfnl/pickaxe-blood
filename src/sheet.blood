@@ -24,7 +24,7 @@ pub struct Row {
     old: [u8; 20]
     new: [u8; 20]
     known: u8
-    /// `A`, `D`, `M`, `T` or `R`, and how alike the two are, out of 60000.
+    /// `A`, `D`, `M`, `T`, `R` or `C`, and how alike the two are, out of 60000.
     state: u8
     score: u32
     /// What was counted, see `Counts.value`.
@@ -34,6 +34,10 @@ pub struct Row {
     old_text: u32
     new_text: u32
 }
+
+/// Whether it had another name, or is a copy of a file with another one.
+@inline
+pub fn Row.has_moved(x: Row) -> bool { x.state == 'R' || x.state == 'C' }
 
 pub struct Sheet {
     names: Vec<u8>

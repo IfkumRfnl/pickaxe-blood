@@ -1,9 +1,12 @@
 /// Which added files are renames of which deleted files, exactly as `git log` decides it.
 ///
 /// A port of git's `diffcore-rename.c` and `diffcore-delta.c` as `git log` runs them by default: renames only, no
-/// copies, no break detection. Then only files that disappear and files that appear take part. A path that exists on
+/// break detection. Then only files that disappear and files that appear take part. A path that exists on
 /// both sides, changed or not, is neither a source nor a destination, even if its type changed, and does not
 /// influence the result: leave those pairs out.
+///
+/// With `RenameOptions.copies` a file that is still there may be where a new one came from, and more than one may come
+/// from the same. See `src/copies.blood` for what is different then.
 namespace pickaxe
 
 /// A deleted or added file. The order of the files must be that of git's diff queue, since it breaks ties.
@@ -15,6 +18,9 @@ namespace pickaxe
     pub mode: u32
     pub oid: [u8; 20]
     pub text: RenameText = .Auto
+    /// With copies: both sides have this one. `same`: and nothing about it has changed.
+    pub stays: bool = false
+    pub same: bool = false
 }
 
 /// Whether carriage returns before newlines count when contents are compared.
@@ -41,6 +47,8 @@ namespace pickaxe
     pub min_score: u64 = 30000
     /// `diff.renameLimit`. 0 or less means no limit.
     pub limit: i64 = 1000
+    /// Files can be copies as well, and `deleted` has all that may be copied, in git's order.
+    pub copies: bool = false
 }
 
 /// Where an added file came from.
@@ -74,6 +82,8 @@ pub struct RenameScratch {
     priv content: Vec<u8>
     priv scores: Vec<RenameScore>
     priv order: Vec<u64>
+    /// With copies: there were too many files that have not changed, and git only looked at the others.
+    pub narrowed: bool
 }
 
 @derive(Copy) priv struct RenameName {
@@ -121,6 +131,7 @@ pub fn RenameScratch.new() -> RenameScratch {
         content: []
         scores: []
         order: []
+        narrowed: false
     }
 }
 
@@ -138,6 +149,7 @@ pub fn rename_detect(
     mut out: Vec<RenameMatch>
     read: (RenameFile, RenameWant, mut Vec<u8>) -> u64 fails E
 ) -> u64 fails E {
+    if options.copies { return copy_detect(mut s, paths, deleted, added, options, mut out, read)? }
     out.clear()
     for _ in 0..added.len() { out.push(RenameMatch { from: RENAME_NONE, score: 0 }) }
     if deleted.len() == 0 || added.len() == 0 { return 0 }
@@ -208,21 +220,7 @@ priv fn rename_exact(
     added: [RenameFile]
     mut out: Vec<RenameMatch>
 ) -> u64 {
-    let size: u64 = 16
-    while size < deleted.len() * 2 { size *= 2 }
-    s.heads.clear()
-    for _ in 0..size { s.heads.push(RENAME_NONE) }
-    s.next.clear()
-    for _ in 0..deleted.len() { s.next.push(RENAME_NONE) }
-    // git looks at sources of equal content from the first to the last, except when its hash table happens to grow
-    // on the very last insertion, which turns every chain around.
-    let backwards = rename_table_grows(deleted.len())
-    for k in 0..deleted.len() {
-        let i = if backwards { k } else { deleted.len() - 1 - k }
-        let slot = rename_oid_slot(deleted[i].oid, size)
-        s.next[i] = s.heads[slot]
-        s.heads[slot] = i.to_u32()
-    }
+    let size = rename_table(mut s, deleted)
     let found: u64 = 0
     for j in 0..added.len() {
         let to = added[j]
@@ -261,6 +259,27 @@ priv fn rename_exact(
         }
     }
     found
+}
+
+/// Puts the sources into chains by their ids, and answers how many chains there are.
+@overflow(wrap)
+priv fn rename_table(mut s: RenameScratch, deleted: [RenameFile]) -> u64 {
+    let size: u64 = 16
+    while size < deleted.len() * 2 { size *= 2 }
+    s.heads.clear()
+    for _ in 0..size { s.heads.push(RENAME_NONE) }
+    s.next.clear()
+    for _ in 0..deleted.len() { s.next.push(RENAME_NONE) }
+    // git looks at sources of equal content from the first to the last, except when its hash table happens to grow
+    // on the very last insertion, which turns every chain around.
+    let backwards = rename_table_grows(deleted.len())
+    for k in 0..deleted.len() {
+        let i = if backwards { k } else { deleted.len() - 1 - k }
+        let slot = rename_oid_slot(deleted[i].oid, size)
+        s.next[i] = s.heads[slot]
+        s.heads[slot] = i.to_u32()
+    }
+    size
 }
 
 /// Whether git's `hashmap.c`, told to expect `n` entries, still grows its table when the last one goes in. It makes
@@ -466,10 +485,7 @@ priv fn rename_matrix(
     s.scores.clear()
     for j in 0..added.len() {
         if out[j].from != RENAME_NONE { continue }
-        let first = s.scores.len()
-        for _ in 0..RENAME_CANDIDATES {
-            s.scores.push(RenameScore { added: RENAME_NONE, deleted: 0, score: 0, same_name: 0 })
-        }
+        let first = rename_make_room(mut s)
         let worst = first
         for k in 0..s.left.len() {
             let i = s.left[k].to_u64()
@@ -488,17 +504,36 @@ priv fn rename_matrix(
                 if most < w.score.to_u64() || most == w.score.to_u64() && same_name <= w.same_name { continue }
             }
             let score = rename_score(mut s, deleted, added, i, j, min_score, read)?
-            let mine = RenameScore { added: j.to_u32(), deleted: i.to_u32(), score: score.to_u32(), same_name }
-            if !rename_better(mine, w) { continue }
-            // Even hopeless scores take a place, as in git: which one falls out decides the order of equal ones.
-            s.scores[worst] = mine
-            worst = first
-            for c in first + 1..first + RENAME_CANDIDATES {
-                if rename_better(s.scores[worst], s.scores[c]) { worst = c }
-            }
+            rename_compete(mut s, first, mut worst, RenameScore { added: j.to_u32(), deleted: i.to_u32(), score: score.to_u32(), same_name })
         }
     }
     rename_clear_target(mut s)
+    rename_rank(mut s, min_score)
+    rename_take_best(mut s, false, mut out)
+}
+
+/// Room for the best sources of one more file that came. Answers where it begins.
+priv fn rename_make_room(mut s: RenameScratch) -> u64 {
+    let first = s.scores.len()
+    for _ in 0..RENAME_CANDIDATES { s.scores.push(RenameScore { added: RENAME_NONE, deleted: 0, score: 0, same_name: 0 }) }
+    first
+}
+
+/// Gives a source its place among the best four, if it is better than the worst of them.
+@overflow(wrap)
+priv fn rename_compete(mut s: RenameScratch, first: u64, mut worst: u64, mine: RenameScore) {
+    if !rename_better(mine, s.scores[worst]) { return }
+    // Even hopeless scores take a place, as in git: which one falls out decides the order of equal ones.
+    s.scores[worst] = mine
+    worst = first
+    for c in first + 1..first + RENAME_CANDIDATES {
+        if rename_better(s.scores[worst], s.scores[c]) { worst = c }
+    }
+}
+
+/// Puts all of them in order, the best first.
+@overflow(wrap)
+priv fn rename_rank(mut s: RenameScratch, min_score: u64) {
     // git sorts stably; the position in the key does the same.
     s.order.clear()
     for k in 0..s.scores.len() {
@@ -509,9 +544,13 @@ priv fn rename_matrix(
         }
     }
     s.order.sort_u64()
+}
+
+/// Gives each file that came the best source that is left. `again`: one that has been taken as well.
+priv fn rename_take_best(mut s: RenameScratch, again: bool, mut out: Vec<RenameMatch>) {
     for key in s.order {
         let x = s.scores[key & 0xffffffffff]
-        if out[x.added.to_u64()].from != RENAME_NONE || s.used[x.deleted.to_u64()] { continue }
+        if out[x.added.to_u64()].from != RENAME_NONE || (!again && s.used[x.deleted.to_u64()]) { continue }
         s.used[x.deleted.to_u64()] = true
         out[x.added.to_u64()] = RenameMatch { from: x.deleted, score: x.score }
     }

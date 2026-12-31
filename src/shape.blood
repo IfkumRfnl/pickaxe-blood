@@ -45,6 +45,9 @@ pub struct Shape {
     unwanted: u32 = 0
     /// `-M90%`: how alike two files have to be, out of 60000; 0 for the usual half.
     alike: u64 = 0
+    /// `diff.renames`, `-M`, `-C` and `--no-renames`. `harder`: any file of the parent may have been copied.
+    pairing: Pairing = .Renames
+    harder: bool = false
     /// `diff.submodule` asks for more than the two ids.
     modules: bool = false
     /// git's version, 2098 for 2.98.
@@ -84,7 +87,7 @@ pub fn Shape.new(c: Config) -> Shape fails { Handoff } {
     o.blank_empty = c.flag("diff.suppressblankempty", false)?
     if c.get("diff.context") is .Some(v) { o.context = size_value(v) }
     if c.get("diff.interhunkcontext") is .Some(v) { o.between = size_value(v) }
-    let s = Shape { hunks: o, before: b"a/", after: b"b/", version: c.version, more: Details.new(c)? }
+    let s = Shape { hunks: o, before: b"a/", after: b"b/", version: c.version, pairing: c.pairing()?, more: Details.new(c)? }
     if c.get("diff.algorithm") is .Some(v) { if algorithm_named(v) is .Some(a) { s.hunks.algorithm = a; if a != .Myers { s.named = 1 } } }
     if c.flag("diff.noprefix", false)? { s.before = []; s.after = [] }
     else if !c.flag("diff.mnemonicprefix", false)? {
@@ -227,6 +230,17 @@ pub fn Shape.option(mut s: Shape, a: str) -> bool {
         let value: str = if a.starts_with("-M") { a[2..].clone() } else if a.len() > 15 { a[15..].clone() } else { "" }
         let .Some(n) = alike_from(value) else { return false }
         s.alike = n
+        s.pairing = .Renames
+        return true
+    }
+    if a == "--no-renames" { s.pairing = .None; return true }
+    if a == "--find-copies-harder" || a == "--no-find-copies-harder" { s.harder = a == "--find-copies-harder"; return true }
+    if a.starts_with("-C") || a == "--find-copies" || a.starts_with("--find-copies=") {
+        let value: str = if a.starts_with("-C") { a[2..].clone() } else if a.len() > 14 { a[14..].clone() } else { "" }
+        let .Some(n) = alike_from(value) else { return false }
+        s.alike = n
+        // Whoever asks for copies twice wants to know it all, and the settings count as once.
+        if s.pairing == .Copies { s.harder = true } else { s.pairing = .Copies }
         return true
     }
     s.detail(a)
@@ -249,6 +263,7 @@ pub fn Shape.settle(mut s: Shape) fails { Handoff } {
     if s.more.quiet && !s.more.spoken { s.silent = true }
     s.settle_details()?
     if s.names && s.states || s.silent && (s.names || s.states) { fail Handoff { why: "options for names that exclude each other" } }
+    if s.harder { s.pairing = .Copies }
     // Small letters alone ask for all others. When nothing is left git has no filter.
     if s.unwanted != 0 { s.wanted = (if s.wanted == 0 { (1u32 << LETTERS.len().to_u32()) - 1 } else { s.wanted }) & ~s.unwanted; s.unwanted = 0 }
     if !s.names && !s.states { return }
