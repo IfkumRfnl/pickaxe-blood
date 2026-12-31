@@ -371,6 +371,8 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     if q.whole && !limits.is_empty() { fail Handoff { why: "merges that are compared under path limits" } }
     let scope = if q.full_diff { PathSpec.none() } else { limits.clone() }
     scope.within = q.shape.more.within.clone()
+    // git goes by the files that --relative leaves out, and one of them may be a submodule.
+    if scope.within.len() > 0 { st.note_link() }
     watch.lap("question")
     let Named { ids: tip_ids, flags: tip_flags, passed, notes, names, .. } = move named
     Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, passed: move passed, notes: move notes, names: move names, limits: move limits, walk, scope, sieve: .None }

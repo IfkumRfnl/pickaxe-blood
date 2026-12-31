@@ -49,10 +49,10 @@ pub fn Looker.settle_merge(mut w: Looker, st: Store, limits: PathSpec, trees: [u
     for k in 1..trees.len() / 20 {
         let two = trees[0..20].to_vec()
         two.push_bytes(trees[k * 20..k * 20 + 20])
-        let got = if blank { w.is_crowded(st, limits, two) } else { w.settle(st, limits, two, .None, std.u64.MAX / 4) }
-        if got == HIT || got == OPEN { return got }
-        if got != MISS { answer = HARD }
+        // git compares it with the others as well once it is a hit, and may have something to say.
+        let got = if blank || answer == HIT { w.is_crowded(st, limits, two) } else { w.settle(st, limits, two, .None, std.u64.MAX / 4) }
         w.judge.reader.tidy()
+        if got == HIT { answer = HIT } else if got != MISS { return if got == OPEN { OPEN } else { HARD } }
     }
     answer
 }
