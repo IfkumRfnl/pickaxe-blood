@@ -65,6 +65,7 @@ pub struct Sieve {
     /// Names and addresses count as the mailmap has them.
     priv people: Mailmap
     priv maps: bool
+    priv stops: bool
     /// Only git can tell, whatever the commit.
     priv foreign: bool
     /// The options for that git, where it runs, and its variables, see `Place.vars`.
@@ -116,7 +117,7 @@ pub fn Sieve.new(w: Wish, place: Place, move people: Option<Mailmap>, sizes: Siz
         syntax = if named == "basic" { .Basic } else if named == "extended" { .Extended } else if named == "fixed" { .Fixed } else if named == "perl" { .Perl }
             else if place.config.flag("grep.extendedregexp", false)? { .Extended } else { .Basic }
     }
-    let s = Sieve { sought: [], inverted: w.inverted, all: w.all, people: Mailmap.new(), maps: false, foreign: false, args: w.args.clone(), dir: place.dir.clone(), vars: place.vars.clone() }
+    let s = Sieve { sought: [], inverted: w.inverted, all: w.all, people: Mailmap.new(), maps: false, stops: place.config.version < 2_051, foreign: false, args: w.args.clone(), dir: place.dir.clone(), vars: place.vars.clone() }
     if w.fold { s.args.push("-i") }
     if move people is .Some(m) { s.maps = !m.is_empty(); s.people = move m }
     for p in w.patterns {
@@ -143,7 +144,10 @@ priv fn both(a: RegexVerdict, b: RegexVerdict) -> RegexVerdict { if a == .No || 
 /// git's `apply_mailmap_to_header`: the lines of the author and the committer as the mailmap has them. Behind a line that it has changed git
 /// goes on one byte too far. If that is the last one of the header, it takes the first lines of the message for a part of it. False when
 /// it would read past the end.
-priv fn map_people(m: Mailmap, msg: [u8], mut out: Vec<u8>) -> bool {
+///
+/// `stops`: before 2.51 it took the end of a line that it left as it was for the end of the header. So a committer counted by another name
+/// only if the author did.
+priv fn map_people(m: Mailmap, msg: [u8], stops: bool, mut out: Vec<u8>) -> bool {
     out.clear()
     let at: u64 = 0
     while at < msg.len() && msg[at] != '\n' {
@@ -168,7 +172,8 @@ priv fn map_people(m: Mailmap, msg: [u8], mut out: Vec<u8>) -> bool {
         if !changed { out.push_bytes(msg[at..end]) }
         if end < msg.len() { out.push('\n') }
         at = end + 1
-        if changed && at < msg.len() && msg[at] == '\n' { out.push('\n'); at += 1 }
+        if stops { if skip > 0 && !changed { break } }
+        else if changed && at < msg.len() && msg[at] == '\n' { out.push('\n'); at += 1 }
     }
     if at < msg.len() { out.push_bytes(msg[at..]) }
     true
@@ -181,7 +186,7 @@ pub fn Sieve.says(s: Sieve, mut x: SieveScratch, raw: [u8]) -> RegexVerdict {
     if (try pretty_encoding(msg)) is .Err(_) { return .Unsure }
     if !s.maps { return s.reads(mut x, msg) }
     let buffer = std.mem.take(mut x.buffer)
-    let answer = if map_people(s.people, msg, mut buffer) { s.reads(mut x, buffer) } else { RegexVerdict.Unsure }
+    let answer = if map_people(s.people, msg, s.stops, mut buffer) { s.reads(mut x, buffer) } else { RegexVerdict.Unsure }
     x.buffer = move buffer
     answer
 }
