@@ -69,7 +69,7 @@ priv fn Scout.read_all(mut x: Scout, st: Store, pack: u64, list: [u32]) -> Optio
         x.reader.tidy()
         let .Ok(slot) = try x.reader.load(st, loc) else { continue }
         raw.clear()
-        let .Ok(date) = try commit_links(x.reader.data[slot], mut raw) else { continue }
+        let .Ok(date) = try commit_links(st, p.idx[1032 + i * 20..1052 + i * 20], x.reader.data[slot], mut raw) else { continue }
         x.note(p.idx[1032 + i * 20..1052 + i * 20], date, raw)
         last = .Some(date)
     }

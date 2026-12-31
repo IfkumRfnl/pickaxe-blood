@@ -1401,6 +1401,11 @@ priv fn label_commits(st: Store, refs: Refs, mut r: Reader, mut all: Vec<Ref>, m
         }
         r.tidy()
     }
+    // Where a shallow clone ends git says so.
+    for i in 0..st.cut.len() {
+        out.push(Label { commit: named.add(st.cut.id(i), 0).0, ref: all.len().to_u32(), kind: .Grafted })
+        all.push(Ref { name: "grafted", oid: own_oid(st.cut.id(i)), target: "" })
+    }
     out
 }
 

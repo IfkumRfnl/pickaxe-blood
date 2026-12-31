@@ -136,7 +136,7 @@ pub fn commit_date(d: [u8], from: u64) -> i64 fails { Handoff } {
 }
 
 /// Takes in one raw commit object.
-priv fn Found.add(mut f: Found, oid: [u8], d: [u8]) -> u32 fails { Handoff } {
+priv fn Found.add(mut f: Found, st: Store, oid: [u8], d: [u8]) -> u32 fails { Handoff } {
     let id = f.name(oid, 0)
     if f.known(id.to_u64()) { return id }
     let raw: Vec<u8> = []
@@ -144,12 +144,14 @@ priv fn Found.add(mut f: Found, oid: [u8], d: [u8]) -> u32 fails { Handoff } {
         fail Handoff { why: "a commit is damaged" }
     }
     let start = f.parents.len()
+    let ends = st.ends_at(oid)
     let at: u64 = 46
     while at + 48 < d.len() && starts_with_at(d, at, b"parent ") {
         if d[at + 47] != '\n' || !push_unhex_oid(d, at + 7, mut raw) { fail Handoff { why: "a commit is damaged" } }
+        at += 48
+        if ends { continue }
         let p = f.name(raw, raw.len() - 20)
         f.parents.push(p)
-        at += 48
     }
     f.fill(id.to_u64(), raw[0..20], commit_date(d, at)?, start)
     id
@@ -188,7 +190,7 @@ priv fn all_packed_commits(st: Store, workers: u64, mut found: Found) needs { st
                         let e = st.entry(((k + 1) << 48) | off)?
                         buf.clear()
                         r.unzip(p.data, e.body, e.size, mut buf)?
-                        let _ = part.add(p.idx[1032 + i * 20..1052 + i * 20], buf)?
+                        let _ = part.add(st, p.idx[1032 + i * 20..1052 + i * 20], buf)?
                     }
                 }
                 .Ok(move part)
@@ -209,7 +211,7 @@ priv fn Found.read(mut f: Found, st: Store, mut r: Reader, id: u64) needs { std.
     r.tidy()
     let slot = r.load_oid(st, oid)?
     if r.kinds[slot] != KIND_COMMIT { fail Handoff { why: "a commit is not a commit" } }
-    let _ = f.add(oid, r.data[slot])?
+    let _ = f.add(st, oid, r.data[slot])?
 }
 
 /// Adds `tips` and everything they reach. A few new commits are read one by one; for many, git's

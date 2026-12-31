@@ -247,7 +247,6 @@ pub fn is_ref_name(n: str) -> bool {
 /// Things that change what history looks like.
 priv fn Repo.refuse_special(r: Repo) needs { std.sys.Fs } fails { Handoff } {
     let c = r.common_dir
-    if r.has("shallow") { fail Handoff { why: "the repository is a shallow clone" } }
     if r.has("info") && !leads_nowhere("$c/info/grafts") { fail Handoff { why: "the repository has grafts" } }
     if r.has("reftable") { fail Handoff { why: "the repository keeps its refs in a reftable" } }
     if is_dir("$c/refs/replace") {
@@ -522,7 +521,21 @@ pub fn Refs.other_heads(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Hando
 
 /// An object directory, and what a look into `info` and `pack` has shown: whether there is a commit-graph, in one file or
 /// in layers, and a multi-pack-index, in the same two ways.
-pub struct ObjectDir { path: str, graph: bool, graphs: bool, midx: bool, midx_layers: bool }
+/// `cut`: the commits at which a shallow clone ends, 20 bytes each. Git takes them for commits without parents, whatever they say, and
+/// it leaves the commit-graph alone.
+pub struct ObjectDir { path: str, graph: bool, graphs: bool, midx: bool, midx_layers: bool, cut: Vec<u8> }
+
+/// Reads the list of those commits.
+priv fn Repo.cut(r: Repo) -> Vec<u8> needs { std.sys.Fs } fails { Handoff } {
+    let out: Vec<u8> = []
+    let d = read_if_there("${r.common_dir}/shallow")? ?? []
+    let at: u64 = 0
+    while at < d.len() {
+        if at + 41 > d.len() || d[at + 40] != '\n' || !push_unhex_oid(d, at, mut out) { fail Handoff { why: "the list of a shallow clone is damaged" } }
+        at += 41
+    }
+    out
+}
 
 /// Every object directory: the repository's own and its alternates, theirs included.
 pub fn object_dirs(r: Repo) -> Vec<ObjectDir> needs { std.sys.Fs } fails { Handoff } {
@@ -531,6 +544,7 @@ pub fn object_dirs(r: Repo) -> Vec<ObjectDir> needs { std.sys.Fs } fails { Hando
     let depth: Vec<u64> = [0]
     let real: Vec<str> = []
     let out: Vec<ObjectDir> = []
+    let shallow = r.has("shallow")
     let i: u64 = 0
     while i < dirs.len() {
         if i > 20 { fail Handoff { why: "there are too many alternates" } }
@@ -538,7 +552,7 @@ pub fn object_dirs(r: Repo) -> Vec<ObjectDir> needs { std.sys.Fs } fails { Hando
         let deep = depth[i]
         i += 1
         let names = [lower_text(e.name) for e in std.sys.Fs.list("$dir/info") ?? []]
-        out.push(ObjectDir { path: dir.clone(), graph: names.contains("commit-graph"), graphs: names.contains("commit-graphs"), midx: false, midx_layers: false })
+        out.push(ObjectDir { path: dir.clone(), graph: !shallow && names.contains("commit-graph"), graphs: !shallow && names.contains("commit-graphs"), midx: false, midx_layers: false, cut: if out.len() == 0 && shallow { r.cut()? } else { [] } })
         if !names.contains("alternates") { continue }
         let .Some(d) = read_file("$dir/info/alternates") else { fail Handoff { why: "the list of alternates does not open" } }
         let text = try { std.text.from_utf8_slice(d)? } catch { _ => fail Handoff { why: "an alternate has an odd name" } }

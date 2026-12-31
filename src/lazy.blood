@@ -252,13 +252,15 @@ pub fn LazyCommits.name(mut s: LazyCommits, oid: [u8], at: u64) -> u32 {
 }
 
 /// Appends the tree and the parents of a raw commit, 20 bytes each, and answers its date.
-pub fn commit_links(d: [u8], mut raw: Vec<u8>) -> i64 fails { Handoff } {
+pub fn commit_links(st: Store, oid: [u8], d: [u8], mut raw: Vec<u8>) -> i64 fails { Handoff } {
+    let first = raw.len()
     if d.len() < 47 || !starts_with_at(d, 0, b"tree ") || d[45] != '\n' || !push_unhex_oid(d, 5, mut raw) { fail Handoff { why: "a commit is damaged" } }
     let at: u64 = 46
     while at + 48 < d.len() && starts_with_at(d, at, b"parent ") {
         if d[at + 47] != '\n' || !push_unhex_oid(d, at + 7, mut raw) { fail Handoff { why: "a commit is damaged" } }
         at += 48
     }
+    if st.ends_at(oid) { raw.truncate(first + 20) }
     commit_date(d, at)?
 }
 
@@ -288,7 +290,7 @@ pub fn LazyCommits.read(mut s: LazyCommits, c: u64) needs { std.sys.Fs } fails {
     let slot = s.reader.load_oid(s.st, oid)?
     if s.reader.kinds[slot] != KIND_COMMIT { fail Handoff { why: "a commit is not a commit" } }
     let raw: Vec<u8> = []
-    let date = commit_links(s.reader.data[slot], mut raw)?
+    let date = commit_links(s.st, oid, s.reader.data[slot], mut raw)?
     // Its message is at hand now, and would have to be unpacked again later.
     if std.mem.replace(mut s.ear, .None) is .Some(ear) {
         ear.listen(c.to_u32(), s.reader.data[slot])
@@ -326,7 +328,7 @@ priv fn LazyCommits.set_marks(mut s: LazyCommits) needs { std.sys.Fs } {
                 let oid = own_oid(p.idx[1032 + i * 20..1052 + i * 20])
                 let .Ok(slot) = try s.reader.load(s.st, ((k + 1) << 48) | off) else { i += every; continue }
                 raw.clear()
-                if (try commit_links(s.reader.data[slot], mut raw)) is .Ok(date) { s.marks.push((date, oid)) }
+                if (try commit_links(s.st, oid, s.reader.data[slot], mut raw)) is .Ok(date) { s.marks.push((date, oid)) }
                 s.reader.tidy()
             }
             i += every
@@ -480,7 +482,7 @@ priv fn Scout.follow(mut x: Scout, st: Store, from: [u8; 20], until: i64) needs 
         let slot = x.reader.load_oid(st, oid)?
         if x.reader.kinds[slot] != KIND_COMMIT { fail Handoff { why: "a commit is not a commit" } }
         raw.clear()
-        let date = commit_links(x.reader.data[slot], mut raw)?
+        let date = commit_links(st, oid, x.reader.data[slot], mut raw)?
         if date <= until { return }
         x.note(oid, date, raw)
         if raw.len() < 40 { return }

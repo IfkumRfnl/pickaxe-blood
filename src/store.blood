@@ -24,9 +24,19 @@ pub struct Store {
     signals: view std.sync.Shared<Signals>
     /// Some hits are printed, so the reader may have what it wanted and be gone.
     talking: std.sync.Atomic<bool>
+    /// See `ObjectDir.cut`.
+    cut: Oids
 }
 
-pub fn Store.new(move packs: Vec<PackView>, places: [ObjectDir], sizes: Sizes, signals: view std.sync.Shared<Signals>) -> Store { Store { packs: move packs, dirs: [d.path.clone() for d in places], places: places.to_vec(), sizes, halt: std.sync.Atomic.new(false), signals, talking: std.sync.Atomic.new(false) } }
+pub fn Store.new(move packs: Vec<PackView>, places: [ObjectDir], sizes: Sizes, signals: view std.sync.Shared<Signals>) -> Store {
+    let cut = Oids.new()
+    for p in places { for i in 0..p.cut.len() / 20 { let _ = cut.add(p.cut, i * 20) } }
+    Store { packs: move packs, cut: move cut, dirs: [d.path.clone() for d in places], places: places.to_vec(), sizes, halt: std.sync.Atomic.new(false), signals, talking: std.sync.Atomic.new(false) }
+}
+
+/// Whether the history ends at this commit because nobody has fetched what comes before it.
+@inline
+pub fn Store.ends_at(st: Store, oid: [u8]) -> bool { st.cut.len() > 0 && st.cut.find(oid, 0) != NONE }
 
 pub const HALTED: str = "nobody wants to know"
 
