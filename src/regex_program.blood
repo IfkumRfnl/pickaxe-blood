@@ -98,6 +98,8 @@ pub struct Regex {
     /// Take surrogates for characters, as glibc's shortcut for `.` does.
     priv lax: bool
     priv icase: bool
+    /// The syntax without REG_EXTENDED.
+    priv basic: bool
     /// Cells per table: 1 MB. A pattern that needs more starts its table over.
     priv most_cells: u64
     /// Look up the category of characters.
@@ -116,6 +118,13 @@ pub struct Regex {
 }
 
 pub fn Regex.compile(pattern: [u8], icase: bool, utf8: bool) -> Regex fails { RegexError } { rx_compile(rx_parser(pattern, icase, utf8)?, false)? }
+
+/// The same, or with `basic` for the syntax without REG_EXTENDED.
+pub fn Regex.compile_as(pattern: [u8], icase: bool, utf8: bool, basic: bool) -> Regex fails { RegexError } {
+    let p = rx_parser(pattern, icase, utf8)?
+    p.basic = basic
+    rx_compile(move p, false)?
+}
 
 /// One that also tells where its first group is. `basic` is the syntax without REG_EXTENDED.
 pub fn Regex.with_group(pattern: [u8], icase: bool, utf8: bool, basic: bool) -> Regex fails { RegexError } {
@@ -166,6 +175,7 @@ priv fn rx_compile(move p: RxParser, grouped: bool) -> Regex fails { RegexError 
         chars: move chars
         lax: p.utf8 && !icase && !p.complex
         icase
+        basic: p.basic
         most_cells: 1 << 18
         ctype: p.uses != 0
         scan: rx_scan(scanned, icase)

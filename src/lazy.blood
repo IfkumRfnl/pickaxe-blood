@@ -109,13 +109,15 @@ pub struct LazyCommits {
     changed: Map<u32, (u32, u32)>
     /// The tables for files are the ones a search works with; those for commits are filled later.
     files: History
+    /// The filter for messages, if there is one, and what it has said so far.
+    ear: Option<Ear>
 }
 
 const OTHER: u32 = 0x8000_0000
 const PAGE: u64 = 4096
 
 /// `layers` are those of the commit-graph.
-pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool, move layers: Vec<GraphLayer>, most: u64, workers: u64) -> LazyCommits {
+pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool, move layers: Vec<GraphLayer>, move sieve: Option<Sieve>, most: u64, workers: u64) -> LazyCommits {
     let total: u64 = 0
     let filter: Option<PathFilter> = .None
     for g in layers {
@@ -127,6 +129,7 @@ pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool
         from: [], dates: [], parent_at: [], parent_n: [], parents: [], state: [], later: Map.new(), filter,
         reader: Reader.new(st.sizes.reader(4_000_000)), scouts: [], ahead: 1, reach: st.sizes.ahead, rounds: 0, steps: 0, compared: 0, passed: 0, top: 0, seen_ahead: 0, leaps: Map.new(), trodden: [], most, too_many: false,
         surveyed: false, stages: false, gone: 0, horizon: std.i64.MAX, marks: [], every: 0, sample: [], packs: [], ready: false, helpers: 0, helped: 0, errands: 0, oldest: -1, changed: Map.new(), files: History.new(),
+        ear: if move sieve is .Some(x) { .Some(Ear.new(move x, st.sizes)) } else { .None },
     }
     s.hire(workers)
     s
@@ -151,12 +154,12 @@ pub fn Scout.run(mut x: Scout, st: Store, limits: PathSpec, e: Errand) -> Report
         if (try x.compare(st, limits, e.tasks[i], e.first + i.to_u32(), e.trees)) is .Err(why) { x.trouble = .Some(why); break }
     }
     Report {
-        round: e.round, piece: e.piece, found: std.mem.replace(mut x.found, TreeDiffs.new()), done: std.mem.take(mut x.done), trouble: std.mem.replace(mut x.trouble, .None), work: x.reader.work - before,
+        round: e.round, piece: e.piece, found: std.mem.replace(mut x.found, TreeDiffs.new()), done: std.mem.take(mut x.done), trouble: std.mem.replace(mut x.trouble, .None), work: x.reader.work - before, said: [],
     }
 }
 
 /// How much has been unpacked to get this far.
-pub fn LazyCommits.work(s: LazyCommits) -> u64 { let sum = s.reader.work + s.helped; for x in s.scouts { sum += x.reader.work }; sum }
+pub fn LazyCommits.work(s: LazyCommits) -> u64 { let sum = s.reader.work + s.helped; if s.ear is .Some(e) { sum += e.work }; for x in s.scouts { sum += x.reader.work }; sum }
 
 @inline
 priv fn later_key(c: u64, n: u64) -> u64 { (c << 24) | n }
@@ -523,16 +526,17 @@ pub struct Kept {
     oldest: i64
     changed: Map<u32, (u32, u32)>
     files: History
+    ear: Option<Ear>
 }
 
 pub fn LazyCommits.put_away(move s: LazyCommits) -> Kept {
-    let LazyCommits { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, leaps, oldest, changed, files, .. } = move s
-    Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, leaps, oldest, changed, files }
+    let LazyCommits { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, leaps, oldest, changed, files, ear, .. } = move s
+    Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, leaps, oldest, changed, files, ear }
 }
 
 /// Goes on from there, with the same graph and limits.
 pub fn LazyCommits.take_up(mut s: LazyCommits, move k: Kept) {
-    let Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, leaps, oldest, changed, files } = move k
+    let Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, leaps, oldest, changed, files, ear } = move k
     s.place = move place
     s.others = move others
     s.trees = move trees
@@ -557,6 +561,32 @@ pub fn LazyCommits.take_up(mut s: LazyCommits, move k: Kept) {
     s.oldest = oldest
     s.changed = move changed
     s.files = move files
+    s.ear = move ear
+}
+
+/// What the filter for messages has said of a commit. Without one every commit counts.
+@inline
+pub fn LazyCommits.heard(s: LazyCommits, c: u32) -> u8 { if s.ear is .Some(e) { e.heard(c) } else { COUNTS } }
+
+/// Reads the messages of these commits, alone, with a crew, or on all cores.
+pub fn LazyCommits.hear(mut s: LazyCommits, list: [u32], crew: Option<view Crew>) needs { std.sys.Fs, std.tasks.Tasks } {
+    let .Some(ear) = std.mem.replace(mut s.ear, .None) else { return }
+    let open = [c for c in list if ear.heard(c) == UNHEARD]
+    let ids: Vec<u8> = Vec.with_capacity(open.len() * 20)
+    for c in open { ids.push_bytes(s.id(c.to_u64())) }
+    ear.hear(s.st, open, ids, s.scouts.len(), crew, s.helpers)
+    s.ear = .Some(move ear)
+}
+
+/// Has git say what only it can tell of these commits.
+pub fn LazyCommits.clear_doubts(mut s: LazyCommits, list: [u32]) needs { std.sys.Process } fails { Handoff } {
+    let .Some(ear) = std.mem.replace(mut s.ear, .None) else { return }
+    let open = [c for c in list if ear.heard(c) == DOUBTED]
+    let ids: Vec<u8> = Vec.with_capacity(open.len() * 20)
+    for c in open { ids.push_bytes(s.id(c.to_u64())) }
+    let answer = try ear.clear_doubts(open, ids)
+    s.ear = .Some(move ear)
+    if answer is .Err(e) { fail Handoff { why: e.why.clone() } }
 }
 
 /// To be called once, when the walk has started.
@@ -1009,7 +1039,7 @@ priv fn LazyCommits.compare_with(mut s: LazyCommits, c: Crew, tasks: [Task], tre
 
 /// These tasks and their trees, on their own.
 priv fn errand(round: u64, piece: u64, first: u64, tasks: [Task], trees: [u8]) -> Errand {
-    let e = Errand { round, piece, tasks: [], first: first.to_u32(), trees: [] }
+    let e = Errand { round, piece, tasks: [], first: first.to_u32(), trees: [], ids: [] }
     for t in tasks {
         let own = t
         own.at = (e.trees.len() / 20).to_u32()

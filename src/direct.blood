@@ -256,12 +256,15 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let most: u64 = if budget is .Some(b) { if at_once && !way_is_short { std.u64.MAX } else { b.commits } } else { std.u64.MAX }
     let shower: Option<Shower> = .None
     let used: u64 = 0
+    // How many of the commits so far the filter for messages has let through.
+    let counted: i64 = 0
     let needed: u64 = 0
     let begun: Option<Walk> = .None
-    let commits = LazyCommits.new(st, question.limits, o.first_parent, graph.to_vec(), most, workers)
+    let commits = LazyCommits.new(st, question.limits, o.first_parent, graph.to_vec(), question.sieve.clone(), most, workers)
     if move looked is .Begun { start: s } {
         // The first look has come this far, and has printed what it found.
         used = s.used
+        counted = s.counted
         needed = s.needed
         let Start { commits: kept, walk, shower: its, .. } = move s
         shower = move its
@@ -417,14 +420,23 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         // own, except with --first-parent.
         let list: Vec<u32> = []
         let places: Vec<u64> = []
-        let counted: i64 = 0
+        let ranks: Vec<i64> = []
+        if question.sieve is .Some(_) {
+            let some = walk.out[used..].to_vec()
+            commits.hear(some, .None)
+            st.is_heard()?
+            commits.clear_doubts(some)?
+        }
         while used < walk.out.len() {
             let c = walk.out[used]
             used += 1
-            if (used - 1).to_i64() < q.skip { continue }
-            if q.reverse && q.max_count >= 0 && counted >= q.max_count { continue }
+            let heard = commits.heard(c)
+            if heard == LEFT_OUT { continue }
+            if heard != COUNTS { fail Handoff { why: OBJECT_MISSING } }
             counted += 1
-            if o.first_parent || commits.parent_count(c.to_u64()) < 2 { list.push(c); places.push(used - 1) }
+            if counted <= q.skip { continue }
+            if q.reverse && q.max_count >= 0 && counted > std.num.max(q.skip, 0) + q.max_count { continue }
+            if o.first_parent || commits.parent_count(c.to_u64()) < 2 { list.push(c); places.push(used - 1); ranks.push(counted - 1) }
         }
         if q.max_count == 0 && q.git_does.is_empty() { return .Some(0) }
         if list.len() == 0 { continue }
@@ -440,6 +452,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
                 let end = std.num.max(n, 1)
                 if end < list.len() {
                     used = places[end]
+                    counted = ranks[end]
                     list.truncate(end)
                     commits.show_only(list, true)?
                 }

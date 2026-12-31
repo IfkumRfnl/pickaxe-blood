@@ -112,6 +112,10 @@ pub fn Style.option(mut s: Style, arg: [u8]) -> bool fails { Unsupported } {
     false
 }
 
+/// Whether names count as the mailmap has them, and whether notes are shown, which `--grep` searches as well then.
+pub fn Style.maps_people(s: Style) -> bool { s.mailmap }
+pub fn Style.shows_notes(s: Style) -> bool { !s.no_notes && !s.pretty_given }
+
 /// A value of `--date`. What stands behind an `auto:` counts for a terminal and in a pager only.
 priv fn Style.date_mode(s: Style, value: [u8]) -> DateMode fails { Unsupported } {
     let auto = value.starts_with("auto:")

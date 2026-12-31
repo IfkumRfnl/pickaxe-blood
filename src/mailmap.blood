@@ -19,6 +19,7 @@ priv struct MailmapEntry {
 priv struct MailmapNamed { old_name: Vec<u8>, name: Vec<u8>, email: Vec<u8> }
 
 pub fn Mailmap.new() -> Mailmap { Mailmap { entries: [] } }
+pub fn Mailmap.is_empty(m: Mailmap) -> bool { m.entries.len() == 0 }
 
 /// Adds one source, later lines winning over earlier ones. git reads `.mailmap` of the worktree
 /// (not in a bare repository, and never through a symlink), then the blob `mailmap.blob`, which
@@ -117,19 +118,22 @@ priv fn mailmap_cmp(a: [u8], b: [u8]) -> i64 {
 priv struct MailmapHit { name: [u8], email: [u8] }
 
 /// What to print for the person recorded as `name` and `email`.
-priv fn mailmap_apply(m: Mailmap, name: [u8], email: [u8]) -> MailmapHit from { m, name, email } {
-    let same = MailmapHit { name, email }
-    if m.entries.len() == 0 { return same }
+priv fn mailmap_apply(m: Mailmap, name: [u8], email: [u8]) -> MailmapHit from { m, name, email } { mailmap_lookup(m, name, email) ?? MailmapHit { name, email } }
+
+/// What the mailmap has for that person, if it has anything.
+priv fn mailmap_lookup(m: Mailmap, name: [u8], email: [u8]) -> Option<MailmapHit> from { m, name, email } {
+    if m.entries.len() == 0 { return .None }
     let at = mailmap_find(m, email)
-    if at == m.entries.len() || mailmap_cmp(m.entries[at].old_email, email) != 0 { return same }
+    if at == m.entries.len() || mailmap_cmp(m.entries[at].old_email, email) != 0 { return .None }
     let e = m.entries[at]
     for n in 0..e.named.len() {
         if mailmap_cmp(e.named[n].old_name, name) == 0 {
-            return MailmapHit {
+            return .Some(MailmapHit {
                 name: if e.named[n].name.len() > 0 { e.named[n].name } else { name },
                 email: if e.named[n].email.len() > 0 { e.named[n].email } else { email },
-            }
+            })
         }
     }
-    MailmapHit { name: if e.name.len() > 0 { e.name } else { name }, email: if e.email.len() > 0 { e.email } else { email } }
+    if e.name.len() == 0 && e.email.len() == 0 { return .None }
+    .Some(MailmapHit { name: if e.name.len() > 0 { e.name } else { name }, email: if e.email.len() > 0 { e.email } else { email } })
 }

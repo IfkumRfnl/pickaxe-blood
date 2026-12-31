@@ -8,14 +8,16 @@
 //   --rounds N              how often a form is run where git looks ahead (default 7)
 //   --locale NAME           LC_ALL (default C)
 //   --all                   print every form, not only those where git is ahead
-//   --json FILE             everything that was measured
+//   --time S                end after so many seconds (default 50); with --json FILE the next run goes on where this one has ended
+//   --cache DIR             keep the indexes there for the next run, apart for each build of the program; else they are made anew
+//   --json FILE             everything that was measured; what is in there already is not measured again
 //
 // Each form runs once with both programs. Where git is ahead, or nearly, it runs again, in turns, and the median counts: until the
 // last byte and until the first one. Outputs and exit codes are compared, except where git was stopped because it took far longer.
 // Only what is more than noise is printed: a tenth and a millisecond. With the reason, where the program hands the search to git.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -37,6 +39,8 @@ const rounds = Number(take("--rounds", 7));
 const locale = take("--locale", "C");
 const json = take("--json", "");
 const all = flag("--all");
+const seconds = Number(take("--time", 50));
+const keep = take("--cache", "");
 
 const base = {
   ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|PICKAXE|LC_|LANG|TZ|COLUMNS|TERM$|PAGER)/.test(k))),
@@ -130,24 +134,33 @@ function once(cmd, args, cwd, env, limit) {
 const median = (list) => [...list].sort((a, b) => a - b)[list.length >> 1];
 const num = (x) => (x < 9.95 ? x.toFixed(1) : String(Math.round(x))).padStart(6);
 const ahead = (ours, theirs) => ours > theirs * 1.1 && ours - theirs > 1;
-const record = [];
-let wrong = 0;
+const record = json && existsSync(json) ? JSON.parse(readFileSync(json, "utf8")) : [];
+const done = new Set(record.map((r) => `${r.repo} ${r.form}`));
+const began = Date.now();
+let wrong = 0, left = 0;
 const other = against ? which(against) : "";
 for (const dir of argv.map((d) => path.resolve(d))) {
   const x = about(dir);
-  const temp = mkdtempSync(path.join(process.env.FORMS_TMP ?? os.tmpdir(), "forms-"));
+  const temp = keep ? path.resolve(keep, path.basename(dir)) : mkdtempSync(path.join(process.env.FORMS_TMP ?? os.tmpdir(), "forms-"));
   const env = {};
   for (const who of ["ours", ...(other ? ["other"] : [])]) for (const state of states) {
-    const cache = path.join(temp, who, state);
+    const program = who === "ours" ? exe : other;
+    const build = keep && existsSync(program) ? createHash("sha256").update(readFileSync(program)).digest("hex").slice(0, 12) : who;
+    const cache = path.join(temp, build, state);
+    const there = existsSync(path.join(cache, "whole"));
     mkdirSync(cache, { recursive: true });
     env[who + state] = { ...base, PICKAXE_CACHE_DIR: cache, ...(state === "none" ? { PICKAXE_NO_INDEX: "1" } : {}) };
     // The index as one search of the whole history leaves it, and what is noted about git.
-    for (const refs of [["--all"], []]) spawnSync(who === "ours" ? exe : other, ["log", "-Szq_no_such_word", ...refs], { cwd: dir, env: env[who + state], maxBuffer: 1 << 30 });
+    if (there) continue;
+    for (const refs of state === "none" ? [["-1"]] : [["--all"], []]) spawnSync(program, ["log", "-Szq_no_such_word", ...refs], { cwd: dir, env: env[who + state], maxBuffer: 1 << 30 });
+    writeFileSync(path.join(cache, "whole"), "");
   }
   const rows = [];
+  const name = dir === process.cwd() ? path.basename(process.cwd()) : path.basename(dir);
   for (const look of looks) for (const word of words) for (const form of formsOf(`-${look}${x[word]}`, x)) {
     const label = form.join(" ");
-    if (!only.test(label)) continue;
+    if (!only.test(label) || done.has(`${name} ${label}`)) continue;
+    if (Date.now() - began > seconds * 1000) { left++; continue; }
     const times = {};
     let answer = null, reason = null;
     const run = async (who, state, limit) => {
@@ -164,7 +177,7 @@ for (const dir of argv.map((d) => path.resolve(d))) {
     };
     const rival = other ? "other" : "git";
     let slowest = 0;
-    for (const s of states) slowest = Math.max(slowest, (await run("ours", s, 30_000)).all);
+    for (const s of states) slowest = Math.max(slowest, (await run("ours", s, 3000)).all);
     // Whoever takes three times as long has lost, and need not be waited for.
     const limit = Math.max(slowest * 3, 400);
     for (const s of other ? states : [""]) await run(rival, s, limit);
@@ -172,11 +185,11 @@ for (const dir of argv.map((d) => path.resolve(d))) {
     const close = (s) => times["ours" + s].all[0] > times[key(s)].all[0] * 0.9 || times["ours" + s].first[0] > times[key(s)].first[0] * 0.9;
     if (states.some(close)) for (let k = 1; k < rounds; k++) {
       for (const s of other ? states : [""]) await run(rival, s, limit * 2);
-      for (const s of states) await run("ours", s, 30_000);
+      for (const s of states) await run("ours", s, 3000);
     }
     for (const s of states) {
       const [a, g] = [times["ours" + s], times[key(s)]];
-      const row = { repo: path.basename(dir), form: label, index: s, git: [median(g.all), median(g.first)], ours: [median(a.all), median(a.first)], late: g.late, runs: a.all.length };
+      const row = { repo: name, form: label, index: s, git: [median(g.all), median(g.first)], ours: [median(a.all), median(a.first)], late: g.late, lost: a.late, runs: a.all.length };
       row.behind = !g.late && (ahead(row.ours[0], row.git[0]) || ahead(row.ours[1], row.git[1]));
       if (row.behind || all) {
         reason ??= (await once(exe, ["log", ...form.filter((f) => !f.startsWith("|"))], dir, { ...env["ours" + s], PICKAXE_NO_GIT: "1" }, 2000)).err.match(/handed to git: (.*)/)?.[1] ?? "";
@@ -186,11 +199,13 @@ for (const dir of argv.map((d) => path.resolve(d))) {
       record.push(row);
     }
   }
+  if (json) { for (const r of record) if (r.repo === name && !rows.includes(r) && only.test(r.form)) rows.push(r); }
   const shown = rows.filter((r) => r.behind || all).sort((a, b) => b.ours[0] / b.git[0] - a.ours[0] / a.git[0]);
   const behind = rows.filter((r) => r.behind).length;
   console.log(`\n${path.basename(dir)}: ${other ? "the other" : "git"} is ahead in ${behind} of ${rows.length}   (medium ${x.medium}, rare ${x.rare}, ${x.author}, ${x.quiet}, ${x.file}, ${x.small})`);
-  for (const r of shown) console.log(`${(r.ours[0] / r.git[0]).toFixed(2).padStart(6)}  ${r.form.padEnd(58)} ${r.index}  ${other ? "other" : "git"} ${num(r.git[0])} /${num(r.git[1])}${r.late ? "+" : " "}  ours ${num(r.ours[0])} /${num(r.ours[1])}  ${r.why ? `-> git: ${r.why}` : ""}`);
-  rmSync(temp, { recursive: true, force: true });
+  for (const r of shown) console.log(`${(r.ours[0] / r.git[0]).toFixed(2).padStart(6)}  ${r.form.padEnd(58)} ${r.index}  ${other ? "other" : "git"} ${num(r.git[0])} /${num(r.git[1])}${r.late ? "+" : " "}  ours ${num(r.ours[0])} /${num(r.ours[1])}${r.lost ? "+" : " "} ${r.why ? `-> git: ${r.why}` : ""}`);
+  if (!keep) rmSync(temp, { recursive: true, force: true });
 }
 if (json) writeFileSync(json, JSON.stringify(record, null, 1));
+if (left) console.log(`${left} forms are left: run it again with the same --json FILE`);
 process.exit(wrong ? 1 : 0);

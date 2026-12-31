@@ -66,8 +66,8 @@ pub fn Known.of(k: Known, id: [u8]) -> u8 {
 }
 
 /// What a first look under path limits leaves to the direct way, which goes on from there: how far the walk has come,
-/// how many of its commits are done with, and who prints the next hit.
-pub struct Start { commits: Kept, walk: Walk, used: u64, shower: Option<Shower>, needed: u64 }
+/// how many of its commits are done with, how many of those counted, and who prints the next hit.
+pub struct Start { commits: Kept, walk: Walk, used: u64, counted: i64, shower: Option<Shower>, needed: u64 }
 
 /// What came of a first look: the exit code when all is said, or nothing, or something to go on from.
 pub enum Looked { Done { code: u8 }, Nothing, Begun { start: Start } }
@@ -77,10 +77,11 @@ struct Newest {
     commits: LazyCommits
     walk: Walk
     options: WalkOptions
-    /// The commits to look at, in git's order, and where each stood among those that the walk has given; and how many
-    /// it has given, for `--skip`.
+    /// The commits to look at, in git's order, where each stood among those that the walk has given, and among those of them that the
+    /// filter for messages has let through; and how many of these there were, for `--skip`.
     queue: Vec<u32>
     places: Vec<u32>
+    ranks: Vec<u32>
     passed: i64
     /// Only the first so many of them count, or -1.
     first: i64
@@ -89,6 +90,13 @@ struct Newest {
     /// The walk is over; or it has met something that git may have to say something about.
     ended: bool
     broken: bool
+    /// The walk itself has nothing more to give, but some of that may still be unheard. So many commits are heard at once next.
+    walked: bool
+    chunk: u64
+    /// It was not the end of the history, but something that git may have to say something about.
+    cut_short: bool
+    /// git has something to say about what is asked of the messages.
+    refusal: Option<Handoff>
     /// Nothing more can be told here.
     stuck: bool
     front: Front
@@ -136,30 +144,64 @@ const HELP: u64 = 3_000_000
 priv fn Newest.is_in_work(l: Newest, i: u64) -> bool { i < l.sent && i < l.tried.len() && i < l.queue.len() && l.front.state[i] == OPEN && l.tried[i].ticket != 0 && !l.tried[i].back }
 
 /// Goes on with the walk until so many commits wait, or so much has been unpacked in all.
-priv fn Newest.fill(mut l: Newest, want: u64, most: u64, skip: i64, crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } {
-    while l.queue.len() < want && !l.ended && !l.broken && l.work() <= most { l.walk_on(skip, crew) }
+priv fn Newest.fill(mut l: Newest, want: u64, most: u64, skip: i64, crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
+    let chunk = l.chunk
+    // Where a filter leaves few of them, the first that it lets through is looked at before others are looked for.
+    while l.queue.len() < want && !l.ended && !l.broken && l.work() <= most && (l.chunk == chunk || l.queue.len() <= l.front.at) { l.walk_on(skip, crew) }
     while l.front.state.len() < l.queue.len() { l.front.state.push(OPEN) }
 }
 
 /// Goes on with the walk by one step.
-priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } {
-    l.steps += 1
-    // Comparing ahead of the walk is a bet as well: a part of what it has done so far, and nothing where nobody helps.
-    l.commits.reach = if l.commits.helpers == 0 { 1 } else { std.num.clamp(l.steps / 64, 1, l.commits.st.sizes.ahead) }
-    let .Ok(c) = try l.commits.next(mut l.walk, l.options) else { l.broken = true; return }
-    if c != NONE { if (try l.commits.prepare(mut l.walk, l.options, c.to_u64(), crew)) is .Err(_) { l.broken = true; return } }
-    if !l.walk.step(l.commits, l.options) { l.ended = true }
+priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
+    if !l.walked && !l.go_a_step(crew) {
+        // What it has given before that is still to be looked at.
+        l.walked = true
+        l.broken = l.commits.ear is .None || l.used == l.walk.out.len()
+        if l.broken { return }
+        l.cut_short = true
+    }
+    if l.commits.ear is .Some(_) && !l.listen(crew) { return }
     while l.used < l.walk.out.len() {
         // Going backwards, `-n` counts the commits that are looked at.
         if l.first >= 0 && l.passed >= std.num.max(skip, 0) + l.first { l.ended = true; return }
         let c = l.walk.out[l.used]
+        let heard = l.commits.heard(c)
+        if heard == UNHEARD { return }
+        // git would stop there.
+        if heard == UNREAD || heard == DOUBTED { l.broken = true; return }
         l.used += 1
+        if heard == LEFT_OUT { continue }
         l.passed += 1
         if l.passed <= skip { continue }
         // Merges have no diff of their own, except with --first-parent.
-        if l.options.first_parent || l.commits.parent_count(c.to_u64()) < 2 { l.queue.push(c); l.places.push((l.used - 1).to_u32()) }
+        if l.options.first_parent || l.commits.parent_count(c.to_u64()) < 2 { l.queue.push(c); l.places.push((l.used - 1).to_u32()); l.ranks.push((l.passed - 1).to_u32()) }
     }
-    if l.first >= 0 && l.passed >= std.num.max(skip, 0) + l.first { l.ended = true }
+    if l.first >= 0 && l.passed >= std.num.max(skip, 0) + l.first { l.ended = true; return }
+    if l.walked { if l.cut_short { l.broken = true } else { l.ended = true } }
+}
+
+/// One step of the walk itself; false when it has met something that git may have to say something about.
+priv fn Newest.go_a_step(mut l: Newest, crew: Option<view Crew>) -> bool needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } {
+    l.steps += 1
+    // Comparing ahead of the walk is a bet as well: a part of what it has done so far, and nothing where nobody helps.
+    l.commits.reach = if l.commits.helpers == 0 { 1 } else { std.num.clamp(l.steps / 64, 1, l.commits.st.sizes.ahead) }
+    let .Ok(c) = try l.commits.next(mut l.walk, l.options) else { return false }
+    if c != NONE { if (try l.commits.prepare(mut l.walk, l.options, c.to_u64(), crew)) is .Err(_) { return false } }
+    if !l.walk.step(l.commits, l.options) { l.walked = true }
+    true
+}
+
+/// Reads the messages of the next commits, when there are enough of them or no more will come. A few at first, as the first may do, and
+/// then more and more. False when it is too early for that.
+priv fn Newest.listen(mut l: Newest, crew: Option<view Crew>) -> bool needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let ready = l.walk.out.len() - l.used
+    if ready == 0 || l.commits.heard(l.walk.out[l.used]) != UNHEARD { return true }
+    if ready < l.chunk && !l.walked { return false }
+    let some = l.walk.out[l.used..l.used + std.num.min(ready, l.chunk)].to_vec()
+    l.commits.hear(some, crew)
+    if (try l.commits.clear_doubts(some)) is .Err(e) { l.refusal = .Some(e) }
+    l.chunk = std.num.min(l.chunk * 2, 4096)
+    true
 }
 
 /// The tree of a commit and that of its first parent, if it has one, 20 bytes each.
@@ -381,7 +423,7 @@ priv fn Newest.take_job(mut l: Newest, crew: Crew) -> Option<Job> {
 
 /// One step of the search: hands out work, takes in results, and does what nobody has done yet. It never waits.
 /// `limit`: how many hits are asked for, and `wanted`: how many the stake is about, which may be fewer.
-priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stake: Stake, limit: u64, found: u64, wanted: u64, skip: i64) -> Step needs { std.sys.Fs, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stake: Stake, limit: u64, found: u64, wanted: u64, skip: i64) -> Step needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let now = std.sys.Clock.now()
     if now - l.asked_at > 1_000_000 { l.asked_at = now; st.is_heard()? }
     l.take_notes(crew, st.sizes)
@@ -438,6 +480,15 @@ priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stak
     .More
 }
 
+/// What it is likely to cost to read all messages that are left, and to compare what they let through. `commits`: how many there are, if the
+/// graph does not say.
+priv fn Newest.way_to_the_end(l: Newest, commits: u64) -> u64 {
+    let own = l.commits.own(l.walk)
+    let all = if l.walked { l.walk.out.len() } else if own > 0 { own } else { commits }
+    let left = all - std.num.min(l.used, all)
+    left * MESSAGE + left * (l.queue.len() + 1) / (l.used + 8) * EACH
+}
+
 /// How much has been unpacked.
 priv fn Newest.work(l: Newest) -> u64 { l.commits.work() + l.steps * 256 + l.lent + l.looker.judge.reader.work - l.looker.painting }
 
@@ -479,7 +530,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let watch = Stopwatch.start()
     let o = question.walk
-    let commits = LazyCommits.new(st, question.limits, o.first_parent, graph.to_vec(), std.u64.MAX, 1)
+    let commits = LazyCommits.new(st, question.limits, o.first_parent, graph.to_vec(), question.sieve.clone(), std.u64.MAX, 1)
     let (tips, read) = commits.take_tips(question)?
     if q.max_count == 0 { return .Done { code: 0 } }
     refuse_ways(q, place)?
@@ -497,7 +548,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     looker.weighs = !q.git_does.is_empty()
     if q.paints() { looker.painter = .Some(Painter.new(q, place, names, from)?) }
     let l = Newest {
-        commits: move commits, walk: move walk, options: o, queue: [], places: [], passed: 0, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
+        commits: move commits, walk: move walk, options: o, queue: [], places: [], ranks: [], walked: false, cut_short: false, chunk: if question.limits.is_empty() { 8 } else { 1 }, refusal: .None, passed: 0, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
         front: Front { state: [], at: 0, hits: 0 }, told: 0, waiting: 0, hits: [], looker: move looker,
         sent: 0, tried: [], hefts: [], shown: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0,
     }
@@ -543,6 +594,11 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
                 short = true
             } }
         } }
+        // Where the messages leave little to compare, this look is the shorter way to the very end.
+        if question.sieve is .Some(_) {
+            let there = if weight is .Some(w) { w.price_of_all(w.commits) / 100 * st.sizes.price } else { st.packed() }
+            if l.way_to_the_end(if weight is .Some(w) { w.commits } else { st.packed() / 10_000 }) <= there { stake = Stake { base: std.num.max(stake.base, l.work() + there * 3), most: stake.most, gap: stake.gap } }
+        }
         // All hits: where the history is short the direct way is through before this look has found the first few in one file. And with
         // many branches it has to compare one commit after the other before it gets anywhere, which the direct way does on all cores,
         // so it only looks at the first few milliseconds of them.
@@ -566,7 +622,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     while !l.stuck {
         // To wake one takes time, and on a busy computer the answer to a small question is there before it gets a turn.
         while helpers < std.num.clamp(l.wish, least, most_helpers) {
-            if !crew.hire(st, question.limits, l.looker.like(st.sizes)) { most_helpers = helpers; break }
+            if !crew.hire(st, question.limits, question.sieve, l.looker.like(st.sizes)) { most_helpers = helpers; break }
             helpers += 1
         }
         l.commits.helpers = helpers
@@ -590,8 +646,9 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     watch.lap("nothing yet")
     if goes_on && !l.broken && q.git_does.is_empty() && !q.reverse {
         let used = if l.told < l.places.len() { l.places[l.told].to_u64() } else { l.used }
+        let counted = if l.told < l.ranks.len() { l.ranks[l.told].to_i64() } else { l.passed }
         let Newest { commits, walk, .. } = move l
-        return .Begun { start: Start { commits: commits.put_away(), walk: move walk, used, shower: move shower, needed: finder.needed } }
+        return .Begun { start: Start { commits: commits.put_away(), walk: move walk, used, counted, shower: move shower, needed: finder.needed } }
     }
     .Nothing
 }
@@ -603,7 +660,7 @@ priv fn files_within(mut r: Reader, st: Store, commits: LazyCommits, tips: [Tip]
 }
 
 /// Settles commits one after the other on this core alone, until `alone` bytes have been unpacked or `need` hits are there.
-priv fn Newest.begin(mut l: Newest, st: Store, limits: PathSpec, stake: Stake, alone: u64, wanted: u64, need: u64, skip: i64) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } {
+priv fn Newest.begin(mut l: Newest, st: Store, limits: PathSpec, stake: Stake, alone: u64, wanted: u64, need: u64, skip: i64) needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
     while l.front.hits < need {
         let spent = l.work()
         if spent >= alone { break }
@@ -680,6 +737,7 @@ priv fn Newest.found(_l: Newest, f: Finder, shower: Option<Shower>) -> u64 { if 
 priv fn Newest.deliver(
     mut l: Newest, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut finder: Finder, mut shower: Option<Shower>, mut shows: Shows, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
 ) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
+    if l.refusal is .Some(e) { fail Handoff { why: e.why.clone() } }
     finder.mind_rules(st, l.commits.files, place.repo)?
     if st.has_folded() && finder.lacks_rules(place.repo) {
         // A submodule may have come in a folder that nobody has opened.
