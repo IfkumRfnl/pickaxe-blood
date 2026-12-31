@@ -522,7 +522,9 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     // Not so under path limits: there it needs to know which files all commits on the way change.
     // And not so in `main..branch` either, which may be through before the index is there.
     // And not so with a filter for messages, which leaves few of the hits that come first.
-    if q.max_count < 0 && question.limits.is_empty() && !question.is_stretch() && question.sieve is .None && !store.home.is_empty() && st.packed() < std.num.min(st.sizes.wide, st.sizes.vast) && store.is_there() { return .Nothing }
+    // A large repository is worth a glance, unless there are many ends of branches to read for it.
+    let small = std.num.min(if question.tip_flags.len() > 100 { std.u64.MAX } else { st.sizes.wide }, st.sizes.vast)
+    if q.max_count < 0 && question.limits.is_empty() && !question.is_stretch() && question.sieve is .None && !store.home.is_empty() && st.packed() < small && store.is_there() { return .Nothing }
     let crew = Crew.new(["${st.dirs[from[k]]}/pack/${names[k]}" for k in 0..names.len()])
     // It takes about as long to start git as to find the first hits, so it starts now.
     if q.max_count >= 0 { shows.get_ready(q, style, place) }
