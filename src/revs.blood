@@ -218,6 +218,8 @@ pub fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, settings: Config, 
     let (own, other) = if not { (against, flags) } else { (flags, against) }
     // What stands behind the name: the parents alone, or it without them, or without one of them.
     let end = std.num.min(std.num.min(name.find("^@") ?? name.len(), name.find("^!") ?? name.len()), name.find("^-") ?? name.len())
+    // git looks for each of them from the `^` in front on, and only the first of a kind counts: `^@~2^@` is no revision.
+    if not && (name.starts_with("-") || (end < name.len() && name.byte(0) == name.byte(end + 1))) { fail Handoff { why: "the revision $text is not simple" } }
     let base: str = name[0..end].clone()
     let behind: u8 = 0
     let oid = resolve_commit(mut r, st, refs, settings, graph, base, mut x.passed, mut behind)?
