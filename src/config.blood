@@ -74,9 +74,10 @@ pub fn Config.open(dir: str, repo: Repo, home: str, given: [(str, str)]) -> Conf
 /// Where git passes the settings behind its `-c` on to its children.
 pub const GIVEN: str = "GIT_CONFIG_PARAMETERS"
 
-/// What it says there: each in quotes for a shell.
-pub fn for_a_child(given: [(str, str)]) -> str {
-    std.text.join(["${in_quotes(g.0)}=${in_quotes(g.1)}" for g in given], " ")
+/// What it says there: each in quotes for a shell, behind what a git that has started us said there `before`.
+pub fn for_a_child(before: str, given: [(str, str)]) -> str {
+    let own = std.text.join(["${in_quotes(g.0)}=${in_quotes(g.1)}" for g in given], " ")
+    if before.is_empty() { own } else { "$before $own" }
 }
 
 priv fn in_quotes(w: str) -> str { "'${w.replace("'", "'\\''").replace("!", "'\\!'")}'" }
@@ -111,7 +112,10 @@ priv fn run_changed(dir: str, args: [str], without: [str], with: [(str, str)]) -
 /// tells its version as well.
 priv fn ask_settings(dir: str, given: [(str, str)]) -> Listing needs { std.sys.Process, std.sys.Env } fails { Handoff } {
     let with: Vec<(str, str)> = [("GIT_TRACE2_EVENT", "1")]
-    if given.len() > 0 { with.push((GIVEN, for_a_child(given))) }
+    if given.len() > 0 {
+        let before = try { variable(GIVEN)? ?? "" } catch { Unusual { what } => fail Handoff { why: what } }
+        with.push((GIVEN, for_a_child(before, given)))
+    }
     let .Some((listing, told)) = run_changed(dir, ["config", "--list", "-z", "--show-scope"], [], with)? else {
         fail Handoff { why: "git config did not answer" }
     }

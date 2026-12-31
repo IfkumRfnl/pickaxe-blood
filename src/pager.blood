@@ -230,7 +230,7 @@ pub fn Screen.settle(s: Screen, paginate: Option<bool>, mut c: Config, repo: Rep
     let all = s.vars.clone()
     if given.len() > 0 {
         if given.any({ g => lower_text(g.0) == "color.pager" }) { fail Handoff { why: "-c color.pager on a terminal" } }
-        all = with_variable(move all, GIVEN, for_a_child(given))?
+        all = with_settings(move all, given)?
     }
     let pager: Option<Pager> = match choice.command { .Some(command) => Pager.make(command, all, s.width, repo, dir)?, .None => .None }
     let vars = as_in_a_pager(all, s.width)?
@@ -255,7 +255,13 @@ pub fn Screen.settle(s: Screen, paginate: Option<bool>, mut c: Config, repo: Rep
 /// The variables for a git that answers a part of the question: ours, and what stands behind each `-c`.
 pub fn with_given(given: [(str, str)]) -> Option<Vec<str>> needs { std.sys.Env } fails { Handoff } {
     if given.is_empty() { return .None }
-    .Some(written_out(with_variable(std.sys.Env.snapshot(), GIVEN, for_a_child(given))?)?)
+    .Some(written_out(with_settings(std.sys.Env.snapshot(), given)?)?)
+}
+
+priv fn with_settings(move vars: std.sys.EnvMap, given: [(str, str)]) -> std.sys.EnvMap fails { Handoff } {
+    let before = vars.get(GIVEN) ?? ""
+    if before.is_empty() && vars.get_bytes(GIVEN) is .Some(b) { if b.len() > 0 { fail Handoff { why: "$GIVEN is not UTF-8" } } }
+    with_variable(move vars, GIVEN, for_a_child(before, given))?
 }
 
 /// The variables with which git prints into a pipe what it would print on a terminal.

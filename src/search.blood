@@ -9,7 +9,7 @@ pub struct Place {
     config: Config
     /// The time in seconds, read once: what is printed again must come out the same.
     now: i64
-    /// The variables for a git that prints a part of the answer, if a terminal has a say in them.
+    /// The variables for every git that answers a part of the question: of a terminal, and what stands behind `-c`. Nothing for ours.
     vars: Option<Vec<str>> = .None
 }
 
@@ -45,8 +45,9 @@ pub fn git_command(dir: str, args: [str], vars: Option<Vec<str>>) -> std.sys.Com
     cmd
 }
 
-/// Runs git with `input` on its stdin. Git reads all of that before it prints.
-pub fn run_and_read(dir: str, args: [str], input: [u8], vars: Option<Vec<str>> = .None) -> GitSaid needs { std.sys.Process } fails { Handoff } {
+/// Runs git with `input` on its stdin. Git reads all of that before it prints. `vars`: see `Place.vars`; whoever asks about commits or
+/// files has to pass them on.
+pub fn run_and_read(dir: str, args: [str], input: [u8], vars: Option<Vec<str>>) -> GitSaid needs { std.sys.Process } fails { Handoff } {
     let child = try { std.sys.spawn_io(git_command(dir, args, vars), std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
     read_all(move child, input)?
 }
@@ -65,10 +66,10 @@ pub fn read_all(move child: std.sys.IoChild, input: [u8]) -> GitSaid needs { std
     } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
 }
 
-/// Asks git something. Anything on stderr or a failure is a `Handoff`: git had something to say
+/// Asks git something that no setting has a say in. Anything on stderr or a failure is a `Handoff`: git had something to say
 /// that the user should hear from it.
 pub fn ask_git(dir: str, args: [str]) -> std.bytes.Bytes needs { std.sys.Process } fails { Handoff } {
-    let said = run_and_read(dir, args, "")?
+    let said = run_and_read(dir, args, "", .None)?
     if !said.ok || !said.quiet { fail Handoff { why: "git ${args[0]} did not answer" } }
     move said.out
 }
@@ -833,8 +834,9 @@ pub fn Finder.show_some(
     if sifts { f.sift(h, st, mut found, workers)? }
     f.complain(q, batch, found, q.max_count - (if shower is .Some(s) { s.shown } else { hits.len().to_i64() }))?
     let trouble = ""
-    if f.doubtful.len() > 0 && q.git_does.is_empty() && q.max_count >= 0 && !q.reverse {
-        // Behind the last hit that is wanted nobody has to be asked, and no program run that may fail.
+    if f.doubtful.len() > 0 && q.git_does.is_empty() && q.max_count >= 0 && !q.reverse && !q.shape.picks() {
+        // Behind the last hit that is wanted nobody has to be asked, and no program run that may fail. With `--diff-filter` nobody
+        // knows yet which one that is.
         let n: u64 = 0
         while n < found.len() && found[n] != f.doubtful[0] { n += 1 }
         if shower is .Some(s) { if s.shown + n.to_i64() >= q.max_count { found.truncate(n); f.doubtful.clear() } }
@@ -1464,7 +1466,7 @@ priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [
     let end = doubtful.len()
     let halving = false
     while from < end {
-        let out = run_and_read(place.dir, args, hex_lines(h, doubtful[from..to]))?
+        let out = run_and_read(place.dir, args, hex_lines(h, doubtful[from..to]), place.vars)?
         if out.ok && out.quiet {
             needed = both_limits(needed, out.needed)
             // With -z there is a NUL behind each.

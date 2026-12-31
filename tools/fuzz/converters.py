@@ -100,12 +100,12 @@ def one(x):
             if n: break
             q=ask(PK,**e)
         same=want==(q.returncode,q.stdout,name(q.stderr))
-        if not same: print("DIFFERENT",R,a,{**e,**seen},(g.returncode,g.stdout[-200:],g.stderr[-200:]),(q.returncode,q.stdout[-200:],q.stderr[-200:]),flush=True)
+        if not same: print("DIFFERENT",R,*front,"log",a,{**e,**seen},(g.returncode,g.stdout[-200:],g.stderr[-200:]),(q.returncode,q.stdout[-200:],q.stderr[-200:]),flush=True)
         out+=["DIFFERENT" if not same else "same" if alone else "handed to git",*(["git fails" if g.returncode else "git is fine"] if alone else [])]
     if alone and watch and CC:
         calls=os.path.join(T,"calls%d"%number); q=ask(PK,CALLS=calls,PATH=os.path.join(T,"bin")+":"+ENV["PATH"],**ways[0]); said=open(calls).read().split() if os.path.exists(calls) else []
         kind=("a locked file is met" if g.returncode else "nothing fails"); out+=["watched, "+kind]+(["some hits shown by git, "+kind] if "log" in said else [])
-        if (q.returncode,q.stdout,name(q.stderr))!=want: print("DIFFERENT",R,a,"watched",ways[0],flush=True); out.append("DIFFERENT")
+        if (q.returncode,q.stdout,name(q.stderr))!=want: print("DIFFERENT",R,*front,"log",a,"watched",ways[0],flush=True); out.append("DIFFERENT")
     return out
 C=Counter(); left=o.count; n=0
 while left>0 and C["DIFFERENT"]<20:
@@ -130,9 +130,9 @@ while left>0 and C["DIFFERENT"]<20:
         if more or items: at=a.index("--") if "--" in a else len(a); a[at:at]=[os.fsdecode(x) for g in pager.options(rng) for x in g]
         # Another program for some files, in front of `log`.
         front={}
-        if rng.random()<.15:
+        if rng.random()<.3:
             for d in rng.sample(sorted(DRIVERS),rng.choice([1,1,2])): items=items+[("diff.%s.%s"%(d,k),v) for k,v in DRIVERS[rng.choice(sorted(DRIVERS))]]
-        if items and rng.random()<.7: front={"FUZZ_FRONT":"1"}
+        if items and rng.random()<.7: front={"FUZZ_FRONT":rng.choice(["1","2","99","99"])}
         todo.append((rng.choice(repos),a,ways,rng.random()<o.watch,left-k,{**more,**prints.config_variables(items),**front}))
     left-=len(todo)
     with ThreadPoolExecutor(o.jobs) as ex:

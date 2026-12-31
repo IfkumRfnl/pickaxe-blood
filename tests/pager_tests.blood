@@ -97,8 +97,8 @@ test "what stands before log" {
     assert q.whole && q.first == 5 && q.other.is_empty() && q.given == [("x", "log")]
     let several = Opening.read(["-c", "a.b=", "-C", "c", "-c", "d.e=f=g", "log", "-c", "h=i"])
     assert several.first == 7 && several.other.is_empty() && several.given == [("a.b", ""), ("d.e", "f=g")] && several.dirs == ["c"]
-    assert for_a_child(several.given) == "'a.b'='' 'd.e'='f=g'"
-    assert for_a_child([("a.b", "it's!")]) == "'a.b'='it'\\''s'\\!''"
+    assert for_a_child("", several.given) == "'a.b'='' 'd.e'='f=g'"
+    assert for_a_child("'x.y'='z'", [("a.b", "it's!")]) == "'x.y'='z' 'a.b'='it'\\''s'\\!''"
     // One that stands alone means yes, and is for git.
     assert Opening.read(["-c", "a.b", "log", "-Sx"]).other == "-c"
     assert Opening.read(["-c", "log", "-Sx"]).other.is_empty() && !Opening.read(["-c", "log", "-Sx"]).whole

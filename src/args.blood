@@ -287,6 +287,8 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     // Then the last commit that git looks at decides, and with these options whatever it has seen before that.
     if q.shape.more.says && (q.merges.is_wide() || !q.git_does.is_empty() || !q.wish.is_empty() || q.shape.picks() || q.shape.goes_by_content() || q.shape.more.external) { fail Handoff { why: "--exit-code together with an option that may drop hits" } }
     q.git_colours = q.git_does.is_empty() && q.shape.patch && q.shape.moved && q.shape.words == .None && style.colours.are_on()
+    // Of these git may leave some out, so it has to count them as well.
+    if q.git_colours && q.shape.picks() { q.git_colours = false; q.git_does = "colours for moved lines" }
     // Whatever git is to print, it looks at the files of each commit once more by its own rules.
     q.by_letter = !drops && q.shape.picks() && !q.git_does.is_empty()
     q.git_drops = (drops || q.by_letter) && !q.git_does.is_empty()

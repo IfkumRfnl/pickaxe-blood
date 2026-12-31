@@ -43,6 +43,7 @@ import time
 import gen_query
 import gen_repo
 import orders
+import pairs
 import prints
 from common import LAYOUTS, SETTINGS, Result, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run, run_program
 
@@ -371,7 +372,7 @@ def ask_all(o, asker, rng, tally, reports, label, deadline):
             return
         if deadline and time.time() > deadline:
             return
-        query = maker.query()
+        query = pairs.question(maker) if o.pairs else maker.query()
         if asker.repo.program_first or o.handover and rng.randrange(o.handover) == 0:
             runs = [(False, True), (True, False)]
         elif o.index == "both":
@@ -650,6 +651,7 @@ def options(doc=__doc__, modes=("fuzz", "real", "replay")):
     p.add_argument("--few-hits", action="store_true")
     p.add_argument("--prints", action="store_true", help="most questions print patches, --stat and the like, in all their forms")
     p.add_argument("--orders", action="store_true", help="nearly every question has --topo-order, --graph, --parents, --full-history or the like")
+    p.add_argument("--pairs", action="store_true", help="any two options meet as often as any other two, see pairs.py")
     p.add_argument("--other", help="index_attack: another build of the program, whose index takes the place of this one's and the other way round")
     p.add_argument("--repo")
     p.add_argument("--window", type=int, default=20)

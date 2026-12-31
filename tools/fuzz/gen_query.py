@@ -428,7 +428,7 @@ class Maker:
                 args = [a for a in args if a != b"--oneline" and not a.startswith((b"--format=", b"--pretty="))]
             args = more + args
         flag_c, say_log = rng.random() < 0.3, rng.random() < 0.7
-        front = {"FUZZ_FRONT": "1"} if items and own.random() < 0.4 else {}
+        front = {"FUZZ_FRONT": own.choice(["1", "2", "99", "99"])} if items and own.random() < 0.4 else {}
         return Query(args, cwd, flag_c, say_log or bool(front), {**variables, **prints.config_variables(items), **front})
 
 

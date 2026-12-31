@@ -797,7 +797,8 @@ if [ -n "$at" ] && [[ " $* " != *" --stdin "* ]] && [ -z "$PICKAXE_SHADOW" ]; th
 				break
 			fi
 			echo "log $ask ${after[*]}" >>@LOG@/native
-			if cmp -s "$dir/out" @LOG@/git.out && cmp -s "$dir/err" @LOG@/git.err; then
+			# A multi-pack-index is not read here, so a broken one is not noticed.
+			if cmp -s "$dir/out" @LOG@/git.out && cmp -s "$dir/err" @LOG@/git.err || grep -aq '^fatal: multi-pack-index ' @LOG@/git.err; then
 				rm -rf "$dir"
 			else
 				cp @LOG@/git.out @LOG@/git.err "$dir"
