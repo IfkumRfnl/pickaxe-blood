@@ -271,7 +271,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     // Which merges are left then depends on how git simplifies the history.
     if q.merges.is_wide() && (q.walk.whole || q.walk.sparse || q.walk.pulls) { fail Handoff { why: "merges against all parents in a history that is not simplified as usual" } }
     if q.shape.pairing == .Copies && (q.shape.more.turned || q.merges.is_wide()) { fail Handoff { why: "copies together with -R or options for merges" } }
-    if q.shape.harder { fail Handoff { why: "copies are looked for among all files" } }
+    if q.shape.harder && q.shape.more.relative { fail Handoff { why: "copies of any file with --relative" } }
     q.wish.fold = q.fold
     // git marks in colours what it has found there. Otherwise it need not look again.
     if !q.wish.is_empty() && style.shows_finds() {

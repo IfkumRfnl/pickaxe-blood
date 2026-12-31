@@ -20,11 +20,22 @@ pub struct GitSaid { ok: bool, out: std.bytes.Bytes, quiet: bool, err: str, need
 const CROWDED: str = "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your diff.renameLimit variable to at least "
 const CROWDED_END: str = " and retry the command.\n"
 
+/// The same when it was to look for copies among all files, and there were too many of them.
+const NARROWED_TO: str = "warning: only found copies from modified paths due to too many files.\nwarning: you may want to set your diff.renameLimit variable to at least "
+/// Added to the limit then.
+pub const NARROWED: u64 = 1 << 40
+
 /// That limit, if it is all that git has said.
 priv fn limit_needed(err: str) -> u64 {
-    if !err.starts_with(CROWDED) || !err.ends_with(CROWDED_END) || err.len() < CROWDED.len() + CROWDED_END.len() { return 0 }
-    std.num.parse_u64(err[CROWDED.len()..err.len() - CROWDED_END.len()]) ?? 0
+    let narrowed = err.starts_with(NARROWED_TO)
+    let start: str = if narrowed { NARROWED_TO } else { CROWDED }
+    if !err.starts_with(start) || !err.ends_with(CROWDED_END) || err.len() < start.len() + CROWDED_END.len() { return 0 }
+    let n = std.num.parse_u64(err[start.len()..err.len() - CROWDED_END.len()]) ?? 0
+    if n > 0 && narrowed { n | NARROWED } else { n }
 }
+
+/// What two of these limits come to: the larger one, and whether any of them was about copies.
+pub fn both_limits(a: u64, b: u64) -> u64 { std.num.max(a & (NARROWED - 1), b & (NARROWED - 1)) | ((a | b) & NARROWED) }
 
 pub fn git_command(dir: str, args: [str], vars: Option<Vec<str>>) -> std.sys.Command {
     let cmd = std.sys.command("git")
@@ -608,6 +619,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
         || q.show_args.any { a => (a.starts_with("-M") && a.len() > 2) || a.starts_with("-U") || a.starts_with("--unified") || a.starts_with("--find-renames=") })
     let pairs = q.shape.pairing != .None
     let copies = q.shape.pairing == .Copies
+    if q.shape.harder && !q.git_does.is_empty() { fail Handoff { why: "copies of any file, and options for git to print" } }
     if copies && loose { fail Handoff { why: "copies, and other options that change what git compares" } }
     Finder {
         case: Case {
@@ -789,7 +801,7 @@ pub fn Finder.show_some(
         // git gets no further than to the last one that it shows.
         let end = batch.len()
         if done { if shower is .Some(s) { for i in 0..batch.len() { if batch[i] == s.last { end = i } } } }
-        for i in 0..std.num.min(end + 1, batch.len()) { for m in f.crowded { if m.0 == batch[i] { f.needed = std.num.max(f.needed, m.1) } } }
+        for i in 0..std.num.min(end + 1, batch.len()) { for m in f.crowded { if m.0 == batch[i] { f.needed = both_limits(f.needed, m.1) } } }
         f.crowded.clear()
     }
     if found.len() > 0 { st.talking.store(true, .Relaxed) }
@@ -834,7 +846,7 @@ priv fn Finder.complain(mut f: Finder, q: Query, batch: [u32], found: [u32], lef
         while at < batch.len() && batch[at] != found[left.to_u64() - 1] { at += 1 }
         while at + 1 < batch.len() { at += 1; behind.insert(batch[at]) }
     }
-    for m in f.crowded { if !behind.contains(m.0) { f.needed = std.num.max(f.needed, m.1) } }
+    for m in f.crowded { if !behind.contains(m.0) { f.needed = both_limits(f.needed, m.1) } }
     f.crowded.clear()
 }
 
@@ -844,10 +856,10 @@ pub fn Finder.cut(f: Finder, q: Query, mut hits: Vec<u32>) {
 }
 
 /// Takes note of what git says at the end when there were too many files for renames.
-pub fn Finder.warn(f: Finder, mut sink: Sink) { if !sink.closed { sink.needed = std.num.max(sink.needed, f.needed) } }
+pub fn Finder.warn(f: Finder, mut sink: Sink) { if !sink.closed { sink.needed = both_limits(sink.needed, f.needed) } }
 
 /// Says it. Everything is printed by then, and nobody else will take over any more.
-pub fn Sink.warn(s: Sink) needs { std.sys.Stdio } { if s.needed > 0 && !s.closed { std.sys.Stdio.write_err_bytes("$CROWDED${s.needed}$CROWDED_END") ?? () } }
+pub fn Sink.warn(s: Sink) needs { std.sys.Stdio } { if s.needed > 0 && !s.closed { std.sys.Stdio.write_err_bytes("${if s.needed >= NARROWED { NARROWED_TO } else { CROWDED }}${s.needed & (NARROWED - 1)}$CROWDED_END") ?? () } }
 
 /// Texts of which every hit holds at least one; none when nothing is known.
 pub fn Probe.texts(p: Probe) -> Vec<Vec<u8>> {
@@ -977,6 +989,7 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
     }
     let crowded: Vec<(u64, u64)> = []
     let verdicts = judge_all(h, st, f.case, batch, workers, mut crowded)?
+    if f.case.options.harder { f.look_harder(h, st, q, place, limits, batch, mut verdicts, mut crowded)? }
     for m in crowded { f.crowded.push((batch[m.0], m.1)) }
     let hits: Vec<u32> = []
     for i in 0..batch.len() {
@@ -1366,7 +1379,7 @@ pub fn join_shown(dir: str, args: [str], vars: Option<Vec<str>>, lines: [u8], fo
     if said.len() > 1 && said.any({ s => s.out.is_empty() }) { said = [run_and_read(dir, args, lines, vars)?] }
     if said.any({ s => !s.ok || !s.quiet }) { fail Handoff { why: "git log did not take the commits" } }
     let printer = Printer.new(0)
-    for s in said { sink.needed = std.num.max(sink.needed, s.needed) }
+    for s in said { sink.needed = both_limits(sink.needed, s.needed) }
     for s in said { if format is .Some(f) { printer.add_foreign(f, s.out, mut sink.out) } else { sink.out.push_bytes(s.out) } }
     sink.flush()
     sink.failed
@@ -1647,12 +1660,17 @@ priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h:
                 if h.parent_count(c) > 0 { trees.push_bytes(h.trees.oid(h.first_parent(c).to_u64())) }
                 sheet = sheet_of_trees(mut r, st, trees, facts.limits)?
             }
+            if q.shape.harder && h.parent_count(c) > 0 { sheet.parent = .Some(own_oid(h.trees.oid(h.first_parent(c).to_u64()))) }
             files += sheet.rows.len()
             sheets.push(move sheet)
             places.push(ready.len() - 1)
         }
         if sheets.len() > 0 {
-            if s.press is .None { s.press = .Some(Press.new(Painter.new(q, place, s.packs, s.homes)?)) }
+            if s.press is .None {
+                let p = Painter.new(q, place, s.packs, s.homes)?
+                if q.shape.harder { p.limits = facts.limits.to_owned() }
+                s.press = .Some(Press.new(move p))
+            }
             let .Some(press) = std.mem.replace(mut s.press, .None) else { fail Handoff { why: "there is nothing to paint with" } }
             let done = press.paint(st, mut sheets, mut r)
             s.press = .Some(move press)

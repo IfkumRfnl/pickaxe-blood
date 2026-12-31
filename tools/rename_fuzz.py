@@ -3,9 +3,9 @@
     python3 -I rename_fuzz.py GIT RENAME_FUZZ_BINARY WORKDIR FIRST_SEED LAST_SEED [COMMITS]
 
 Each seed becomes a fast-import repository in which every commit turns the tree of the one before into another.
-`git log --raw --no-renames` gives the deleted and added files in queue order, `git log --raw -M...` the answer.
+Each case has all files of the tree before and what became of them, `git log --raw -M...`, `-C...` and `-C -C...` the answer.
 """
-import os, random, re, shutil, struct, subprocess, sys
+import hashlib, os, random, re, shutil, struct, subprocess, sys
 
 git, ours, work, first, last = sys.argv[1:6]
 commits = int(sys.argv[6]) if len(sys.argv) > 6 else 250
@@ -135,9 +135,10 @@ def one(seed):
     subprocess.run([git, "init", "-q", "--bare", "-b", "main", repo], env=env, check=True)
     os.makedirs(repo + "/info", exist_ok=True)
     with open(repo + "/info/attributes", "w") as f: f.write("*.bin -diff\n*.txt diff\n")
-    stream, tree = [], {}
+    stream, tree, trees = [], {}, [{}]
     for n in range(commits):
         tree = step(r, tree)
+        trees.append(tree)
         stream.append(b"commit refs/heads/main\ncommitter a <a> %d +0000\ndata 0\ndeleteall\n" % (1000000 + n))
         for path, (mode, c) in tree.items():
             if mode == "160000": stream.append(b"M 160000 %s %s\n" % (c, path.encode()))
@@ -145,15 +146,19 @@ def one(seed):
     run(repo, "fast-import", "--quiet", stdin=b"".join(stream))
     plain = raw(repo, "--no-renames")
 
-    oids = set()
+    oids, cases = set(), []
+    oid_of = lambda mode, c: c if mode == "160000" else hashlib.sha1(b"blob %d\0" % len(c) + c).hexdigest().encode()
     with open(repo + "/cases", "wb") as f:
-        for commit in plain:
-            gone = [(e[0], e[2], e[5][0]) for e in commit if e[4] == "D"]
-            come = [(e[1], e[3], e[5][0]) for e in commit if e[4] == "A"]
-            f.write(struct.pack("<II", len(gone), len(come)))
-            for mode, oid, path in gone + come:
-                if mode != b"160000": oids.add(oid)
-                f.write(struct.pack("<IIB", len(path), int(mode, 8), attribute(path)) + bytes.fromhex(oid.decode()) + path)
+        for before, after in zip(trees, trees[1:]):
+            row = lambda files, path: (files[path][0], oid_of(*files[path]), path.encode())
+            # Sorted by all of their bytes, paths are in the order of git's trees.
+            sources = [row(before, p) + (0 if p not in after else 1 if after[p] != before[p] else 2,) for p in sorted(before, key=str.encode)]
+            come = [row(after, p) + (0,) for p in sorted(after, key=str.encode) if p not in before]
+            cases.append((sources, come))
+            f.write(struct.pack("<II", len(sources), len(come)))
+            for mode, oid, path, fate in sources + come:
+                if mode != "160000": oids.add(oid)
+                f.write(struct.pack("<IIBB", len(path), int(mode, 8), attribute(path), fate) + bytes.fromhex(oid.decode()) + path)
     batch = run(repo, "cat-file", "--batch", stdin=b"\n".join(sorted(oids)) + b"\n") if oids else b""
     at = 0
     with open(repo + "/blobs", "wb") as f:
@@ -165,18 +170,19 @@ def one(seed):
             at = nl + size + 2
 
     sets = bad = renames = limited = 0
-    for percent, limit in ((50, 1000), (50, 3), (100, 1000), (r.choice([1, 20, 35, 70, 90, 99]), r.choice([0, 1, 5, 8]))):
+    odd = lambda: (r.choice([1, 20, 35, 70, 90, 99]), r.choice([0, 1, 5, 8, 12]))
+    for percent, limit, mode in ((50, 1000, 0), (50, 3, 0), (100, 1000, 0), (*odd(), 0), (50, 1000, 1), (50, 4, 1), (100, 1000, 1), (*odd(), 1), (50, 1000, 2), (50, 9, 2), (*odd(), 2)):
         want = []
-        for before, commit in zip(plain, raw(repo, "-M%d%%" % percent, "-l%d" % limit)):
-            gone = {e[5][0]: i for i, e in enumerate(e for e in before if e[4] == "D")}
+        like = ["-M%d%%" % percent] if mode == 0 else ["-C%d%%" % percent] * mode
+        for (sources, come), commit in zip(cases, raw(repo, *like, "-l%d" % limit)):
+            number = {x[2]: i for i, x in enumerate(sources)}
             became = {e[5][-1]: e for e in commit}
             answer = []
-            for e in before:
-                if e[4] != "A": continue
-                now = became[e[5][0]]
-                answer.append("%d %d" % (gone[now[5][0]], int(now[4][1:])) if now[4][0] == "R" else "-")
+            for x in come:
+                now = became[x[2]]
+                answer.append("%d %d" % (number[now[5][0]], int(now[4][1:])) if now[4][0] in "RC" else "-")
             want.append(answer)
-        got = subprocess.run([ours, repo + "/blobs", repo + "/cases", str(percent * 600), str(limit)],
+        got = subprocess.run([ours, repo + "/blobs", repo + "/cases", str(percent * 600), str(limit), str(mode)],
                              check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout.decode()
         got = [c.splitlines() for c in got.split(".\n")[:-1]]
         # The limit git asks for in its warning is the largest any commit needed.
@@ -190,7 +196,7 @@ def one(seed):
             renames += sum(x != "-" for x in w)
             if g != w:
                 bad += 1
-                if bad < 4: print("DIFF seed %d commit %d -M%d%% -l%d\n  git  %s\n  ours %s" % (seed, i, percent, limit, w, g))
+                if bad < 4: print("DIFF seed %d commit %d mode %d -M%d%% -l%d\n  git  %s\n  ours %s" % (seed, i, mode, percent, limit, w, g))
     if not bad: shutil.rmtree(repo)
     return sets, bad, renames, limited
 

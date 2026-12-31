@@ -94,19 +94,22 @@ priv fn copy_exact(
 
 /// Whether some of these files may belong together.
 @inline
-pub fn Painter.may_pair(p: Painter, s: Sheet) -> bool { p.options.git_renames && s.came > 0 && (s.went > 0 || (p.options.copies && s.rows.len() > s.came)) }
+pub fn Painter.may_pair(p: Painter, s: Sheet) -> bool { p.options.git_renames && s.came > 0 && (s.went > 0 || s.parent is .Some(_) || (p.options.copies && s.rows.len() > s.came)) }
 
 /// A file that went and of which several were made: the last pair that is shown is the rename, and those before it are copies. But
 /// git counts the pairs before `-S` or `-G` drops any, so if one of them is no hit, all others are copies.
 pub fn Painter.name_copies(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet, gone: [RenameFile], come_at: [u64], matches: [RenameMatch]) needs { std.sys.Fs } fails { NeedsGit } {
     let takers: Vec<Vec<u64>> = Vec.filled(gone.len(), [])
     for n in 0..come_at.len() { let m = matches[n]; if m.from != RENAME_NONE && !gone[m.from.to_u64()].stays { takers[m.from.to_u64()].push(come_at[n]) } }
-    for rows in takers {
-        if rows.len() < 2 { continue }
-        let all = true
-        for i in rows { if all && !p.is_shown(mut r, st, s, s.rows[i])? { all = false } }
-        for i in rows { if s.rows[i].state == 'R' && !(all && i == rows[rows.len() - 1]) { s.rows[i].state = 'C' } }
-    }
+    for rows in takers { p.name_takers(mut r, st, mut s, rows)? }
+}
+
+/// The letters for the pairs that were made of one file.
+priv fn Painter.name_takers(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet, rows: [u64]) needs { std.sys.Fs } fails { NeedsGit } {
+    if rows.len() < 2 { return }
+    let all = true
+    for i in rows { if all && !p.is_shown(mut r, st, s, s.rows[i])? { all = false } }
+    for i in rows { if s.rows[i].state == 'R' && !(all && i == rows[rows.len() - 1]) { s.rows[i].state = 'C' } }
 }
 
 /// Whether a pair is one that `-S` or `-G` lets through.
@@ -121,4 +124,172 @@ pub fn Painter.is_shown(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x: R
     r.tidy()
     if done is .Err(e) { fail NeedsGit { why: e.why.clone() } }
     out.files > 0
+}
+
+/// Sizes and chunk counts of files, by their ids. From one commit to the next nearly all files are the same, and with
+/// `--find-copies-harder` all of them are compared with each file that comes.
+pub struct Shelf { ids: Oids, sizes: Vec<u64>, places: Vec<(u64, u64)>, prints: Vec<u64> }
+
+pub fn Shelf.new() -> Shelf { Shelf { ids: Oids.new(), sizes: [], places: [], prints: [] } }
+
+const NOT_KNOWN: u64 = std.u64.MAX
+/// So many chunk counts are kept, of 8 bytes each, and no more.
+const SHELF: u64 = 12_000_000
+
+priv fn Shelf.number(mut x: Shelf, id: [u8; 20]) -> u64 {
+    let (n, fresh) = x.ids.add(id, 0)
+    if fresh { x.sizes.push(NOT_KNOWN); x.places.push((NOT_KNOWN, 0)) }
+    n.to_u64()
+}
+
+pub fn Shelf.size_of(x: Shelf, id: [u8; 20]) -> Option<u64> {
+    let n = x.ids.find(id, 0)
+    if n == NONE || x.sizes[n.to_u64()] == NOT_KNOWN { .None } else { .Some(x.sizes[n.to_u64()]) }
+}
+
+pub fn Shelf.keep_size(mut x: Shelf, id: [u8; 20], size: u64) { let n = x.number(id); x.sizes[n] = size }
+
+/// Appends the chunk counts of a file, if they are known.
+pub fn Shelf.print_of(x: Shelf, id: [u8; 20], mut out: Vec<u64>) -> bool {
+    let n = x.ids.find(id, 0)
+    if n == NONE { return false }
+    let (from, to) = x.places[n.to_u64()]
+    if from == NOT_KNOWN { return false }
+    for k in from..to { out.push(x.prints[k]) }
+    true
+}
+
+pub fn Shelf.keep_print(mut x: Shelf, id: [u8; 20], print: [u64]) {
+    if x.prints.len() + print.len() > SHELF {
+        x.prints.clear()
+        for k in 0..x.places.len() { x.places[k] = (NOT_KNOWN, 0) }
+    }
+    let n = x.number(id)
+    let from = x.prints.len()
+    for k in print { x.prints.push(k) }
+    x.places[n] = (from, x.prints.len())
+}
+
+/// Pairs the files that came with those of the whole tree before. The list on the sheet has only those that differ.
+pub fn Painter.pair_with_all(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet, parent: [u8; 20]) needs { std.sys.Fs } fails { NeedsGit } {
+    let all = TreeDiffs.new()
+    let w = TreeWalker.new()
+    let listed = try diff_trees_within(mut r, st, mut w, .Some(parent[0..]), .None, p.limits, std.u64.MAX, mut all)
+    if listed is .Err(e) { fail NeedsGit { why: e.why.clone() } }
+    r.tidy()
+    let count = all.pairs.len() / 3
+    if count == 0 { return }
+    // Both lists have the files of the parent in the same order.
+    let gone: Vec<RenameFile> = Vec.with_capacity(count)
+    let rows: Vec<u32> = Vec.with_capacity(count)
+    let k: u64 = 0
+    for i in 0..count {
+        let path = all.pairs[i * 3].to_u64()
+        let file = all.pairs[i * 3 + 1]
+        while k < s.rows.len() && s.rows[k].state == 'A' { k += 1 }
+        let touched = k < s.rows.len() && std.bytes.eq(s.old_name(s.rows[k]), all.paths.at(path))
+        let stays = !touched || s.rows[k].state != 'D'
+        rows.push(if touched { k.to_u32() } else { NONE })
+        if touched { k += 1 }
+        gone.push(RenameFile {
+            path_from: if path == 0 { 0 } else { all.paths.ends.at(path - 1) }, path_to: all.paths.ends.at(path), mode: git_mode(file), oid: own_oid(all.blobs.id((file & BLOB_MASK).to_u64())), text: .Told, stays, same: !touched,
+        })
+    }
+    while k < s.rows.len() && s.rows[k].state == 'A' { k += 1 }
+    if k < s.rows.len() { fail NeedsGit { why: "a tree that is not in order" } }
+    let come: Vec<RenameFile> = []
+    let come_at: Vec<u64> = []
+    for i in 0..s.rows.len() {
+        let x = s.rows[i]
+        if x.state != 'A' { continue }
+        let (me, fresh) = all.paths.add(s.name(x))
+        if !fresh { fail NeedsGit { why: "a tree that is not in order" } }
+        come.push(RenameFile { path_from: if me == 0 { 0 } else { all.paths.ends.at(me.to_u64() - 1) }, path_to: all.paths.ends.at(me.to_u64()), mode: x.new_mode, oid: x.new, text: .Told })
+        come_at.push(i)
+    }
+    if p.rename.shelf is .None { p.rename.shelf = .Some(Shelf.new()) }
+    let matches: Vec<RenameMatch> = []
+    let rename = std.mem.replace(mut p.rename, RenameScratch.new())
+    let found = try rename_detect(mut rename, all.paths.text, gone, come, RenameOptions { min_score: p.options.alike, limit: p.options.rename_limit, copies: true }, mut matches) { f, want, mut out =>
+        let n = read_for_rename(mut r, st, f, want, mut out)?
+        if want == .Size { n } else if !has_returns(out) { 3u64 } else {
+            let about = p.about(all.paths.text[f.path_from.to_u64()..f.path_to.to_u64()], f.mode) catch { NeedsGit { why } => fail Handoff { why } }
+            if about.stored == AS_TEXT { 1 } else if about.stored == AS_BINARY { 2 } else { 0 }
+        }
+    }
+    let narrowed = rename.narrowed
+    p.rename = move rename
+    match found { .Ok(n) => { s.crowd = if n > 0 && narrowed { n | NARROWED } else { n } }, .Err(e) => fail NeedsGit { why: e.why.clone() } }
+    // How many were made of one that is gone.
+    let takers: Map<u32, Vec<u64>> = Map.new()
+    for n in 0..come.len() {
+        let from = matches[n].from
+        if from == RENAME_NONE { continue }
+        let f = gone[from.to_u64()]
+        let x = s.rows[come_at[n]]
+        x.was_from = s.names.len().to_u32()
+        s.names.push_bytes(all.paths.text[f.path_from.to_u64()..f.path_to.to_u64()])
+        x.was_to = s.names.len().to_u32()
+        x.old_mode = f.mode
+        x.old = f.oid
+        x.score = matches[n].score
+        x.state = if f.stays { 'C' } else { 'R' }
+        x.known &= NEW_COUNTED | NEW_BINARY | HOPELESS
+        let row = rows[from.to_u64()]
+        if row != NONE {
+            let was = s.rows[row.to_u64()]
+            x.old_value = was.old_value
+            x.old_text = was.old_text
+            x.known |= (was.known & (OLD_COUNTED | OLD_BINARY)) | (was.known & HOPELESS)
+        }
+        s.rows[come_at[n]] = x
+        if !f.stays { let list = takers.lookup(from) ?? []; list.push(come_at[n]); takers.insert(from, move list) }
+    }
+    for from in takers.keys_view() { let list = takers.lookup(from) ?? []; p.name_takers(mut r, st, mut s, list)? }
+    let kept: Vec<Row> = Vec.with_capacity(s.rows.len())
+    let used: Set<u32> = Set.new()
+    for from in takers.keys_view() { let _ = used.insert(rows[from.to_u64()]) }
+    for i in 0..s.rows.len() { if !used.contains(i.to_u32()) { kept.push(s.rows[i]) } }
+    s.rows = move kept
+}
+
+/// Which commits are hits when all files may have been copied, and which have too many of them. That takes the whole tree before each
+/// commit that brings a file, so it is found out as if they were to be printed.
+pub fn Finder.look_harder(mut f: Finder, h: History, st: Store, q: Query, place: Place, limits: PathSpec, batch: [u32], mut verdicts: Vec<Verdict>, mut crowded: Vec<(u64, u64)>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    let some: Vec<u32> = []
+    let known: Map<u32, Tally> = Map.new()
+    for i in 0..batch.len() { if f.case.tally(h, batch[i].to_u64(), mut known).came > 0 { some.push(i.to_u32()) } }
+    if some.len() == 0 { return }
+    let painter = Painter.new(q, place, [], [])?
+    painter.shape.show_nothing()
+    painter.shape.all = false
+    painter.shape.wanted = 0
+    painter.limits = limits.clone()
+    let press = Press.new(move painter)
+    let r = Reader.new(st.sizes.reader(24_000_000))
+    let pairs: Vec<u8> = []
+    let at: u64 = 0
+    while at < some.len() {
+        st.is_heard()?
+        let sheets: Vec<Sheet> = []
+        let end = std.num.min(at + 256, some.len())
+        for i in at..end {
+            let c = batch[some[i].to_u64()].to_u64()
+            pairs.clear()
+            h.expand(c, mut pairs)
+            let s = Sheet.of(h, pairs, f.case.options.inside, f.case.counts, f.case.records, [])
+            if h.parent_count(c) > 0 { s.parent = .Some(own_oid(h.trees.oid(h.first_parent(c).to_u64()))) }
+            sheets.push(move s)
+        }
+        let i = at
+        for p in move press.paint(st, mut sheets, mut r) {
+            if !p.why.is_empty() { fail Handoff { why: p.why.clone() } }
+            let n = some[i].to_u64()
+            verdicts[n] = if p.files > 0 { .Yes } else { .No }
+            if p.crowd > 0 { crowded.push((n, p.crowd)) }
+            i += 1
+        }
+        at = end
+    }
 }

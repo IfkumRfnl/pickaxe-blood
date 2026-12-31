@@ -149,6 +149,7 @@ priv fn Looker.look_over(mut w: Looker) -> u8 needs { std.sys.Fs } fails { Hando
     w.take_list()?
     if w.changed.len() + w.came.len() + w.went.len() + w.folders.len() == 0 { return MISS }
     let o = w.case.options
+    if o.harder && (w.came.len() > 0 || w.folders.any { f => f.came }) { return HARD }
     let sources = if o.copies { w.diffs.pairs.len() / 3 - w.came.len() } else { w.went.len() }
     if o.git_renames && o.rename_limit > 0 && w.came.len() * sources > (o.rename_limit * o.rename_limit).to_u64() { return HARD }
     if w.converts {
@@ -545,6 +546,7 @@ pub fn Looker.sheet(mut w: Looker, st: Store, limits: PathSpec, trees: [u8]) -> 
     let list: Vec<u8> = Vec.with_capacity(w.diffs.pairs.len() * 4)
     for x in w.diffs.pairs { list.push_u32_le(x) }
     let s = Sheet.of(w.h, list, w.case.options.inside, w.case.counts, w.case.records, w.counted)
+    if w.case.options.harder && trees.len() > 20 { s.parent = .Some(own_oid(trees[20..40])) }
     let .Some(p) = std.mem.replace(mut w.painter, .None) else { return s }
     let paired = try p.pair_up(mut w.judge.reader, st, mut s)
     w.painter = .Some(move p)

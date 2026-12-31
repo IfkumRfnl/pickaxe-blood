@@ -258,6 +258,7 @@ pub fn follow_file(q: Query, question: Question, style: Style, place: Place, st:
     // git compares merges as well then, or not even with --first-parent.
     if w.merges != w.first_parent || q.merges.is_wide() || q.whole { fail Handoff { why: "a file that is followed, and options for merges" } }
     if q.shape.more.turned || q.shape.more.relative || q.shape.more.says { fail Handoff { why: "a file that is followed, and -R, --relative or --exit-code" } }
+    if q.shape.harder { fail Handoff { why: "copies of any file while one is followed" } }
     for g in graph { if !g.dates_are_sound() { fail Handoff { why: GRAPH_DAMAGED } } }
     let o = question.walk
     let everything = PathSpec.none()

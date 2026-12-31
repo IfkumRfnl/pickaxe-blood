@@ -31,6 +31,9 @@ namespace pickaxe
     Text
     /// `-diff`, or the `binary` attribute, or a `diff` driver with `binary = true`.
     Binary
+    /// The reader says it, when it is asked for the content: 0 for what is in it to decide, 1 for a text, 2 for binary, and 3 when it makes no
+    /// difference, as there is no carriage return before a newline.
+    Told
 }
 
 /// What the reader is asked for.
@@ -84,6 +87,8 @@ pub struct RenameScratch {
     priv order: Vec<u64>
     /// With copies: there were too many files that have not changed, and git only looked at the others.
     pub narrowed: bool
+    /// What is known of files from one commit to the next, where all of them are compared again and again.
+    priv shelf: Option<Shelf>
 }
 
 @derive(Copy) priv struct RenameName {
@@ -132,6 +137,7 @@ pub fn RenameScratch.new() -> RenameScratch {
         scores: []
         order: []
         narrowed: false
+        shelf: .None
     }
 }
 
@@ -409,9 +415,11 @@ priv fn rename_size(
     read: (RenameFile, RenameWant, mut Vec<u8>) -> u64 fails E
 ) fails E {
     if s.states[at].sized { return }
+    let known: Option<u64> = if s.shelf is .Some(x) { x.size_of(file.oid) } else { .None }
     s.content.clear()
-    s.states[at].size = read(file, .Size, mut s.content)?
+    s.states[at].size = if known is .Some(n) { n } else { read(file, .Size, mut s.content)? }
     s.states[at].sized = true
+    if known is .None { if std.mem.replace(mut s.shelf, .None) is .Some(x) { x.keep_size(file.oid, s.states[at].size); s.shelf = .Some(move x) } }
 }
 
 /// git's `hash_chars`: cuts the file into chunks that end at a newline or after 64 bytes, and adds up the bytes of
@@ -423,16 +431,24 @@ priv fn rename_print(
     read: (RenameFile, RenameWant, mut Vec<u8>) -> u64 fails E
 ) fails E {
     if s.states[at].printed { return }
+    let from = s.prints.len()
+    if s.shelf is .Some(x) {
+        if x.print_of(file.oid, mut s.prints) {
+            s.states[at] = RenameState { from, to: s.prints.len(), printed: true, ..s.states[at] }
+            return
+        }
+    }
     s.content.clear()
-    let _ = read(file, .Content, mut s.content)?
+    let told = read(file, .Content, mut s.content)?
     let data: [u8] = s.content
     let text = match file.text {
         .Text => true
         .Binary => false
         .Auto => !begins_binary(data)
+        .Told => told == 1 || (told == 0 && !begins_binary(data))
     }
-    let from = s.prints.len()
     rename_chunks(data, text, mut s.counts, mut s.prints)
+    if file.text == .Told && told == 3 { if std.mem.replace(mut s.shelf, .None) is .Some(x) { x.keep_print(file.oid, s.prints[from..]); s.shelf = .Some(move x) } }
     s.states[at].from = from
     s.states[at].to = s.prints.len()
     s.states[at].printed = true
