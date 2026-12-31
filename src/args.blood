@@ -72,12 +72,12 @@ priv fn long_value(args: [str], mut i: u64, name: str) -> Option<str> fails { Ha
 /// these to the few commits that the search has found.
 priv fn git_can_finish(a: str) -> bool {
     if only_shows(a) { return true }
-    for exact in ["--no-prefix", "--full-index", "--binary", "--word-diff", "--minimal", "--patience", "--histogram",
+    for exact in ["--no-prefix", "--full-index", "--binary", "--minimal", "--patience", "--histogram",
         "--pickaxe-all", "--all-match", "--invert-grep", "--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp", "-E", "-F", "-P",
         "--function-context", "-W", "--no-ext-diff", "--full-diff", "--find-renames", "--no-indent-heuristic", "--indent-heuristic"] {
         if a == exact { return true }
     }
-    for start in ["--stat=", "--diff-filter=", "--author=", "--committer=", "--grep=", "--unified=", "--word-diff=", "--diff-algorithm=", "--dirstat",
+    for start in ["--stat=", "--diff-filter=", "--author=", "--committer=", "--grep=", "--unified=", "--diff-algorithm=", "--dirstat",
         "--find-renames=", "--stat-width=", "--stat-name-width=", "--stat-count="] {
         if a.starts_with(start) { return true }
     }
@@ -95,11 +95,11 @@ priv fn is_about_messages(a: str) -> bool {
 }
 
 /// Those that say what a patch looks like and nothing of anything else.
-priv fn is_about_patches(a: str) -> bool { a == "-W" || a == "--function-context" || a == "--word-diff" }
+priv fn is_about_patches(a: str) -> bool { a == "-W" || a == "--function-context" }
 
 /// Those of them that only say what is shown of a hit. All others may make git drop some.
 priv fn only_shows(a: str) -> bool {
-    ["-p", "-u", "--patch", "--stat", "--shortstat", "--numstat", "--summary", "--compact-summary", "--name-only", "--name-status", "--raw", "--patch-with-stat", "--patch-with-raw", "-s", "--no-patch"].any { exact => a == exact }
+    ["-p", "-u", "--patch", "--stat", "--shortstat", "--numstat", "--summary", "--compact-summary", "--name-only", "--name-status", "--raw", "--patch-with-stat", "--patch-with-raw", "-s", "--no-patch"].any({ exact => a == exact }) || is_about_words(a)
 }
 
 /// Reads the arguments that follow `git log`. Everything not known here for certain is a `Handoff`.
@@ -181,7 +181,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
             choosing = false
             // `--date` and the filters may have their value in the next argument.
             let one = a.clone()
-            if a == "--date" || a == "--author" || a == "--committer" || a == "--grep" || a == "--diff-filter" {
+            if a == "--date" || a == "--author" || a == "--committer" || a == "--grep" || a == "--diff-filter" || a == "--word-diff-regex" {
                 i += 1
                 if i >= args.len() || args[i].starts_with("-") { fail Handoff { why: "$a needs a value" } }
                 one = "$a=${args[i]}"
@@ -214,7 +214,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     q.shape.settle()?
     if by_message && !about_messages.is_empty() { drops = true; if q.git_does.is_empty() { q.git_does = about_messages } }
     if q.shape.patch && !about_patches.is_empty() { drops = true; if q.git_does.is_empty() { q.git_does = about_patches } }
-    q.git_colours = q.git_does.is_empty() && q.shape.patch && q.shape.moved && style.colours.are_on()
+    q.git_colours = q.git_does.is_empty() && q.shape.patch && q.shape.moved && q.shape.words == .None && style.colours.are_on()
     // Whatever git is to print, it looks at the files of each commit once more by its own rules.
     q.git_drops = drops && !q.git_does.is_empty()
     if q.pickaxe_regex && q.look == .Lines { fail Handoff { why: "-G and --pickaxe-regex are both given" } }

@@ -106,6 +106,8 @@ pub fn Style.option(mut s: Style, arg: [u8]) -> bool fails { Unsupported } {
     if arg == b"--color=auto" { s.colours.when = .Auto; return true }
     if arg == b"--color" || arg == b"--color=always" { s.colours.when = .Always; return true }
     if arg == b"-z" { s.nul = true; return true }
+    // Of these there is more to say, see `Shape.take_words`.
+    if arg.starts_with("--word-diff") || arg.starts_with("--color-words") { if asks_for_colours(lossy(arg)) { s.colours.when = .Always }; return false }
     for other in PRETTY_REFUSED {
         if arg.starts_with(other) { fail Unsupported { what: other.clone() } }
     }

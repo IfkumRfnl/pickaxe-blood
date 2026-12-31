@@ -1,0 +1,406 @@
+/// `--word-diff` and `--color-words`: the lines of a hunk that went and came as one text, with marks around the words that changed.
+///
+/// What `diff_words_show` and its helpers in git's diff.c do. The lines are cut into words, and the two lists of words are compared
+/// like two files with a word on each line. What git makes of that is kept to the byte, oddities included:
+///
+/// - What stands between the words comes from the new file. Where only blanks differ, nothing is marked.
+/// - A NUL ends the line that it is in, line break and mark included, but for the lines that did not change.
+/// - Nothing is said about a last line without a line break.
+/// - For the languages that git knows, `diff.NAME.wordRegex` counts only where one byte is one character.
+namespace pickaxe
+
+/// What a changed word is marked with.
+@derive(Copy, Eq, Show)
+pub enum WordMarks { None, Plain, Colour, Porcelain }
+
+/// What a pattern of git's for a word has at its end: any other character is a word of its own. Where one byte is one character
+/// that is a byte, or as many as begin like a character of UTF-8.
+priv const WORD_ANY: str = "|[^[:space:]]"
+priv const WORD_BYTES: [u8; 12] = b"|[\xc0-\xff][\x80-\xbf]+"
+
+/// A word is what stands between blanks.
+priv const WORD_BLANKS: u32 = 0
+/// A driver says nothing about words; git has to deal with it.
+priv const WORD_UNSAID: u32 = 0xffff_fffe
+priv const WORD_REFUSED: u32 = 0xffff_ffff
+
+priv struct WordRegex { re: Regex, scratch: RegexScratch }
+
+/// What a word is to somebody.
+priv struct WordRule {
+    main: WordRegex
+    /// Where the locale is not known for certain: what it is if one byte is one character. One or none.
+    twin: Vec<WordRegex>
+    /// The two can differ for ASCII as well.
+    differ: bool
+    /// It asks which characters are letters. That they are no blanks does not count: none of UTF-8 has a byte that is one to anybody.
+    letters: bool
+}
+
+/// `diff.NAME.wordRegex`; `.None` for a driver that has other settings.
+priv struct WordSetting { name: str, text: Option<str> }
+
+/// Marks words, for one core.
+pub struct Words {
+    priv marks: WordMarks
+    priv locale: HeadLocale
+    priv version: u32
+    /// The rules of the command line, or `WORD_UNSAID`, and of `diff.wordRegex`.
+    priv asked: u32
+    priv usual: u32
+    priv settings: Vec<WordSetting>
+    priv names: Vec<str>
+    priv numbers: Vec<u32>
+    /// The first is number 1.
+    priv rules: Vec<WordRule>
+    /// The drivers of the file that is to be shown.
+    old: str
+    new: str
+    priv hunker: Hunker
+    /// The lines that went and came, one behind the other, where the words are in them, and those with a line break behind each.
+    priv gone: Vec<u8>
+    priv come: Vec<u8>
+    priv gone_at: Vec<WordPlace>
+    priv come_at: Vec<WordPlace>
+    priv gone_words: Vec<u8>
+    priv come_words: Vec<u8>
+    priv spare: Vec<WordPlace>
+}
+
+@derive(Copy, Eq) priv struct WordPlace { from: u32, to: u32 }
+
+/// Whether an option is about words, and one that git understands.
+pub fn is_about_words(a: str) -> bool {
+    ["--word-diff", "--word-diff=plain", "--word-diff=color", "--word-diff=porcelain", "--word-diff=none", "--color-words"].any({ x => x == a }) || a.starts_with("--word-diff-regex=") || a.starts_with("--color-words=")
+}
+
+/// Whether it asks for colours, wherever they go.
+pub fn asks_for_colours(a: str) -> bool { a == "--word-diff=color" || a == "--color-words" || a.starts_with("--color-words=") }
+
+/// Takes in one of these options. One of them can take back what the pattern of another said, but not its colours.
+pub fn Shape.take_words(mut s: Shape, a: str) {
+    if asks_for_colours(a) { s.words = .Colour }
+    else if a == "--word-diff=plain" { s.words = .Plain }
+    else if a == "--word-diff=porcelain" { s.words = .Porcelain }
+    else if a == "--word-diff=none" { s.words = .None }
+    else if s.words == .None { s.words = .Plain }
+    if a == "--color-words" { s.word = .None }
+    if a.starts_with("--color-words=") { s.word = .Some(a[14..].clone()) }
+    if a.starts_with("--word-diff-regex=") { s.word = .Some(a[18..].clone()) }
+}
+
+/// `locale` as for [[Heads.new]].
+pub fn Words.new(config: Config, shape: Shape, locale: HeadLocale) -> Words fails { Handoff } {
+    let w = Words {
+        marks: shape.words, locale, version: shape.version.to_u32(), asked: WORD_UNSAID, usual: WORD_BLANKS, settings: [], names: [], numbers: [], rules: [], old: "", new: "",
+        hunker: Hunker.new(), gone: [], come: [], gone_at: [], come_at: [], gone_words: [], come_words: [], spare: [],
+    }
+    for i in 0..config.keys.len() {
+        let k = config.keys[i]
+        if !k.starts_with("diff.") { continue }
+        let last = k.len()
+        while last > 5 && k.byte(last - 1) != '.' { last -= 1 }
+        // `diff.renames` is no driver.
+        if last <= 5 { continue }
+        let name: str = k[5..last - 1]
+        let at = w.settings.find_index({ s => s.name == name }) ?? w.settings.len()
+        if at == w.settings.len() { w.settings.push(WordSetting { name: name.clone(), text: .None }) }
+        if k[last..] == "wordregex" { w.settings[at].text = .Some(config.values[i].clone()) }
+    }
+    // Both are for all files, so all is left to git at once if one is not done here.
+    let all = try {
+        if shape.word is .Some(text) { w.asked = w.compile(text, text)? }
+        else if config.get("diff.wordregex") is .Some(text) { w.usual = w.compile(text, text)? }
+        true
+    } catch { NeedsGit { .. } => false }
+    if !all { fail Handoff { why: "the pattern for a word is not done here" } }
+    w
+}
+
+/// Another one for another core.
+pub fn Words.like(w: Words) -> Words {
+    Words {
+        marks: w.marks, locale: w.locale, version: w.version, asked: w.asked, usual: w.usual, settings: [WordSetting { name: s.name.clone(), text: s.text.clone() } for s in w.settings],
+        names: w.names.clone(), numbers: w.numbers.clone(), rules: [r.like() for r in w.rules], old: "", new: "",
+        hunker: Hunker.new(), gone: [], come: [], gone_at: [], come_at: [], gone_words: [], come_words: [], spare: [],
+    }
+}
+
+priv fn WordRule.like(r: WordRule) -> WordRule { WordRule { main: r.main.like(), twin: [t.like() for t in r.twin], differ: r.differ, letters: r.letters } }
+
+priv fn WordRegex.like(r: WordRegex) -> WordRegex { WordRegex { re: r.re.clone(), scratch: r.re.scratch() } }
+
+priv fn word_regex(text: [u8], utf8: bool) -> WordRegex fails { NeedsGit } {
+    let re = Regex.compile(text, false, utf8) catch { RegexError.Unsupported { .. } => fail NeedsGit { why: "a pattern for words that is not done here" } }
+    let scratch = re.scratch()
+    WordRegex { re: move re, scratch: move scratch }
+}
+
+/// `wide` is what counts in a locale for UTF-8, and `narrow` where one byte is one character.
+priv fn Words.compile(mut w: Words, wide: [u8], narrow: [u8]) -> u32 fails { NeedsGit } {
+    let same = std.bytes.eq(wide, narrow)
+    let plain = std.bytes.find_non_ascii(wide, 0, wide.len()) == wide.len() && same
+    let narrows = w.locale == .Bytes || w.locale == .Windows
+    if w.locale == .Mac && !(plain_operators(wide) && plain_operators(narrow)) { fail NeedsGit { why: "a pattern that macOS reads in its own way" } }
+    if (w.locale == .Mac || w.locale == .Unknown) && std.bytes.find_non_ascii(wide, 0, wide.len()) < wide.len() { fail NeedsGit { why: "a pattern that depends on the locale" } }
+    let main = word_regex(if narrows { narrow } else { wide }, !narrows)?
+    let twin: Vec<WordRegex> = []
+    if w.locale != .Bytes && w.locale != .Utf8 && w.locale != .Windows { twin.push(word_regex(narrow, false)?) }
+    w.rules.push(WordRule { main: move main, twin: move twin, differ: !plain, letters: true })
+    w.rules.len().to_u32()
+}
+
+/// What a word is to the driver that the `diff` attribute of a file names, see [[Heads.rule]].
+priv fn Words.of_driver(mut w: Words, driver: str) -> u32 fails { NeedsGit } {
+    if driver.is_empty() || driver == "default" { return WORD_UNSAID }
+    let at = w.names.find_index({ n => n == driver }) ?? w.names.len()
+    if at == w.names.len() {
+        let number = w.learn(driver) catch { NeedsGit { .. } => WORD_REFUSED }
+        w.names.push(driver.clone())
+        w.numbers.push(number)
+    }
+    if w.numbers[at] == WORD_REFUSED { fail NeedsGit { why: "the pattern for a word" } }
+    w.numbers[at]
+}
+
+@cold
+priv fn Words.learn(mut w: Words, driver: str) -> u32 fails { NeedsGit } {
+    if w.version < HEADS_FIRST || w.version > HEADS_LAST { fail NeedsGit { why: "another git may have other drivers" } }
+    let own: Option<str> = .None
+    for s in w.settings { if s.name == driver { own = s.text.clone() } }
+    for p in WORD_PATTERNS {
+        if p.name != driver || p.from > w.version || w.version > p.to { continue }
+        let wide: Vec<u8> = std.bytes.of_str(p.text)
+        wide.push_bytes(WORD_ANY)
+        let narrow = wide.clone()
+        narrow.push_bytes(WORD_BYTES)
+        if own is .Some(text) { return w.compile(wide, text)? }
+        let number = w.compile(wide, narrow)?
+        w.rules[(number - 1).to_u64()].differ = false
+        w.rules[(number - 1).to_u64()].letters = p.text.contains("[:")
+        return number
+    }
+    // A name that is no driver is that of `default`, which has none.
+    if own is .Some(text) { w.compile(text, text)? } else { WORD_UNSAID }
+}
+
+/// The rule for the file at hand. `half` as for `Painter.paint_patch`.
+priv fn Words.rule(mut w: Words, half: u8) -> u32 fails { NeedsGit } {
+    if w.asked != WORD_UNSAID { return w.asked }
+    let old = w.old.clone()
+    let new = w.new.clone()
+    if half != 2 { let n = w.of_driver(old)?; if n != WORD_UNSAID { return n } }
+    if half != 1 { let n = w.of_driver(new)?; if n != WORD_UNSAID { return n } }
+    w.usual
+}
+
+/// The patch of a pair with marked words, see `Painter.paint_patch`.
+pub fn Painter.paint_words(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8], b: [u8], how: u8, rule: u32, compared: bool, half: u8, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { NeedsGit } {
+    // git reads the pattern before it looks for a difference, and stops at a wrong one.
+    let word = if how == AS_LINES || how == AS_MADE { p.words[0].rule(half)? } else { WORD_BLANKS }
+    let plain = std.bytes.Bytes.new()
+    p.paint_plain(st, s, x, a, b, how, rule, compared, half, mut plain)?
+    let patch = plain.view_of()
+    // Up to the first hunk.
+    let body: u64 = 0
+    while body < patch.len() && patch[body] != '@' { body = std.bytes.find_byte(patch, body, patch.len(), '\n') + 1 }
+    let coloured = p.shape.colours.are_on()
+    if coloured { Tint { colours: p.shape.colours, blanks: 0, marks: 0, version: p.shape.version }.push(patch[0..body], a, b, mut out)? } else { out.push_bytes(patch[0..body]) }
+    p.words[0].push(patch[body..], word, p.shape.colours, coloured, mut out)?
+}
+
+/// Appends hunks with marked words.
+priv fn Words.push(mut w: Words, hunks: [u8], rule: u32, k: Colours, coloured: bool, mut out: std.bytes.Bytes) fails { NeedsGit } {
+    w.gone.clear()
+    w.come.clear()
+    let at: u64 = 0
+    while at < hunks.len() {
+        let end = std.bytes.find_byte(hunks, at, hunks.len(), '\n') + 1
+        let line = hunks[at..end]
+        at = end
+        let sign = line[0]
+        if sign == '-' { w.gone.push_bytes(line[1..]); continue }
+        if sign == '+' { w.come.push_bytes(line[1..]); continue }
+        if sign == '\\' { continue }
+        w.show(rule, k, coloured, mut out)?
+        if sign == '@' {
+            if coloured { push_hunk_line(mut out, line, k)? } else { out.push_bytes(line) }
+            continue
+        }
+        // `diff.suppressBlankEmpty` has taken the sign from an empty line. Since 2.53 git does that only where no words are marked.
+        let bare = sign == '\n'
+        let from: u64 = if bare || w.marks == .Porcelain { 0 } else { 1 }
+        if bare && w.marks == .Porcelain && w.version >= 2_053 { line = b" \n" }
+        push_unchanged(mut out, line[from..], if coloured { k.context } else { "" }, coloured)
+        if w.marks == .Porcelain { out.push_str("~\n") }
+    }
+    w.show(rule, k, coloured, mut out)?
+}
+
+/// A line that both files have. A carriage return at its end stays outside of the colour.
+priv fn push_unchanged(mut out: std.bytes.Bytes, line: [u8], colour: str, coloured: bool) {
+    let end = line.len() - 1
+    if end > 0 && line[end - 1] == '\r' { end -= 1 }
+    if end > 0 && coloured { pretty_push_in(mut out, colour, line[0..end], RESET) } else { out.push_bytes(line[0..end]) }
+    out.push_bytes(line[end..])
+}
+
+/// What stands around words that went, that came, and that stayed.
+priv const WORD_GONE: u8 = 0
+priv const WORD_COME: u8 = 1
+priv const WORD_STAYED: u8 = 2
+
+/// Appends text of one kind: git's `fn_out_diff_words_write_helper`.
+priv fn push_words(mut out: std.bytes.Bytes, text: [u8], kind: u8, marks: WordMarks, k: Colours, coloured: bool) {
+    let none: view str = ""
+    let colour: view str = if !coloured { none } else if kind == WORD_GONE { k.old } else if kind == WORD_COME { k.new } else { k.context }
+    let porcelain = marks == .Porcelain
+    let before: view str = if porcelain { if kind == WORD_GONE { "-" } else if kind == WORD_COME { "+" } else { " " } } else if marks == .Plain { if kind == WORD_GONE { "[-" } else if kind == WORD_COME { "{+" } else { none } } else { none }
+    let after: view str = if porcelain { "\n" } else if marks == .Plain { if kind == WORD_GONE { "-]" } else if kind == WORD_COME { "+}" } else { none } } else { none }
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        if end > at {
+            out.push_str(colour)
+            out.push_str(before)
+            let nul = std.bytes.find_byte(text, at, end, 0)
+            out.push_bytes(text[at..nul])
+            // git prints this as a text that a NUL ends.
+            if nul < end { at = end + 1; continue }
+            out.push_str(after)
+            if !colour.is_empty() { out.push_str(RESET) }
+        }
+        if end < text.len() { out.push_str(if porcelain { "~\n" } else { "\n" }) }
+        at = end + 1
+    }
+}
+
+/// Prints the lines that were collected: git's `diff_words_show` and `fn_out_diff_words_aux`.
+priv fn Words.show(mut w: Words, rule: u32, k: Colours, coloured: bool, mut out: std.bytes.Bytes) fails { NeedsGit } {
+    if w.come.is_empty() {
+        push_words(mut out, w.gone, WORD_GONE, w.marks, k, coloured)
+        w.gone.clear()
+        return
+    }
+    w.cut(rule)?
+    let done: u64 = 0
+    let (gone, come) = (w.gone_at.len(), w.come_at.len())
+    if gone == 0 || come == 0 {
+        if gone + come > 0 { done = w.change(done, 0, gone, 0, come, k, coloured, mut out) }
+    } else {
+        if w.gone_words.len() > XDIFF_MAX_SIZE || w.come_words.len() > XDIFF_MAX_SIZE { fail NeedsGit { why: "a very large file" } }
+        let o = HunkOptions { context: 0, indent: false, version: w.version }
+        w.hunker.compare(w.gone_words, w.come_words, o)?
+        w.hunker.slide_both(w.gone_words[0..w.hunker.a_len], w.come_words[0..w.hunker.b_len], o)
+        let above = std.bytes.count_byte(w.gone_words[0..w.hunker.middle.from], '\n')
+        // How many more words each has than those that both have, so far.
+        let (a_more, b_more): (u64, u64) = (above, above)
+        let (i, j): (u64, u64) = (0, 0)
+        while i < w.hunker.a_runs.len() || j < w.hunker.b_runs.len() {
+            let same = hunk_next_change(w.hunker.a_runs, i, w.hunker.b_runs, j)
+            let (went, came): (u64, u64) = (0, 0)
+            if i < w.hunker.a_runs.len() && w.hunker.a_runs[i].same == same { went = (w.hunker.a_runs[i].to - w.hunker.a_runs[i].from).to_u64(); i += 1 }
+            if j < w.hunker.b_runs.len() && w.hunker.b_runs[j].same == same { came = (w.hunker.b_runs[j].to - w.hunker.b_runs[j].from).to_u64(); j += 1 }
+            // Below 0 where a run slid up into the words before the middle.
+            let a_from = (a_more.to_i64() + same.to_i64()).to_u64()
+            let b_from = (b_more.to_i64() + same.to_i64()).to_u64()
+            done = w.change(done, a_from, went, b_from, came, k, coloured, mut out)
+            a_more += went
+            b_more += came
+        }
+    }
+    push_words(mut out, w.come[done..], WORD_STAYED, w.marks, k, coloured)
+    w.gone.clear()
+    w.come.clear()
+}
+
+/// Prints `went` words from number `a` on and `came` from number `b` on, behind the text since `done`. Returns where the last one ends.
+priv fn Words.change(w: Words, done: u64, a: u64, went: u64, b: u64, came: u64, k: Colours, coloured: bool, mut out: std.bytes.Bytes) -> u64 {
+    // Without a word that came it is the place behind the word before.
+    let from = if came > 0 { w.come_at[b].from.to_u64() } else if b > 0 { w.come_at[b - 1].to.to_u64() } else { 0 }
+    let to = if came > 0 { w.come_at[b + came - 1].to.to_u64() } else { from }
+    push_words(mut out, w.come[done..from], WORD_STAYED, w.marks, k, coloured)
+    if went > 0 { push_words(mut out, w.gone[w.gone_at[a].from.to_u64()..w.gone_at[a + went - 1].to.to_u64()], WORD_GONE, w.marks, k, coloured) }
+    push_words(mut out, w.come[from..to], WORD_COME, w.marks, k, coloured)
+    to
+}
+
+/// Finds the words in both texts.
+priv fn Words.cut(mut w: Words, rule: u32) fails { NeedsGit } {
+    w.gone_at.clear()
+    w.come_at.clear()
+    if rule == WORD_BLANKS {
+        cut_at_blanks(w.gone, mut w.gone_at)
+        cut_at_blanks(w.come, mut w.come_at)
+    } else {
+        let n = (rule - 1).to_u64()
+        w.rules[n].cut(w.gone, w.locale, mut w.gone_at, mut w.spare)?
+        w.rules[n].cut(w.come, w.locale, mut w.come_at, mut w.spare)?
+    }
+    if w.gone_at.is_empty() || w.come_at.is_empty() { return }
+    line_up(w.gone, w.gone_at, mut w.gone_words)
+    line_up(w.come, w.come_at, mut w.come_words)
+}
+
+priv fn cut_at_blanks(d: [u8], mut out: Vec<WordPlace>) {
+    let at: u64 = 0
+    while true {
+        while at < d.len() && pretty_space(d[at]) { at += 1 }
+        if at == d.len() { return }
+        let from = at
+        while at < d.len() && !pretty_space(d[at]) { at += 1 }
+        out.push(WordPlace { from: from.to_u32(), to: at.to_u32() })
+    }
+}
+
+/// Puts words one below the other.
+priv fn line_up(d: [u8], places: [WordPlace], mut out: Vec<u8>) {
+    out.clear()
+    for p in places {
+        out.push_bytes(d[p.from.to_u64()..p.to.to_u64()])
+        out.push('\n')
+    }
+}
+
+/// `spare`: room for a second list.
+priv fn WordRule.cut(mut r: WordRule, d: [u8], locale: HeadLocale, mut out: Vec<WordPlace>, mut spare: Vec<WordPlace>) fails { NeedsGit } {
+    let unsure = NeedsGit { why: "words that depend on the locale" }
+    r.main.cut(d, mut out)?
+    if locale == .Bytes || locale == .Utf8 { return }
+    let wide = std.bytes.find_non_ascii(d, 0, d.len()) < d.len()
+    if locale == .Mac && std.bytes.find_byte(d, 0, d.len(), 0) < d.len() { fail unsure }
+    if locale == .Windows { if wide && r.main.re.facts.ctype_matters && (r.letters || !begins_well(d)) { fail unsure }; return }
+    if wide && locale != .Either { fail unsure }
+    if !wide && !r.differ { return }
+    spare.clear()
+    r.twin[0].cut(d, mut spare)?
+    if spare != out { fail unsure }
+}
+
+/// Whether each byte beyond ASCII is part of one that begins a character and of those that belong to it, in the manner of UTF-8.
+priv fn begins_well(d: [u8]) -> bool {
+    let at: u64 = 0
+    while true {
+        at = std.bytes.find_non_ascii(d, at, d.len())
+        if at == d.len() { return true }
+        if d[at] < 0xc0 || at + 1 == d.len() || d[at + 1] < 0x80 || d[at + 1] >= 0xc0 { return false }
+        at += 1
+        while at < d.len() && d[at] >= 0x80 && d[at] < 0xc0 { at += 1 }
+    }
+    true
+}
+
+/// git's `find_word_boundaries`, for all of a text. Each search begins anew behind the word before, as if a line began there. A word
+/// ends with its line, and one that is empty is none.
+priv fn WordRegex.cut(mut r: WordRegex, d: [u8], mut out: Vec<WordPlace>) fails { NeedsGit } {
+    let at: u64 = 0
+    while at < d.len() {
+        let m = rx_find(r.re, mut r.scratch, d, at, d.len(), RX_AT_BEGBUF | RX_AT_NEWLINE)
+        if m.verdict == .No { return }
+        if m.verdict == .Unsure { fail NeedsGit { why: "words that depend on the locale" } }
+        let end = std.bytes.find_byte(d, m.start, m.end, '\n')
+        if end == m.start { at = m.start + 1; continue }
+        out.push(WordPlace { from: m.start.to_u32(), to: end.to_u32() })
+        at = end
+    }
+}

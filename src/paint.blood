@@ -72,6 +72,8 @@ pub struct Painter {
     /// Unfinished last lines with their line break, and the lines that differ.
     line: Vec<u8>
     lines: Vec<XdiffLine>
+    /// For `--word-diff`. One or none.
+    words: Vec<Words>
 }
 
 /// `packs` and `homes`: the names of the packs, and the object folder that each is in.
@@ -83,10 +85,12 @@ pub fn Painter.new(q: Query, place: Place, packs: [str], homes: [u64]) -> Painte
     options.attrs = .None
     options.inside = []
     let (where, latin) = head_locale()
+    let words: Vec<Words> = []
+    if q.shape.patch && q.shape.words != .None { words.push(Words.new(place.config, q.shape, where)?) }
     Painter {
         shape: q.shape.clone(), probe: case.probe.clone(), options, scratch,
         attrs: (try Attributes.open(place.dir, place.repo, place.config, q.textconv)).ok(), rename: RenameScratch.new(), hunker: Hunker.new(), heads: Heads.new(place.config, q.shape.version.to_u32(), where, latin),
-        abbrev: .None, packs: packs.to_vec(), homes: homes.to_vec(), midx: place.config.flag("core.multipackindex", true)?, usual: place.config.abbrev()?, least: q.abbrev, line: [], lines: [],
+        abbrev: .None, packs: packs.to_vec(), homes: homes.to_vec(), midx: place.config.flag("core.multipackindex", true)?, usual: place.config.abbrev()?, least: q.abbrev, line: [], lines: [], words,
     }
 }
 
@@ -96,7 +100,7 @@ pub fn Painter.like(p: Painter) -> Painter {
     match p.probe { .Lines { re } | .Matches { re } | .WholeMatches { re } => scratch.push(re.scratch()), _ => {} }
     Painter {
         shape: p.shape.clone(), probe: p.probe.clone(), options: p.options.clone(), scratch, attrs: p.attrs.clone(), rename: RenameScratch.new(), hunker: Hunker.new(), heads: p.heads.like(),
-        abbrev: p.abbrev.clone(), packs: p.packs.clone(), homes: p.homes.clone(), midx: p.midx, usual: p.usual, least: p.least, line: [], lines: [],
+        abbrev: p.abbrev.clone(), packs: p.packs.clone(), homes: p.homes.clone(), midx: p.midx, usual: p.usual, least: p.least, line: [], lines: [], words: [w.like() for w in p.words],
     }
 }
 
@@ -363,6 +367,7 @@ priv fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x:
     let rule = if old_about.driver.is_empty() { 0 } else { p.heads.rule(old_about.driver)? }
     if rule == 0 && !new_about.driver.is_empty() { rule = p.heads.rule(new_about.driver)? }
     let text = p.options.as_text
+    if !p.words.is_empty() { p.words[0].old = old_about.driver.clone(); p.words[0].new = new_about.driver.clone() }
     if x.state == 'T' {
         // A file that turns into a link is shown as gone, and the link as new.
         p.paint_patch(st, s, x, a, none, if text || !old_binary { AS_LINES } else if a.len() > 0 { AS_BYTES } else { AS_EMPTY }, rule, false, 1, mut out.patch)?
@@ -423,6 +428,7 @@ priv fn Painter.paint_converted(mut p: Painter, mut r: Reader, st: Store, s: She
             let rule = if old_about.driver.is_empty() { 0 } else { p.heads.rule(old_about.driver)? }
             if rule == 0 && !new_about.driver.is_empty() { rule = p.heads.rule(new_about.driver)? }
             let none: [u8] = []
+            if !p.words.is_empty() { p.words[0].old = old_about.driver.clone(); p.words[0].new = new_about.driver.clone() }
             if x.state == 'T' {
                 // One side is a link or a submodule, which nobody converts.
                 p.paint_patch(st, s, x, a, none, if p.options.as_text || !old_binary { AS_MADE } else { AS_BYTES }, rule, false, 1, mut out.patch)?
@@ -582,6 +588,7 @@ priv fn after_slash(name: [u8]) -> [u8] { if name.len() > 0 && name[0] == '/' { 
 
 /// The patch of a pair, in colour if there are any. `half`: of a file that turns into something else only the old side, 1, or the new one, 2.
 priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8], b: [u8], how: u8, rule: u32, compared: bool, half: u8, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { NeedsGit } {
+    if !p.words.is_empty() { p.paint_words(st, s, x, a, b, how, rule, compared, half, mut out)?; return }
     if !p.shape.colours.are_on() { p.paint_plain(st, s, x, a, b, how, rule, compared, half, mut out)?; return }
     let plain = std.bytes.Bytes.new()
     p.paint_plain(st, s, x, a, b, how, rule, compared, half, mut plain)?
@@ -595,7 +602,7 @@ priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8]
     Tint { colours: o.colours, blanks, marks: o.marks, version: o.version }.push(plain, a, b, mut out)?
 }
 
-priv fn Painter.paint_plain(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8], b: [u8], how: u8, rule: u32, compared: bool, half: u8, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { NeedsGit } {
+pub fn Painter.paint_plain(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8], b: [u8], how: u8, rule: u32, compared: bool, half: u8, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { NeedsGit } {
     let start = out.len()
     let high = p.shape.high
     let old_mode: u32 = if half == 2 { 0 } else { x.old_mode }

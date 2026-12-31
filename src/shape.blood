@@ -52,6 +52,9 @@ pub struct Shape {
     blanks: u32 = USUAL_BLANKS
     marks: u8 = MARK_NEW
     moved: bool = false
+    /// `--word-diff`, and what a word is to `--word-diff-regex`.
+    words: WordMarks = .None
+    word: Option<str> = .None
 }
 
 /// A size as git reads it from the settings, where `refuse_odd` has let it pass.
@@ -170,6 +173,7 @@ pub fn Shape.option(mut s: Shape, a: str) -> bool {
     if a == "--no-indent-heuristic" { s.hunks.indent = false; return true }
     if a == "--pickaxe-all" { s.all = true; return true }
     if a == "--no-ext-diff" { return true }
+    if is_about_words(a) { s.take_words(a); return true }
     if a.starts_with("--ws-error-highlight=") {
         let .Some(n) = marks_from(a[21..]) else { return false }
         s.marks = n
