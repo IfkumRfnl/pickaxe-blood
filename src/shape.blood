@@ -40,6 +40,9 @@ pub struct Shape {
     high: bool = true
     /// `--pickaxe-all`: all files of a commit in which one is a hit.
     all: bool = false
+    /// `--diff-filter`: a bit for each letter of `LETTERS` that is asked for, and that is not wanted. 0 and 0: no filter.
+    wanted: u32 = 0
+    unwanted: u32 = 0
     /// `-M90%`: how alike two files have to be, out of 60000; 0 for the usual half.
     alike: u64 = 0
     /// `diff.submodule` asks for more than the two ids.
@@ -115,6 +118,19 @@ priv fn alike_from(s: str) -> Option<u64> {
     .Some(if number >= scale { RENAME_MAX_SCORE } else { RENAME_MAX_SCORE * number / scale })
 }
 
+/// What `--diff-filter` can name: a file that came, was copied, went, changed, moved or turned into something else, and three that no commit
+/// has here.
+const LETTERS: [u8; 9] = ['A', 'C', 'D', 'M', 'R', 'T', 'X', 'U', 'B']
+
+priv fn letter_bit(c: u8) -> u32 { for i in 0..LETTERS.len() { if LETTERS[i] == c { return 1u32 << i.to_u32() } }; 0 }
+
+/// Whether `--diff-filter` leaves any pairs out.
+pub fn Shape.picks(s: Shape) -> bool { s.wanted != 0 }
+
+/// Whether it lets a pair with this letter through.
+@inline
+pub fn Shape.takes(s: Shape, state: u8) -> bool { s.wanted == 0 || (s.wanted & letter_bit(state)) != 0 }
+
 /// Takes in an option. False when it is none of these, or has a value that only git should judge.
 pub fn Shape.option(mut s: Shape, a: str) -> bool {
     if a == "-s" || a == "--no-patch" {
@@ -170,6 +186,17 @@ pub fn Shape.option(mut s: Shape, a: str) -> bool {
     if a == "--no-indent-heuristic" { s.hunks.indent = false; return true }
     if a == "--pickaxe-all" { s.all = true; return true }
     if a == "--no-ext-diff" { return true }
+    if a.starts_with("--diff-filter=") {
+        // With a `*` one file decides about all, and what is none of these is a mistake.
+        for i in 14..a.len() {
+            let c = a.byte(i)
+            let small = c >= 'a' && c <= 'z'
+            let bit = letter_bit(if small { c - 32 } else { c })
+            if bit == 0 { return false }
+            if small { s.unwanted |= bit } else { s.wanted |= bit }
+        }
+        return a.len() > 14
+    }
     if a.starts_with("--ws-error-highlight=") {
         let .Some(n) = marks_from(a[21..]) else { return false }
         s.marks = n
@@ -212,6 +239,8 @@ priv fn Shape.show_nothing(mut s: Shape) {
 /// After the last option: names alone take the place of everything else.
 pub fn Shape.settle(mut s: Shape) fails { Handoff } {
     if s.names && s.states || s.silent && (s.names || s.states) { fail Handoff { why: "options for names that exclude each other" } }
+    // Small letters alone ask for all others. When nothing is left git has no filter.
+    if s.unwanted != 0 { s.wanted = (if s.wanted == 0 { (1u32 << LETTERS.len().to_u32()) - 1 } else { s.wanted }) & ~s.unwanted; s.unwanted = 0 }
     if !s.names && !s.states { return }
     let states = s.states
     s.show_nothing()

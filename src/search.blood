@@ -561,6 +561,8 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             counts: Counts.new(), records, probe: make_probe(q, sizes)?,
             options: JudgeOptions {
                 lines: q.look == .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), git_renames: loose || (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, alike: q.shape.alike, trims: q.shape.hunks.context == 0, crowd: sizes.crowd, inside: [], attrs: .None, loose,
+                // One that moved has come and gone. With --pickaxe-all it is enough that another file is a hit.
+                came: q.shape.all || q.shape.takes('A') || q.shape.takes('R'), went: q.shape.all || q.shape.takes('D') || q.shape.takes('R'), stayed: q.shape.all || q.shape.takes('M') || q.shape.takes('T'),
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
@@ -711,6 +713,13 @@ pub fn Finder.show_some(
     let none: Vec<Option<Painted>> = []
     let done = show_batch(mut shower, q, place, st, h, found, Facts { limits, case: .Some(f.case), known: .Some(f.known), keeps: false }, mut none, mut r, mut sink)?
     sink.flush()
+    if f.crowded.len() > 0 {
+        // git gets no further than to the last one that it shows.
+        let end = batch.len()
+        if done { if shower is .Some(s) { for i in 0..batch.len() { if batch[i] == s.last { end = i } } } }
+        for i in 0..std.num.min(end + 1, batch.len()) { for m in f.crowded { if m.0 == batch[i] { f.needed = std.num.max(f.needed, m.1) } } }
+        f.crowded.clear()
+    }
     if found.len() > 0 { st.talking.store(true, .Relaxed) }
     if !trouble.is_empty() && !done && !sink.closed {
         sink.speak()
@@ -745,6 +754,8 @@ priv fn Finder.complain(mut f: Finder, q: Query, batch: [u32], found: [u32], lef
     if f.crowded.len() == 0 { return }
     let limited = q.max_count >= 0 && !q.reverse && !f.exact
     if !q.git_does.is_empty() || (limited && (left <= 0 || f.doubtful.len() > 0)) { fail Handoff { why: "there are too many files to look for renames" } }
+    // Which of the hits are shown is only known afterwards, see `show_some`.
+    if limited && q.shape.picks() { return }
     let behind: Set<u32> = Set.new()
     if limited && found.len() >= left.to_u64() {
         let at: u64 = 0
@@ -1449,7 +1460,9 @@ struct Shower {
     least: Option<u64>
     /// The flags of the walk per commit; none when nothing was on the left of `A...B`.
     flags: Vec<u8>
+    /// How many commits have been shown, and the last of them, by its number in the history at hand.
     shown: i64
+    last: u32
     /// Paints the files, once there are any to paint: with the names of the packs, the folder of each, and how wide a table may be.
     press: Option<Press>
     packs: Vec<str>
@@ -1481,7 +1494,7 @@ pub fn Shower.new(
     let abbrev = Abbrev.new(st, names, from, place.config.flag("core.multipackindex", true)?)?
     let least: Option<u64> = if q.abbrev is .Some(n) { .Some(n) } else { place.config.abbrev()? }
     let printer = Printer.new(place.now)
-    Shower { format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, shown: 0, press: .None, packs: names.to_vec(), homes: from.to_vec(), columns: if q.shape.stat { columns_wanted()? } else { 80 }, past: [] }
+    Shower { format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, shown: 0, last: NONE, press: .None, packs: names.to_vec(), homes: from.to_vec(), columns: if q.shape.stat { columns_wanted()? } else { 80 }, past: [] }
 }
 
 /// What a search knows about the hits that it wants printed: their files are in the history under these limits, with what was
@@ -1609,6 +1622,14 @@ priv fn Shower.show_coloured(mut s: Shower, q: Query, place: Place, st: Store, h
     q.max_count >= 0 && !q.reverse && s.shown >= q.max_count
 }
 
+/// Whether git shows anything of a commit under `--diff-filter`.
+priv fn Shower.is_picked(_s: Shower, q: Query, place: Place, h: History, c: u32) -> bool needs { std.sys.Process } fails { Handoff } {
+    let trouble = ""
+    let kept = git_filters(q, place, h, [c], [c], mut trouble)?
+    if !trouble.is_empty() { fail Handoff { why: "a converter fails" } }
+    kept.len() > 0
+}
+
 /// Has git print a few commits in a row that cannot be printed here as it would.
 priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, commits: [u32], why: str, mut sink: Sink) needs { std.sys.Process } fails { Handoff } {
     if s.flags.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
@@ -1633,7 +1654,10 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
     for n in 0..hits.len() {
         let c = hits[n]
         if q.max_count >= 0 && !q.reverse && s.shown >= q.max_count { break }
+        // Of which files it shows any only git can say when it is to show them.
+        if q.shape.picks() && n < painted.len() { if painted[n].is_blank() || (!painted[n].why.is_empty() && painted[n].why != HALTED && !s.is_picked(q, place, h, c)?) { continue } }
         s.shown += 1
+        s.last = c
         table.clear()
         if n < painted.len() {
             let p = painted[n]
@@ -1677,7 +1701,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             s.printer.commit(s.format, Commit {
                 oid, raw: r.data[slot], parents, oid_short: if short == 40 { 0 } else { short }, tree_short: if tree_short == 40 { 0 } else { tree_short },
                 parent_shorts: shorts, refs: here, mark,
-            }, s.people, painted.len() > 0, q.shape.stat && q.shape.patch, mut sink.out)?
+            }, s.people, painted.len() > 0 && q.shape.shows(), q.shape.stat && q.shape.patch, mut sink.out)?
             ""
         } catch { NeedsGit { why } => why.clone() }
         if !why.is_empty() {

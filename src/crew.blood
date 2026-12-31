@@ -257,6 +257,7 @@ pub fn Looker.do_job(mut w: Looker, st: Store, limits: PathSpec, j: Job) -> Note
     let got = if j.part == NO_PART { w.settle(st, limits, j.trees, j.list, j.room) } else { w.do_part(st, limits, j.trees, j.list, j.at, j.files, mut counts) }
     let work = w.judge.reader.work - before + 1024
     let painted: Option<Painted> = if got == HIT && j.part == NO_PART { w.paint(st, limits, j.trees, st.sizes.look) } else { .None }
+    if painted is .Some(p) { if w.picks && p.is_blank() && !w.judge.reader.is_stopped(st) { painted = .None; got = MISS } }
     // A commit costs something even if it is small.
     Note { at: j.at, part: j.part, got: if painted is .Some(_) && w.judge.reader.is_stopped(st) { OPEN } else { got }, work, heft: if got == HIT && w.weighs { w.heft(st) } else { 0 }, counts: move counts, painted: move painted }
 }

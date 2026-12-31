@@ -218,8 +218,8 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     q
 }
 
-/// Whether the files of the hits are shown here.
-pub fn Query.paints(q: Query) -> bool { q.git_does.is_empty() && !q.git_colours && q.shape.shows() }
+/// Whether the files of the hits are shown here, or have a say in which hits count.
+pub fn Query.paints(q: Query) -> bool { q.git_does.is_empty() && !q.git_colours && (q.shape.shows() || q.shape.picks()) }
 
 /// Whether so many certain hits are all that git needs to print what is asked for.
 pub fn Query.has_enough(q: Query, sure: u64) -> bool { q.max_count >= 0 && !q.reverse && !q.git_drops && sure >= q.max_count.to_u64() }

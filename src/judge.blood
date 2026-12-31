@@ -25,6 +25,10 @@ pub struct JudgeOptions {
     attrs: Option<Attributes>
     /// Leave every close call to git.
     loose: bool
+    /// `--diff-filter` wants to see some files that came, that went, and that both sides have. A commit without any of those is no hit.
+    came: bool
+    went: bool
+    stayed: bool
 }
 
 /// Attributes speak of regular files only, not of links and submodules.
@@ -122,6 +126,7 @@ pub fn Case.count(k: Case, list: [u8], add: u32, mut t: Tally) {
             if k.has_texts { t.close += add } else { t.ask += add }
             continue
         }
+        if !o.stayed { continue }
         // Same content: git does not even look.
         if !k.counts.any || (old & BLOB_MASK) == (new & BLOB_MASK) || o.skips(k.records, old, kind) || o.skips(k.records, new, kind) { continue }
         if k.counts.is_unsure(old) || k.counts.is_unsure(new) { t.ask += add; continue }

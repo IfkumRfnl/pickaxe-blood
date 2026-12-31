@@ -5,6 +5,9 @@ namespace pickaxe
 /// What a commit takes to be compared where all cores do that, on average. The first few say hardly anything about the others.
 pub const EACH: u64 = 50_000
 
+/// The way with the index costs that much whatever is asked, see `Weight.price`.
+pub const LEAST: u64 = 1_600_000
+
 /// When all hits are wanted, a reader who goes away early is taken to want so many.
 pub const ENDLESS: u64 = 20
 
@@ -81,14 +84,14 @@ pub fn Stake.narrow(spent: u64, slow: bool, w: Option<Weight>, packs: u64, z: Si
 /// What a search in some files costs that is left to the index, in the unit that the direct way counts in, a byte unpacked: to take in
 /// the tables, and to read those of the blocks that may hold the text and one of the `versions` that these files have. A few of those
 /// lie in many blocks already, and hundreds in most of them. And then there are the files of merges, if it has not needed them before.
-pub fn Weight.price(w: Weight, versions: u64) -> u64 { 1_600_000 + w.tables + w.blocks(versions) + w.gaps * 5_000 }
+pub fn Weight.price(w: Weight, versions: u64) -> u64 { LEAST + w.tables + w.blocks(versions) + w.gaps * 5_000 }
 
 /// Reading those blocks: the logarithm to the base of two, in halves, and all of it for a thousand and more.
 priv fn Weight.blocks(w: Weight, versions: u64) -> u64 { w.some / 16 / 20 * std.num.min(127 - 2 * std.u64.leading_zeros(versions + 1), 20) }
 
 /// The same for all files of so many commits. No path has to be looked up then, but the files lie further apart. A commit changes
 /// about three of them.
-pub fn Weight.price_of_all(w: Weight, commits: u64) -> u64 { 1_600_000 + w.tables / 3 + w.blocks(commits * 3) + w.some / 24 }
+pub fn Weight.price_of_all(w: Weight, commits: u64) -> u64 { LEAST + w.tables / 3 + w.blocks(commits * 3) + w.some / 24 }
 
 /// What may be spent on so many commits to compare all of them, if that is likely to cost less than the index. What they really cost
 /// comes out on the way, and several cores share it.

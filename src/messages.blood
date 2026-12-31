@@ -267,6 +267,12 @@ priv fn Ear.note(mut e: Ear, c: u32, got: u8) {
     e.said[c.to_u64()] = got
 }
 
+/// Hears a commit that somebody has unpacked for another reason.
+pub fn Ear.listen(mut e: Ear, c: u32, raw: [u8]) {
+    if e.sieve.foreign || e.heard(c) != UNHEARD { return }
+    e.note(c, match e.sieve.says(mut e.scratch, raw) { .Yes => COUNTS, .No => LEFT_OUT, .Unsure => DOUBTED })
+}
+
 /// What it costs to find a commit and to unpack it, beside its few bytes.
 pub const MESSAGE: u64 = 1_500
 

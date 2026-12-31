@@ -364,6 +364,7 @@ priv fn Newest.go_on_painting(mut l: Newest, crew: Crew, st: Store, limits: Path
     if p.left == 0 {
         let all = Painted.new()
         for x in move p.painted { if move x is .Some(one) { all.join(move one) } }
+        if l.looker.picks && all.is_blank() { l.front.state[p.at] = MISS; l.waiting -= 1; return }
         l.keep(p.at, .Some(move all))
         l.front.state[p.at] = HIT
         return
@@ -516,7 +517,8 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     // With an index the other way begins with the newest commits as well, and in most repositories it gets there at once.
     // Not so under path limits: there it needs to know which files all commits on the way change.
     // And not so in `main..branch` either, which may be through before the index is there.
-    if q.max_count < 0 && question.limits.is_empty() && !question.is_stretch() && !store.home.is_empty() && st.packed() < st.sizes.vast && store.is_there() { return .Nothing }
+    // And not so with a filter for messages, which leaves few of the hits that come first.
+    if q.max_count < 0 && question.limits.is_empty() && !question.is_stretch() && question.sieve is .None && !store.home.is_empty() && st.packed() < st.sizes.vast && store.is_there() { return .Nothing }
     let crew = Crew.new(["${st.dirs[from[k]]}/pack/${names[k]}" for k in 0..names.len()])
     // It takes about as long to start git as to find the first hits, so it starts now.
     if q.max_count >= 0 { shows.get_ready(q, style, place) }
@@ -547,6 +549,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     finder.case.options.attrs = .None
     looker.weighs = !q.git_does.is_empty()
     if q.paints() { looker.painter = .Some(Painter.new(q, place, names, from)?) }
+    looker.picks = q.shape.picks()
     let l = Newest {
         commits: move commits, walk: move walk, options: o, queue: [], places: [], ranks: [], walked: false, cut_short: false, chunk: if question.limits.is_empty() { 8 } else { 1 }, refusal: .None, passed: 0, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
         front: Front { state: [], at: 0, hits: 0 }, told: 0, waiting: 0, hits: [], looker: move looker,
@@ -569,6 +572,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let within: Option<u64> = .None
     let over = false
     let short = false
+    let heard = false
     while true {
         // The first few on this core alone: to wake the others would take longer.
         if asked || !endless || stretch { l.begin(st, question.limits, stake, std.num.min(if asked { if endless && !question.limits.is_empty() { l.work() + st.sizes.glance } else { st.sizes.look } } else { std.u64.MAX }, stake.now(l.found(finder, shower), wanted)), wanted, limit - l.found(finder, shower), q.skip) }
@@ -577,12 +581,18 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         if over || l.stuck || asked || l.is_through() { break }
         // Nothing is left to ask when the last hit that is wanted only has to be painted.
         if l.waiting >= limit - l.found(finder, shower) { break }
+        // Nor when the filter for messages has left next to nothing of a stretch.
+        if stretch && !heard && question.sieve is .Some(_) && question.limits.is_empty() {
+            heard = true
+            l.fill(l.front.at + 4, l.work() + LEAST, q.skip, .None)
+            if l.ended && !l.broken && l.queue.len() - l.front.at < 4 { stake = Stake { base: l.work() + LEAST, most: 0, gap: 0 }; continue }
+        }
         // Is it worth a look? In a few files the direct way goes on from here, so nothing is lost. Otherwise the filter of
         // the index knows whether the text is a common one.
         if goes_on { if Budget.of(way, false, mut store) is .Some(b) { within = files_within(mut r, st, l.commits, tips, question.limits, b.files)? } }
         let narrow = within is .Some(_)
         let weight = known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), st.sizes)
-        stake = if narrow { Stake.narrow(l.work(), graph.len() == 0, weight, st.packed(), st.sizes) } else { Stake.ask(st, weight, endless, wanted, !question.limits.is_empty(), graph.len() == 0, !store.home.is_empty()) }
+        stake = if narrow { Stake.narrow(l.work(), graph.len() == 0, weight, st.packed(), st.sizes) } else { Stake.ask(st, weight, endless, wanted, !question.limits.is_empty() || (endless && question.sieve is .Some(_)), graph.len() == 0, !store.home.is_empty()) }
         asked = true
         // A stretch of the history whose commits are compared for less than the index costs. Where something is excluded, all of them are
         // known as soon as the first is.
@@ -597,6 +607,8 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         // Where the messages leave little to compare, this look is the shorter way to the very end.
         if question.sieve is .Some(_) {
             let there = if weight is .Some(w) { w.price_of_all(w.commits) / 100 * st.sizes.price } else { st.packed() }
+            // Whoever reads the first few hits only has to wait longer for them than without it, on either way.
+            if endless { stake = Stake { base: std.num.max(stake.base, l.work() + there / 6), most: std.num.max(stake.most, there / 2), gap: stake.gap } }
             if l.way_to_the_end(if weight is .Some(w) { w.commits } else { st.packed() / 10_000 }) <= there { stake = Stake { base: std.num.max(stake.base, l.work() + there * 3), most: stake.most, gap: stake.gap } }
         }
         // All hits: where the history is short the direct way is through before this look has found the first few in one file. And with
@@ -676,7 +688,7 @@ priv fn Newest.begin(mut l: Newest, st: Store, limits: PathSpec, stake: Stake, a
         let got = l.looker.settle(st, limits, trees, l.commits.files_of(c), room)
         if got == OPEN || (got == HEAVY && room < st.sizes.heavy) { break }
         // When more hits are wanted, the others can look for them while a large one is painted.
-        if got == HIT { let p = l.looker.paint(st, limits, trees, if need > 1 { st.sizes.canvas / 2 } else { st.sizes.look }); l.keep(l.front.at, move p) }
+        if got == HIT { let p = l.looker.paint(st, limits, trees, if need > 1 { st.sizes.canvas / 2 } else { st.sizes.look }); if p is .Some(x) { if l.looker.picks && x.is_blank() { p = .None; got = MISS } }; l.keep(l.front.at, move p) }
         l.settled(l.front.at, got)
         if got == HIT && l.looker.weighs { l.weigh(l.front.at, l.looker.heft(st)) }
         if l.front.state[l.front.at] == HEAVY || l.front.state[l.front.at] == UNSEEN { break }

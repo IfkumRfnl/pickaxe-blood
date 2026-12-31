@@ -289,6 +289,11 @@ pub fn LazyCommits.read(mut s: LazyCommits, c: u64) needs { std.sys.Fs } fails {
     if s.reader.kinds[slot] != KIND_COMMIT { fail Handoff { why: "a commit is not a commit" } }
     let raw: Vec<u8> = []
     let date = commit_links(s.reader.data[slot], mut raw)?
+    // Its message is at hand now, and would have to be unpacked again later.
+    if std.mem.replace(mut s.ear, .None) is .Some(ear) {
+        ear.listen(c.to_u32(), s.reader.data[slot])
+        s.ear = .Some(move ear)
+    }
     s.fill(c, date, raw)
 }
 
