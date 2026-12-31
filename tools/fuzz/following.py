@@ -181,7 +181,7 @@ def build(rng, root, git, long=False):
 SHOWS = [[], [], [], ["--name-status"], ["--raw"], ["-p"], ["--stat"], ["--summary"], ["-p", "--stat"], ["--name-only"], ["--numstat", "-z"], ["--compact-summary", "--raw"]]
 
 
-def question(rng, n):
+def question(rng, n, *_):
     look = rng.choice(["-Sfoo", "-Sfoo", "-Gfoo", "-G.", "-G.", "-G.", "-Sint", "-S1", "-S2", "-Gbar$", "-G^foo", "-Sreturn", "-Snothing"])
     path = rng.choice(FILES) if rng.random() < 0.95 else rng.choice([b"a", b"a/b", b"c", b"nope", b".", b"*.c", b"a/", b":(top)a/x.c", b":/x.c", b":(literal)s*", b":(icase)A/X.C", b":(glob)a/*", b":!a"])
     ref = lambda: rng.choice(["t%d" % (n - 1), "t%d" % (n - 1), "t%d" % rng.randrange(n), "HEAD"]) + (walks.steps(rng, n) if rng.random() < 0.15 else "")
@@ -190,7 +190,7 @@ def question(rng, n):
     more = []
     for _ in range(rng.choice([0, 0, 1, 1, 2, 3])):
         more += rng.choice([["-n%d" % rng.choice([1, 1, 2, 3, 5, 9, 60])]] * 4 + [["--skip=%d" % rng.randrange(1, 9)], ["--reverse"], ["--reverse"], ["--first-parent"], ["--first-parent"], ["--no-merges"], ["--merges"], ["--author=Ann"], ["--grep=m1"], ["--grep=m2", "--invert-grep"],
-                             ["-i"], ["-a"], ["--no-renames"], ["-M"], ["-M%d" % rng.randint(10, 99)], ["-C"], ["-C%d" % rng.randint(10, 99)], ["--pickaxe-all"], ["--no-textconv"], ["--diff-filter=" + rng.choice("AMDRCrc")], ["--diff-filter=RC"], ["--full-diff"], ["-z"], ["--word-diff"], ["-R"], ["-m"]])
+                             ["-i"], ["-a"], ["--no-renames"], ["-M"], ["-M%d" % rng.randint(10, 99)], ["-C"], ["-C%d" % rng.randint(10, 99)], ["--pickaxe-all"], ["--no-textconv"], ["--diff-filter=" + rng.choice("AMDRCrc")], ["--diff-filter=RC"], ["--full-diff"], ["-z"], ["--word-diff"], ["-R"], ["-m"], ["--topo-order"], ["--graph"], ["--parents"], ["--relative"], ["--exit-code"], ["--full-history"], ["--color=always"], ["-w"], ["--dirstat"], ["--since-as-filter=%d" % (START + 200)]])
     follow = pick(rng, [(20, ["--follow"]), (4, []), (1, ["--no-follow"]), (0.5, ["--follow=merges"]), (0.5, ["--no-follow", "--follow"])])
     paths = [path] if rng.random() < 0.97 else rng.choice([[], [path, rng.choice(FILES)]])
     args = [look, rng.choice(["--format=%h %s", "--format=%h %s", "--oneline", "--format=%h %p"])] + more + follow + rng.choice(SHOWS)

@@ -166,7 +166,7 @@ Git is also asked, as before, for texts beyond ASCII, numbers that do not fit in
 - **The count of a version is exact.** Kept lines are byte for byte the same on both sides, and a text without a line break lies within one line. The end of a file without a final line break is marked in the record and searched on its own.
 - **A patch is a list.** It is made from four trees, by path, and refused when a tree is not in order. A commit only counts as fully known when the list it builds on is, too.
 - **The filter only rules out.** For every place where a text can be there is one column with all the runs that are asked for. Two runs may share a bit, which costs time and not correctness.
-- **Renames are git's.** `src/rename.blood` follows `diffcore-rename.c`: exact matches, the same basename guesses, the same similarity estimate, the same limits, and the same warning when there are too many files.
+- **Renames are git's.** `src/rename.blood` follows `diffcore-rename.c`: exact matches, the same basename guesses, the same similarity estimate, the same limits, and the same warning when there are too many files. Copies follow it as well, in `src/copies.blood`.
 - **The diff behind `-G` is git's.** `src/xdiff.blood` follows `xdiff/` line by line, heuristics included, because which lines count as changed depends on them.
 - **Regular expressions are glibc's,** including where glibc departs from POSIX. Where the answer depends on something that cannot be known, such as the character table of a locale, the text counts as *unsure*, and git is asked about that commit.
 - **A line beyond ASCII is settled here whatever the locale is called** (`Regex.distrust`, `rx_settle`). A name like `en_US.UTF-8` means UTF-8 if that locale is installed, and else bytes, and nobody can see which without asking the C library. It used to make every such line unsure, and as the benchmark runs with `LC_ALL=C`, nobody noticed that ordinary searches started up to a hundred gits. Now the pattern is compiled for both, and what both say about a line is certain: `a.*b` is the same for one character and for two bytes. The library that git brings along on Windows knows only bytes, so there one reading is enough unless the pattern asks for letters. And in every locale a match among characters of ASCII with another one behind it is a match, and one before it where the pattern asks for words. The first after a character beyond ASCII does not count: in GBK, Big5 and Shift-JIS it may be the second half of that, so in those not even a plain word is certain by itself.
@@ -204,7 +204,7 @@ Anything else runs `git log` with the same arguments, before a byte is printed. 
 
 There are two shades of this:
 
-- **All of it goes to git:** options that change the walk in rarer ways (`--follow`, `-g`, `-L`, `--simplify-merges`, `--simplify-by-decoration`, `--children`, `--show-linear-break`, `--boundary`, `--ancestry-path`, `--cherry-pick` where both sides have commits, `--reflog`, `--stdin`, `:/text`), a graph together with `--author` or `--grep`, replace refs, grafts, partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
+- **All of it goes to git:** options that change the walk in rarer ways (`-g`, `-L`, `--simplify-merges`, `--simplify-by-decoration`, `--children`, `--show-linear-break`, `--boundary`, `--ancestry-path`, `--cherry-pick` where both sides have commits, `--reflog`, `--stdin`, `:/text`), a graph together with `--author` or `--grep`, replace refs, grafts, partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
 - **Only the printing goes to git:** lines that moved, in colour (`diff.colorMoved`); what a filter has found, in colour, when the filter is a pattern and no plain text; `--diff-filter` with a `*`; and numbers for `--stat`, `-U` or `-M` that git reads in a way of its own. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
 
 ## What was measured
@@ -934,6 +934,54 @@ git's repository, `-Serror`, three hits, without an index, on a quiet machine wi
 | `--full-history -- revision.c` | 867 ms | 579 ms | 695 ms | 506 ms |
 | `--graph -- Documentation` | 1,489 ms | 1,218 ms | 26 ms | 20 ms |
 
+### Copies
+
+With `-C`, `--find-copies` or `diff.renames = copies` a new file may be a copy of any file that the commit touches, and several may be copies of the same one. `-S` and `-G` look at pairs of versions, so the hits change with it, not only what is printed. `src/copies.blood` has what is different, and everything else is shared with renames.
+
+- **A file that both sides have can be a source,** with what it was before the commit. So a commit can be a hit although every changed file has as many hits as before: a copy may lack the text. Its tally counts such files too (`Tally.both`, `Tally.held`). Most commits are still settled by the counts alone: a new file whose count none of the others had before is a hit whatever git pairs it with.
+- **A name counts for less.** Without copies git looks first at files that kept their name. With copies it does not, but among equal files it prefers one that nobody has taken, and one that is gone comes before a better one that is still there, if it is among the best four.
+- **The letters come last.** git counts how many pairs were made of a file, drops those that are no hits, and only then names the rest: the last one is the rename (`R`), those before it are copies (`C`). So when `-S` drops one of three, both others are copies and nothing says where the file went. Here a pair of a file that several were made of is searched once more to know that.
+- **The index says nothing about copies.** It notes which commits have so many files that git may give up on renames, and that is not true for copies. How many files a list has is known too, and at most half of that squared are compared, so nearly all commits can still be passed over.
+
+**`--find-copies-harder`, `-C -C`, or `-C` when the settings ask for copies already:** any file of the parent may be the source. Then every commit that brings a file needs the whole tree before it, and nobody can tell from the changed files whether it is a hit. So these are looked at as if they were to be printed, on all cores. Sizes and chunk counts of files are kept from one commit to the next (`Shelf`), as nearly all of them are the same. When there are too many, git looks at the changed ones alone and says so at the end, and so does this program.
+
+Left to git: copies together with `-R`, with merges against several parents, or with options that only git prints and that change what it compares (`-M80%`, `-U1`), and copies of any file with `--relative`, `--exit-code` or anything that git has to print.
+
+### A file that is followed
+
+`--follow -- FILE` (`src/follow.blood`, `src/origin.blood`), also as `log.follow`. git does not simplify the history then: it opens the trees of every commit in the order of the walk, compares it with its first parent at one path, and where a commit brings the file, it compares that with all files of the parent. If one is alike, the path is another one from the next commit on, whatever branch that is on.
+
+- **The commits come in stages** from the commit-graph, or from the packs, where they lie in a row in the order of a walk and all cores unpack them.
+- **The filters say which of them may change the path.** The others are not opened. Without filters all cores compare the trees, only on the way to the path.
+- **The results are gone through in order.** Where the name changes, what was compared behind that place is thrown away and compared again at the new one, with the filter for that name.
+- **The search for the origin runs on all cores,** as most of it is unpacking files of about the same size. The scores are the same whoever finds them out, and then git's rules pick one in git's order. Whether a file is text for git only matters if it has a carriage return before a line break, so its attributes are only looked up then.
+- **Which name counts depends on the version.** Before 2.56 and since 2.98 there is one name at a time for the whole walk. In between git keeps one for each commit and hands it on to the parents, and compares every merge with each of its parents for that, with a search for the origin wherever one of them lacks the file. Both are done here. `--follow=merges` of 2.98 is left to git.
+
+Everything that goes to git for a single commit elsewhere sends the whole question to git here, as a git that is asked about one commit does not know which name the file had by then. That goes for files that a program converts, lines that depend on the locale, and whatever only git prints. So do patterns, other walk orders, `-R`, `--relative`, `--exit-code`, and options for merges.
+
+Medians on the cloud machine with 4 cores, git 2.98.0, no index unless it says so. git's own repository has 83,000 commits, t3code 25,000. "Filters" is a commit-graph with changed-path filters.
+
+| | git | here |
+|---|--:|--:|
+| git, `-Sstrbuf_addf` with `diff.renames = copies`, all hits | 17.5 s | 1.86 s, with an index 156 ms |
+| git, `-Sstatic -C -n3` | 138 ms | 31 ms |
+| git, `-Sstatic -C -C -n3` | 755 ms | 226 ms |
+| express, `-Srequire -C`, all hits | 521 ms | 92 ms, with an index 27 ms |
+| express, `-Srequire -C -C`, all hits | 1.55 s | 169 ms, with an index 88 ms |
+| t3code, `-Serror -C -C -n3` | 815 ms | 298 ms |
+| git, `-Sstatic --follow -- builtin/log.c`, all hits | 2.04 s | 0.47 s |
+| the same with filters | 1.30 s | 142 ms |
+| the same with filters, git 2.56.1 | 8.95 s | 1.77 s |
+| the same with filters, `-n1` | 25 ms | 6 ms |
+| git, `--follow -n1` | 33 ms | 27 ms |
+| t3code, `-Sreact --follow -n3 -- package.json` | 413 ms | 126 ms |
+| the same with filters | 171 ms | 26 ms |
+| express, `-Srequire --follow -- lib/router/index.js` | 69 ms | 37 ms |
+| express, `-Srequire --follow -n3 -- lib/utils.js` | 5.7 ms | 6.1 ms |
+| a repository of 410 commits, `--follow -- README.md` | 6.3 ms | 6.6 ms |
+
+The last two are level: without a graph the few commits up to the last hit have to be unpacked here as well, and to wake the other cores for them takes about as long as it saves.
+
 ### Files that a program converts
 
 Whether such a file is a hit and what `-p` shows of it are about the text that the program makes. `--stat`, `--raw`, the names, `--summary`, the ids and modes in the patch and which files moved are about the file as it is stored, and git runs nothing for them. The search has the texts by then, so they are put on the sheet beside the file (`Sheet.take_texts`), and no program runs for the printing. git runs it twice for each version that `-p` shows, once to search and once to print, and again the next time.
@@ -1154,6 +1202,12 @@ To run it again: `patches.py`, `history.py`, `compare.py`, `index_attack.py`, `w
 A part of the questions of `compare.py`, `few.py`, `patches.py` and `history.py` has `GIT_PAGER_IN_USE` with some value, a `TERM` or none, settings from `color.*`, `log.decorate`, `log.date`, `core.whitespace` and `diff.wsErrorHighlight`, attributes for blanks, and formats that switch between colours (`tools/fuzz/pager.py`). `FUZZ_PAGER=0.9` makes that nearly all of them. 229,000 comparisons with git 2.98, 2.56.1 and 2.46.0, 93,000 of them answered here and 17,000 of those in colour, had one difference, and that was older: `--stat` with two columns for the names, where git before 2.55 prints memory that is not its own.
 
 Eleven mistakes were planted, one at a time. Eight were found within 75 seconds of asking. For the other three the questions had to become sharper first: a format with colours that another option had replaced, one setting under both of its names, an attribute beside the setting whose place it takes.
+
+### Copies and followed files, compared
+
+The scores were compared with git first, without any search: `tools/rename_fuzz.py` makes histories whose files move, are copied and change, and asks git for the pairs with `-M`, `-C` and `-C -C`, at several likenesses and limits. In 4,521 sets with files on both sides no pair was different. Then the searches: `settling.py --copies` for commits of any kind and `following.py` for files that move on branches that are merged again, both with git 2.98, 2.56.1 and 2.46.0, and `limits.py --follow` for the files of real repositories.
+
+Thirteen mistakes were planted, one at a time: a used source preferred, letters given before `-S` had its say, what a file held before the commit forgotten, the index trusted about copies, folders left closed, one name for all commits in git 2.56, the old filter kept under a new name, nothing compared again after a move, the most alike file taken before one that is gone, carriage returns without a look at the attributes, and three in the search among all files. Twelve were found within 50 seconds of asking. For the other one the questions had to become sharper: a copy without the text, of a file that changes in the same commit and keeps it.
 
 ### On a terminal, compared
 

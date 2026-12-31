@@ -51,8 +51,8 @@ pub fn PathSpec.can_be_followed(p: PathSpec, asked: bool) -> bool fails { Handof
 }
 
 /// So many commits one core compares at a time, and from so many on others are woken.
-const TRACKED: u64 = 32
-const WORTH_WAKING: u64 = 256
+const TRACKED: u64 = 16
+const WORTH_WAKING: u64 = 64
 
 priv fn Tracker.new(budget: u64) -> Tracker { Tracker { reader: Reader.new(budget), walker: TreeWalker.new(), found: TreeDiffs.new(), done: [], trouble: .None } }
 
@@ -284,8 +284,9 @@ pub fn follow_file(q: Query, question: Question, style: Style, place: Place, st:
     let walked: u64 = 0
     // Without a graph all cores read ahead, as far as it has come so far, and then the rest.
     let reads = graph.len() == 0
+    let ahead: u64 = 0
     // The first few commits, then more and more. Backwards nothing can be said before all are there.
-    let size: u64 = if q.reverse { std.u64.MAX } else if q.max_count >= 0 { 64 } else { 256 }
+    let size: u64 = if q.reverse { std.u64.MAX } else if reads { 32 } else if q.max_count >= 0 { 64 } else { 256 }
     let more = true
     while more || used < walk.out.len() {
         st.is_heard()?
@@ -293,12 +294,18 @@ pub fn follow_file(q: Query, question: Question, style: Style, place: Place, st:
             let c = f.commits.next(mut walk, o)?
             if c != NONE {
                 walked += 1
-                if reads && walked >= 256 && (walked & (walked - 1)) == 0 { f.commits.hire(std.tasks.Tasks.width()); reads = f.commits.read_on(c.to_u64(), walked) }
+                if reads && walked > 64 && walked > ahead {
+                    let some = std.num.min(walked, size)
+                    ahead = walked + some
+                    f.commits.hire(std.tasks.Tasks.width())
+                    reads = f.commits.read_on(c.to_u64(), some)
+                }
                 f.commits.prepare(mut walk, o, c.to_u64(), .None)?
             }
             more = walk.step(f.commits, o)
         }
-        size = std.num.min(std.num.min(size, 1 << 20) * 4, 16_384)
+        // Without a graph each of them costs as much as it does git, so no more than twice as many as were needed.
+        size = std.num.min(if graph.len() == 0 { std.num.max(walk.out.len(), 32) } else { std.num.min(size, 1 << 20) * 4 }, 16_384)
         if question.sieve is .Some(_) {
             f.commits.hear(walk.out[used..].to_vec(), .None)
             st.is_heard()?
@@ -376,8 +383,7 @@ priv fn Painter.has_hit(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) 
     p.shape.all = false
     let answer: Result<bool, NeedsGit> = try {
         p.pair_up(mut r, st, mut s)?
-        let hit = false
-        for i in 0..s.rows.len() { if p.is_shown(mut r, st, s, s.rows[i])? { hit = true; break } }
+        let hit = for i in 0..s.rows.len() { if p.is_shown(mut r, st, s, s.rows[i])? { break true } } else { false }
         .Ok(hit)
     } catch { e => .Err(e) }
     p.shape = move shape

@@ -51,6 +51,12 @@ def few(looks, numbers=(1, 2, 3, 9), more=" --oneline"):
     return [look + " -n%d" % n + more for look in looks for n in numbers]
 
 
+# A file that moves on one side while the other goes on under the old name, and is taken away and brought back after the merge.
+MOVED = """git init -q -b main r; cd r; seq 40 | sed 's/^/foo /' > old; seq 40 | sed 's/^/bar /' > other; git add .; c 1; echo foo a >> old; git add .; c 2; git checkout -q -b side; sed -i '10a foo side' old; git add .; c 3; sed -i '20a foo side 2' old; git add .; c 4
+git checkout -q main; git mv old new; sed -i 1d new; git add .; c 5; echo foo b >> new; git add .; c 6; git merge -q side -m 7; echo foo c >> new; git add .; c 8; cp new twin; echo foo t >> twin; git add .; c 9; git rm -q new; c 10; echo foo t2 >> twin; git add .; c 11
+sed 2d twin > new; git add .; c 12; echo foo d >> new; git add .; c 13; """
+GRAPHED = "git commit-graph write --reachable --changed-paths; "
+
 CASES = [
     # What readers with fresh eyes found: the walk.
     ("all parents of a merge that changes nothing", BY_HAND + "ci A 00000 a 1; ci S 00100 foo 1 A; ci M 00200 a 1 A S; ci T 00300 a 2 M; git commit-graph write --reachable --changed-paths", "r", ["-Sfoo --oneline --full-history T -- f", "-Sfoo --oneline --full-history --sparse T -- f"]),
@@ -80,6 +86,21 @@ CASES = [
     ("a tag without a name", BASE + "t=$(printf 'object %s\\ntype commit\\n\\nm\\n' $(git rev-parse HEAD) | git hash-object --literally -t tag -w --stdin); echo $t > .git/refs/tags/t", "r", ["-Sfoo --format=%s%d", "-Sfoo --format=%s t", "-Sfoo --format=%s --all"]),
     *[("a setting that git stops at", BASE + "git config core.%s maybe" % x, "r", ["-Sfoo --format=%s"]) for x in ("fsyncObjectFiles", "preferSymlinkRefs")],
     ("a value that git stops at", BASE, "r", ["! -c core.fsyncObjectFiles=maybe log -Sfoo", "! -c core.preferSymlinkRefs=maybe log -Sfoo", "GIT_NO_LAZY_FETCH=maybe ! -Sfoo", "GIT_NO_LAZY_FETCH=1 ! -Sfoo"]),
+    *[("a file that is followed" + how, MOVED + graph, "r", ["%s --format=%%s --follow %s -- %s" % (look, more, name) for look in ("-Sfoo", "-Gfoo", "-G^bar") for name in ("new", "twin", "old", "gone") for more in ("--name-status", "-p", "-n3 --summary", "--reverse", "--skip=2", "--first-parent --raw", "side main")]
+        + ["-Sfoo --follow new", "-Sfoo --follow -- new twin", "-Sfoo --follow", "-Sfoo --follow -- .", "-Sfoo --no-follow --oneline -- new"]) for how, graph in (("", ""), (", with filters", GRAPHED))],
+    ("a file that is followed because of the settings", MOVED + "git config log.follow true", "r", ["-Sfoo --name-status -- new", "-Sfoo --no-follow -- new", "-Sfoo -- new twin", "-Sfoo --oneline", "-Sfoo -- ':(exclude)new'", "-Sfoo -- '*w'", "-Sfoo -- ':(icase)NEW'"]),
+    # The last pair of a file that is gone is the move and the others are copies, unless -S has left one of them out.
+    *[("several copies of one file" + how, "git init -q -b main r; cd r; seq 30 > a; echo foo >> a; git add .; c 1; sed 1d a > b; echo foo >> b; sed 2d a > c; echo foo >> c; sed 3d a > d; %s git rm -q a; git add .; c 2; cp b e; echo foo >> b; git add .; c 3; cp c f; git add .; c 4; echo x > g; cp c h; sed -i /foo/d h; git add .; c 5" % more, "r",
+        ["-Sfoo --format=%s " + x for x in ("-C --name-status", "-C -p --stat --summary", "-C --raw --pickaxe-all", "-C --diff-filter=R --raw", "-C --diff-filter=C --raw", "-C -C --name-status", "-C -C -n1 --summary", "-C -C -p", "--find-copies-harder --numstat", "-C100% --raw", "-C -M --raw", "-C -C -M --raw", "--name-status")])
+        for how, more in ((", one of which is no hit", ""), (", all of them hits", "echo foo >> d;"))],
+    ("copies because of the settings", BASE + "git config diff.renames copies; cp a e; echo x >> a; git add .; c 5; cp b f; git add .; c 6", "r", ["-Sfoo --name-status", "-Sfoo -C --name-status", "-Sfoo -M --raw", "-Sfoo --no-renames --raw", "-Gfoo -p"]),
+    ("too many files for copies", BASE + "git config diff.renameLimit 2; for i in 1 2 3 4 5 6 7; do seq $i 40 > m$i; done; echo foo >> m1; git add .; c add; seq 2 41 > n; seq 3 41 > o; echo foo >> m1; git add .; c copy", "r", [x + y for x in ("-Sfoo", "-S41", "-Snothing") for y in (" -C --raw", " -C -C --raw", " -C -C -n1", " -C -C -n9 --oneline", " --reverse -C -C")]),
+    ("all sides of a merge that changes nothing for the first", "git init -q -b main r; cd r; mkdir a; echo 1 > a/x; echo 1 > b; git add .; c 1; git checkout -q -b side; echo 1 2 > a/x; git add .; c 2; echo 1 > a/x; git add .; c 3; git checkout -q main; echo 2 > b; git add .; c 4; git merge -q side -m 5; for i in 1 2 3; do echo $i >> b; git add .; c 6; done; git commit-graph write --reachable --changed-paths", "r",
+        ["-S1 --full-history --oneline -- a", "-S2 --full-history --format=%s -- a/x", "-S2 --full-history -n1 --format=%s -- a", "-S1 --full-history --first-parent --format=%s -- a", "-S1 --oneline -- a"]),
+    ("a filter for letters and converted files", BASE + "git config diff.up.textconv 'tr a-z A-Z <'; echo '*.t diff=up' > .gitattributes; git add .; c 5; echo foo > x.t; git add .; c 6; echo foo 2 >> x.t; echo new > y; git add .; c 7; git mv x.t z.t; git add .; c 8", "r",
+        ["-GFOO --pickaxe-all --diff-filter=%s --format=%%s%s" % (f, how) for f in "AMRd" for how in ("", " --raw", " -p", " -n1")]),
+    ("a pattern for words that is none, and no patch", BASE, "r", ["-Sfoo -w '--color-words=*' --name-status", "-Sfoo '--color-words=*' --name-status", "-Sfoo -w --word-diff-regex='(' --raw", "-Sfoo -w '--color-words=*' --stat"]),
+    ("the exit code after a first look at one file", BASE + "for i in 1 2 3; do echo foo $i >> a; git add .; c 9; done", "r", ["-Sfoo --exit-code --oneline -- a", "-S1 --exit-code --oneline -- a", "-Sfoo --exit-code --oneline -- d"]),
     ("plain", BASE, "r", ["-Sfoo", "-Gfoo -- d", "-Sfoo --all --oneline"]),
     ("dot-bare", BASE + MAILMAP + "cd ..; git clone -q --bare r x/.bare; echo 'gitdir: ./.bare' > x/.git; mkdir -p x/d", "x", ["-Sfoo --format='%h %aN'"]),
     ("dot-bare, below", BASE + "cd ..; git clone -q --bare r x/.bare; echo 'gitdir: ./.bare' > x/.git; mkdir -p x/d", "x/d", ["-Sfoo -- a", "-Sfoo -- b"]),
@@ -90,6 +111,7 @@ CASES = [
     ("an order over one side, and a graph of the older half", BASE + "for i in $(seq 10 40); do echo word$i > f$i; git add .; c w$i; if [ $i = 20 ]; then git commit-graph write --reachable; fi; done; git repack -adq", "r",
         ["-Sword%d --format=%%s %s" % (n, how) for n in (11, 15, 24, 38) for how in ("--right-only --topo-order", "--right-only --date-order -n3", "--cherry-pick --topo-order")]),
     ("the parents of a commit without it", PARENTS_ALONE, "r", ["-G. --format=%s t7^@ ^t9", "-G. --format=%s ^t9 t7^@", "-G. --format=%s t7^@", "! -G. --format=%s 't7^!'", "-G. --format=%s t7^-2 ^t2", "! -G. --format=%s '^t7^!' t9"]),
+    ("what git takes for the parents of a commit", BASE, "r", ["-G. --format=%s '^@~1^@'", "-G. --format=%s '^@~1^@' HEAD", "-G. --format=%s '^@^@' HEAD", "! -G. --format=%s '^HEAD~1^@' HEAD", "! -G. --format=%s '^@~1^!' HEAD", "! -G. --format=%s '@^@'", "-G. --format=%s '^@^-' HEAD"]),
     ("doubtful commits and -z", BASE + "printf 'x\\303\\251\\n' > u; git add .; c 5; printf 'x\\303\\251\\ny\\n' > v; git add .; c 6", "r", ["LC_ALL=en_US.UTF-8 ! -Gx. -z", "LC_ALL=en_US.UTF-8 ! -Gx. -z --oneline", "LC_ALL=en_US.UTF-8 ! -Gx.", "LC_ALL=en_US.UTF-8 ! -G'\u00e9?'", "LC_ALL=C.UTF-8 ! -G'\u00e9?'", "LC_ALL=C ! -G'\u00e9?'", "LC_ALL=en_US.UTF-8 ! -G'(\u00e9y)*'"]),
     ("a branch whose commit is gone", BASE + "cd ..; git clone -q --bare r b.git; git -C b.git update-ref refs/heads/main HEAD~1; cd b.git; "
         "x=$(echo gone | git commit-tree HEAD^{tree} -p HEAD); mkdir -p refs/heads; echo $x > refs/heads/gone; rm -f objects/$(echo $x | cut -c1-2)/$(echo $x | cut -c3-)", "b.git", ["-Sfoo refs/heads/gone", "-Gfoo refs/heads/gone --oneline", "-Sfoo refs/heads/main"]),

@@ -693,6 +693,8 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     if goes_on && !l.broken && q.git_does.is_empty() && !q.reverse {
         let used = if l.told < l.places.len() { l.places[l.told].to_u64() } else { l.used }
         let counted = if l.told < l.ranks.len() { l.ranks[l.told].to_i64() } else { l.passed }
+        // The rest may have nothing more to compare.
+        if q.shape.more.says && l.told > 0 { sink.told.looked = own_oid(l.commits.id(l.queue[l.told - 1].to_u64())) }
         let Newest { commits, walk, .. } = move l
         return .Begun { start: Start { commits: commits.put_away(), walk: move walk, used, counted, shower: move shower, needed: finder.needed } }
     }

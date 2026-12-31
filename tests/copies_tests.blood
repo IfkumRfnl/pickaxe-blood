@@ -1,0 +1,87 @@
+/// Copies, and the origin of a file that is followed. `tools/rename_fuzz.py`, `settling.py --copies` and `following.py` compare far more with git.
+namespace pickaxe
+
+/// The same as in the tests for renames: a list of `path=content` before and after. A `+` in front of a path before says that this file is
+/// still there, and a `=` that nothing has changed in it.
+priv fn copies_show(before: str, added: str, limit: i64) -> str {
+    let paths = std.bytes.Bytes.new()
+    let blobs: Vec<str> = []
+    let sides: [Vec<RenameFile>; 2] = [[], []]
+    for side in 0u64..2 {
+        for entry in (if side == 0 { before } else { added }).split(" ") {
+            if entry.is_empty() { continue }
+            let skip: u64 = if entry.starts_with("+") || entry.starts_with("=") { 1 } else { 0 }
+            let cut = entry.find_from("=", skip) ?? 0
+            let text = entry[cut + 1..].clone().replace(",", "\n")
+            let number = blobs.find_index({ b => b == text }) ?? blobs.len()
+            if number == blobs.len() { blobs.push(text.clone()) }
+            let from = paths.len().to_u32()
+            paths.push_str(entry[skip..cut])
+            let oid: [u8; 20] = [7; 20]
+            oid[0] = number.to_u8()
+            sides[side].push(RenameFile { path_from: from, path_to: paths.len().to_u32(), mode: 0o100644, oid, stays: skip > 0, same: entry.starts_with("=") })
+        }
+    }
+    let s = RenameScratch.new()
+    let found: Vec<RenameMatch> = []
+    let needed = rename_detect(mut s, paths, sides[0], sides[1], RenameOptions { min_score: 0, limit, copies: true }, mut found) { file, want, mut buffer =>
+        let blob = blobs[file.oid[0].to_u64()].clone()
+        if want == .Content { buffer.push_bytes(blob) }
+        blob.len()
+    }
+    let out: Vec<str> = []
+    for m in found { out.push(if m.from == RENAME_NONE { "-" } else { "${lossy(rename_path(paths, sides[0][m.from.to_u64()]))}:${m.score * 100 / 60000}" }) }
+    if needed > 0 { out.push(if s.narrowed { "only changed ones, needs $needed" } else { "needs $needed" }) }
+    std.text.join(out, " ")
+}
+
+test "copies: one file may be the source of several, but one that nobody has taken is better" {
+    assert copies_show("+a=1", "b=1 c=1", 0) == "a:100 a:100"
+    assert copies_show("+a=1 b=1", "c=1 d=1", 0) == "b:100 a:100"
+    assert copies_show("+x/n=1 +a=1", "n=1", 0) == "x/n:100"
+}
+
+test "copies: a file that is gone comes before one that is still there and more alike" {
+    assert copies_show("+a=one,two,three,four,five, b=one,two,three,x,y,", "c=one,two,three,four,five,six,", 0) == "b:50"
+    assert copies_show("+a=one,two,three,four,five,", "c=one,two,three,four,five,six, d=one,two,three,four,five,seven,", 0) == "a:85 a:80"
+}
+
+test "copies: with too many files only those that have changed are looked at" {
+    assert copies_show("+a=one,two,three, =b=one,two,three,four, =c=x, =d=y, =e=z,", "f=one,two,three,four,five,", 2) == "a:58 only changed ones, needs 5"
+    assert copies_show("+a=one,two,three, +b=2 +c=x, +d=y, +e=z,", "f=one,two,three,four,five,", 2) == "- needs 5"
+}
+
+priv fn pairing(args: [str], setting: str) -> str {
+    let c = Config.parse(std.bytes.of_str("local\0diff.renames\n$setting\0"))
+    c.version = 2_098
+    let s = Shape.new(c) catch { Handoff { why } => return why }
+    for a in args { if !s.option(a) { return "refused" } }
+    s.settle() catch { Handoff { why } => return why }
+    let name = if s.pairing == .None { "None" } else if s.pairing == .Renames { "Renames" } else { "Copies" }
+    "$name${if s.harder { ", all files" } else { "" }} ${s.alike}"
+}
+
+test "copies: the last option counts, the settings count as one -C, and all files stay asked for" {
+    assert pairing([], "true") == "Renames 0" && pairing([], "copies") == "Copies 0" && pairing([], "false") == "None 0"
+    assert pairing(["-C"], "true") == "Copies 0" && pairing(["-C"], "copy") == "Copies, all files 0" && pairing(["-C"], "false") == "Copies 0"
+    assert pairing(["-C80%", "-M20%"], "true") == "Renames 12000" && pairing(["-C", "-C5"], "true") == "Copies, all files 30000"
+    assert pairing(["--find-copies-harder", "--no-renames"], "true") == "Copies, all files 0"
+    assert pairing(["-C", "--no-renames"], "copies") == "Copies, all files 0" && pairing(["--no-renames", "-C"], "copies") == "Copies 0"
+    assert pairing(["-Cx"], "true") == "refused"
+}
+
+priv fn ask(path: str, asked: bool) -> str {
+    let p = PathSpec.none()
+    try { p.add(path, "")?; p.finish(); if p.can_be_followed(asked)? { "yes" } else { "no" } } catch { Handoff { .. } => "git" }
+}
+
+test "follow: one path without a pattern" {
+    assert ask("a/b", true) == "yes" && ask(":(top,literal)a*", true) == "yes"
+    assert ask("a*", true) == "git" && ask("a*", false) == "git" && ask(".", true) == "git"
+    assert ask(":(icase)a", true) == "git" && ask(":(icase)a", false) == "no" && ask(":!a", false) == "no"
+}
+
+test "copies: what git says about too many files" {
+    assert limit_needed("${CROWDED}7$CROWDED_END") == 7 && limit_needed("${NARROWED_TO}7$CROWDED_END") == (NARROWED | 7)
+    assert both_limits(NARROWED | 7, 9) == (NARROWED | 9) && both_limits(3, 0) == 3
+}
