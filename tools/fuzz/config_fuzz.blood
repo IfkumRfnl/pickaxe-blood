@@ -17,7 +17,7 @@ priv fn environment(d: [u8]) -> std.sys.EnvMap fails { std.Malformed } {
 priv fn answer(dir: str, system: str) -> Result<std.bytes.Bytes, str> needs { std.sys.Fs, std.sys.Env } {
     try {
         let repo = pickaxe.Repo.find(dir)?
-        let s = pickaxe.read_settings(pickaxe.Sources.find(dir, repo, system)?)?
+        let s = pickaxe.read_settings(pickaxe.Sources.find(dir, repo, system, [])?)?
         .Ok(move s.listing)
     } catch {
         pickaxe.Handoff { why } => .Err("no repository: $why"),

@@ -185,9 +185,9 @@ priv fn written_out(vars: std.sys.EnvMap) -> Vec<str> fails { Handoff } {
 }
 
 /// The pager as git would start it. Nothing if there is no `less` on Windows.
-priv fn Pager.make(command: str, s: Screen, repo: Repo, dir: str) -> Option<Pager> needs { std.sys.Env, std.sys.Fs } fails { Handoff } {
-    let vars = std.sys.EnvMap.unset(std.sys.EnvMap.unset(s.vars.clone(), "GIT_PAGER_IN_USE"), HINT)
-    if s.width is .Some(w) { if vars.get_bytes("COLUMNS") is .None { vars = with_variable(move vars, "COLUMNS", "$w")? } }
+priv fn Pager.make(command: str, all: std.sys.EnvMap, width: Option<i64>, repo: Repo, dir: str) -> Option<Pager> needs { std.sys.Env, std.sys.Fs } fails { Handoff } {
+    let vars = std.sys.EnvMap.unset(std.sys.EnvMap.unset(all.clone(), "GIT_PAGER_IN_USE"), HINT)
+    if width is .Some(w) { if vars.get_bytes("COLUMNS") is .None { vars = with_variable(move vars, "COLUMNS", "$w")? } }
     if vars.get_bytes("LESS") is .None { vars = with_variable(move vars, "LESS", "FRX")? }
     if vars.get_bytes("LV") is .None { vars = with_variable(move vars, "LV", "-c")? }
     // git has gone to the top of the working tree by then, and says where it came from.
@@ -225,17 +225,22 @@ priv fn Pager.make(command: str, s: Screen, repo: Repo, dir: str) -> Option<Page
 }
 
 /// Chooses the pager, once the settings are known. Returns the variables for a git that prints a part of the answer.
-pub fn Screen.settle(s: Screen, paginate: Option<bool>, mut c: Config, repo: Repo, dir: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Handoff } {
+pub fn Screen.settle(s: Screen, paginate: Option<bool>, mut c: Config, repo: Repo, dir: str, given: [(str, str)]) -> Vec<str> needs { std.sys.Env, std.sys.Fs } fails { Handoff } {
     let choice = PagerChoice.read(paginate, c)?
-    let pager: Option<Pager> = match choice.command { .Some(command) => Pager.make(command, s, repo, dir)?, .None => .None }
-    let vars = as_in_a_pager(s.vars, s.width)?
+    let all = s.vars.clone()
+    if given.len() > 0 {
+        if given.any({ g => lower_text(g.0) == "color.pager" }) { fail Handoff { why: "-c color.pager on a terminal" } }
+        all = with_variable(move all, GIVEN, for_a_child(given))?
+    }
+    let pager: Option<Pager> = match choice.command { .Some(command) => Pager.make(command, all, s.width, repo, dir)?, .None => .None }
+    let vars = as_in_a_pager(all, s.width)?
     if pager is .None {
         // `color.pager` is about a pager, and a terminal shows colours whatever it says.
         c.keys.push("color.pager")
         c.values.push("true")
         c.alone.push(false)
-        let given = vars.get("GIT_CONFIG_PARAMETERS") ?? ""
-        vars = with_variable(move vars, "GIT_CONFIG_PARAMETERS", if given.is_empty() { "'color.pager=true'" } else { "$given 'color.pager=true'" })?
+        let before = vars.get(GIVEN) ?? ""
+        vars = with_variable(move vars, GIVEN, if before.is_empty() { "'color.pager=true'" } else { "$before 'color.pager=true'" })?
     }
     let lines = written_out(vars)?
     std.sync.Shared.with_mutex(s.gate) { mut d =>
@@ -245,6 +250,12 @@ pub fn Screen.settle(s: Screen, paginate: Option<bool>, mut c: Config, repo: Rep
         d.vars = .Some(lines.clone())
     }
     lines
+}
+
+/// The variables for a git that answers a part of the question: ours, and what stands behind each `-c`.
+pub fn with_given(given: [(str, str)]) -> Option<Vec<str>> needs { std.sys.Env } fails { Handoff } {
+    if given.is_empty() { return .None }
+    .Some(written_out(with_variable(std.sys.Env.snapshot(), GIVEN, for_a_child(given))?)?)
 }
 
 /// The variables with which git prints into a pipe what it would print on a terminal.

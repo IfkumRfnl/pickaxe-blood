@@ -770,6 +770,48 @@ exec @GIT@ "$@"
 """
 
 
+# `git` for the test scripts, and it is git. But whenever a script runs `git log`, both programs get the same command first with
+# a pickaxe added, in the same repository at the same moment: what the scripts set up is worth more than what they ask.
+SHADOW = """#!/bin/bash
+n=0; at=
+for a in "$@"; do
+	n=$((n + 1))
+	case "$a" in log) at=$n; break;; -C|-c) skip=1;; -*) ;; *) [ -n "$skip" ] && skip= || break;; esac
+done
+if [ -n "$at" ] && [[ " $* " != *" --stdin "* ]] && [ -z "$PICKAXE_SHADOW" ]; then
+	export PICKAXE_SHADOW=1
+	before=("${@:1:$((at - 1))}"); after=("${@:$((at + 1))}")
+	for ask in "-G." "-Se" "-G. --pickaxe-all" "-Sthree"; do
+		for way in "" "PICKAXE_NO_INDEX=1" "PICKAXE_WAY=index" "PICKAXE_WAY=direct"; do
+			dir=$(mktemp -d @LOG@/case.XXXXXX)
+			if [ -z "$way" ]; then
+				@GIT@ "${before[@]}" log $ask "${after[@]}" >"$dir/../git.out" 2>"$dir/../git.err" </dev/null
+				echo $? >>"$dir/../git.err"
+			fi
+			env -u GIT_CEILING_DIRECTORIES -u GIT_TRACE -u GIT_TRACE2_EVENT -u GIT_TRACE2_PERF PATH=@GITDIR@:"$PATH" PICKAXE_NO_GIT=1 PICKAXE_CACHE_DIR=@LOG@/cache $way \\
+				@PROGRAM@ "${before[@]}" log $ask "${after[@]}" >"$dir/out" 2>"$dir/err" </dev/null
+			echo $? >>"$dir/err"
+			if [ "$(tail -n 1 "$dir/err")" = 125 ] && grep -aq '^pickaxe: handed to git: ' "$dir/err"; then
+				grep -am1 '^pickaxe: handed to git: ' "$dir/err" >>@LOG@/handed
+				rm -rf "$dir"
+				break
+			fi
+			echo "log $ask ${after[*]}" >>@LOG@/native
+			if cmp -s "$dir/out" @LOG@/git.out && cmp -s "$dir/err" @LOG@/git.err; then
+				rm -rf "$dir"
+			else
+				cp @LOG@/git.out @LOG@/git.err "$dir"
+				{ pwd; echo "$way"; printf '%q ' "${before[@]}" log $ask "${after[@]}"; echo; } >"$dir/what"
+				cp -a . "$dir/repo"
+			fi
+		done
+	done
+	unset PICKAXE_SHADOW
+fi
+exec @GIT@ "$@"
+"""
+
+
 def suite(o):
     """Runs the original scripts against an installed git that is our wrapper, and again against git alone to know what fails anyway."""
     scratch = new_scratch()
@@ -780,7 +822,7 @@ def suite(o):
         os.mkdir(bins)
         log = os.path.join(scratch, "log")
         os.mkdir(log)
-        text = WRAPPER
+        text = SHADOW if o.shadow else WRAPPER
         for k, v in (("@LOG@", log), ("@GITDIR@", shlex.quote(os.path.dirname(o.git))), ("@GIT@", shlex.quote(o.git)), ("@PROGRAM@", shlex.join(o.program))):
             text = text.replace(k, v)
         with open(os.path.join(bins, "git"), "w") as f:
@@ -811,6 +853,15 @@ def suite(o):
             for name in sorted(ours):
                 print("    FAILED " + name)
             bad += len(ours)
+            for case in sorted(x for x in os.listdir(log) if x.startswith("case.") and os.path.exists(os.path.join(log, x, "what"))):
+                bad += 1
+                where = os.path.join(o.save or scratch, script + "-" + case[5:])
+                print("    DIFFERS " + where + ": " + open(os.path.join(log, case, "what"), encoding="latin-1").read().split("\n")[2])
+                if o.save:
+                    os.makedirs(o.save, exist_ok=True)
+                    shutil.move(os.path.join(log, case), where)
+                else:
+                    shutil.rmtree(os.path.join(log, case), ignore_errors=True)
             if o.verbose:
                 seen = {}
                 for x in open(os.path.join(log, "handed"), encoding="latin-1"):
@@ -843,6 +894,8 @@ def main():
     p.add_argument("--git", default="git")
     p.add_argument("--git-src")
     p.add_argument("--scripts", help="comma separated, instead of the usual list")
+    p.add_argument("--shadow", action="store_true", help="suite: the scripts run with git, and each `git log` of theirs is asked of both programs with -G and -S")
+    p.add_argument("--save", help="with --shadow: a folder for what differs, with a copy of the repository")
     p.add_argument("--timeout", type=float, default=600)
     p.add_argument("-v", "--verbose", action="store_true")
     o = p.parse_args()

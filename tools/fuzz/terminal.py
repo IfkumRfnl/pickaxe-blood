@@ -309,6 +309,10 @@ def surroundings(rng, place, kind):
     if rng.random() < 0.06: items.append(("core.fsyncObjectFiles", rng.choice(["true", "false"])))
     if rng.random() < 0.3:
         front += rng.choice([["-P"], ["--no-pager"], ["-p"], ["--paginate"], ["-P", "-p"], ["-p", "-P"], ["-c", "color.ui=never"], ["-c", "core.pager=cat"], ["--no-optional-locks"], ["-p", "--no-pager"]])
+    if items and rng.random() < 0.3:   # a part of the settings behind `-c`
+        some = [x for x in items if rng.random() < 0.6]
+        items = [x for x in items if x not in some]
+        front += [w for x in some for w in ("-c", "%s=%s" % x)]
     return env, items, front
 
 

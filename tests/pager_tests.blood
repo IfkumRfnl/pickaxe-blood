@@ -94,7 +94,14 @@ test "what stands before log" {
     assert !p.whole && p.first == 3 && p.paginate == .Some(false) && p.other.is_empty()
     assert Opening.read(["-P", "-Sx"]).first == 0
     let q = Opening.read(["-C", "a", "-c", "x=log", "log", "-Sx"])
-    assert q.whole && q.first == 5 && q.other == "-c"
+    assert q.whole && q.first == 5 && q.other.is_empty() && q.given == [("x", "log")]
+    let several = Opening.read(["-c", "a.b=", "-C", "c", "-c", "d.e=f=g", "log", "-c", "h=i"])
+    assert several.first == 7 && several.other.is_empty() && several.given == [("a.b", ""), ("d.e", "f=g")] && several.dirs == ["c"]
+    assert for_a_child(several.given) == "'a.b'='' 'd.e'='f=g'"
+    assert for_a_child([("a.b", "it's!")]) == "'a.b'='it'\\''s'\\!''"
+    // One that stands alone means yes, and is for git.
+    assert Opening.read(["-c", "a.b", "log", "-Sx"]).other == "-c"
+    assert Opening.read(["-c", "log", "-Sx"]).other.is_empty() && !Opening.read(["-c", "log", "-Sx"]).whole
     assert Opening.read(["--git-dir=x", "log"]).other == "--git-dir=x"
     assert Opening.read(["-p", "loga"]).first == 0
     let none = Opening.read([])

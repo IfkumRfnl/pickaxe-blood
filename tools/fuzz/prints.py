@@ -242,6 +242,16 @@ def config_variables(items):
     return out
 
 
+def as_options(env):
+    """Git's words before `log`, and the variables. With FUZZ_FRONT among those, the settings stand there, each behind a `-c`."""
+    if "FUZZ_FRONT" not in env:
+        return [], env
+    front = []
+    for i in range(int(env.get("GIT_CONFIG_COUNT", 0))):
+        front += ["-c", "%s=%s" % (env["GIT_CONFIG_KEY_%d" % i], env["GIT_CONFIG_VALUE_%d" % i])]
+    return front, {k: v for k, v in env.items() if k != "FUZZ_FRONT" and not k.startswith(("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+
+
 # -- one question -----------------------------------------------------------------------------------------------
 
 

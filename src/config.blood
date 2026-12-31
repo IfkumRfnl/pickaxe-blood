@@ -23,14 +23,15 @@ pub struct Config {
 pub fn Config.none() -> Config { Config { keys: [], values: [], alone: [], local: true, attributes: .None, version: 2_099 } }
 
 /// The settings that count in a repository, or a `Handoff` if git does not trust it, is too old or
-/// has something to say. Usually no process is started. `home` is where notes may be kept, or empty.
-pub fn Config.open(dir: str, repo: Repo, home: str) -> Config
+/// has something to say. Usually no process is started. `home` is where notes may be kept, or empty. `given`: what stands behind
+/// each `-c` of git.
+pub fn Config.open(dir: str, repo: Repo, home: str, given: [(str, str)]) -> Config
     needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Handoff } {
     // Git stops at an odd value as soon as it needs to know.
     let _ = try { switched_on("GIT_ATTR_NOSYSTEM")? } catch { Unusual { what } => fail Handoff { why: what } }
     let notes = cache_home() ?? ""
     let git = Git.find(notes)
-    let ours = git.read_alone(dir, repo)
+    let ours = git.read_alone(dir, repo, given)
     let standing = Standing.none()
     if ours is .Some(s) {
         standing = Standing.of(repo, git, s.safe, s.own)
@@ -41,7 +42,7 @@ pub fn Config.open(dir: str, repo: Repo, home: str) -> Config
             return c.with_attributes(git)
         }
     }
-    let said = ask_settings(dir)?
+    let said = ask_settings(dir, given)?
     check_version(said.version)?
     let c = Config.parse(said.listing)
     c.version = version_number(said.version)
@@ -59,16 +60,26 @@ pub fn Config.open(dir: str, repo: Repo, home: str) -> Config
     c.pager = git.pager.clone()
     if c.local {
         // The question also checks our own reading. Twice, in case the files changed in between.
-        ours = git.read_alone(dir, repo)
+        ours = git.read_alone(dir, repo, given)
         if ours is .Some(s) {
             if std.bytes.eq(s.listing, said.listing) { Standing.of(repo, git, s.safe, s.own).remember(home) }
-            else if git.read_alone(dir, repo) is .Some(again) {
+            else if git.read_alone(dir, repo, given) is .Some(again) {
                 if std.bytes.eq(s.listing, again.listing) { git.alike = false; git.note(home, said.version) }
             }
         }
     }
     c.with_attributes(git)
 }
+
+/// Where git passes the settings behind its `-c` on to its children.
+pub const GIVEN: str = "GIT_CONFIG_PARAMETERS"
+
+/// What it says there: each in quotes for a shell.
+pub fn for_a_child(given: [(str, str)]) -> str {
+    std.text.join(["${in_quotes(g.0)}=${in_quotes(g.1)}" for g in given], " ")
+}
+
+priv fn in_quotes(w: str) -> str { "'${w.replace("'", "'\\''").replace("!", "'\\!'")}'" }
 
 /// What git said about its settings and itself.
 struct Listing { listing: std.bytes.Bytes, version: str }
@@ -98,8 +109,10 @@ priv fn run_changed(dir: str, args: [str], without: [str], with: [(str, str)]) -
 
 /// Asks git for its settings. It is made to report on itself as it goes, so that the same process
 /// tells its version as well.
-priv fn ask_settings(dir: str) -> Listing needs { std.sys.Process, std.sys.Env } fails { Handoff } {
-    let .Some((listing, told)) = run_changed(dir, ["config", "--list", "-z", "--show-scope"], [], [("GIT_TRACE2_EVENT", "1")])? else {
+priv fn ask_settings(dir: str, given: [(str, str)]) -> Listing needs { std.sys.Process, std.sys.Env } fails { Handoff } {
+    let with: Vec<(str, str)> = [("GIT_TRACE2_EVENT", "1")]
+    if given.len() > 0 { with.push((GIVEN, for_a_child(given))) }
+    let .Some((listing, told)) = run_changed(dir, ["config", "--list", "-z", "--show-scope"], [], with)? else {
         fail Handoff { why: "git config did not answer" }
     }
     let version = ""
@@ -176,8 +189,8 @@ priv fn xdg_for_git() -> str needs { std.sys.Env, std.sys.Fs } fails { Unusual }
 }
 
 /// Where the settings of this search come from.
-pub fn Sources.find(dir: str, repo: Repo, system: str) -> Sources needs { std.sys.Env, std.sys.Fs } fails { Unusual } {
-    for name in ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_TEST_ASSUME_DIFFERENT_OWNER"] {
+pub fn Sources.find(dir: str, repo: Repo, system: str, given: [(str, str)]) -> Sources needs { std.sys.Env, std.sys.Fs } fails { Unusual } {
+    for name in ["GIT_CONFIG", GIVEN, "GIT_DISCOVERY_ACROSS_FILESYSTEM", "GIT_TEST_ASSUME_DIFFERENT_OWNER"] {
         if variable(name)? is .Some(_) { fail Unusual { what: "$name is set" } }
     }
     let top = if repo.work_tree.is_empty() { repo.git_dir.clone() } else { repo.work_tree.clone() }
@@ -200,6 +213,7 @@ pub fn Sources.find(dir: str, repo: Repo, system: str) -> Sources needs { std.sy
             s.given.push((std.bytes.of_str(k), std.bytes.of_str(v)))
         }
     }
+    for g in given { s.given.push((std.bytes.of_str(g.0), std.bytes.of_str(g.1))) }
     // Git does not look for a repository beyond the file system it starts in.
     let at = dir.clone()
     let device = device_of(repo, at)?
@@ -219,10 +233,10 @@ priv fn device_of(repo: Repo, dir: str) -> u64 needs { std.sys.Fs } fails { Unus
 }
 
 /// The settings without git's help; `.None` when it has to be asked.
-priv fn Git.read_alone(g: Git, dir: str, repo: Repo) -> Option<Settings> needs { std.sys.Env, std.sys.Fs } {
+priv fn Git.read_alone(g: Git, dir: str, repo: Repo, given: [(str, str)]) -> Option<Settings> needs { std.sys.Env, std.sys.Fs } {
     if !g.known || !g.alike { return .None }
     for e in std.sys.Env.vars() { if e.0.starts_with("GIT_TRACE") && e.1 != "" && e.1 != "0" { return .None } }
-    let s = try { read_settings(Sources.find(if std.os.target() is .Windows { dir.replace("\\", "/") } else { dir.clone() }, repo, g.system_config)?)? } catch { Unusual { .. } => return .None }
+    let s = try { read_settings(Sources.find(if std.os.target() is .Windows { dir.replace("\\", "/") } else { dir.clone() }, repo, g.system_config, given)?)? } catch { Unusual { .. } => return .None }
     // One day git will no longer enter a bare repository that nobody has named.
     if repo.work_tree.is_empty() && (s.bare == "explicit" || (g.version >= 3_000 && s.bare != "all")) { return .None }
     // Older ones refuse this extension.

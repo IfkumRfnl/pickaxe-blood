@@ -324,14 +324,19 @@ def whole(args, world):
         if rng.random() < 0.2:
             env["GIT_ATTR_NOSYSTEM"] = rng.choice(["1", "0", "", "no", "maybe"])
         query = rng.choice([["-Sfoo"], ["-Gfoo"], ["-Sfoo", "--oneline"], ["-Gfoo", "-1", "--all"]])
-        want = common.run([args.git, "log"] + query, env, world.at(place[0]))
+        front = []
+        for _ in range(rng.randrange(1, 4) if rng.random() < 0.3 else 0):
+            front += ["-c", rng.choice(["core.abbrev=9", "log.date=iso", "log.date=", "LOG.Decorate=short", "log.abbrevCommit=yes", "format.pretty=%h it's %s!", "pretty.x=%h=%an", "format.pretty=x", "diff.up.textconv=tr a-z A-Z <",
+                "diff.Up.textconv=cat", "core.attributesFile=" + world.at("etc/attributes"), "core.attributesFile=etc/x", "core.attributesFile=~/attributes", "safe.directory=*", "safe.directory=", "include.path=" + world.at("etc/inc0"), "include.path=etc/inc0",
+                "log.date", "nonsense=1", "=x", "", "a.b.=c", "a..b=c", "core.bare=true", "core.bare=x", "core.worktree=.", "user.useConfigOnly=yes", "alias.log=status", "diff.context=0x2", "core.pager=cat", "safe.bareRepository=explicit"])]
+        want = common.run([args.git] + front + ["log"] + query, env, world.at(place[0]))
         for more in ({}, {}, {"PICKAXE_NO_INDEX": "1"}):
-            got = common.run([args.program] + query, dict(env, **more), world.at(place[0]))
+            got = common.run([args.program] + (front + ["log"] if front else []) + query, dict(env, **more), world.at(place[0]))
             if not got.same(want):
                 bad += 1
-                fail(args, args.seed, i, (place, query, more), env, (want.code, want.err, want.out), (got.code, got.err, got.out))
+                fail(args, args.seed, i, (place, front, query, more), env, (want.code, want.err, want.out), (got.code, got.err, got.out))
                 break
-        handed += common.run([args.program] + query, dict(env, PICKAXE_NO_GIT="1"), world.at(place[0])).code == common.HANDED_CODE
+        handed += common.run([args.program] + (front + ["log"] if front else []) + query, dict(env, PICKAXE_NO_GIT="1"), world.at(place[0])).code == common.HANDED_CODE
         if bad > 5:
             break
     print("whole program, seed %d: %d comparisons, %d differences; %d of the %d searches go to git" % (args.seed, 3 * (i + 1) if args.whole else 0, bad, handed, args.whole))

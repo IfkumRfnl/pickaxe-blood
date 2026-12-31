@@ -78,6 +78,7 @@ class Asker:
             cwd = self.repo.root or "/"
         else:
             cwd = where
+        argv += prints.as_options(query.env)[0]
         if query.say_log or not program or query.args[:1] in (['-C'], [b'-C']):
             argv.append("log")
         return argv + query.args, cwd
@@ -92,7 +93,7 @@ class Asker:
                     r = Result(*pickle.load(f))
                 return r
         argv, cwd = self.command([self.o.git], query)
-        r = run(argv, {**self.env, **query.env}, cwd, self.o.timeout)
+        r = run(argv, {**self.env, **prints.as_options(query.env)[1]}, cwd, self.o.timeout)
         if key and r.code is not None:
             with open(key + ".%d" % os.getpid(), "wb") as f:
                 pickle.dump((r.code, r.out, r.err), f)
@@ -100,7 +101,7 @@ class Asker:
         return r
 
     def program_env(self, index, no_git=True, cache=None, query=None):
-        env = {**self.env, **(query.env if query else {})}
+        env = {**self.env, **(prints.as_options(query.env)[1] if query else {})}
         env["PICKAXE_CACHE_DIR"] = cache or self.cache
         if not index:
             env["PICKAXE_NO_INDEX"] = "1"

@@ -89,7 +89,8 @@ def one(x):
     R,a,ways,watch,number,seen=x; out=[]
     # The temporary file, and the process that a shell says has crashed: Apple's sed does on some texts.
     name=lambda b: re.sub(rb"(line \d+:) +\d+ ",rb"\1 PROCESS ",re.sub(rb"[^\s']*git-blob-\w+",b"TEMP",b))
-    ask=lambda prog,**more: subprocess.run([prog,"-C",R,"log",*a],capture_output=True,env={**ENV,**seen,**more},timeout=120)
+    front,seen=prints.as_options(seen)
+    ask=lambda prog,**more: subprocess.run([prog,"-C",R,*front,"log",*a],capture_output=True,env={**ENV,**seen,**more},timeout=120)
     # What the program hands to git is compared as well, but it does not count: there git is compared with git.
     g=ask(GIT); want=(g.returncode,g.stdout,name(g.stderr))
     for n,e in enumerate(ways):
@@ -127,7 +128,12 @@ while left>0 and C["DIFFERENT"]<20:
         # A part of them in a pager: then the patches, which may be of converted files, are in colour.
         a=query(); more,items=pager.some(rng)
         if more or items: at=a.index("--") if "--" in a else len(a); a[at:at]=[os.fsdecode(x) for g in pager.options(rng) for x in g]
-        todo.append((rng.choice(repos),a,ways,rng.random()<o.watch,left-k,{**more,**prints.config_variables(items)}))
+        # Another program for some files, in front of `log`.
+        front={}
+        if rng.random()<.15:
+            for d in rng.sample(sorted(DRIVERS),rng.choice([1,1,2])): items=items+[("diff.%s.%s"%(d,k),v) for k,v in DRIVERS[rng.choice(sorted(DRIVERS))]]
+        if items and rng.random()<.7: front={"FUZZ_FRONT":"1"}
+        todo.append((rng.choice(repos),a,ways,rng.random()<o.watch,left-k,{**more,**prints.config_variables(items),**front}))
     left-=len(todo)
     with ThreadPoolExecutor(o.jobs) as ex:
         for r in ex.map(one,todo): C.update(r)

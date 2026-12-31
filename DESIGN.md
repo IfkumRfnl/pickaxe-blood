@@ -204,6 +204,8 @@ What an `--exclude` counts for and when it is forgotten is as in git: for the ne
 
 Anything else runs `git log` with the same arguments, before a byte is printed. Refusing would have been simpler. But this program stands in for `git log` in scripts and in the hands of coding agents, where an error helps nobody and a slow right answer does. `PICKAXE_NO_GIT=1` shows the reason instead and exits with 125.
 
+What stands before `log` is git's own. `-C`, `--no-pager` and `-c name=value` are done here: such a setting comes after those of all files, as with git, and every git that is started here for a part of the answer gets it in the variable in which git passes it on. `--git-dir` and `--work-tree` go to git.
+
 There are two shades of this:
 
 - **All of it goes to git:** options that change the walk in rarer ways (`-g`, `-L`, `--simplify-merges`, `--simplify-by-decoration`, `--children`, `--show-linear-break`, `--boundary`, `--ancestry-path`, `--cherry-pick` where both sides have commits, `--reflog`, `--stdin`, `:/text`), a graph together with `--author` or `--grep`, replace refs, grafts, partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.

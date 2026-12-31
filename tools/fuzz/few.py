@@ -50,8 +50,8 @@ def q():
     return a+[os.fsdecode(x) for x in prints.some(rng,"--prints" in sys.argv)]+rng.choice([[],[],[],["--",rng.choice(dirs)],["--",rng.choice(files)]])
 def one(k):
     if time.time()>end: return
-    a,e,where=k; e={**{k:v for k,v in os.environ.items() if k not in ("TERM","COLUMNS")},"PICKAXE_CACHE_DIR":T,**e}
-    ask=lambda p,**more: subprocess.run([p,"log",*a],cwd=where,env={**e,**more},capture_output=True,timeout=40)
+    a,e,where=k; e={**{k:v for k,v in os.environ.items() if k not in ("TERM","COLUMNS")},"PICKAXE_CACHE_DIR":T,**e}; front,e=prints.as_options(e)
+    ask=lambda p,**more: subprocess.run([p,*front,"log",*a],cwd=where,env={**e,**more},capture_output=True,timeout=40)
     try:   # What the program hands to git is compared as well, but it does not count: there git is compared with git.
         x,y=ask(GIT),ask(PK,PICKAXE_NO_GIT="1"); alone=y.returncode!=125
         if not alone:
@@ -74,7 +74,7 @@ def asked():   # a part of them in a pager, with its settings
     a,e=q(),middle(rng) if rng.random()<.35 else rng.choice(WAYS); more,items=pager.some(rng)
     if more or items: k=a.index("--") if "--" in a else len(a); a[k:k]=[os.fsdecode(x) for g in pager.options(rng) for x in g]
     if STRETCH: e={**e,"TZ":rng.choice(ages.ZONES[:12]+ages.ODD_ZONES)}
-    return a,{**e,**more,**prints.config_variables(items)},rng.choice([repo,PLAIN])
+    return a,{**e,**more,**prints.config_variables(items),**({"FUZZ_FRONT":"1"} if items and rng.random()<.4 else {})},rng.choice([repo,PLAIN])
 if STRETCH or UNDER:
     PRICES=[{"PICKAXE_PRICE":str(p)} for p in (1,20,100,100,300,5000)]; WAYS=[{},{},*PRICES,*({**p,"PICKAXE_LOOK":"1","PICKAXE_BET":"1","PICKAXE_GLANCE":"1"} for p in PRICES)]
     for where in (repo,PLAIN): subprocess.run([PK,"log","-Szq_no_such_word"],cwd=where,env={**os.environ,"PICKAXE_CACHE_DIR":T,"PICKAXE_WAY":"index"},capture_output=True)

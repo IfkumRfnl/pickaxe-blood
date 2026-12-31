@@ -427,7 +427,9 @@ class Maker:
             if any(a.startswith(b"--format=") for a in more):   # the last format counts
                 args = [a for a in args if a != b"--oneline" and not a.startswith((b"--format=", b"--pretty="))]
             args = more + args
-        return Query(args, cwd, rng.random() < 0.3, rng.random() < 0.7, {**variables, **prints.config_variables(items)})
+        flag_c, say_log = rng.random() < 0.3, rng.random() < 0.7
+        front = {"FUZZ_FRONT": "1"} if items and own.random() < 0.4 else {}
+        return Query(args, cwd, flag_c, say_log or bool(front), {**variables, **prints.config_variables(items), **front})
 
 
 if __name__ == "__main__":

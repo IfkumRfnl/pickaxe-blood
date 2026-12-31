@@ -53,7 +53,7 @@ priv fn begin(line: str, place: pickaxe.Place, st: pickaxe.Store) -> str needs {
 
 priv fn answer(dir: str, version: u64, pairs: str, whole: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { pickaxe.Handoff, pickaxe.Unusual, std.sys.IoError } {
     let repo = pickaxe.Repo.find(dir)?
-    let config = pickaxe.Config.parse(pickaxe.read_settings(pickaxe.Sources.find(dir, repo, "")?)?.listing)
+    let config = pickaxe.Config.parse(pickaxe.read_settings(pickaxe.Sources.find(dir, repo, "", [])?)?.listing)
     config.version = version
     let dirs = pickaxe.object_dirs(repo)?
     let place = pickaxe.Place { dir: dir.clone(), repo: move repo, config: move config, now: 1_800_000_000 }

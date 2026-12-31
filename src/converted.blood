@@ -155,7 +155,7 @@ pub fn Converted.fetch(mut c: Converted, h: History, a: Attributes, place: Place
     // know of tells where one ends.
     let mark = hex64(checksum(input, std.perf.now_ns() ^ std.sys.Clock.wall().ns.to_u64()))
     let args = ["cat-file", "--batch=$mark", "--textconv", "-z"]
-    let said = try { run_and_read(place.dir, args, input)? } catch { Handoff { .. } => return few }
+    let said = try { run_and_read(place.dir, args, input, place.vars)? } catch { Handoff { .. } => return few }
     let whole = said.ok && said.quiet
     if !whole && (said.ok || !said.err.ends_with(CONVERTER_FAILED)) { return few }
     let out: [u8] = said.out
@@ -177,7 +177,7 @@ pub fn Converted.fetch(mut c: Converted, h: History, a: Attributes, place: Place
         // than about that one alone.
         let n = texts.len()
         if n == 0 || n == missing.len() { return few }
-        let last = try { run_and_read(place.dir, args, input.view_of()[ends[n]..ends[n + 1]])? } catch { Handoff { .. } => return few }
+        let last = try { run_and_read(place.dir, args, input.view_of()[ends[n]..ends[n + 1]], place.vars)? } catch { Handoff { .. } => return few }
         if last.ok || same_each_time(last.err) != same_each_time(said.err) { return few }
     }
     for i in 0..texts.len() {
