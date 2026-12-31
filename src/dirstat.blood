@@ -77,13 +77,30 @@ pub fn Damage.new() -> Damage { Damage { counts: [], a: [], b: [], there: [] } }
 /// `a_text` and `b_text`: a carriage return in front of a line break is passed over.
 pub fn Damage.between(mut d: Damage, a: [u8], a_text: bool, b: [u8], b_text: bool) -> u64 {
     if d.counts.len() == 0 { d.counts = Vec.filled(RENAME_HASHES, 0); d.there = Vec.filled(RENAME_HASHES, 0) }
+    // Whole lines that both begin or end with are kept, so only what is between them has to be cut up. The returns in those lines still
+    // count for the size of the old file, and are in no piece.
+    let common: (u64, u64) = if a_text == b_text { common_lines(a, b) } else { (0, 0) }
+    let (head, tail) = common
+    let returns: u64 = if a_text { count_returns(a[0..head]) + count_returns(a[a.len() - tail..]) } else { 0 }
+    let mine = a[head..a.len() - tail]
     d.a.clear()
     d.b.clear()
-    rename_chunks(a, a_text, mut d.counts, mut d.a)
-    rename_chunks(b, b_text, mut d.counts, mut d.b)
+    rename_chunks(mine, a_text, mut d.counts, mut d.a)
+    rename_chunks(b[head..b.len() - tail], b_text, mut d.counts, mut d.b)
     let new: u64 = 0
     for x in d.b { d.there[x >> 32] = x.to_u32(); new += x & 0xffffffff }
     let kept = rename_shared(d.a, d.there)
     for x in d.b { d.there[x >> 32] = 0 }
-    a.len() - kept + new - kept
+    returns + mine.len() - kept + new - kept
+}
+
+/// How many carriage returns are in front of a line break.
+priv fn count_returns(d: [u8]) -> u64 {
+    let n: u64 = 0
+    let at = std.bytes.find_byte(d, 0, d.len(), '\r')
+    while at + 1 < d.len() {
+        if d[at + 1] == '\n' { n += 1 }
+        at = std.bytes.find_byte(d, at + 1, d.len(), '\r')
+    }
+    n
 }
