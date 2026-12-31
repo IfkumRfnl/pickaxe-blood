@@ -70,11 +70,15 @@ WAYS=[{},{},{},{"PICKAXE_BATCH":"1"},{"PICKAXE_BATCH":"5","PICKAXE_GLANCE":"1","
       {"PICKAXE_GLANCE":"60000","PICKAXE_LOOK":"1","PICKAXE_BET":"1"},{"PICKAXE_GLANCE":"400000","PICKAXE_LOOK":"1","PICKAXE_BET":"1","PICKAXE_NO_INDEX":"1"},
       {"PICKAXE_WAY":"newest"},{"PICKAXE_WAY":"newest","PICKAXE_LOOK":"1","PICKAXE_HEAVY":"20000"},
       {"PICKAXE_WAY":"newest","PICKAXE_LOOK":"1","PICKAXE_HEAVY":"20000","PICKAXE_PATIENCE":"1","BLOOD_THREADS":"9"}]
+# Where a batch ends before something large that no hit is to wait for, and which files the index has no text of.
+def large(): return {k:v for k,v in {"PICKAXE_MOVED":rng.choice([None,"1","3","10"]),"PICKAXE_SHEET":rng.choice([None,"1","3","10"]),"PICKAXE_SOON":rng.choice([None,"1"]),"PICKAXE_PART":rng.choice([None,"1","100000"]),"PICKAXE_HEAVY":rng.choice([None,None,"3000","30000"])}.items() if v}
 def asked():   # a part of them in a pager, with its settings
-    a,e=q(),middle(rng) if rng.random()<.35 else rng.choice(WAYS); more,items=pager.some(rng)
+    a,e=q(),middle(rng) if rng.random()<.35 else rng.choice(WAYS); e={**large(),**e} if rng.random()<.5 else e; more,items=pager.some(rng)
     if more or items: k=a.index("--") if "--" in a else len(a); a[k:k]=[os.fsdecode(x) for g in pager.options(rng) for x in g]
     if STRETCH: e={**e,"TZ":rng.choice(ages.ZONES[:12]+ages.ODD_ZONES)}
     return a,{**e,**more,**prints.config_variables(items),**({"FUZZ_FRONT":rng.choice(["1","2","99"])} if items and rng.random()<.4 else {})},rng.choice([repo,PLAIN])
+if not (STRETCH or UNDER) and rng.random()<.6:
+    for where in (repo,PLAIN): subprocess.run([PK,"log","-Szq_no_such_word"],cwd=where,env={**os.environ,"PICKAXE_CACHE_DIR":T,"PICKAXE_WAY":"index","PICKAXE_BIG_FILE":"5000","PICKAXE_HUGE_FILE":rng.choice(["5000","30000","100000"])},capture_output=True)
 if STRETCH or UNDER:
     PRICES=[{"PICKAXE_PRICE":str(p)} for p in (1,20,100,100,300,5000)]; WAYS=[{},{},*PRICES,*({**p,"PICKAXE_LOOK":"1","PICKAXE_BET":"1","PICKAXE_GLANCE":"1"} for p in PRICES)]
     for where in (repo,PLAIN): subprocess.run([PK,"log","-Szq_no_such_word"],cwd=where,env={**os.environ,"PICKAXE_CACHE_DIR":T,"PICKAXE_WAY":"index"},capture_output=True)
