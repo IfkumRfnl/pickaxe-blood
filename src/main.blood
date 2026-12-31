@@ -146,6 +146,12 @@ pub fn stays_composed(text: str) -> bool {
     true
 }
 
+/// Reads the arguments as if there were no settings. No setting makes something possible that is not.
+priv fn refuse_arguments(args: [str]) fails { Handoff } {
+    let style = try { Style.new(PrettyConfig {})? } catch { Unsupported { .. } => return }
+    let _ = Query.parse(args, mut style, Shape.new(Config.none())?)?
+}
+
 /// Everything up to the search itself. `screen`: the terminal, if the answer goes to one.
 priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<view Screen>) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
@@ -159,6 +165,8 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
         if a.contains("\u{FFFD}") { fail Handoff { why: "an argument is not UTF-8" } }
         if std.os.target() is .MacOs && !stays_composed(a) { fail Handoff { why: "an argument with characters that macOS may put together" } }
     }
+    // Most of what is left to git can be seen from the arguments alone. Then the repository need not be looked at, let alone its settings.
+    refuse_arguments(args[i..])?
     let full = try { std.sys.Fs.resolve(dir)? } catch { std.sys.IoError { .. } => fail Handoff { why: "the directory does not exist" } }
     if dir != "." && !is_dir(full) { fail Handoff { why: "the directory is a file" } }
     let repo = Repo.find(if std.os.target() is .Windows { full.replace("\\", "/") } else { full.clone() })?
