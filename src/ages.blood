@@ -148,7 +148,7 @@ pub struct Ages {
     now: i64
     /// Before 2.55 git counted a day back for `noon` in the morning whatever day was meant, and did not know `today`.
     old: bool
-    /// Looked up when it is needed. Most texts that say how long ago something was do without.
+    /// Looked up when it is needed.
     zone: Option<Zone> = .None
 }
 
@@ -319,7 +319,7 @@ priv fn Ages.pieces(mut a: Ages, t: i64) -> Pieces needs { std.sys.Env, std.sys.
         Pieces { shift: .Some(s), whole: .Some(t), ..Pieces.of(dates_civil(t + s.seconds)) }
     } catch {
         // Of a moment before 1970 git makes something too, but not here.
-        Unclear { why } => { if z.source is .File || t < 0 { fail Unclear { why } }; Pieces { whole: .Some(t), blank: true, ..Pieces.of(dates_civil(t)) } }
+        Unclear { why } => { if !z.leads_back() || t < 0 { fail Unclear { why } }; Pieces { whole: .Some(t), blank: true, ..Pieces.of(dates_civil(t)) } }
     }
 }
 
@@ -327,8 +327,7 @@ priv fn Ages.pieces(mut a: Ages, t: i64) -> Pieces needs { std.sys.Env, std.sys.
 priv fn Ages.back(mut a: Ages, mut p: Pieces, now: Pieces, ago: i64) -> i64 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unclear } {
     a.need_zone()
     let .Some(z) = a.zone else { fail Unclear { why: "no local time zone" } }
-    if !(z.source is .File) { if p.whole is .Some(t) {
-        // There and back is where it was, whatever the zone.
+    if z.leads_back() { if p.whole is .Some(t) {
         p = a.pieces(t - ago)?
         return t - ago
     } }

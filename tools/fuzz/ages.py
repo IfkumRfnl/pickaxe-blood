@@ -5,8 +5,8 @@ damaged ones, in many time zones, at moments drawn at random and often close to 
   ages.py --work DIR --trees TREE... [--seed N] [--rounds N]      TREE: a built checkout of git, of any version
   ages.py --work DIR --git GIT... [--seed N] [--rounds N]         with git itself, where there is no such tree, as on macOS and Windows
 
-`blood build pickaxe_fuzz.ages.main -o DIR/ages_fuzz` comes first. --how apple, clock or nowhere: see ages_fuzz.blood; the first two
-need a reference that has the C library of that system (--libc FILE.o, see tools/ages_ref.c).
+`blood build pickaxe_fuzz.ages.main -o DIR/ages_fuzz` comes first. --how apple, clock or hidden: see ages_fuzz.blood; they need a
+reference with the C library of that system: --libc FILE.o, see tools/ages_ref.c and tools/windows_time.c.
 
 A round is 20,000 texts in one zone. A `?` is where we ask git; how many those are is said at the end, by reason, and for the usual forms alone."""
 import argparse, collections, datetime, glob, os, random, re, subprocess, sys
@@ -34,13 +34,15 @@ SEPS = [" "] * 8 + ["."] * 5 + ["", "-", ",", ", ", "/", ":", "_", "T", "  ", "+
 
 
 class Maker:
-    def __init__(self, rng, now):
-        self.rng, self.now = rng, now
+    """Texts for a moment; `about`: with days around that one, and spans that lead there."""
+
+    def __init__(self, rng, now, about=None):
+        self.rng, self.now, self.about = rng, now, about
 
     def date(self, spread=None):
         """A day, mostly near now."""
         r = self.rng
-        t = self.now + r.randrange(-(spread or r.choice([5, 40, 400, 4000])) * 86400, r.choice([1, 15, 400]) * 86400)
+        t = (self.about or self.now) + r.randrange(-(spread or r.choice([5, 40, 400, 4000])) * 86400, r.choice([1, 15, 400]) * 86400)
         return datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=min(max(t, 0), 4102444799))
 
     def clock(self):
@@ -66,7 +68,10 @@ class Maker:
     def ago(self):
         r, unit = self.rng, self.rng.choice(UNITS)
         n = r.choice([1, 1, 2, 3, 5, 7, 10, 12, 14, 24, 30, 36, 48, 90, r.randrange(100), r.randrange(400)])
-        if r.random() < 0.15:
+        if self.about and self.about < self.now and r.random() < 0.8:
+            unit, long = r.choice(list(zip(UNITS, (1, 60, 3600, 86400, 604800, 2629746, 31556952))))
+            n = (self.now - self.about) // long + r.choice([0, 0, 1])
+        elif r.random() < 0.15:
             n = r.choice(NUMBERS + ["a"])
         sep = r.choice(". ")
         return "%s%s%s%s" % (n, sep if r.random() < 0.95 else "", unit + r.choice(["s", "s", ""]), r.choice([sep + "ago", ""]))
@@ -88,8 +93,8 @@ class Maker:
             d = self.date()
             return "%04d-%02d-%02d%s%s%s" % (d.year, d.month, d.day, r.choice("T  "), "%02d:%02d%s" % (d.hour, d.minute, r.choice(["", ":%02d" % d.second])), r.choice(["", "", "Z", self.zone()]))
         if k < 0.95:
-            return "@%d" % r.choice([self.now - r.randrange(10 ** 8), r.randrange(4 * 10 ** 9)]) + r.choice(["", "", " +0000", " -0730"])
-        return "%d" % (self.now - r.randrange(10 ** 8))
+            return "@%d" % r.choice([(self.about or self.now) - r.randrange(10 ** 8), self.about or r.randrange(4 * 10 ** 9)]) + r.choice(["", "", " +0000", " -0730"])
+        return "%d" % ((self.about or self.now) - (0 if self.about else r.randrange(10 ** 8)))
 
     def case(self, w):
         return self.rng.choice([w, w, w.lower(), w.lower(), w.upper()])
@@ -203,7 +208,7 @@ def main():
         rng = random.Random(seed)
         name = o.zone if o.zone is not None else rng.choice(every) if every else ZONES[seed % len(ZONES)] if rng.random() < 0.8 else rng.choice(ODD_ZONES)
         if os.name == "nt": name = None
-        first = 1230000000 if o.how == "clock" else 0
+        first = 1230000000 if o.how in ("clock", "hidden") else 0
         edges = [t for t in changes(name) if t > first] if name else []
         cases, usual = [], []
         few = [moment(rng, edges, 1) for _ in range(12)]
@@ -240,8 +245,9 @@ def main():
         os.remove(path)
     print("%d comparisons, %d different; usual forms: %d known here, %d asked" % (count, wrong, plain["known"], plain["asked"]))
     for why, n in whys.most_common(): print("%9d %s" % (n, why))
-    if count and sum(whys.values()) > count * 0.9 and o.how != "nowhere": print("nearly everything was asked from git"); wrong += 1
+    if count and sum(whys.values()) > count * 0.9 and o.how != "hidden": print("nearly everything was asked from git"); wrong += 1
     sys.exit(1 if wrong else 0)
 
 
-main()
+if __name__ == "__main__":
+    main()

@@ -35,6 +35,8 @@ pub enum ZoneSource {
     File
     /// Windows, which has no such file: `zone_offset` knows the rules of this year.
     Clock
+    /// Windows with a zone that is not known here. But there each moment has a local time of its own, together with whether it is summer.
+    Hidden
     Nowhere
 }
 
@@ -58,8 +60,7 @@ pub fn Zone.find(now: i64, apple: bool) -> Zone needs { std.sys.Env, std.sys.Fs,
     let name = std.sys.Env.var("TZ")
     if std.os.target() is .Windows {
         // What stands in `TZ` there goes by rules of its own.
-        if name is .Some(_) || (try zone_asked(now)) is .Err(_) { return Zone.nowhere(now) }
-        return Zone { source: .Clock, now }
+        return Zone { source: if name is .Some(_) || (try zone_asked(now)) is .Err(_) { .Hidden } else { .Clock }, now }
     }
     let z = Zone.named(name, now)
     z.apple = apple
@@ -71,6 +72,10 @@ pub fn Zone.find(now: i64, apple: bool) -> Zone needs { std.sys.Env, std.sys.Fs,
     }
     z
 }
+
+/// Whether `mktime` always leads back to the moment that a local time was read from. Elsewhere it may not, if the clocks were set back
+/// and that was not the end of a summer.
+pub fn Zone.leads_back(z: Zone) -> bool { z.source is .Clock | .Hidden }
 
 /// What `localtime_r` finds for a value of `TZ`.
 priv fn Zone.named(name: Option<str>, now: i64) -> Zone needs { std.sys.Env, std.sys.Fs } {
@@ -88,14 +93,14 @@ priv fn Zone.named(name: Option<str>, now: i64) -> Zone needs { std.sys.Env, std
     Zone.ruled(if text.is_empty() || text == "UTC" || text == "GMT" || text == "Etc/UTC" { "UTC0" } else { text }, now)
 }
 
-priv fn Zone.ruled(text: [u8], now: i64) -> Zone {
+fn Zone.ruled(text: [u8], now: i64) -> Zone {
     let rule = zone_rule(text)
     if rule is .None { return Zone.nowhere(now) }
     Zone { source: .File, now, rule }
 }
 
 /// Reads a file as `zic` writes it. One of the first version, one with leap seconds and a damaged one are not known here.
-priv fn Zone.read(move d: Vec<u8>, now: i64) -> Zone {
+fn Zone.read(move d: Vec<u8>, now: i64) -> Zone {
     let start = zone_part_end(d, 0, 4)
     if start == 0 || d[4] < '2' { return Zone.nowhere(now) }
     let end = zone_part_end(d, start, 8)
@@ -226,7 +231,7 @@ priv fn Change.moment(c: Change, year: i64, ahead: i64) -> i64 {
     day * 86400 + c.at - ahead
 }
 
-priv fn ZoneRule.shift(r: ZoneRule, t: i64) -> Shift {
+fn ZoneRule.shift(r: ZoneRule, t: i64) -> Shift {
     let .Some(begin) = r.begin else { return Shift { seconds: r.usual, summer: false } }
     let .Some(end) = r.end else { return Shift { seconds: r.usual, summer: false } }
     let year = dates_civil(t).year
@@ -258,7 +263,7 @@ pub fn Zone.shift(z: Zone, t: i64) -> Shift needs { std.sys.Clock } fails { Uncl
             if dates_civil(t).year != dates_civil(z.now).year || dates_civil(t + here).year != dates_civil(z.now + here).year { fail Unclear { why: "the time zone of another year" } }
             Shift { seconds: zone_asked(t)?, summer: false }
         }
-        .Nowhere => fail Unclear { why: "no local time zone" },
+        .Hidden | .Nowhere => fail Unclear { why: "no local time zone" },
     }
 }
 
@@ -297,7 +302,7 @@ pub fn Zone.moment(z: Zone, wall: i64, like: Option<Shift>) -> i64 needs { std.s
         for near in [t - 86400, t, t + 86400] { if z.shift(near)?.seconds != ahead { fail Unclear { why: "a time near a change of the clocks" } } }
         return t
     }
-    if z.source is .Nowhere { fail Unclear { why: "no local time zone" } }
+    if !(z.source is .File) { fail Unclear { why: "no local time zone" } }
     let found: Vec<(i64, Shift)> = []
     z.try_shift(wall, z.shifts, mut found)
     if z.rule is .Some(r) { z.try_shift(wall, [Shift { seconds: r.usual, summer: false }, Shift { seconds: r.summer, summer: true }], mut found) }

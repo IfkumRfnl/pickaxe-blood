@@ -7,7 +7,7 @@ changed-path filters."""
 import os, random, re, shutil, subprocess, sys, tempfile, time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-import pager, prints
+import ages, pager, prints
 from common import middle, plain_copy
 PK,repo,limit,rng=os.path.abspath(sys.argv[1]),sys.argv[2],float(sys.argv[3]),random.Random(int(sys.argv[4])); GIT=shutil.which("git"); C=Counter()
 T=tempfile.mkdtemp(prefix="few-"); g=lambda *a: subprocess.run([GIT,"-C",repo,*a],capture_output=True).stdout.decode("utf8","replace")
@@ -29,6 +29,10 @@ STRETCH,UNDER="--stretch" in sys.argv,"--under-paths" in sys.argv; days=[int(x) 
 def stretch():
     tip=rng.choice(["HEAD","HEAD","HEAD~%d"%rng.randint(1,2500),"HEAD~%d^2"%rng.randint(1,300)]); n=rng.choice([1,2,5,5,20,20,60,60,200,200,600])
     day=rng.choice(days); long=rng.choice([3600,86400,86400*7,86400*40])
+    # Dates as people write them, near that of a commit, and how long ago it was.
+    text=lambda t: ages.Maker(rng,int(time.time()),t).usual()
+    if rng.random()<.35:
+        return rng.choice([["--since="+text(rng.choice(days[:n+1]))],["--since="+text(rng.choice(days[:n+1]))],["--after="+text(day),"--before="+text(day+long)],["--since="+text(day),"--until="+text(day+long),"--since="+text(day)],["--until="+text(day),"-n%d"%rng.choice([1,3,20])]])
     return rng.choice([["%s~%d..%s"%(tip,n,tip)]]*5+[["^%s~%d"%(tip,n),tip],["%s~%d..%s"%(tip,n,tip),"HEAD~3"],["%s..%s"%(tip,"HEAD~%d"%n)],["%s~%d...%s"%(tip,n,tip)],["--since=@%d"%rng.choice(days[:n+1])],["--since=@%d"%day,"--until=@%d"%(day+long)],
         ["--since=@%d"%day,"HEAD~%d.."%n],["--all","--not",tip+"~%d"%n],["%s^!"%tip]])
 def q():
@@ -69,6 +73,7 @@ WAYS=[{},{},{},{"PICKAXE_BATCH":"1"},{"PICKAXE_BATCH":"5","PICKAXE_GLANCE":"1","
 def asked():   # a part of them in a pager, with its settings
     a,e=q(),middle(rng) if rng.random()<.35 else rng.choice(WAYS); more,items=pager.some(rng)
     if more or items: k=a.index("--") if "--" in a else len(a); a[k:k]=[os.fsdecode(x) for g in pager.options(rng) for x in g]
+    if STRETCH: e={**e,"TZ":rng.choice(ages.ZONES[:12]+ages.ODD_ZONES)}
     return a,{**e,**more,**prints.config_variables(items)},rng.choice([repo,PLAIN])
 if STRETCH or UNDER:
     PRICES=[{"PICKAXE_PRICE":str(p)} for p in (1,20,100,100,300,5000)]; WAYS=[{},{},*PRICES,*({**p,"PICKAXE_LOOK":"1","PICKAXE_BET":"1","PICKAXE_GLANCE":"1"} for p in PRICES)]

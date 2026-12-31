@@ -1,7 +1,7 @@
 /// Says what we make of the texts for `--since` that `tools/fuzz/ages.py` has made up, a number for each or a `?` and why git is asked.
 namespace pickaxe_fuzz.ages
 
-/// `ages VERSION CASES [HOW]`: HOW is `apple` for the ways of macOS, `clock` for those of Windows, `nowhere` for a zone that nobody knows.
+/// `ages VERSION CASES [HOW]`: HOW is `apple` for the ways of macOS, `clock` and `hidden` for those of Windows, without and with a TZ.
 pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError } {
     let args = std.os.args()
     let version = std.num.parse_u64(args[0]) ?? 0
@@ -16,7 +16,7 @@ pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fa
         let zone: Option<pickaxe.Zone> = .None
         if how == "apple" { zone = .Some(pickaxe.Zone.find(now, true)) }
         if how == "clock" { zone = .Some(pickaxe.Zone { source: .Clock, now }) }
-        if how == "nowhere" { zone = .Some(pickaxe.Zone.nowhere(now)) }
+        if how == "hidden" { zone = .Some(pickaxe.Zone { source: .Hidden, now }) }
         try { out.push_i64(pickaxe.Ages.read(d[blank + 1..end], now, version, move zone)?) } catch { pickaxe.Unclear { why } => { out.push_str("? $why") } }
         out.push_byte('\n')
         at = end + 1
