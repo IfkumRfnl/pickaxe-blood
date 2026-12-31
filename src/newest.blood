@@ -507,7 +507,7 @@ priv fn may_look(q: Query, question: Question, way: str) -> bool {
     let whole = is_whole(q, question)
     if q.reverse && !whole && (q.max_count <= 0 || q.max_count > 256 || !q.git_does.is_empty()) { return false }
     // A stretch of the history is looked through to its end, and then all hits are there for git to show or to drop.
-    (way.is_empty() || way == "newest") && (whole || !q.git_drops || q.by_letter) && (whole || q.max_count > 0 || q.git_does.is_empty()) && question.bases_of.len() == 0 && question.tip_flags.len() > 0 && !(q.full_diff && !question.limits.is_empty())
+    (way.is_empty() || way == "newest") && (whole || !q.git_drops || q.by_letter) && (whole || q.max_count > 0 || q.git_does.is_empty()) && question.tip_flags.len() > 0 && !(q.full_diff && !question.limits.is_empty())
 }
 
 /// Answers a question from the newest commits, if there are enough hits among them.

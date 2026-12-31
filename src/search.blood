@@ -204,8 +204,6 @@ pub struct Question {
     /// The commits to start from, 20 bytes each, with their flags for the walk.
     tip_ids: Vec<u8>
     tip_flags: Vec<u8>
-    /// Always empty: what the two sides of `A...B` have in common is among the commits above.
-    bases_of: Vec<(u64, u64)>
     /// Commits that were read on the way to these, and what some of them hold, see [[Named]].
     passed: Vec<u8>
     notes: Vec<u8>
@@ -362,8 +360,8 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     let scope = if q.full_diff { PathSpec.none() } else { limits.clone() }
     scope.within = q.shape.more.within.clone()
     watch.lap("question")
-    let Named { ids: tip_ids, flags: tip_flags, sides: bases_of, passed, notes, names, .. } = move named
-    Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, bases_of: move bases_of, passed: move passed, notes: move notes, names: move names, limits: move limits, walk, scope, sieve: .None }
+    let Named { ids: tip_ids, flags: tip_flags, passed, notes, names, .. } = move named
+    Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, passed: move passed, notes: move notes, names: move names, limits: move limits, walk, scope, sieve: .None }
 }
 
 /// Answers a question with the index, and with the history of the whole repository.
