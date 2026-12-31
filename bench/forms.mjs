@@ -1,0 +1,196 @@
+// node bench/forms.mjs REPO... [options]      every usual way to write `git log -S`, against git: where is git still faster?
+//
+//   --program P --git G     the two programs (default: PICKAXE or pickaxe, GIT or git)
+//   --against P             an older build of the program in the place of git: what has become slower?
+//   --only RE               only forms that match
+//   --words common,rare     which words (default common; there are common, medium, rare), --look S,G (default S)
+//   --index full,none       with a full index, without one, or both (default)
+//   --rounds N              how often a form is run where git looks ahead (default 7)
+//   --locale NAME           LC_ALL (default C)
+//   --all                   print every form, not only those where git is ahead
+//   --json FILE             everything that was measured
+//
+// Each form runs once with both programs. Where git is ahead, or nearly, it runs again, in turns, and the median counts: until the
+// last byte and until the first one. Outputs and exit codes are compared, except where git was stopped because it took far longer.
+// Only what is more than noise is printed: a tenth and a millisecond. With the reason, where the program hands the search to git.
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const argv = process.argv.slice(2);
+const take = (name, usual) => {
+  const i = argv.indexOf(name);
+  return i < 0 ? usual : argv.splice(i, 2)[1];
+};
+const flag = (name) => argv.includes(name) && Boolean(argv.splice(argv.indexOf(name), 1));
+const which = (name) => (name.includes("/") || name.includes("\\") ? path.resolve(name) : name);
+const exe = which(take("--program", process.env.PICKAXE ?? "pickaxe"));
+const git = which(take("--git", process.env.GIT ?? "git"));
+const against = take("--against", "");
+const only = new RegExp(take("--only", ""));
+const words = take("--words", "common").split(",");
+const looks = take("--look", "S").split(",");
+const states = take("--index", "full,none").split(",");
+const rounds = Number(take("--rounds", 7));
+const locale = take("--locale", "C");
+const json = take("--json", "");
+const all = flag("--all");
+
+const base = {
+  ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|PICKAXE|LC_|LANG|TZ|COLUMNS|TERM$|PAGER)/.test(k))),
+  GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull, LC_ALL: locale, TZ: "UTC",
+};
+if (path.isAbsolute(git)) base.PATH = path.dirname(git) + path.delimiter + process.env.PATH;
+const said = (dir, ...args) => spawnSync(git, ["-C", dir, ...args], { env: base, maxBuffer: 1 << 30 }).stdout.toString("latin1");
+const lines = (text) => text.split("\n").filter(Boolean);
+
+/** Words, people and paths of a repository, by rules. */
+function about(dir) {
+  const count = (list) => { const m = new Map(); for (const x of list) m.set(x, (m.get(x) ?? 0) + 1); return m; };
+  const sorted = (m) => [...m].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
+  // The words that the newest 400 commits have added, by the number of commits.
+  const patches = said(dir, "log", "--no-merges", "-n400", "--format=%x00", "-p", "-U0", "--no-ext-diff", "--no-textconv").split("\0").slice(1);
+  const added = patches.map((p) => new Set(lines(p.slice(0, 200_000)).filter((l) => /^\+(?!\+\+ )/.test(l) && l.length < 400).join("\n").match(/[A-Za-z_][A-Za-z0-9_]{3,24}/g) ?? []));
+  const by = sorted(count(added.flatMap((s) => [...s])));
+  const near = (n, from) => (by.filter(([, k]) => k === n)[from] ?? by.at(-1))[0];
+  const people = sorted(count(lines(said(dir, "log", "--no-merges", "-n3000", "--format=%an")))).filter(([n]) => /^[\w .-]{4,}$/.test(n));
+  const files = count(lines(said(dir, "log", "--no-merges", "-n1000", "--format=", "--name-only")).filter((f) => /^[\w./-]+$/.test(f)));
+  const here = new Set(lines(said(dir, "ls-tree", "-r", "--name-only", "HEAD")));
+  const file = sorted(files).find(([f]) => here.has(f) && /\.(c|h|js|ts|tsx|rs|rb|sh|blood|py|md)$/.test(f))[0];
+  const tops = sorted(count([...here].filter((f) => f.includes("/")).map((f) => f.split("/")[0])));
+  const folders = sorted(count([...here].flatMap((f) => { const p = path.posix.dirname(f); return p === "." ? [] : [p]; }))).filter(([, n]) => n >= 8 && n <= 60);
+  const busy = sorted(new Map(folders.map(([f]) => [f, sorted(files).reduce((sum, [name, n]) => sum + (path.posix.dirname(name) === f ? n : 0), 0)])));
+  const ext = path.extname(file);
+  return {
+    common: "error", medium: near(6, 0), rare: near(1, 7),
+    author: people[0]?.[0] ?? "nobody", quiet: (people.find(([, n]) => n <= 3) ?? people.at(-1))?.[0] ?? "nobody",
+    file, folder: tops[0]?.[0] ?? ".", small: busy[0]?.[0] ?? tops.at(-1)?.[0] ?? ".", ext,
+    merge: said(dir, "log", "--merges", "-n1", "--format=%H").trim(), dates: lines(said(dir, "log", "-n400", "--format=%ct")).map(Number),
+  };
+}
+
+/** The forms. `w` is -S or -G with its word. */
+function formsOf(w, x) {
+  const day = (n) => new Date(x.dates[Math.min(n, x.dates.length - 1)] * 1000).toISOString().slice(0, 10);
+  const o = "--oneline";
+  const list = [
+    // As people and their agents type it.
+    [w, "-n1"], [w, "-n3"], [w, "-n20"], [w, o, "-n5"], [w, "--format=%h %ad %s", "--date=short", "-n5"], [w, "--format=%H", "-n3"], [w, "--all", o, "-n5"], [w, "--format=%h %ad %an %s", "--date=iso", "-n3"],
+    [w, o, "-n5", "--", x.file], [w, o, "-n5", "--", x.small], [w, o, "-n5", "--", x.folder], [w, o, "|head -5"], [w, "--format=%h %ad %s", "--date=short", "|head -5"], [w, o, "--all", "|head -5"], [w, o, "--", x.file, "|head -5"], [w, "-p", "|head -20"],
+    [w, "-p", "-n1"], [w, "-p", "-n5"], [w, "--stat", "-n3"], [w, "--name-only", "-n3"], [w, "--name-status", "-n3"], [w, "-i", "-n3"], [w, "--reverse", o, "HEAD~30.."],
+    // Which commits: messages and people.
+    [w, "-n3", `--author=${x.author}`], [w, "-n1", `--author=${x.author}`], [w, "-n20", `--author=${x.author}`], [w, "-n3", `--author=${x.quiet}`], [w, "-n3", "--author=nobodyhere"], [w, "-n3", `--committer=${x.author}`],
+    [w, "-n3", "--grep=fix"], [w, "-n3", "--grep=fix", "-i"], [w, "-n3", "-E", "--grep=fix|bug"], [w, "-n3", "-F", "--grep=fix("], [w, "-n3", "--invert-grep", "--grep=fix"], [w, "-n3", "--grep=fix", `--author=${x.author}`], [w, "-n3", "--all-match", "--grep=fix", "--grep=the"],
+    [w, "-n3", "--grep=fix", "--all"], [w, "-n3", `--author=${x.author}`, "-p"], [w, "-n3", `--author=${x.author}`, "--stat"], [w, "-n3", `--author=${x.author}`, "--", x.file], [w, "-n3", `--author=${x.author}`, "--", x.folder], [w, `--author=${x.author}`, o, "HEAD~50.."],
+    [w, `--author=${x.author}`, o, "|head -5"], [w, "--grep=fix", o, "|head -5"], [w, "-n3", "-P", "--grep=fix\\b"], [w, "-n3", `--author=${x.author}`, "--reverse"], [w, "-n3", "--no-merges", `--author=${x.author}`], [w, "--author=nobodyhere", o, "HEAD~200.."],
+    // By what has changed.
+    [w, "-n3", "--diff-filter=A"], [w, "-n1", "--diff-filter=A", o], [w, "-n3", "--diff-filter=M"], [w, "-n3", "--diff-filter=D"], [w, "-n3", "--diff-filter=d"], [w, "-n3", "--diff-filter=AM", "--name-status"], [w, "-n3", "--diff-filter=R"], [w, "--diff-filter=A", o, "|head -5"], [w, "-n3", "--diff-filter=A", "--", x.folder],
+    // Stretches.
+    [w, o, "HEAD~5.."], [w, o, "HEAD~30.."], [w, o, "HEAD~200.."], [w, o, "HEAD~3..."], [w, o, "HEAD~20...HEAD~5"], [w, "HEAD^!"], [w, "HEAD^@", "-n2"], [w, "HEAD^-"], [w, "HEAD", "^HEAD~8"], [w, "-n3", "--not", "HEAD~20", "--not", "HEAD"], [w, "-n3", "HEAD~100"],
+    [w, o, "--reverse", "HEAD~5.."], [w, o, "--reverse", "HEAD~200.."], [w, "-p", "HEAD~5.."], [w, o, "HEAD~5..", "--", x.folder], [w, o, "HEAD~20...", "--", x.folder], [w, "-n3", "--reverse"], [w, "-n3", "--skip=5"],
+    [w, "-n3", "--branches"], [w, "-n3", "--tags"], [w, "-n3", "--remotes"], [w, "-n3", "--glob=heads/*"], [w, "-n3", "--branches=m*"], [w, "-n3", "--remotes=origin/m*"], [w, "-n3", "--exclude=refs/remotes/*", "--all"], [w, "-n3", "HEAD", "--not", "--remotes"],
+    // Dates.
+    [w, o, `--since=${day(20)}`], [w, o, "--since=2.weeks"], [w, o, "--since=1 month ago"], [w, o, "--since=yesterday"], [w, "-n3", `--until=${day(100)}`], [w, o, `--after=${day(60)}`, `--before=${day(30)}`], [w, o, `--since=${day(20)} 12:00`], [w, o, "--reverse", `--since=${day(20)}`],
+    [w, "-n3", "--since=1.year"], [w, "-n3", `--since=@${x.dates[50]}`], [w, "-n3", `--since=${day(200)}`, `--author=${x.author}`], [w, o, "--since=3.days", "--all"],
+    // What is shown, and how.
+    [w, "-n3", "--raw"], [w, "-n3", "--numstat", "--summary"], [w, "-n3", "--shortstat"], [w, "-n3", "--patch-with-stat"], [w, "-n3", "-p", "-U0"], [w, "-n3", "-p", "--color=always"], [w, "-n3", "-p", "-M20%"], [w, "-n3", "--no-renames", "--name-status"], [w, "-n3", "-z", "--name-only"], [w, "-n3", "--pickaxe-all", "--name-only"],
+    [w, "-n3", "--pickaxe-regex"], [w, "-n3", "--decorate"], [w, "-n3", "--format=%an%d"], [w, "-n3", "--no-merges"], [w, "-n3", "--merges"], [w, "-n3", "--first-parent"], [w, "-n3", "--first-parent", "-m"], [w, "-n3", "-p", "--word-diff"], [w, "-n3", "-p", "--color-words"], [w, "-n3", "-p", "-W"],
+    [w, "-n3", "--dirstat"], [w, "-n3", "--format=%(trailers)"], [w, "-n3", "--format=%(trailers:key=Signed-off-by)"], [w, "-n3", "--notes"], [w, "-n3", "--no-notes"], [w, "-n3", "-p", "-w"], [w, "-n3", "-p", "-b"], [w, "-n3", "-p", "--ignore-blank-lines"], [w, "-n3", "-p", "--submodule"], [w, "-n3", "-p", "-C"],
+    [w, "-n3", "-p", "-R"], [w, "-n3", "--cc"], [w, "-n3", "-c"], [w, "-n3", "-m"], [w, "-n3", "-m", "-p"], [w, "-n3", "-p", "--binary"], [w, "-n3", "-p", "--full-index"], [w, "-n3", "-p", "--histogram"], [w, "-n3", "-p", "--relative"], [w, "-n3", "--exit-code"], [w, "-n3", "--show-signature"], [w, "-n3", "-p", "--ext-diff"],
+    [w, "-n3", "--parents", o], [w, "-n3", "--children", o], [w, "-n3", "--left-right", "HEAD~4..."], [w, "-n3", "--source", "--all"], [w, "-n3", "--cherry-pick", "HEAD~4..."], [w, "-n3", "--boundary", "HEAD~20.."], [w, "-n3", "-p", "--output-indicator-new=>"], [w, "-n3", "--stat", "--graph", o],
+    // The order, and other walks.
+    [w, "-n3", "--graph"], [w, "-n3", "--graph", o], [w, o, "--graph", "|head -5"], [w, o, "--graph", "--all", "-n5"], [w, "-n3", "--topo-order"], [w, "-n3", "--date-order"], [w, "-n3", "--author-date-order"], [w, "-n3", "-g"], [w, "-n3", "--simplify-by-decoration"],
+    [w, "-n3", "--follow", "--", x.file], [w, "-n3", "--full-history", "--", x.file], [w, "-n3", "--simplify-merges", "--", x.file], [w, "-n3", "--ancestry-path", "HEAD~30.."], [w, "-n3", `-L1,5:${x.file}`], [w, "-n3", "--full-diff", "--", x.file], [w, "-n3", "--", ":!docs"], [w, "-n3", "--", `*${x.ext}`], [w, "-n3", "--", ":(glob)**/*.md"],
+  ];
+  if (x.merge) list.push([w, "-p", `${x.merge}^!`], [w, o, `${x.merge}^1..${x.merge}`], [w, o, `${x.merge}^1...${x.merge}^2`]);
+  return list;
+}
+
+/** Runs one search; the time until the first byte and until the end in ms. A `|head -5` at the end is a pipe of its own. */
+function once(cmd, args, cwd, env, limit) {
+  const pipe = args.at(-1).startsWith("|") ? args.at(-1) : "";
+  const own = pipe ? args.slice(0, -1) : args;
+  const [file, rest] = pipe ? ["sh", ["-c", `"$0" "$@" ${pipe}`, cmd, ...own]] : [cmd, own];
+  return new Promise((done, fail) => {
+    const start = process.hrtime.bigint();
+    const ms = () => Number(process.hrtime.bigint() - start) / 1e6;
+    let first = -1, late = false, err = "";
+    const sum = createHash("sha256");
+    const p = spawn(file, rest, { cwd, env, stdio: ["ignore", "pipe", "pipe"], detached: Boolean(pipe) });
+    const timer = setTimeout(() => { late = true; try { pipe ? process.kill(-p.pid, "SIGKILL") : p.kill("SIGKILL"); } catch { /* gone */ } }, limit);
+    p.stdout.on("data", (d) => { if (first < 0) first = ms(); sum.update(d); });
+    p.stderr.on("data", (d) => { err += d; });
+    p.on("error", fail);
+    p.on("close", (code) => { clearTimeout(timer); const all = ms(); done({ all, first: first < 0 ? all : first, late, err, answer: `${code} ${sum.digest("hex")}` }); });
+  });
+}
+
+const median = (list) => [...list].sort((a, b) => a - b)[list.length >> 1];
+const num = (x) => (x < 9.95 ? x.toFixed(1) : String(Math.round(x))).padStart(6);
+const ahead = (ours, theirs) => ours > theirs * 1.1 && ours - theirs > 1;
+const record = [];
+let wrong = 0;
+const other = against ? which(against) : "";
+for (const dir of argv.map((d) => path.resolve(d))) {
+  const x = about(dir);
+  const temp = mkdtempSync(path.join(process.env.FORMS_TMP ?? os.tmpdir(), "forms-"));
+  const env = {};
+  for (const who of ["ours", ...(other ? ["other"] : [])]) for (const state of states) {
+    const cache = path.join(temp, who, state);
+    mkdirSync(cache, { recursive: true });
+    env[who + state] = { ...base, PICKAXE_CACHE_DIR: cache, ...(state === "none" ? { PICKAXE_NO_INDEX: "1" } : {}) };
+    // The index as one search of the whole history leaves it, and what is noted about git.
+    for (const refs of [["--all"], []]) spawnSync(who === "ours" ? exe : other, ["log", "-Szq_no_such_word", ...refs], { cwd: dir, env: env[who + state], maxBuffer: 1 << 30 });
+  }
+  const rows = [];
+  for (const look of looks) for (const word of words) for (const form of formsOf(`-${look}${x[word]}`, x)) {
+    const label = form.join(" ");
+    if (!only.test(label)) continue;
+    const times = {};
+    let answer = null, reason = null;
+    const run = async (who, state, limit) => {
+      const args = ["log", ...form];
+      const r = who === "git" ? await once(git, args, dir, base, limit) : await once(who === "ours" ? exe : other, args, dir, env[who + state], limit);
+      const t = (times[who + (who === "git" ? "" : state)] ??= { all: [], first: [], late: false });
+      if (r.late) { t.late = true; t.all.push(limit); t.first.push(limit); return r; }
+      t.all.push(r.all); t.first.push(r.first);
+      // Of what `head` cut off nobody knows who ended how.
+      const got = form.at(-1).startsWith("|") ? r.answer.split(" ")[1] : r.answer;
+      if (answer === null) answer = got;
+      else if (answer !== got) { wrong++; console.log(`DIFFERENT in ${path.basename(dir)}: git log ${label}   (${who} ${state})`); }
+      return r;
+    };
+    const rival = other ? "other" : "git";
+    let slowest = 0;
+    for (const s of states) slowest = Math.max(slowest, (await run("ours", s, 30_000)).all);
+    // Whoever takes three times as long has lost, and need not be waited for.
+    const limit = Math.max(slowest * 3, 400);
+    for (const s of other ? states : [""]) await run(rival, s, limit);
+    const key = (s) => (other ? `other${s}` : "git");
+    const close = (s) => times["ours" + s].all[0] > times[key(s)].all[0] * 0.9 || times["ours" + s].first[0] > times[key(s)].first[0] * 0.9;
+    if (states.some(close)) for (let k = 1; k < rounds; k++) {
+      for (const s of other ? states : [""]) await run(rival, s, limit * 2);
+      for (const s of states) await run("ours", s, 30_000);
+    }
+    for (const s of states) {
+      const [a, g] = [times["ours" + s], times[key(s)]];
+      const row = { repo: path.basename(dir), form: label, index: s, git: [median(g.all), median(g.first)], ours: [median(a.all), median(a.first)], late: g.late, runs: a.all.length };
+      row.behind = !g.late && (ahead(row.ours[0], row.git[0]) || ahead(row.ours[1], row.git[1]));
+      if (row.behind || all) {
+        reason ??= (await once(exe, ["log", ...form.filter((f) => !f.startsWith("|"))], dir, { ...env["ours" + s], PICKAXE_NO_GIT: "1" }, 2000)).err.match(/handed to git: (.*)/)?.[1] ?? "";
+        row.why = reason;
+      }
+      rows.push(row);
+      record.push(row);
+    }
+  }
+  const shown = rows.filter((r) => r.behind || all).sort((a, b) => b.ours[0] / b.git[0] - a.ours[0] / a.git[0]);
+  const behind = rows.filter((r) => r.behind).length;
+  console.log(`\n${path.basename(dir)}: ${other ? "the other" : "git"} is ahead in ${behind} of ${rows.length}   (medium ${x.medium}, rare ${x.rare}, ${x.author}, ${x.quiet}, ${x.file}, ${x.small})`);
+  for (const r of shown) console.log(`${(r.ours[0] / r.git[0]).toFixed(2).padStart(6)}  ${r.form.padEnd(58)} ${r.index}  ${other ? "other" : "git"} ${num(r.git[0])} /${num(r.git[1])}${r.late ? "+" : " "}  ours ${num(r.ours[0])} /${num(r.ours[1])}  ${r.why ? `-> git: ${r.why}` : ""}`);
+  rmSync(temp, { recursive: true, force: true });
+}
+if (json) writeFileSync(json, JSON.stringify(record, null, 1));
+process.exit(wrong ? 1 : 0);
