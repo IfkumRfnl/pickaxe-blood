@@ -734,6 +734,7 @@ priv fn Finder.go(
     // How often a batch, or a part of one, ends early for the sake of one large commit. Whoever wants all hits gains nothing by it but the
     // first line.
     let cuts: u64 = if q.max_count < 0 { 2 } else { MOST_CUTS }
+    let asks = st.sizes.asks
     while at < commits.len() {
         let end = std.num.min(at + (if at == 0 && early > 0 { early } else { size }), commits.len())
         let cut = if f.unkept.len() > 0 && cuts > 0 && !q.reverse && (q.max_count >= 0 || f.sure < ENDLESS) { f.cover(h, limits)?; f.stops_before_unkept(h, commits, at, end) } else { end }
@@ -754,7 +755,7 @@ priv fn Finder.go(
             let end = std.num.min(from + step, batch.len())
             // The lists of files are there only once somebody has asked for them, which nobody does where a rare text has no hits.
             let listed = index.whole || index.segments.len() == 0
-            let part = batch[from..(if shower is .Some(s) { if listed && cuts > 0 && s.shown < ENDLESS.to_i64() && !q.reverse { f.stops_before(h, st, mut r, batch, from, end) } else { end } } else { end })]
+            let part = batch[from..(if shower is .Some(s) { if listed && cuts > 0 && s.shown < ENDLESS.to_i64() && !q.reverse { f.stops_before(h, st, mut r, batch, from, end, mut asks) } else { end } } else { end })]
             if part.len() < end - from { cuts -= 1 }
             from += part.len()
             if part.len() == step { step *= 4 }
@@ -808,7 +809,7 @@ priv fn Finder.stops_before_unkept(f: Finder, h: History, commits: [u32], from: 
 
 /// How far to go in one go from here, so that no hit has to wait for a commit behind it that takes long to judge: one with many files that
 /// came and went, and so may have moved, and a lot in them. Many small ones are compared in no time.
-priv fn Finder.stops_before(f: Finder, h: History, st: Store, mut r: Reader, batch: [u32], from: u64, end: u64) -> u64 needs { std.sys.Fs } {
+priv fn Finder.stops_before(f: Finder, h: History, st: Store, mut r: Reader, batch: [u32], from: u64, end: u64, mut asks: u64) -> u64 needs { std.sys.Fs } {
     if !f.case.options.renames { return end }
     let many = st.sizes.moved
     let pairs: Vec<u8> = []
@@ -824,6 +825,8 @@ priv fn Finder.stops_before(f: Finder, h: History, st: Store, mut r: Reader, bat
         for k in 0..pairs.len() / 12 {
             let (old, new) = (nth(pairs, k * 3 + 1), nth(pairs, k * 3 + 2))
             if (old != 0 && new != 0) || ((old | new) >> BLOB_BITS) == MODE_GITLINK { continue }
+            if asks == 0 { return i }
+            asks -= 1
             // One that is missing counts for nothing. The search may well end before it.
             bytes += try { r.size_of(st, h.blobs.id(((old | new) & BLOB_MASK).to_u64()))? } catch { Handoff { .. } => 0 }
             if bytes >= st.sizes.bulk { return i }

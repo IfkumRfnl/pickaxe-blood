@@ -311,6 +311,11 @@ layer Shown(gate: std.sync.Shared<std.sync.Mutex<Gate>>): std.sys.Stdio needs { 
         say_warning(gate)
         if !std.sync.Shared.with_mutex(gate, { mut d => d.pass(bytes, false) }) { std.sys.Stdio.write_out(bytes)? }
     }
+    // Without this one, what is printed while an index is being written would go past the pager.
+    fn write_out_no_sigpipe(bytes: [u8]) fails { std.sys.IoError } {
+        say_warning(gate)
+        if !std.sync.Shared.with_mutex(gate, { mut d => d.pass(bytes, false) }) { std.sys.Stdio.write_out_no_sigpipe(bytes)? }
+    }
     fn write_err_bytes(all: [u8]) fails { std.sys.IoError } {
         // A git that takes over begins with the warning once more.
         let bytes = all[std.sync.Shared.with_mutex(gate, { mut d => d.repeated(all) })..]
