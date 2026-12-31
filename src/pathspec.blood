@@ -150,6 +150,8 @@ priv fn PathItem.fits(i: PathItem, pattern: [u8], text: [u8], skip: u64) -> bool
 /// Whether this one limit covers the file, as `do_match` in git's tree-walk.c decides it.
 priv fn PathItem.covers(i: PathItem, path: [u8], link: bool) -> bool {
     let n = i.text.len()
+    // Most paths are somewhere else, and with a plain limit one byte tells for most of them.
+    if i.plain == n && n > 0 && !link && (path.len() < n || (path[n - 1] != i.text[n - 1] && !i.fold)) { return false }
     let base = path.len()
     while base > 0 && path[base - 1] != '/' { base -= 1 }
     let name = path.len() - base

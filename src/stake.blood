@@ -68,6 +68,11 @@ priv fn share(there: u64, slow: bool, z: Sizes) -> (u64, u64) {
     if slow { (std.num.min(there / 3, z.look * 8), std.num.min(there, z.look * 32)) } else { (std.num.min(there / 8, z.look * 3), std.num.min(there / 2, z.look * 8)) }
 }
 
+/// What it takes to go through all commits where neither a graph nor an index knows them, for each object in the packs. One in seven is a
+/// commit, and it has to be unpacked, and its trees, to see whether it changes anything under the limits. Git finds what is near before
+/// that is done, so a third of it is always worth a look.
+const UNKNOWN: u64 = 1_000
+
 /// For a search in a few files. The direct way goes on where the look ends, so nothing is lost with it. `spent`: what the first
 /// commits have cost already, and `w`: what the index says, if there is one.
 pub fn Stake.narrow(spent: u64, slow: bool, w: Option<Weight>, packs: u64, z: Sizes) -> Stake {
@@ -134,6 +139,9 @@ pub fn Stake.ask(st: Store, weight: Option<Weight>, all: bool, wanted: u64, limi
             // For the first few hits, if they are near. All others are quicker to find on the ways that come after this.
             Stake { base: std.num.min(std.num.min(s.base, st.sizes.bet), there / 8), most: std.num.min(s.most, std.num.max(there / 4, st.sizes.bet * 2)), gap: s.gap }
         },
-        .None => if all { Stake.small(st, writes && !limited) } else { Stake { base: packs / 16, most: packs / 2 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) } },
+        .None => if all { Stake.small(st, writes && !limited) } else if limited && slow {
+            let there = st.objects() * UNKNOWN / 100 * st.sizes.price
+            Stake { base: std.num.max(packs / 16, there / 3), most: std.num.max(packs / 2, there) + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) }
+        } else { Stake { base: packs / 16, most: packs / 2 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) } },
     }
 }

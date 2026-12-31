@@ -402,8 +402,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         // limits passes nearly all of them. But where dates run backwards, git may stop later when
         // there are limits, so this goes on until a walk stays among the commits that are known.
         let (_, wide) = walk_commits(h, tips, read, walk, [])
-        let passes = wide.asked.clone()
-        passes.sort()
+        let passes = in_order(wide.asked, h.len())
         st.is_heard()?
         index.rest(mut h, mut records, workers)?
         while true {
@@ -426,7 +425,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
             let within: Vec<bool> = Vec.filled(h.len(), false)
             for c in passes { within[c.to_u64()] = true }
             for c in w.asked { if !within[c.to_u64()] { passes.push(c); more = true } }
-            if more { passes.sort(); continue }
+            if more { passes = in_order(passes, h.len()); continue }
             looked = move list
             flags = move w.flags
             break
@@ -501,6 +500,15 @@ pub fn finish(q: Query, style: Style, place: Place, st: Store, h: History, any: 
 pub fn need_messages(q: Query, st: Store, h: History, hits: [u32]) needs { std.sys.Fs } fails { Handoff } {
     let raw_body = q.show_args.any { a => a.contains("B") && a.contains("%") }
     if !all_have_messages(h, st, hits, raw_body)? { fail Handoff { why: "a commit without a proper message" } }
+}
+
+/// These commits by their numbers, each of them once. `n`: how many there are at all.
+priv fn in_order(list: [u32], n: u64) -> Vec<u32> {
+    let there: Vec<bool> = Vec.filled(n, false)
+    for c in list { there[c.to_u64()] = true }
+    let out: Vec<u32> = Vec.with_capacity(list.len())
+    for c in 0..n { if there[c] { out.push(c.to_u32()) } }
+    out
 }
 
 /// Which paths the limits cover, by number.

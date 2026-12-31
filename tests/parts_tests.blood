@@ -383,6 +383,21 @@ test "revisions: a file with the name of a branch may be meant as the branch" {
     }
 }
 
+test "path limits: a plain one covers itself and what is below it" {
+    let paths = ["src", "srcs", "src/a.c", "src/a/b.c", "sr", "s", "a/src", "lib/src/a.c", "src/a.cc", "Src/a.c", "x"]
+    for limit in ["src", "src/", "src/a.c", "src/a", "s", "a/src", "a/src/", "SRC", "lib/src/a.c"] {
+        let p = PathSpec.none()
+        p.add(limit, "")?
+        p.finish()
+        for path in paths {
+            for link in [false, true] {
+                let below = path.starts_with(if limit.ends_with("/") { limit.clone() } else { "$limit/" })
+                assert p.matches(path, link) == (path == limit || below || (link && "$path/" == limit))
+            }
+        }
+    }
+}
+
 test "refs: a file in order is searched like one that is in none" {
     let names: Vec<str> = []
     for k in 0..40 { names.push("refs/heads/b${k * 7 % 40}"); names.push("refs/heads/b${k * 7 % 40}/x"); names.push("refs/tags/v$k") }
@@ -466,6 +481,25 @@ test "-n: a hit is only enough when git will not leave it out" {
     // git only shows what it is given here. Where it looks at the letters again, it may drop a hit.
     assert stops_at_one(["-W", "--stat"])? && stops_at_one(["-W", "-p"])? && stops_at_one(["-p", "--word-diff", "--grep=x"])?
     assert !stops_at_one(["--diff-filter=A", "-p", "-W"])? && !stops_at_one(["--diff-filter", "A", "-p", "--word-diff"])?
+}
+
+/// What is looked for with these options, and whether anything else was found in them.
+priv fn text_of(args: Vec<str>) -> (str, bool) fails { Handoff, Unsupported } {
+    let style = Style.new(PrettyConfig {})?
+    let q = Query.parse(args, mut style, Shape.new(Config.none())?)?
+    (q.text.clone(), q.wish.is_empty() && q.git_does.is_empty() && q.revs.len() == 0 && q.max_count < 0 && !q.reverse && !q.fold && !q.shape.shows() && !q.shape.picks())
+}
+
+test "a text is a text, even one that would be an option" {
+    for t in ["mailmap", "no-mailmap", "x.mailmap", "--mailmap", "--author=A", "--grep=fix", "-p", "-i", "-n1", "--reverse", "--diff-filter=A", "--graph", "HEAD", "--", "..", "="] {
+        for look in ["-S", "-G"] {
+            let (text, alone) = text_of(["$look$t"])?
+            assert text == t && alone
+            if t.starts_with("-") { continue }
+            let (text, alone) = text_of([look.clone(), t.clone()])?
+            assert text == t && alone
+        }
+    }
 }
 
 test "messages of which git may show what is left over" {
