@@ -10,6 +10,8 @@ pub const ADDED: u8 = 8
 pub const BOTTOM: u8 = 16
 pub const PARSED: u8 = 32
 pub const LEFT: u8 = 64
+/// Differs from its first parent under the path limits.
+const PULLED: u8 = 128
 
 const SLOP: u64 = 5
 
@@ -29,9 +31,10 @@ pub struct WalkOptions {
     /// `--topo-order` and its like, and whether git has generation numbers to go by for them, see `Descent`.
     order: Sorting = .Dates
     ranked: bool = false
-    /// `--full-history` and `--sparse`.
+    /// `--full-history`, `--sparse` and `--show-pulls`.
     whole: bool = false
     sparse: bool = false
+    pulls: bool = false
     /// `--parents`, and `--graph`, which means that as well: see `Kin`.
     kin: bool = false
     draws: bool = false
@@ -98,6 +101,7 @@ pub struct Walk {
     first_parent: bool
     whole: bool
     sparse: bool
+    pulls: bool
     /// Something is excluded: then git makes the whole list before it shows anything.
     limited: bool
     /// For the orders that show no commit before all of its children.
@@ -233,10 +237,11 @@ priv fn Walk.simplify<S: Commits>(mut w: Walk, s: S, c: u64) {
         if s.same(c, n) {
             if !r || w.whole { continue }
             if count > 1 { w.only[c] = p.to_u32() }
-            w.set(c, TREESAME)
+            if !w.pulls || n == 0 { w.set(c, TREESAME) }
             return
         }
         if r { changed = true } else { changed_other = true }
+        if n == 0 { w.set(c, PULLED) }
     }
     if if relevant > 0 { !changed } else { !changed_other } { w.set(c, TREESAME) }
 }
@@ -309,6 +314,7 @@ pub fn Walk.wanted<S: Commits>(w: Walk, s: S, o: WalkOptions, c: u64) -> bool {
     if n < o.min_parents || n > o.max_parents { return false }
     if !s.has_limits() || o.sparse || !w.has(c, TREESAME) { return true }
     if !o.kin { return false }
+    if o.pulls && w.has(c, PULLED) { return true }
     // A merge that ties the others together.
     let some: u64 = 0
     for i in 0..n { if w.relevant(w.parent(s, c, i)) { some += 1 } }
@@ -344,7 +350,7 @@ priv fn Walk.look_again<S: Commits>(mut w: Walk, s: S) {
 pub fn Walk.start<S: Commits>(s: S, tips: [Tip], read: [u32], o: WalkOptions) -> Walk {
     let n = s.size()
     let w = Walk {
-        flags: Vec.filled(n, 0), only: Vec.filled(n, NONE), first_parent: o.first_parent, whole: o.whole, sparse: o.sparse,
+        flags: Vec.filled(n, 0), only: Vec.filled(n, NONE), first_parent: o.first_parent, whole: o.whole, sparse: o.sparse, pulls: o.pulls,
         limited: o.order != .Dates && !o.ranked, down: Descent.new(o.order != .Dates && o.ranked, o.order), kin: Kin.new(o), bottoms: [], asked: [], heap: [], counter: 0, lowest: std.i64.MAX,
         out: [], list: [], slop: SLOP, date: std.i64.MAX, cached: NONE,
     }

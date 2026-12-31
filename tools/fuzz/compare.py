@@ -12,6 +12,7 @@
 --set NAME=VALUE          pin one of the switches for tests that are drawn at random (common.py, SETTINGS); NAME= leaves it unset
 --few-hits                nearly every question has -n with 1 to 60, many with -G, -p, --stat, --skip, --reverse or -i
 --prints                  most questions print patches, --stat and the like, with all that changes how they look (prints.py)
+--orders                  nearly every question has --topo-order, --graph, --parents, --full-history or the like (orders.py)
 --save DIR                where differences go (default ./fuzz-failures)
 --keep-going N            stop after N differences (default 20)
 --no-shrink, --no-stderr  leave a difference as found; do not compare stderr of commands that succeed
@@ -41,6 +42,7 @@ import time
 
 import gen_query
 import gen_repo
+import orders
 import prints
 from common import LAYOUTS, SETTINGS, Result, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run, run_program
 
@@ -351,6 +353,7 @@ class Tally(collections.Counter):
 
 def ask_all(o, asker, rng, tally, reports, label, deadline):
     maker = gen_query.Maker(rng, asker.repo, o.few_hits, o.prints)
+    maker.version, maker.ordered = orders.version_of(o.git), 0.9 if o.orders else maker.ordered
     dice = random.Random("settings " + label)
     settings = Settings(dice, o.set, large=not asker.repo.root)
     answered = 0
@@ -638,6 +641,7 @@ def options(doc=__doc__, modes=("fuzz", "real", "replay")):
     p.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
     p.add_argument("--few-hits", action="store_true")
     p.add_argument("--prints", action="store_true", help="most questions print patches, --stat and the like, in all their forms")
+    p.add_argument("--orders", action="store_true", help="nearly every question has --topo-order, --graph, --parents, --full-history or the like")
     p.add_argument("--other", help="index_attack: another build of the program, whose index takes the place of this one's and the other way round")
     p.add_argument("--repo")
     p.add_argument("--window", type=int, default=20)

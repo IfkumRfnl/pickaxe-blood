@@ -216,9 +216,6 @@ def walk_seed(o, seed, deadline):
 
 def main():
     sys.argv.insert(1, "walks")
-    ordered = "--orders" in sys.argv
-    if ordered:
-        sys.argv.remove("--orders")
     if "--seed" in sys.argv:   # the first of the seeds
         at = sys.argv.index("--seed")
         sys.argv[at:at + 2] = ["--seeds", "%s:1000000000000" % sys.argv[at + 1]]
@@ -227,7 +224,7 @@ def main():
         o.queries = 60
     if not o.time and o.seeds.endswith(":1000000000"):
         o.time = 60
-    o.job, o.orders = walk_seed, ordered
+    o.job = walk_seed
     o.scratch = new_scratch("walks-")
     try:
         return summary(o, run_seeds(o))

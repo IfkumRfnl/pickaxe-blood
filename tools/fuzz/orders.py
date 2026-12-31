@@ -22,7 +22,7 @@ def order(rng):
 
 def choice(rng):
     """How much of the history counts under path limits."""
-    return pick(rng, [(3, ["--full-history"]), (1, ["--sparse"]), (0.3, ["--dense"]), (0.4, ["--full-history", "--sparse"]), (0.15, ["--show-pulls"]), (0.15, ["--simplify-merges"]), (0.15, ["--simplify-by-decoration"])])
+    return pick(rng, [(3, ["--full-history"]), (1, ["--sparse"]), (0.3, ["--dense"]), (0.4, ["--full-history", "--sparse"]), (0.4, ["--show-pulls"]), (0.2, ["--show-pulls", "--full-history"]), (0.15, ["--simplify-merges"]), (0.15, ["--simplify-by-decoration"])])
 
 
 def graph(rng, version):
