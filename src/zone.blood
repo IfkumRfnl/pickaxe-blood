@@ -1,0 +1,351 @@
+/// Local time as the C library of the git beside us has it, in both directions. `std.sys.Clock.zone_offset` gives the offset of a
+/// moment and no more. But `mktime` also asks whether that was daylight saving time: with half past eight in winter, git takes
+/// `--since=2026-07-01` for half past eight by the winter's clock. So this reads the same file as the C library, and what
+/// `zone_offset` says is there to check it.
+namespace pickaxe
+
+/// Something about a time that is not certain here, and has to be asked from git.
+@derive(Eq, Show)
+pub struct Unclear { pub why: str }
+
+/// How far a local clock is ahead of UTC, in seconds, and whether it is set to daylight saving time.
+@derive(Copy, Eq, Show)
+pub struct Shift { seconds: i64, summer: bool }
+
+/// The day and time on which daylight saving begins or ends each year.
+@derive(Copy, Eq, Show)
+struct Change {
+    /// `M`: the day `day` of the week in the week `week` of the month `month`. `J`: the day `day` of the year, which never counts
+    /// February 29th. `D`: the day of the year from 0.
+    kind: u8
+    month: i64 = 0
+    week: i64 = 0
+    day: i64
+    /// Seconds after midnight; may be negative or more than a day.
+    at: i64
+}
+
+/// `CET-1CEST,M3.5.0,M10.5.0/3`: what goes for all years after those in the file, or without one.
+@derive(Copy, Eq, Show)
+struct ZoneRule { usual: i64, summer: i64, begin: Option<Change>, end: Option<Change> }
+
+@derive(Copy, Eq, Show)
+pub enum ZoneSource {
+    /// All of it is known.
+    File
+    /// Windows, which has no such file: `zone_offset` knows the rules of this year.
+    Clock
+    Nowhere
+}
+
+pub struct Zone {
+    source: ZoneSource
+    now: i64
+    /// The file, and where the times of the changes begin in it. Behind them, for each, comes the number of the shift from there on.
+    data: Vec<u8> = []
+    from: u64 = 0
+    changes: u64 = 0
+    shifts: Vec<Shift> = []
+    rule: Option<ZoneRule> = .None
+    /// macOS finds the moment of a local time in another way than glibc.
+    apple: bool = false
+}
+
+pub fn Zone.nowhere(now: i64) -> Zone { Zone { source: .Nowhere, now } }
+
+/// The local time zone, by the variable `TZ` or that of the machine.
+pub fn Zone.find(now: i64) -> Zone needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let name = std.sys.Env.var("TZ")
+    if std.os.target() is .Windows {
+        // What stands in `TZ` there goes by rules of its own.
+        if name is .Some(_) || (try zone_asked(now)) is .Err(_) { return Zone.nowhere(now) }
+        return Zone { source: .Clock, now }
+    }
+    let z = Zone.named(name, now)
+    if z.source is .File {
+        let known = try { z.shift(now)?.seconds == zone_asked(now)? } catch { Unclear { .. } => false }
+        if !known { return Zone.nowhere(now) }
+    }
+    z
+}
+
+/// What `localtime_r` finds for a value of `TZ`.
+priv fn Zone.named(name: Option<str>, now: i64) -> Zone needs { std.sys.Env, std.sys.Fs } {
+    let path: str = "/etc/localtime"
+    let text = ""
+    if name is .Some(n) {
+        if n.is_empty() { return Zone.ruled(b"UTC0", now) }
+        text = if n.starts_with(":") { n[1..].clone() } else { n.clone() }
+        // Only glibc looks at that variable.
+        if text.is_empty() || std.sys.Env.var("TZDIR") is .Some(_) { return Zone.nowhere(now) }
+        path = if text.starts_with("/") { text.clone() } else { "/usr/share/zoneinfo/$text" }
+    }
+    if read_file(path) is .Some(d) { return Zone.read(move d, now) }
+    // A machine without a zone has UTC, and one without files may still have the name of that.
+    Zone.ruled(if text.is_empty() || text == "UTC" || text == "GMT" || text == "Etc/UTC" { "UTC0" } else { text }, now)
+}
+
+priv fn Zone.ruled(text: [u8], now: i64) -> Zone {
+    let rule = zone_rule(text)
+    if rule is .None { return Zone.nowhere(now) }
+    Zone { source: .File, now, rule, apple: std.os.target() is .MacOs }
+}
+
+/// Reads a file as `zic` writes it. One of the first version, one with leap seconds and a damaged one are not known here.
+priv fn Zone.read(move d: Vec<u8>, now: i64) -> Zone {
+    let start = zone_part_end(d, 0, 4)
+    if start == 0 || d[4] < '2' { return Zone.nowhere(now) }
+    let end = zone_part_end(d, start, 8)
+    if end == 0 || std.bytes.load_u32_be(d, start + 28) != 0 { return Zone.nowhere(now) }
+    let changes = std.bytes.load_u32_be(d, start + 32).to_u64()
+    let kinds = std.bytes.load_u32_be(d, start + 36).to_u64()
+    let from = start + 44
+    let z = Zone { source: .File, now, from, changes, apple: std.os.target() is .MacOs }
+    for k in 0..kinds {
+        let at = from + changes * 9 + k * 6
+        z.shifts.push(Shift { seconds: std.bytes.load_i32_be(d, at).to_i64(), summer: d[at + 4] != 0 })
+    }
+    if kinds == 0 { return Zone.nowhere(now) }
+    for k in 0..changes {
+        if d[from + changes * 8 + k].to_u64() >= kinds { return Zone.nowhere(now) }
+        if k > 0 && std.bytes.load_i64_be(d, from + k * 8) <= std.bytes.load_i64_be(d, from + k * 8 - 8) { return Zone.nowhere(now) }
+    }
+    if end >= d.len() || d[end] != '\n' { return Zone.nowhere(now) }
+    let stop = std.bytes.find_byte(d, end + 1, d.len(), '\n')
+    if stop == d.len() { return Zone.nowhere(now) }
+    if stop > end + 1 {
+        z.rule = zone_rule(d[end + 1..stop])
+        if z.rule is .None { return Zone.nowhere(now) }
+    }
+    z.data = move d
+    z
+}
+
+/// The end of the part of the file whose head is at `at` and whose times have `wide` bytes; 0 when there is no such part.
+priv fn zone_part_end(d: [u8], at: u64, wide: u64) -> u64 {
+    if d.len() < at + 44 || !std.bytes.eq(d[at..at + 4], b"TZif") { return 0 }
+    let n = [std.bytes.load_u32_be(d, at + 20 + k * 4).to_u64() for k in 0..6u64]
+    for k in n { if k > 100_000 { return 0 } }
+    let end = at + 44 + n[3] * (wide + 1) + n[4] * 6 + n[5] + n[2] * (wide + 4) + n[1] + n[0]
+    if end > d.len() { 0 } else { end }
+}
+
+/// Where a text of this kind is read.
+priv struct RuleText { d: Vec<u8>, at: u64, bad: bool }
+
+priv fn RuleText.next(t: RuleText) -> u8 { if t.at < t.d.len() { t.d[t.at] } else { 0 } }
+
+/// Three letters or more, or anything between `<` and `>`.
+priv fn RuleText.name(mut t: RuleText) {
+    let from = t.at
+    if t.next() == '<' {
+        while t.next() != '>' && t.next() != 0 { t.at += 1 }
+        if t.next() == 0 || t.at < from + 4 { t.bad = true; return }
+        t.at += 1
+        return
+    }
+    while is_letter(t.next()) { t.at += 1 }
+    if t.at < from + 3 { t.bad = true }
+}
+
+priv fn RuleText.number(mut t: RuleText, most: i64) -> i64 {
+    let n: i64 = 0
+    let from = t.at
+    while t.next() >= '0' && t.next() <= '9' && t.at < from + 4 { n = n * 10 + (t.next() - '0').to_i64(); t.at += 1 }
+    if t.at == from || n > most { t.bad = true }
+    n
+}
+
+/// `[+-]hh[:mm[:ss]]` in seconds.
+priv fn RuleText.time(mut t: RuleText, hours: i64) -> i64 {
+    let back = t.next() == '-'
+    if back || t.next() == '+' { t.at += 1 }
+    let n = t.number(hours) * 3600
+    if t.next() == ':' { t.at += 1; n += t.number(59) * 60 }
+    if t.next() == ':' { t.at += 1; n += t.number(59) }
+    if back { -n } else { n }
+}
+
+priv fn RuleText.change(mut t: RuleText) -> Change {
+    if t.next() != ',' { t.bad = true }
+    t.at += 1
+    let c = Change { kind: 'D', day: 0, at: 7200 }
+    if t.next() == 'M' {
+        t.at += 1
+        c.kind = 'M'
+        c.month = t.number(12)
+        if t.next() != '.' { t.bad = true }
+        t.at += 1
+        c.week = t.number(5)
+        if t.next() != '.' { t.bad = true }
+        t.at += 1
+        c.day = t.number(6)
+        if c.month == 0 || c.week == 0 { t.bad = true }
+    } else {
+        if t.next() == 'J' { t.at += 1; c.kind = 'J' }
+        c.day = t.number(365)
+        if c.kind == 'J' && c.day == 0 { t.bad = true }
+    }
+    if t.next() == '/' { t.at += 1; c.at = t.time(167) }
+    c
+}
+
+/// Nothing for whatever is not a rule from its first to its last byte. A summer without its days is one: those are the C library's to choose.
+priv fn zone_rule(text: [u8]) -> Option<ZoneRule> {
+    let t = RuleText { d: text.to_vec(), at: 0, bad: false }
+    t.name()
+    // West of Greenwich counts as positive.
+    let usual = -t.time(24)
+    let rule = ZoneRule { usual, summer: usual, begin: .None, end: .None }
+    if !t.bad && t.at < text.len() {
+        t.name()
+        rule.summer = if t.next() == ',' { usual + 3600 } else { -t.time(24) }
+        rule.begin = .Some(t.change())
+        rule.end = .Some(t.change())
+    }
+    if t.bad || t.at != text.len() { .None } else { .Some(rule) }
+}
+
+/// When it comes in `year`, for a clock that is ahead by `ahead` until then.
+priv fn Change.moment(c: Change, year: i64, ahead: i64) -> i64 {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let day = dates_day(year, 0, 1)
+    if c.kind == 'M' {
+        let first = dates_day(year, c.month.to_u64() - 1, 1)
+        let length = (if c.month == 12 { dates_day(year + 1, 0, 1) } else { dates_day(year, c.month.to_u64(), 1) }) - first
+        // January 1st, 1970, was a Thursday.
+        let into = (c.day - (first + 4) % 7 + 7) % 7 + (c.week - 1) * 7
+        if into >= length { into -= 7 }
+        day = first + into
+    } else {
+        day += if c.kind == 'J' { if leap && c.day >= 60 { c.day } else { c.day - 1 } } else { c.day }
+    }
+    day * 86400 + c.at - ahead
+}
+
+priv fn ZoneRule.shift(r: ZoneRule, t: i64) -> Shift {
+    let .Some(begin) = r.begin else { return Shift { seconds: r.usual, summer: false } }
+    let .Some(end) = r.end else { return Shift { seconds: r.usual, summer: false } }
+    let year = dates_civil(t).year
+    let from = begin.moment(year, r.usual)
+    let to = end.moment(year, r.summer)
+    // South of the equator summer ends in the next year.
+    let summer = if from > to { t < to || t >= from } else { t >= from && t < to }
+    Shift { seconds: if summer { r.summer } else { r.usual }, summer }
+}
+
+/// The moments for which this goes: those of years that git's own arithmetic can do.
+priv fn zone_check(t: i64) fails { Unclear } {
+    if t < 0 || t >= 4_102_444_800 { fail Unclear { why: "a date before 1970 or after 2099" } }
+}
+
+priv fn zone_asked(t: i64) -> i64 needs { std.sys.Clock } fails { Unclear } {
+    zone_check(t)?
+    try { std.sys.Clock.zone_offset(std.time.Timestamp { ns: t * 1_000_000_000 })? } catch { std.sys.IoError { .. } => fail Unclear { why: "no local time zone" } }
+}
+
+/// The shift at a moment. By the clock it does not say whether that is summer.
+pub fn Zone.shift(z: Zone, t: i64) -> Shift needs { std.sys.Clock } fails { Unclear } {
+    zone_check(t)?
+    match z.source {
+        .File => z.filed(t),
+        .Clock => {
+            // The C library of Windows takes this year's rules for every year.
+            let here = zone_asked(z.now)?
+            if dates_civil(t).year != dates_civil(z.now).year || dates_civil(t + here).year != dates_civil(z.now + here).year { fail Unclear { why: "the time zone of another year" } }
+            Shift { seconds: zone_asked(t)?, summer: false }
+        }
+        .Nowhere => fail Unclear { why: "no local time zone" },
+    }
+}
+
+priv fn Zone.filed(z: Zone, t: i64) -> Shift {
+    if z.changes > 0 && t < z.change_at(0) || z.changes == 0 && z.shifts.len() > 0 && z.rule is .None {
+        for s in z.shifts { if !s.summer { return s } }
+        return z.shifts[0]
+    }
+    if z.changes == 0 || t >= z.change_at(z.changes - 1) {
+        if z.rule is .Some(r) { return r.shift(t) }
+    }
+    // The last change that is not after `t`.
+    let (low, high): (u64, u64) = (0, z.changes)
+    while high - low > 1 {
+        let mid = (low + high) / 2
+        if z.change_at(mid) <= t { low = mid } else { high = mid }
+    }
+    z.shift_from(low)
+}
+
+@inline
+priv fn Zone.change_at(z: Zone, k: u64) -> i64 { std.bytes.load_i64_be(z.data, z.from + k * 8) }
+
+@inline
+priv fn Zone.shift_from(z: Zone, k: u64) -> Shift { z.shifts[z.data[z.from + z.changes * 8 + k].to_u64()] }
+
+/// `mktime`: the moment at which the local clocks show `wall`, which is counted as if they showed UTC. `like` is the shift of the
+/// moment that the time of day was taken from, and of two such moments git wants the one with daylight saving time as there. If that is
+/// not to be had, the clocks are taken to be set as they were at the nearest time of that kind.
+pub fn Zone.moment(z: Zone, wall: i64, like: Option<Shift>) -> i64 needs { std.sys.Clock } fails { Unclear } {
+    if z.source is .Clock {
+        // Here the C library knows two shifts, and takes the one of that kind.
+        if like is .Some(l) { let t = wall - l.seconds; zone_check(t)?; return t }
+        let ahead = zone_asked(wall)?
+        let t = wall - ahead
+        for near in [t - 86400, t, t + 86400] { if z.shift(near)?.seconds != ahead { fail Unclear { why: "a time near a change of the clocks" } } }
+        return t
+    }
+    if z.source is .Nowhere { fail Unclear { why: "no local time zone" } }
+    let found: Vec<(i64, Shift)> = []
+    z.try_shift(wall, z.shifts, mut found)
+    if z.rule is .Some(r) { z.try_shift(wall, [Shift { seconds: r.usual, summer: false }, Shift { seconds: r.summer, summer: true }], mut found) }
+    if like is .Some(l) { if found.len() != 1 || found[0].1.summer != l.summer {
+        let other = found.len() == 1
+        let first: i64 = if other { found[0].0 } else { 0 }
+        found.retain { f => f.1.summer == l.summer }
+        if other { return z.moment_beside(wall, first, l.summer)? }
+    } }
+    if found.len() != 1 { fail Unclear { why: "a time that the clocks show twice or never" } }
+    zone_check(found[0].0)?
+    found[0].0
+}
+
+/// Which of `shifts` were in force when the clocks showed `wall`.
+priv fn Zone.try_shift(z: Zone, wall: i64, shifts: [Shift], mut found: Vec<(i64, Shift)>) {
+    for s in shifts {
+        let t = wall - s.seconds
+        if found.any({ f => f.0 == t }) { continue }
+        let there = z.filed(t)
+        if there.seconds == s.seconds { found.push((t, there)) }
+    }
+}
+
+/// The clocks showed that time at `t` only, but summer was not what is wanted.
+priv fn Zone.moment_beside(z: Zone, wall: i64, t: i64, summer: bool) -> i64 fails { Unclear } {
+    let away: i64 = 601_200
+    // glibc looks that far; how much further depends on its version.
+    while away < 220_000_000 {
+        for near in [t - away, t + away] {
+            let s = z.filed(near)
+            if s.summer != summer { continue }
+            let answer = wall - s.seconds
+            zone_check(answer)?
+            if z.apple && !z.agrees_with_apple(answer, s) { fail Unclear { why: "a time zone that has changed its ways" } }
+            return answer
+        }
+        away += 601_200
+    }
+    fail Unclear { why: "no daylight saving time anywhere near" }
+}
+
+/// macOS takes the shift that was, or will be, the last of its kind to come into force, provided that the moment this gives has one of the other kind.
+priv fn Zone.agrees_with_apple(z: Zone, t: i64, s: Shift) -> bool {
+    if z.filed(t).summer == s.summer { return false }
+    if z.rule is .Some(r) { if r.begin is .Some(_) { return s.seconds == (if s.summer { r.summer } else { r.usual }) } }
+    let k = z.changes
+    while k > 0 {
+        k -= 1
+        let last = z.shift_from(k)
+        if last.summer == s.summer { return last.seconds == s.seconds }
+    }
+    false
+}

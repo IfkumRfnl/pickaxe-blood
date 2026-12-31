@@ -1,0 +1,497 @@
+/// `--since`, `--until`, `--after` and `--before`: a port of git's `approxidate`, which makes a moment of any text at all, `2.weeks.ago`
+/// and `last friday at noon` among them, and never says that it did not understand. What it does with such a text follows from the
+/// order in which it looks for things, so this keeps that order. Whatever is not certain is `Unclear` and asked from git:
+/// numbers that git's own arithmetic may not hold, years before 1970 and after 2099, and times that the clocks show twice or never.
+namespace pickaxe
+
+/// `struct tm` for such a text. What nothing has been said about is negative.
+@derive(Copy, Eq, Show)
+priv struct Pieces {
+    /// January is 0, and so is Sunday.
+    year: i64 = -1
+    month: i64 = -1
+    day: i64 = -1
+    hour: i64 = -1
+    minute: i64 = -1
+    second: i64 = -1
+    weekday: i64 = 0
+    /// Which clock the time was read from.
+    shift: Option<Shift> = .None
+    /// The moment that these are the local time of, as long as nobody has touched them.
+    whole: Option<i64> = .None
+    /// The local time zone is not known, so only `whole` says anything.
+    blank: bool = false
+}
+
+/// Seconds, by the calendar of UTC.
+priv fn Pieces.seconds(p: Pieces) -> i64 {
+    if p.month < 0 || p.month > 11 || p.hour < 0 || p.minute < 0 || p.second < 0 { return -1 }
+    dates_from_civil(Civil {
+        year: p.year, month: p.month.to_u64(), day: p.day.to_u64(), hour: p.hour.to_u64(), minute: p.minute.to_u64(), second: p.second.to_u64(), weekday: 0, yearday: 0,
+    })
+}
+
+priv fn Pieces.of(c: Civil) -> Pieces {
+    Pieces {
+        year: c.year, month: c.month.to_i64(), day: c.day.to_i64(), hour: c.hour.to_i64(), minute: c.minute.to_i64(), second: c.second.to_i64(), weekday: c.weekday.to_i64(),
+    }
+}
+
+/// Before anything but the moment as a whole is looked at or changed.
+priv fn Pieces.touch(mut p: Pieces) fails { Unclear } {
+    if p.blank { fail Unclear { why: "no local time zone" } }
+    p.whole = .None
+}
+
+priv fn Pieces.has_day(p: Pieces) -> bool { p.year != -1 && p.year != 1899 && p.month != -1 && p.day != -1 }
+
+/// Nothing found yet.
+priv fn Pieces.is_empty(p: Pieces) -> bool { p.year < 0 && p.month < 0 && p.day < 0 && p.hour < 0 && p.minute < 0 && p.second < 0 }
+
+/// A `T` has been seen behind a date, and no hour yet.
+priv fn Pieces.waits_for_hour(p: Pieces) -> bool { p.hour == -1 && p.minute == 0 && p.second == 0 }
+
+/// `set_time`
+priv fn Pieces.set_clock(mut p: Pieces, hour: i64, minute: i64, second: i64) -> bool {
+    if hour < 0 || hour > 24 || minute < 0 || minute > 59 || second < 0 || second > 60 { return false }
+    p.hour = hour
+    p.minute = minute
+    p.second = second
+    true
+}
+
+/// `set_date`. With `now` the date may not be more than ten days after it, and a year of -1 stands for this one. Without, the month and
+/// the day stay even if the year is impossible.
+priv fn Pieces.set_date(mut p: Pieces, year: i64, month: i64, day: i64, now: Option<i64>) -> bool {
+    if month < 1 || month > 12 || day < 1 || day > 31 { return false }
+    let r = p
+    r.month = month - 1
+    r.day = day
+    if now is .None { p.month = r.month; p.day = r.day }
+    if year == -1 {
+        let .Some(n) = now else { return false }
+        r.year = dates_civil(n).year
+    } else if year >= 1970 && year < 2100 { r.year = year }
+    else if year > 70 && year < 100 { r.year = 1900 + year }
+    else if year < 38 { r.year = 2000 + year }
+    else { return false }
+    if now is .Some(n) { if r.seconds() > n + 864_000 { return false } }
+    p.month = r.month
+    p.day = r.day
+    if year != -1 { p.year = r.year }
+    true
+}
+
+/// The names of zones that git knows, with their hours. It gives the summer ones an hour more, right or wrong.
+priv const AGES_ZONES: [(str, i64); 44] = [
+    ("IDLW", -12), ("NT", -11), ("CAT", -10), ("HST", -10), ("HDT", -9), ("YST", -9), ("YDT", -8), ("PST", -8), ("PDT", -7), ("MST", -7), ("MDT", -6),
+    ("CST", -6), ("CDT", -5), ("EST", -5), ("EDT", -4), ("AST", -3), ("ADT", -2), ("WAT", -1), ("GMT", 0), ("UTC", 0), ("Z", 0), ("WET", 0), ("BST", 1),
+    ("CET", 1), ("MET", 1), ("MEWT", 1), ("MEST", 2), ("CEST", 2), ("MESZ", 2), ("FWT", 1), ("FST", 2), ("EET", 2), ("EEST", 3), ("WAST", 7), ("WADT", 8),
+    ("CCT", 8), ("JST", 9), ("EAST", 10), ("EADT", 11), ("GST", 10), ("NZT", 12), ("NZST", 12), ("NZDT", 13), ("IDLE", 12),
+]
+priv const AGES_WEEKDAYS: [str; 7] = ["Sundays", "Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays"]
+priv const AGES_NUMBERS: [str; 10] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
+priv const AGES_SPECIAL: [str; 9] = ["yesterday", "noon", "midnight", "tea", "PM", "AM", "never", "now", "today"]
+priv const AGES_LENGTHS: [(str, i64); 5] = [("seconds", 1), ("minutes", 60), ("hours", 3600), ("days", 86400), ("weeks", 604800)]
+
+priv fn ages_byte(d: [u8], at: u64) -> u8 { if at < d.len() { d[at] } else { 0 } }
+
+priv fn ages_is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// `match_string`: how far the text at `at` agrees with `word`. A letter or a digit that does not is no agreement at all; any other
+/// character ends the text.
+priv fn ages_match(d: [u8], at: u64, word: [u8]) -> u64 {
+    let i: u64 = 0
+    while at + i < d.len() {
+        let c = d[at + i]
+        let w = ages_byte(word, i)
+        if c == w || is_letter(c) && is_letter(w) && c & 0xDF == w & 0xDF { i += 1; continue }
+        if is_letter(c) || ages_is_digit(c) { return 0 }
+        break
+    }
+    i
+}
+
+/// The first of `words` that three letters agree with, and how many.
+priv fn ages_among(d: [u8], at: u64, words: [str]) -> Option<(i64, u64)> {
+    for i in 0..words.len() {
+        let n = ages_match(d, at, words[i])
+        if n >= 3 { return .Some((i.to_i64(), n)) }
+    }
+    .None
+}
+
+/// `strtol` and `strtoul`: the number at `at`, after blanks and a sign, and where it ends; `at` if there is none.
+priv fn ages_number(d: [u8], at: u64) -> (i64, u64) fails { Unclear } {
+    let i = at
+    while i < d.len() && (d[i] == ' ' || d[i] >= 9 && d[i] <= 13) { i += 1 }
+    let back = ages_byte(d, i) == '-'
+    if back || ages_byte(d, i) == '+' { i += 1 }
+    if !ages_is_digit(ages_byte(d, i)) { return (0, at) }
+    let n: i64 = 0
+    while ages_is_digit(ages_byte(d, i)) {
+        n = n * 10 + (d[i] - '0').to_i64()
+        // Dates in seconds go that far. No other number is as large, and git would cut off what does not fit into 32 bits.
+        if n > 999_999_999_999 { fail Unclear { why: "a very large number" } }
+        i += 1
+    }
+    (if back { -n } else { n }, i)
+}
+
+priv fn ages_small(n: i64) -> i64 fails { Unclear } {
+    if n > 2_147_483_647 { fail Unclear { why: "a very large number" } }
+    n
+}
+
+/// One text on its way to a moment.
+pub struct Ages {
+    now: i64
+    /// Before 2.55 git counted a day back for `noon` in the morning whatever day was meant, and did not know `today`.
+    old: bool
+    /// Looked up when it is needed. Most texts that say how long ago something was do without.
+    zone: Option<Zone> = .None
+}
+
+/// What git makes of a text, in seconds since 1970. `version` is git's, 2098 for 2.98.
+pub fn Ages.read(text: [u8], now: i64, version: u64, move zone: Option<Zone> = .None) -> i64 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unclear } {
+    for c in text { if c >= 0x80 || c == 0 { fail Unclear { why: "a date that is not ASCII" } } }
+    let a = Ages { now, old: version < 2_055, zone: move zone }
+    let answer = a.either(text)?
+    // One that was built between two versions calls itself by the older one.
+    if version == 2_054 { a.old = false; if a.either(text)? != answer { fail Unclear { why: "a date that this git may read in two ways" } } }
+    answer
+}
+
+priv fn Ages.either(mut a: Ages, text: [u8]) -> i64 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unclear } {
+    if a.exact(text)? is .Some(t) { return t }
+    a.about(text)?
+}
+
+priv fn Ages.need_zone(mut a: Ages) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } { if a.zone is .None { a.zone = .Some(Zone.find(a.now)) } }
+
+/// `match_multi_number`: `num`, which ends at `end`, and one or two more behind the same sign. The end of the last; 0 when that makes neither a time
+/// nor a date.
+priv fn ages_joined(d: [u8], num: i64, end: u64, mut p: Pieces, now: i64) -> u64 fails { Unclear } {
+    let c = d[end]
+    let (second, at) = ages_number(d, end + 1)?
+    let third: i64 = -1
+    if ages_byte(d, at) == c && ages_is_digit(ages_byte(d, at + 1)) { let (n, stop) = ages_number(d, at + 1)?; third = n; at = stop }
+    p.touch()?
+    if c == ':' {
+        if !p.set_clock(num, second, std.num.max(third, 0)) { return 0 }
+        // A part of a second is passed over, once the day is known.
+        if ages_byte(d, at) == '.' && ages_is_digit(ages_byte(d, at + 1)) && p.has_day() { at = ages_number(d, at + 1)?.1 }
+        return at
+    }
+    let _ = ages_small(num)? + ages_small(second)? + ages_small(third)?
+    let known = num > 70 && (p.set_date(num, second, third, .None) || p.set_date(num, third, second, .None))
+        // Where the sign is not a dot, the month comes before the day.
+        || c != '.' && p.set_date(third, num, second, .Some(now))
+        || p.set_date(third, second, num, .Some(now))
+        || c == '.' && p.set_date(third, num, second, .Some(now))
+    if known { at } else { 0 }
+}
+
+/// Whether a sign that joins numbers stands between two of them.
+priv fn ages_joins(d: [u8], at: u64) -> bool { (match ages_byte(d, at) { ':' | '.' | '/' | '-' => true, _ => false }) && ages_is_digit(ages_byte(d, at + 1)) }
+
+/// `parse_date_basic`: a date and a time in one of the usual forms. Nothing when a part of it is missing.
+priv fn Ages.exact(mut a: Ages, d: [u8]) -> Option<i64> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unclear } {
+    // `@1234567890 +0200`
+    if ages_byte(d, 0) == '@' && ages_is_digit(ages_byte(d, 1)) {
+        let (stamp, end) = ages_number(d, 1)?
+        let sign = ages_byte(d, end + 1)
+        if ages_byte(d, end) == ' ' && (sign == '+' || sign == '-') {
+            let (_, stop) = ages_number(d, end + 2)?
+            if stop == end + 6 && (stop == d.len() || d[stop] == '\n') { return .Some(stamp) }
+        }
+    }
+    let p = Pieces {}
+    // Minutes; git takes -1 for none.
+    let offset: i64 = -1
+    let utc = false
+    let i: u64 = 0
+    while i < d.len() && d[i] != '\n' {
+        let c = d[i]
+        if is_letter(c) { i += ages_word(d, i, mut p, mut offset) }
+        else if ages_is_digit(c) { i = a.digits(d, i, mut p, mut offset, mut utc)? }
+        else if (c == '-' || c == '+') && ages_is_digit(ages_byte(d, i + 1)) { i = ages_offset(d, i, mut offset)? }
+        else { i += 1 }
+    }
+    let t = p.seconds()
+    if t == -1 { return .None }
+    if t < 0 { fail Unclear { why: "a date before 1970" } }
+    if utc { return .Some(t) }
+    if offset == -1 {
+        a.need_zone()
+        let .Some(z) = a.zone else { return .None }
+        // The C libraries look up the zone for the minute's last or first second.
+        if p.second > 59 { fail Unclear { why: "a leap second" } }
+        offset = (t - z.moment(t, .None)?) / 60
+    }
+    if offset > 0 && offset * 60 > t || offset < 0 && -offset * 60 > 4_102_444_799 - t { return .None }
+    .Some(t - offset * 60)
+}
+
+/// `match_alpha`: how much to pass over.
+priv fn ages_word(d: [u8], at: u64, mut p: Pieces, mut offset: i64) -> u64 {
+    if ages_among(d, at, DATES_MONTHS) is .Some((k, n)) { p.month = k; return n }
+    if ages_among(d, at, AGES_WEEKDAYS) is .Some((_, n)) { return n }
+    for z in AGES_ZONES {
+        let n = ages_match(d, at, z.0)
+        if n >= 3 || n == z.0.len() {
+            if offset == -1 { offset = 60 * z.1 }
+            return n
+        }
+    }
+    // The remainder of -1 is -1 in C.
+    if ages_match(d, at, "PM") == 2 { p.hour = p.hour % 12 + 12; return 2 }
+    if ages_match(d, at, "AM") == 2 { p.hour = p.hour % 12; return 2 }
+    if d[at] == 'T' && ages_is_digit(ages_byte(d, at + 1)) && p.hour == -1 { p.minute = 0; p.second = 0; return 1 }
+    ages_word_end(d, at) - at
+}
+
+priv fn ages_word_end(d: [u8], at: u64) -> u64 {
+    let end = at + 1
+    while is_letter(ages_byte(d, end)) { end += 1 }
+    end
+}
+
+/// `match_digit`: a time, a year, a day? Where to go on.
+priv fn Ages.digits(a: Ages, d: [u8], at: u64, mut p: Pieces, mut offset: i64, mut utc: bool) -> u64 fails { Unclear } {
+    let (num, end) = ages_number(d, at)?
+    // More than eight digits are seconds.
+    if num >= 100_000_000 && p.is_empty() { p = Pieces.of(dates_civil(num)); utc = true; return end }
+    if ages_joins(d, end) { let stop = ages_joined(d, num, end, mut p, a.now)?; if stop > 0 { return stop } }
+    let n = end - at
+    // 20261201 and 120000
+    if n == 8 { let _ = p.set_date(num / 10000, num % 10000 / 100, num % 100, .None); return end }
+    if n == 6 {
+        let timed = p.set_clock(num / 10000, num % 10000 / 100, num % 100)
+        return if timed && ages_byte(d, end) == '.' && ages_is_digit(ages_byte(d, end + 1)) { ages_number(d, end + 1)?.1 } else { end }
+    }
+    if p.waits_for_hour() {
+        if (n == 4 && p.set_clock(num / 100, num % 100, 0)) || (n == 2 && p.set_clock(num, 0, 0)) { return end }
+        p.minute = -1
+        p.second = -1
+    }
+    // A zone or a year.
+    if n == 4 {
+        if num <= 1400 && offset == -1 { offset = num / 100 * 60 + num % 100 } else if num > 1900 && num < 2100 { p.year = num }
+        return end
+    }
+    if n > 2 { return end }
+    if num > 0 && num < 32 && p.day < 0 { p.day = num; return end }
+    if n == 2 && p.year < 0 {
+        if num < 10 && p.day >= 0 { p.year = 2000 + num; return end }
+        if num >= 70 { p.year = 1900 + num; return end }
+    }
+    if num > 0 && num < 13 && p.month < 0 { p.month = num - 1 }
+    end
+}
+
+/// `match_tz`: +02, +0200 or +02:00.
+priv fn ages_offset(d: [u8], at: u64, mut offset: i64) -> u64 fails { Unclear } {
+    let (hour, end) = ages_number(d, at + 1)?
+    let n = end - at - 1
+    let _ = ages_small(hour)?
+    let minute: i64 = 0
+    if n == 4 { minute = hour % 100; hour = hour / 100 }
+    else if n != 2 { minute = 99 }
+    else if ages_byte(d, end) == ':' {
+        let (m, stop) = ages_number(d, end + 1)?
+        minute = if stop == at + 6 { m } else { 99 }
+        end = stop
+    }
+    if minute < 60 && hour < 24 {
+        offset = hour * 60 + minute
+        if d[at] == '-' { offset = -offset }
+    }
+    end
+}
+
+/// What the local clocks show at a moment.
+priv fn Ages.pieces(mut a: Ages, t: i64) -> Pieces needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unclear } {
+    a.need_zone()
+    let .Some(z) = a.zone else { fail Unclear { why: "no local time zone" } }
+    try {
+        let s = z.shift(t)?
+        Pieces { shift: .Some(s), whole: .Some(t), ..Pieces.of(dates_civil(t + s.seconds)) }
+    } catch {
+        // Of a moment before 1970 git makes something too, but not here.
+        Unclear { why } => { if z.source is .File || t < 0 { fail Unclear { why } }; Pieces { whole: .Some(t), blank: true, ..Pieces.of(dates_civil(t)) } }
+    }
+}
+
+/// `update_tm`: goes back by `ago` seconds, after filling up what is missing with what is now.
+priv fn Ages.back(mut a: Ages, mut p: Pieces, now: Pieces, ago: i64) -> i64 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unclear } {
+    a.need_zone()
+    let .Some(z) = a.zone else { fail Unclear { why: "no local time zone" } }
+    if !(z.source is .File) { if p.whole is .Some(t) {
+        // There and back is where it was, whatever the zone.
+        p = a.pieces(t - ago)?
+        return t - ago
+    } }
+    p.touch()?
+    let more = ago
+    if p.day < 0 {
+        if ago == 0 && p.day < -1 && !a.old { more = (-1 - p.day) * 86400 }
+        p.day = now.day
+    }
+    if p.month < 0 { p.month = now.month }
+    // git counts years from 1900, and takes one before that for none.
+    if p.year < 1900 { p.year = if p.month > now.month { now.year - 1 } else { now.year } }
+    if p.second > 59 { fail Unclear { why: "a leap second" } }
+    let wall = p.seconds()
+    if wall == -1 { fail Unclear { why: "a date before 1970 or after 2099" } }
+    let t = z.moment(wall, p.shift)? - more
+    p = a.pieces(t)?
+    t
+}
+
+/// `pending_number`: a number that nothing has claimed is a day, a month or a year, whichever is still missing.
+priv fn ages_settle(mut p: Pieces, mut number: i64) fails { Unclear } {
+    let n = number
+    if n == 0 { return }
+    number = 0
+    p.touch()?
+    if p.day < 0 && n < 32 { p.day = n }
+    else if p.month < 0 && n < 13 { p.month = n - 1 }
+    else if p.year < 1900 {
+        if n > 1969 && n < 2100 { p.year = n }
+        else if n > 69 && n < 100 { p.year = 1900 + n }
+        else if n < 38 { p.year = 2000 + n }
+    }
+}
+
+/// `approxidate_str`: anything else, with the time of day from now unless the text has one.
+priv fn Ages.about(mut a: Ages, d: [u8]) -> i64 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unclear } {
+    let now = a.pieces(a.now)?
+    let p = Pieces { year: -1, month: -1, day: -1, ..now }
+    let number: i64 = 0
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        if is_letter(c) {
+            a.word(d, i, mut p, now, mut number)?
+            i = ages_word_end(d, i)
+        } else if ages_is_digit(c) {
+            ages_settle(mut p, mut number)?
+            let (n, end) = ages_number(d, i)?
+            let stop = if ages_joins(d, end) { ages_joined(d, n, end, mut p, a.now)? } else { 0 }
+            if stop > 0 { i = stop; continue }
+            // 02 is a number, 0002 is not.
+            if c != '0' || end - i <= 2 { number = ages_small(n)? }
+            i = end
+        } else { i += 1 }
+    }
+    ages_settle(mut p, mut number)?
+    let t = a.back(mut p, now, 0)?
+    if t < 0 { fail Unclear { why: "a date before 1970" } }
+    t
+}
+
+/// `date_time`: the last time that the clocks showed this hour, unless a day has been named.
+priv fn Ages.at_hour(mut a: Ages, mut p: Pieces, now: Pieces, hour: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unclear } {
+    p.touch()?
+    if p.hour < hour {
+        if a.old { let _ = a.back(mut p, now, 86400)?; p.touch()? } else if p.day < 0 { p.day = -2 }
+    }
+    p.hour = hour
+    p.minute = 0
+    p.second = 0
+}
+
+/// `approxidate_alpha`
+priv fn Ages.word(mut a: Ages, d: [u8], at: u64, mut p: Pieces, now: Pieces, mut number: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unclear } {
+    if ages_among(d, at, DATES_MONTHS) is .Some((k, _)) { p.touch()?; p.month = k; return }
+    for special in AGES_SPECIAL {
+        if ages_match(d, at, special) != special.len() || (a.old && special == "today") { continue }
+        a.special(special, mut p, now, mut number)?
+        return
+    }
+    if number == 0 {
+        for k in 0..AGES_NUMBERS.len() { if ages_match(d, at, AGES_NUMBERS[k]) == AGES_NUMBERS[k].len() { number = k.to_i64() + 1; return } }
+        if ages_match(d, at, "last") == 4 { number = 1 }
+        return
+    }
+    for unit in AGES_LENGTHS {
+        if ages_match(d, at, unit.0) < unit.0.len() - 1 { continue }
+        let ago = ages_small(unit.1 * number)?
+        number = 0
+        let _ = a.back(mut p, now, ago)?
+        return
+    }
+    if ages_among(d, at, AGES_WEEKDAYS) is .Some((k, _)) {
+        p.touch()?
+        let ago = p.weekday - k + 7 * (if p.weekday <= k { number } else { number - 1 })
+        if ago > 24_855 { fail Unclear { why: "a very large number" } }
+        number = 0
+        let _ = a.back(mut p, now, ago * 86400)?
+        return
+    }
+    if ages_match(d, at, "months") >= 5 {
+        let _ = a.back(mut p, now, 0)?
+        p.touch()?
+        let months = p.year * 12 + p.month - number
+        number = 0
+        p.year = std.i64.div_floor(months, 12)
+        p.month = months - p.year * 12
+        return
+    }
+    if ages_match(d, at, "years") >= 4 {
+        let _ = a.back(mut p, now, 0)?
+        p.touch()?
+        p.year -= number
+        number = 0
+    }
+}
+
+priv fn Ages.special(mut a: Ages, name: str, mut p: Pieces, now: Pieces, mut number: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unclear } {
+    let n = number
+    if name == "noon" || name == "midnight" || name == "tea" {
+        ages_settle(mut p, mut number)?
+        a.at_hour(mut p, now, if name == "noon" { 12 } else if name == "tea" { 17 } else { 0 })?
+        return
+    }
+    number = 0
+    if name == "now" { let _ = a.back(mut p, now, 0)?; return }
+    if name == "yesterday" {
+        if !a.old && p.day >= 0 { p.touch()?; p.day = -1 }
+        let _ = a.back(mut p, now, 86400)?
+        return
+    }
+    if name == "never" { p = a.pieces(0)?; return }
+    p.touch()?
+    if name == "today" {
+        if p.hour == now.hour && p.minute == now.minute && p.second == now.second { a.at_hour(mut p, now, 0)? }
+        p.day = -1
+        let _ = a.back(mut p, now, 0)?
+        return
+    }
+    let hour = if n > 0 { p.minute = 0; p.second = 0; n } else { p.hour }
+    p.hour = hour % 12 + (if name == "PM" { 12 } else { 0 })
+}
+
+/// Reads the limits on the date of a question, in git's order, where the last of a kind counts. What is not clear is asked from git.
+pub fn read_ages(mut walk: WalkOptions, ages: [str], place: Place) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Handoff } {
+    let known = try {
+        // git's tests have a clock of their own.
+        if std.sys.Env.var("GIT_TEST_DATE_NOW") is .Some(_) { fail Unclear { why: "a clock for tests" } }
+        for a in ages {
+            let from = (a.find("=") ?? a.len() - 1) + 1
+            let t = Ages.read(a[from..], place.now, place.config.version)?
+            if a.starts_with("--since") || a.starts_with("--after") { walk.max_age = t } else { walk.min_age = t }
+        }
+        true
+    } catch { Unclear { .. } => false }
+    if known { return }
+    let args: Vec<str> = ["rev-parse"]
+    for a in ages { args.push(a.clone()) }
+    for line in lossy(ask_git(place.dir, args)?).lines() {
+        let eq = line.find("=") ?? line.len()
+        let v = if eq < line.len() { std.num.parse_i64(line[eq + 1..]) ?? -1 } else { -1 }
+        if v < 0 { fail Handoff { why: "a date limit is unusual" } }
+        if line.starts_with("--max-age=") { walk.max_age = v } else if line.starts_with("--min-age=") { walk.min_age = v }
+    }
+}
