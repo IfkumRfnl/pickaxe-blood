@@ -174,7 +174,7 @@ priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs 
         l.passed += 1
         if l.passed <= skip { continue }
         // Merges have no diff of their own, except with --first-parent.
-        if l.options.first_parent || l.commits.parent_count(c.to_u64()) < 2 { l.queue.push(c); l.places.push((l.used - 1).to_u32()); l.ranks.push((l.passed - 1).to_u32()) }
+        if l.options.merges || l.commits.parent_count(c.to_u64()) < 2 { l.queue.push(c); l.places.push((l.used - 1).to_u32()); l.ranks.push((l.passed - 1).to_u32()) }
     }
     if l.first >= 0 && l.passed >= std.num.max(skip, 0) + l.first { l.ended = true; return }
     if l.walked { if l.cut_short { l.broken = true } else { l.ended = true } }
@@ -204,11 +204,12 @@ priv fn Newest.listen(mut l: Newest, crew: Option<view Crew>) -> bool needs { st
     true
 }
 
-/// The tree of a commit and that of its first parent, if it has one, 20 bytes each.
+/// The tree of a commit and that of its first parent, if it has one, 20 bytes each; or those of all parents of a merge.
 priv fn trees_of(s: LazyCommits, c: u32) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(40)
     out.push_bytes(s.tree(c.to_u64()))
-    if s.parent_count(c.to_u64()) > 0 { out.push_bytes(s.tree(s.parent(c.to_u64(), 0).to_u64())) }
+    let parents = s.parent_count(c.to_u64())
+    for n in 0..(if s.every_parent { parents } else { std.num.min(parents, 1) }) { out.push_bytes(s.tree(s.parent(c.to_u64(), n).to_u64())) }
     out
 }
 
@@ -449,10 +450,11 @@ priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stak
         if l.front.at < l.queue.len() && l.front.state[l.front.at] == HEAVY { l.take_apart(crew, st, limits, most - spent); return .More }
     }
     // Under path limits the walk is work, too.
-    let walks = !limits.is_empty() && !l.ended && !l.broken && l.queue.len() < l.sent + l.window && (l.out < l.window || l.front.at >= l.queue.len()) && !enough && !last
+    let free = !l.commits.has_limits()
+    let walks = !free && !l.ended && !l.broken && l.queue.len() < l.sent + l.window && (l.out < l.window || l.front.at >= l.queue.len()) && !enough && !last
     let painting = l.apart is .Some(_) && paints
     if (l.apart is .None || painting) && !last && (!enough || l.sent <= l.front.at) {
-        if walks { l.walk_on(skip, .Some(crew)); l.fill(0, 0, skip, .None) } else if limits.is_empty() || l.sent >= l.queue.len() { l.fill(l.sent + (if limits.is_empty() { l.window } else { 1 }), most, skip, .Some(crew)) }
+        if walks { l.walk_on(skip, .Some(crew)); l.fill(0, 0, skip, .None) } else if free || l.sent >= l.queue.len() { l.fill(l.sent + (if free { l.window } else { 1 }), most, skip, .Some(crew)) }
         l.hand_out(crew, most, st.sizes)
         l.window = std.num.min(l.window + l.window / 8 + 1, 256)
     }
@@ -543,6 +545,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     finder.case.options.attrs = (try Attributes.open(place.dir, place.repo, place.config, q.textconv)).ok()
     let walk = Walk.start(commits, tips, read, o)
     commits.begin(walk, o)
+    commits.every_parent = q.merges.is_wide()
     // Whoever wants a few hits does not want to compare the whole way.
     commits.surveyed = true
     let looker = Looker.new(finder.case, finder.converts, st.sizes)
@@ -581,7 +584,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     while true {
         // The first few on this core alone: to wake the others would take longer.
         // Whoever wants all hits gets the first ones at once as well, where all of them take so long that a glance is nothing.
-        if asked || !endless || stretch || (question.limits.is_empty() && st.packed() >= st.sizes.vast) { l.begin(st, question.limits, stake, std.num.min(if asked { if endless && !question.limits.is_empty() { l.work() + st.sizes.glance } else { st.sizes.look } } else { std.u64.MAX }, stake.now(l.found(finder, shower), wanted)), wanted, limit - l.found(finder, shower), q.skip) }
+        if asked || !endless || stretch || (question.limits.is_empty() && st.packed() >= st.sizes.vast) { l.begin(st, question.scope, stake, std.num.min(if asked { if endless && !question.limits.is_empty() { l.work() + st.sizes.glance } else { st.sizes.look } } else { std.u64.MAX }, stake.now(l.found(finder, shower), wanted)), wanted, limit - l.found(finder, shower), q.skip) }
         watch.lap("first commits")
         over = l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)?
         if over || l.stuck || asked || l.is_through() { break }
@@ -645,7 +648,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     while !l.stuck {
         // To wake one takes time, and on a busy computer the answer to a small question is there before it gets a turn.
         while helpers < std.num.clamp(l.wish, least, most_helpers) {
-            if !crew.hire(st, question.limits, question.sieve, l.looker.like(st.sizes)) { most_helpers = helpers; break }
+            if !crew.hire(st, question.limits, question.sieve, question.scope, l.looker.like(st.sizes)) { most_helpers = helpers; break }
             helpers += 1
         }
         l.commits.helpers = helpers
@@ -714,7 +717,7 @@ priv fn Newest.go_on(
     mut shower: Option<Shower>, mut shows: Shows, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
 ) -> Stage needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     while true {
-        match l.step(crew, st, question.limits, stake, limit, l.found(finder, shower), wanted, q.skip)? {
+        match l.step(crew, st, question.scope, stake, limit, l.found(finder, shower), wanted, q.skip)? {
             .GivesUp => { return .Over },
             .Settled => {
                 if l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? { return .Complete }
@@ -739,6 +742,7 @@ priv fn Newest.end(
     if !q.git_does.is_empty() && none && any == NONE { return .None }
     // Without a hit there may still be something to say about names and formats.
     if q.git_does.is_empty() && shower is .None { let _ = Shower.new(q, style, place, st, names, from, question.refs, [], mut r)? }
+    if q.shape.more.says && l.queue.len() > 0 { sink.told.looked = own_oid(l.commits.id(l.queue[if q.reverse { 0 } else { l.queue.len() - 1 }].to_u64())) }
     watch.lap("done")
     finder.warn(mut sink)
     if q.git_does.is_empty() { return .Some(sink.failed) }
@@ -768,7 +772,7 @@ priv fn Newest.deliver(
             if l.front.state[i] == MISS { continue }
             let trees = trees_of(l.commits, l.queue[i])
             let all = TreeDiffs.new()
-            diff_trees(mut l.looker.judge.reader, st, mut l.looker.walker, if trees.len() > 20 { .Some(trees[20..40]) } else { .None }, trees[0..20], question.limits, mut all)?
+            for k in 0..std.num.max(trees.len() / 20 - 1, 1) { diff_trees(mut l.looker.judge.reader, st, mut l.looker.walker, if trees.len() > 20 { .Some(trees[k * 20 + 20..k * 20 + 40]) } else { .None }, trees[0..20], question.scope, mut all)? }
             l.looker.judge.reader.tidy()
         }
         finder.mind_rules(st, l.commits.files, place.repo)?
@@ -802,7 +806,7 @@ priv fn Newest.deliver(
         let got: Vec<u32> = []
         // To share little work takes longer than to do it, and a pool of threads would have to be waited for.
         let workers = if l.commits.files.pairs.size() / 12 < 500 { 1 } else { std.tasks.Tasks.width() }
-        over = finder.show_some(mut l.commits.files, mut index, st, q, place, question.limits, batch, workers, mut shower, mut r, mut sink, mut got, mut watch)?
+        over = finder.show_some(mut l.commits.files, mut index, st, q, place, question.scope, batch, workers, mut shower, mut r, mut sink, mut got, mut watch)?
         for g in got { l.hits.push(list[g.to_u64()]); shows.add(l.commits.id(list[g.to_u64()].to_u64()), st.sizes.heavy) }
     } else if shower is .None {
         for k in 0..list.len() {
@@ -815,7 +819,7 @@ priv fn Newest.deliver(
         let painted: Vec<Option<Painted>> = []
         for i in at { painted.push(if i < l.shown.len() { std.mem.replace(mut l.shown[i], .None) } else { .None }) }
         l.commits.show_only(list, false)?
-        over = show_batch(mut shower, q, place, st, l.commits.files, batch, Facts { limits: question.limits, case: .None, known: .None, keeps: true }, mut painted, mut r, mut sink)?
+        over = show_batch(mut shower, q, place, st, l.commits.files, batch, Facts { limits: question.scope, case: .None, known: .None, keeps: true }, mut painted, mut r, mut sink)?
         sink.flush()
         st.talking.store(true, .Relaxed)
         if sink.closed { over = true }

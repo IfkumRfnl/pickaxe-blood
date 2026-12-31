@@ -14,7 +14,7 @@ pub struct Shift { seconds: i64, summer: bool }
 
 /// The day and time on which daylight saving begins or ends each year.
 @derive(Copy, Eq, Show)
-struct Change {
+struct ZoneChange {
     /// `M`: the day `day` of the week in the week `week` of the month `month`. `J`: the day `day` of the year, which never counts
     /// February 29th. `D`: the day of the year from 0.
     kind: u8
@@ -27,7 +27,7 @@ struct Change {
 
 /// `CET-1CEST,M3.5.0,M10.5.0/3`: what goes for all years after those in the file, or without one.
 @derive(Copy, Eq, Show)
-struct ZoneRule { usual: i64, summer: i64, begin: Option<Change>, end: Option<Change> }
+struct ZoneRule { usual: i64, summer: i64, begin: Option<ZoneChange>, end: Option<ZoneChange> }
 
 @derive(Copy, Eq, Show)
 pub enum ZoneSource {
@@ -170,10 +170,10 @@ priv fn RuleText.time(mut t: RuleText, hours: i64) -> i64 {
     if back { -n } else { n }
 }
 
-priv fn RuleText.change(mut t: RuleText) -> Change {
+priv fn RuleText.change(mut t: RuleText) -> ZoneChange {
     if t.next() != ',' { t.bad = true }
     t.at += 1
-    let c = Change { kind: 'D', day: 0, at: 7200 }
+    let c = ZoneChange { kind: 'D', day: 0, at: 7200 }
     if t.next() == 'M' {
         t.at += 1
         c.kind = 'M'
@@ -211,7 +211,7 @@ priv fn zone_rule(text: [u8]) -> Option<ZoneRule> {
 }
 
 /// When it comes in `year`, for a clock that is ahead by `ahead` until then.
-priv fn Change.moment(c: Change, year: i64, ahead: i64) -> i64 {
+priv fn ZoneChange.moment(c: ZoneChange, year: i64, ahead: i64) -> i64 {
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
     let day = dates_day(year, 0, 1)
     if c.kind == 'M' {

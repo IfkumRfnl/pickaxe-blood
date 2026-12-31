@@ -939,6 +939,11 @@ pub struct Commit {
     pub refs: [RefLabel]
     /// `%m`: `-` for a boundary commit, `<` for the left side of `A...B`, `>` otherwise.
     pub mark: u8
+    /// The id of the parent that a merge is compared with, if it has to be said.
+    pub from: [u8]
+    pub from_short: u64
+    /// A merge that is compared with all parents together. git puts an empty line behind it, whatever the format.
+    pub joined: bool
 }
 
 /// What a commit header needs to know of the ones before it. One per output.
@@ -978,7 +983,7 @@ pub fn Printer.commit(mut p: Printer, f: Format, c: Commit, people: Mailmap, dif
     p.shown = true
     if f.blank { return }
     if f.terminator { out.push_byte(f.end) }
-    if diff && !(f.kind is .Oneline) { out.push_str(if dashes { "---\n" } else { "\n" }) }
+    if c.joined { out.push_byte(f.end) } else if diff && !(f.kind is .Oneline) { out.push_str(if dashes { "---\n" } else { "\n" }) }
 }
 
 /// The object as git's C strings see it: up to the first NUL.
@@ -1013,6 +1018,11 @@ priv fn Printer.named(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut
     if f.coloured { out.push_str(f.colours.commit) }
     if !oneline { out.push_str("commit ") }
     pretty_push_oid(mut out, c.oid, if f.abbrev_commit { c.oid_short } else { 0 })
+    if c.from.len() > 0 {
+        out.push_str(" (from ")
+        pretty_push_oid(mut out, c.from, if f.abbrev_commit { c.from_short } else { 0 })
+        out.push_byte(')')
+    }
     if f.coloured { out.push_str(RESET) }
     if !(f.refs is .Off) { pretty_push_refs(mut out, f, c, 0, f.coloured) }
     out.push_byte(if oneline { ' ' } else { '\n' })

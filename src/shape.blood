@@ -58,6 +58,8 @@ pub struct Shape {
     /// `--word-diff`, and what a word is to `--word-diff-regex`.
     words: WordMarks = .None
     word: Option<str> = .None
+    /// The rest, see `src/details.blood`.
+    more: Details = Details {}
 }
 
 /// A size as git reads it from the settings, where `refuse_odd` has let it pass.
@@ -82,7 +84,7 @@ pub fn Shape.new(c: Config) -> Shape fails { Handoff } {
     o.blank_empty = c.flag("diff.suppressblankempty", false)?
     if c.get("diff.context") is .Some(v) { o.context = size_value(v) }
     if c.get("diff.interhunkcontext") is .Some(v) { o.between = size_value(v) }
-    let s = Shape { hunks: o, before: b"a/", after: b"b/", version: c.version }
+    let s = Shape { hunks: o, before: b"a/", after: b"b/", version: c.version, more: Details.new(c)? }
     if c.get("diff.algorithm") is .Some(v) { if algorithm_named(v) is .Some(a) { s.hunks.algorithm = a; if a != .Myers { s.named = 1 } } }
     if c.flag("diff.noprefix", false)? { s.before = []; s.after = [] }
     else if !c.flag("diff.mnemonicprefix", false)? {
@@ -139,6 +141,7 @@ pub fn Shape.option(mut s: Shape, a: str) -> bool {
     if a == "-s" || a == "--no-patch" {
         s.show_nothing()
         s.silent = true
+        s.more.spoken = true
         return true
     }
     let shows = true
@@ -174,7 +177,7 @@ pub fn Shape.option(mut s: Shape, a: str) -> bool {
         else if what == "--stat-graph-width" { s.graph_width = n.to_i64() } else if what == "--stat-count" { s.count = n } else { return false }
         s.stat = true
     } else { shows = false }
-    if shows { s.silent = false; return true }
+    if shows { s.silent = false; s.more.spoken = true; return true }
     // These two stay beside a `-s`, and git refuses that.
     if a == "--name-only" { s.names = true; return true }
     if a == "--name-status" { s.states = true; return true }
@@ -226,7 +229,7 @@ pub fn Shape.option(mut s: Shape, a: str) -> bool {
         s.alike = n
         return true
     }
-    false
+    s.detail(a)
 }
 
 pub fn Shape.show_nothing(mut s: Shape) {
@@ -238,10 +241,13 @@ pub fn Shape.show_nothing(mut s: Shape) {
     s.short = false
     s.summary = false
     s.patch = false
+    s.more.dirs = false
 }
 
 /// After the last option: names alone take the place of everything else.
 pub fn Shape.settle(mut s: Shape) fails { Handoff } {
+    if s.more.quiet && !s.more.spoken { s.silent = true }
+    s.settle_details()?
     if s.names && s.states || s.silent && (s.names || s.states) { fail Handoff { why: "options for names that exclude each other" } }
     // Small letters alone ask for all others. When nothing is left git has no filter.
     if s.unwanted != 0 { s.wanted = (if s.wanted == 0 { (1u32 << LETTERS.len().to_u32()) - 1 } else { s.wanted }) & ~s.unwanted; s.unwanted = 0 }
@@ -253,8 +259,8 @@ pub fn Shape.settle(mut s: Shape) fails { Handoff } {
 }
 
 /// Whether anything is shown of the files at all.
-pub fn Shape.shows(s: Shape) -> bool { s.raw || s.names || s.states || s.numbers || s.stat || s.short || s.summary || s.patch }
+pub fn Shape.shows(s: Shape) -> bool { s.raw || s.names || s.states || s.numbers || s.stat || s.short || s.summary || s.patch || s.more.dirs }
 
 /// Whether the files have to be compared for it, line by line.
-pub fn Shape.compares(s: Shape) -> bool { s.patch || s.counts() }
-pub fn Shape.counts(s: Shape) -> bool { s.numbers || s.stat || s.short }
+pub fn Shape.compares(s: Shape) -> bool { s.patch || s.counts() || (s.more.dirs && s.more.measure == .Bytes) || s.names_by_content() }
+pub fn Shape.counts(s: Shape) -> bool { s.numbers || s.stat || s.short || (s.more.dirs && s.more.measure == .Lines) }

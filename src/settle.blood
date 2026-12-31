@@ -66,6 +66,8 @@ pub struct Looker {
     picks: bool
     /// `diffs` no longer has the whole list of the commit at hand.
     opened: bool
+    /// What it has said about merges, by their place in a batch.
+    merges: Vec<(u64, u8)>
 }
 
 /// What was counted in a file that came or went, for whoever puts the parts together.
@@ -90,7 +92,7 @@ pub fn Looker.new(case: Case, converts: bool, sizes: Sizes) -> Looker {
     judge.reader.budget = sizes.reader(24_000_000)
     Looker {
         h: History.new(), case: move own, judge: move judge, walker: TreeWalker.new(), diffs: TreeDiffs.new(), lines: LineDiff.new(sizes.window), block: Block { text: [], entries: [] }, scratch,
-        counted: [], converts, changed: [], came: [], went: [], folders: [], folded: false, empty: Oids.new(), passed: 0, order: [], late: [], pairing: false, early: false, few: [], values: [], ready: false, plain: true, parted: 0, weighs: false, painter: .None, painting: 0, picks: false, opened: false,
+        counted: [], converts, changed: [], came: [], went: [], folders: [], folded: false, empty: Oids.new(), passed: 0, order: [], late: [], pairing: false, early: false, few: [], values: [], ready: false, plain: true, parted: 0, weighs: false, painter: .None, painting: 0, picks: false, opened: false, merges: [],
     }
 }
 
@@ -101,13 +103,15 @@ pub fn Looker.new(case: Case, converts: bool, sizes: Sizes) -> Looker {
 /// and the first file in it that holds the text settles it, so such folders are only opened one by one.
 ///
 /// Under path limits the walk has compared the trees already to get to this commit, and what it found is in `list`.
-priv fn Looker.open(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], list: Option<TreeDiffs>, all: bool) -> u8 needs { std.sys.Fs } fails { Handoff } {
+pub fn Looker.open(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], list: Option<TreeDiffs>, all: bool) -> u8 needs { std.sys.Fs } fails { Handoff } {
     if list is .Some(d) {
         w.diffs.pairs.clear()
         w.folders.clear()
         w.folded = false
         w.opened = false
         for i in 0..d.pairs.len() / 3 {
+            // The walk knows nothing of `--relative`.
+            if limits.within.len() > 0 && !starts_with_at(d.paths.at(d.pairs[i * 3].to_u64()), 0, limits.within) { continue }
             w.diffs.pairs.push(w.h.paths.add(d.paths.at(d.pairs[i * 3].to_u64())).0)
             for side in 1u64..3 { w.diffs.pairs.push(w.h.take_file(d, d.pairs[i * 3 + side])) }
         }
@@ -299,6 +303,7 @@ priv fn Looker.pair_of_lines(mut w: Looker, st: Store, path: u32, old: u32, new:
     if !hit {
         // The same lines on both sides. One that moved still counts.
         let .Lines { re } = w.case.probe else { return HARD }
+        if w.case.options.turned { std.mem.swap(mut a, mut b) }
         let v = w.judge.compare_lines(re, w.case.options.trims, mut a, mut b)
         if v == .AskGit { return HARD }
         hit = v == .Yes
@@ -486,6 +491,7 @@ priv fn Looker.moves(mut w: Looker, st: Store) -> u8 needs { std.sys.Fs } fails 
 
 /// Settles one commit, with at most `most` bytes to unpack. `OPEN` when it was stopped before the end.
 pub fn Looker.settle(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], list: Option<TreeDiffs>, most: u64) -> u8 needs { std.sys.Fs } {
+    if trees.len() > 40 { return w.settle_merge(st, limits, trees, false) }
     let got = w.settle_it(st, limits, trees, list, most)
     if got == HIT && w.folded { st.note_folded() }
     got
@@ -533,6 +539,13 @@ pub fn Looker.sheet(mut w: Looker, st: Store, limits: PathSpec, trees: [u8]) -> 
 pub fn Looker.paint(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], room: u64) -> Option<Painted> needs { std.sys.Fs } {
     if w.painter is .None { return .None }
     let before = w.judge.reader.work
+    if trees.len() > 40 {
+        let .Some(p) = std.mem.replace(mut w.painter, .None) else { return .None }
+        let out = p.paint_merge(mut w.judge.reader, st, limits, trees)
+        w.painter = .Some(move p)
+        w.painting += w.judge.reader.work - before
+        return .Some(move out)
+    }
     let made = try w.sheet(st, limits, trees)
     let out: Option<Painted> = .None
     match move made {

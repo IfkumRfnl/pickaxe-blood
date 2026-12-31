@@ -51,9 +51,31 @@ def words(rng):
     return out
 
 
-FORMS = [(26, patch), (13, stat), (5, just(b"--numstat")), (4, just(b"--shortstat")), (4, just(b"--summary")), (4, just(b"--compact-summary")), (3, just(b"--name-only")),
+def dirstat(rng):
+    """--dirstat in all its forms, and what it goes by."""
+    words = [rng.choice([b"changes", b"lines", b"lines", b"files", b"cumulative", b"cumulative", b"noncumulative", b"0", b"0", b"0.5", b"3", b"10", b"25.5", b"33.39", b"100", b"4."]) for _ in range(rng.randint(1, 3))]
+    value = b",".join(words)
+    return [rng.choice([b"--dirstat", b"-X", b"--cumulative", b"--dirstat-by-file", b"--dirstat=" + value, b"--dirstat=" + value, b"-X" + value, b"--dirstat-by-file=" + value])] + [b"--dirstat=0"] * (rng.random() < 0.4)
+
+
+FORMS = [(26, patch), (13, stat), (4, dirstat), (5, just(b"--numstat")), (4, just(b"--shortstat")), (4, just(b"--summary")), (4, just(b"--compact-summary")), (3, just(b"--name-only")),
          (3, just(b"--name-status")), (6, just(b"--raw")), (2, just(b"--patch-with-stat")), (2, just(b"--patch-with-raw"))]
 PREFIXES = [b"", b"/", b"/abs/", b"x/", b"old ", b"a", b"\xc3\xbc/", b"q\"", b"\t", b"very/long/prefix/of/a/folder/"]
+
+BLANKS = [b"-w", b"--ignore-all-space", b"-b", b"--ignore-space-change", b"--ignore-space-at-eol", b"--ignore-cr-at-eol"]
+
+
+def merges(rng):
+    """How merges are looked at."""
+    x = rng.choice([b"off", b"none", b"on", b"m", b"separate", b"1", b"first-parent", b"c", b"combined", b"cc", b"dense-combined"])
+    return rng.choice([[b"-m"], [b"-m"], [b"-c"], [b"--cc"], [b"--dd"], [b"--no-diff-merges"], [b"--diff-merges=" + x], [b"--diff-merges=" + x], [b"--diff-merges", x]])
+
+
+def ignored(rng):
+    """Lines that do not count."""
+    x = rng.choice([b"^[[:space:]]*$", b"a", b"e", b"^$", b"^[{}]", b"[0-9]", b"}$", b"^\t", b"foo|bar", b".", b"^-", b"\\br", b"\r$", b"x*", b"("] + [b"\xc3\xbc"] * (rng.random() < 0.2))
+    return pick(rng, [(5, [b"-I" + x]), (1, [b"-I", x]), (1, [b"--ignore-matching-lines=" + x])])
+
 
 # What changes the look of those, each with its own chance.
 MANNERS = [
@@ -70,18 +92,30 @@ MANNERS = [
     (0.02, lambda rng: [b"--no-textconv"]), (0.01, lambda rng: [b"--no-ext-diff"]), (0.01, lambda rng: [b"--no-color"]), (0.02, lambda rng: [b"--full-diff"]),
     (float(os.environ.get("FUZZ_WORDS", 0.12)), words),
     (0.01, lambda rng: [b"-r"]), (0.01, lambda rng: [b"--root"]), (0.01, lambda rng: [b"--no-color-moved"]),
+    (0.12, lambda rng: [rng.choice([b"-W", b"--function-context"])]), (0.005, lambda rng: [b"--no-function-context"]),
+    (0.16, lambda rng: [rng.choice(BLANKS)]), (0.03, lambda rng: [rng.choice(BLANKS)]), (0.08, lambda rng: [b"--ignore-blank-lines"]),
+    (0.06, lambda rng: ignored(rng)), (0.02, lambda rng: ignored(rng)),
+    (0.03, lambda rng: [b"--output-indicator-%s=%s" % (rng.choice([b"old", b"new", b"context"]), rng.choice([b">", b"<", b"#", b"-", b"+", b" ", b"@", b"\\", b"|"]))]),
+    (0.05, lambda rng: [b"--binary"]), (0.09, lambda rng: [b"-R"]), (0.04, lambda rng: [rng.choice([b"--relative", b"--relative=src", b"--relative=src", b"--relative=src/", b"--relative=s", b"--relative=lib", b"--relative=f", b"--relative=", b"--no-relative"])]),
+    (0.03, lambda rng: [rng.choice([b"--submodule", b"--submodule=short", b"--submodule=log", b"--submodule=diff"])]), (0.02, lambda rng: [rng.choice([b"--color-moved=no", b"--color-moved", b"--color-moved=zebra"])]),
+    (0.02, lambda rng: [b"--ext-diff"]), (0.04, lambda rng: [b"--exit-code"]), (0.005, lambda rng: [b"--no-exit-code"]), (0.02, lambda rng: [rng.choice([b"--quiet", b"-q"])]),
+    (0.09, lambda rng: merges(rng)), (0.02, lambda rng: merges(rng)),
 ]
+
+# Few people type these, and what goes wrong with them mostly does so together with other options. So this often one of them is there.
+RARE, RARELY = [merges, merges, dirstat, ignored, lambda rng: [b"-R"], lambda rng: [rng.choice([b"--relative=src", b"--relative=lib", b"--relative=s"])], lambda rng: [rng.choice(BLANKS)], lambda rng: [b"--ignore-blank-lines"],
+                lambda rng: [b"-W"], lambda rng: [b"--exit-code"], lambda rng: [b"--binary"]], 0.25
 
 # What git may go on doing itself. The way there has to be clean: nothing printed before, and the rest of the answer the same.
 # Two blanks lie between two arguments.
-STAYS = [b"-W", b"--function-context", b"--binary", b"--dirstat", b"--dirstat=lines,0", b"--cumulative", b"--check", b"-R",
-         b"--diff-filter=A", b"--diff-filter=d", b"--diff-filter=M", b"--diff-filter=R", b"--diff-filter=T", b"--author=Bob", b"--grep=e", b"--invert-grep", b"--color=always", b"--color-moved", b"-w", b"-b",
-         b"--ignore-blank-lines", b"--ignore-cr-at-eol", b"--ignore-space-at-eol", b"-I^a", b"--submodule=log", b"--submodule=diff", b"--submodule=short", b"--ext-diff", b"--textconv", b"-B", b"-C", b"-C  -C", b"-D",
-         b"-m", b"-c", b"--cc", b"--dd", b"--diff-merges=first-parent", b"--remerge-diff", b"--anchored=foo", b"--output-indicator-new=>", b"--line-prefix=> ", b"--relative", b"--ws-error-highlight=all",
-         b"--ignore-submodules", b"--patch-with-stat  --patch-with-raw", b"--quiet", b"--graph", b"--log-size", b"--exit-code", b"-O.order", b"--rotate-to=b", b"--skip-to=b", b"--ita-visible-in-index", b"--no-diff-merges"]
+STAYS = [b"--check",
+         b"--diff-filter=A", b"--diff-filter=d", b"--diff-filter=M", b"--diff-filter=R", b"--diff-filter=T", b"--author=Bob", b"--grep=e", b"--invert-grep", b"--color=always", b"--color-moved-ws=no", b"--textconv", b"-B", b"-C", b"-C  -C", b"-D",
+         b"--remerge-diff", b"--diff-merges=remerge", b"--combined-all-paths  --cc", b"--anchored=foo", b"--line-prefix=> ", b"--ws-error-highlight=all",
+         b"--ignore-submodules", b"--patch-with-stat  --patch-with-raw", b"--graph", b"--log-size", b"-O.order", b"--rotate-to=b", b"--skip-to=b", b"--ita-visible-in-index"]
 WRONG = [b"-Ux", b"-U", b"-U-1", b"--unified=", b"--unified", b"--stat=x", b"--stat=-1", b"--stat-width=x", b"--abbrev=x", b"-Mx", b"-M%", b"--diff-algorithm=nope", b"--diff-algorithm", b"--inter-hunk-context=-1",
          b"--inter-hunk-context", b"--name-only  --name-status", b"--name-only  -s", b"--no-patch=x", b"--numstat=1", b"--raw=x", b"--src-prefix", b"--no-stat", b"--no-raw", b"--no-numstat", b"--no-unified", b"--no-minimal",
-         b"--no-histogram", b"--no-full-index", b"--stat-count", b"--patc", b"--sho", b"--summ", b"--compact", b"--no-pre", b"--full-in", b"-pu", b"-ps", b"-up"]
+         b"--no-histogram", b"--no-full-index", b"--stat-count", b"--patc", b"--sho", b"--summ", b"--compact", b"--no-pre", b"--full-in", b"-pu", b"-ps", b"-up",
+         b"--dirstat=x", b"--dirstat=lines,,3", b"-X3x", b"--dirstat=", b"--dirstat=-1", b"--submodule=x", b"--color-moved=x", b"--output-indicator-new=", b"--output-indicator-new=ab", b"--output-indicator-old", b"-I", b"--no-binary", b"--no-dirstat", b"--diff-merges=x", b"--diff-merges="]
 
 FORMATS = [(16, []), (12, [b"--oneline"]), (6, [b"--format=%H"]), (6, [b"--format="]), (3, [b"--pretty=format:"]), (2, [b"--pretty=tformat:"]), (4, [b"--pretty=format:%h"]), (4, [b"--format=%h %s"]),
            (2, [b"--pretty=format:%h%n"]), (2, [b"--format=%n"]), (2, [b"--format=%B"]), (2, [b"--pretty=format:%B"]), (2, [b"--pretty=format:%s%n%b"]), (1, [b"--format=%b"]), (1, [b"--pretty=format:%b"]),
@@ -100,6 +134,8 @@ def shown(rng, stays=0.05, wrong=0.01):
     out = [pick(rng, FORMS)(rng) for _ in range(pick(rng, [(56, 1), (30, 2), (12, 3), (2, 0)]))]
     dense = pick(rng, [(3, 0.3), (4, 1.0), (1, 2.5)])
     out += [make(rng) for chance, make in MANNERS if rng.random() < chance * dense]
+    if rng.random() < RARELY:
+        out.append(rng.choice(RARE)(rng))
     if rng.random() < 0.05:
         out.append([rng.choice([b"-s", b"-s", b"--no-patch"])])
     if rng.random() < stays:
@@ -127,7 +163,7 @@ SETTINGS = [
     (1, "diff.wsErrorHighlight", ["all", "none", "old,new"]), (2, "diff.suppressBlankEmpty", ["true", "false"]), (1, "diff.ignoreSubmodules", ["all", "none", "dirty", "untracked"]),
     (4, "diff.indentHeuristic", ["false", "false", "true"]), (2, "diff.statNameWidth", ["1", "5", "10", "20", "50", "200"]), (2, "diff.statGraphWidth", ["1", "3", "10", "25", "300"]),
     (1, "diff.colorMoved", ["zebra", "no", "plain", "default"]), (1, "diff.orderFile", [".order", "/nowhere/order"]), (0.7, "diff.external", ["/bin/true", "echo", "false"]),
-    (0.5, "diff.trustExitCode", ["true"]), (0.5, "diff.dirstat", ["lines,5"]), (1.5, "diff.wordRegex", OWN_WORDS), (0.3, "diff.color", ["never"]), (0.5, "diff.autoRefreshIndex", ["false"]),
+    (0.5, "diff.trustExitCode", ["true"]), (1, "diff.dirstat", ["lines,5", "files", "cumulative,0", "changes,1", "x"]), (1.5, "diff.wordRegex", OWN_WORDS), (0.3, "diff.color", ["never"]), (0.5, "diff.autoRefreshIndex", ["false"]),
     (3, "core.quotePath", ["false", "false", "true"]), (3, "core.abbrev", ["4", "5", "7", "12", "39", "40", "no", "auto"]), (2, "core.bigFileThreshold", ["1", "50", "300", "2000", "10k", "1m"]),
     (1.5, "core.whitespace", ["blank-at-eol,tab-in-indent", "-trailing-space", "cr-at-eol,tabwidth=4", "trail", "space", "cr", "-cr", "tab", "-t", "blank-at", "indent", "tabwidth=3", "-tabwidth=3", "tabw", "tabwidth=010", ",", "", "a", " trail , space", "trail;space"]),
     (1, "color.diff.old", ["red", "bold red", "#ff0000", "#f00", "255", "300", "-1", "normal", "reset", "nobold ul", "no-bold", "brightred", "default", "red blue green", "red blue", ""]), (0.4, "color.diff.meta", ["bold", "x"]),

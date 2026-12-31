@@ -63,6 +63,9 @@ pub fn History.parent_count(h: History, c: u64) -> u64 { h.parents_of(c).len() /
 @inline
 pub fn History.first_parent(h: History, c: u64) -> u32 { let ps = h.parents_of(c); if ps.len() == 0 { NONE } else { nth(ps, 0) } }
 
+/// The id of parent number `n`.
+pub fn History.parent_id(h: History, c: u64, n: u64) -> [u8] { h.commits.id(nth(h.parents_of(c), n).to_u64()) }
+
 /// How many triples are stored for a commit.
 @inline
 pub fn History.pair_count(h: History, c: u64) -> u64 { (h.pair_n.at(c) & ~PATCH).to_u64() }

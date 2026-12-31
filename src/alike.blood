@@ -1,0 +1,66 @@
+/// Lines that count as equal although their blanks differ: `-w`, `-b`, `--ignore-space-at-eol` and `--ignore-cr-at-eol`.
+///
+/// git passes over such blanks each time it hashes a line or compares two of them. Here every line is written down once as it is
+/// without them, and the search goes through these texts as through any others. They have as many lines as the files, so what is found
+/// to differ is known by its number. What is printed comes from the files themselves.
+namespace pickaxe
+
+/// The blanks that are passed over, each with all that the one before it passes over: a carriage return at the end of a line, all
+/// blanks there, how many there are between two words, and all of them.
+@derive(Copy, Eq) pub enum Blanks { Nothing, LastReturn, AtEnd, Amount, All }
+
+/// How much is passed over, compared with the others.
+pub fn Blanks.rank(b: Blanks) -> u64 { match b { .Nothing => 0, .LastReturn => 1, .AtEnd => 2, .Amount => 3, .All => 4 } }
+
+/// git's `isspace`, which knows no form feed.
+@inline
+pub fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
+/// By the byte: 1 where it stays with `-w`. The line break does, as it keeps the lines apart.
+priv fn stays() -> [u8; 256] {
+    let t: [u8; 256] = [1; 256]
+    for c in 0..=255u8 { if c != '\n' && is_blank(c) { t[c.to_u64()] = 0 } }
+    t
+}
+priv const STAYS: [u8; 256] = stays()
+
+/// Puts the lines of `d` into `out` without the blanks that do not count, each with a line break behind it.
+pub fn write_alike(d: [u8], blanks: Blanks, mut out: Vec<u8>) {
+    out.clear()
+    // Nothing gets longer but a last line without its line break, and that by this one.
+    out.resize_u8(d.len() + 1, 0)
+    let n: u64 = 0
+    if blanks == .All {
+        for i in 0..d.len() {
+            out[n] = d[i]
+            n += STAYS[d[i].to_u64()].to_u64()
+        }
+        if d.len() > 0 && d[d.len() - 1] != '\n' { out[n] = '\n'; n += 1 }
+        out.truncate(n)
+        return
+    }
+    let at: u64 = 0
+    while at < d.len() {
+        let end = std.bytes.find_byte(d, at, d.len(), '\n')
+        let to = end
+        if blanks == .LastReturn {
+            // In a line that is cut off by the end of the file it counts.
+            if end < d.len() && to > at && d[to - 1] == '\r' { to -= 1 }
+        } else { while to > at && is_blank(d[to - 1]) { to -= 1 } }
+        if blanks == .Amount {
+            let before = false
+            for i in at..to {
+                let c = d[i]
+                let blank = is_blank(c)
+                if blank && before { continue }
+                before = blank
+                out[n] = if blank { ' ' } else { c }
+                n += 1
+            }
+        } else { for i in at..to { out[n] = d[i]; n += 1 } }
+        out[n] = '\n'
+        n += 1
+        at = end + 1
+    }
+    out.truncate(n)
+}

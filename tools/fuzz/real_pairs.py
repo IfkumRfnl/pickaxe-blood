@@ -46,5 +46,6 @@ for old, new in pairs:
     options = (0, 3, 0, 1)
     if draw:
         options = (draw.choice((0, 0, 1, 2, 3)), draw.choice((0, 1, 2, 3, 3, 10, 1000000)),
-                   draw.choice((0, 0, draw.randrange(21))), draw.choice((0, 1, 1, 1, 3)))
+                   draw.choice((0, 0, draw.randrange(21))),
+                   draw.choice((0, 1, 1, 1, 3)) | draw.choice((0, 0, 4, 8, 16, 32)) | draw.choice((0, 0, 0, 64)) | draw.choice((0, 0, 128)) | 256 * draw.choice((0, 0, 0, 0, draw.randrange(1, 8))))
     sys.stdout.buffer.write(struct.pack("<6I", *options, len(a), len(b)) + a + b)

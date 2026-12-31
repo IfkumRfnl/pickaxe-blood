@@ -118,7 +118,16 @@ pub struct Sink {
     word: str
     /// The limit that git would have taken for renames, if some commit had too many files, for the very end.
     needed: u64
+    /// For `--exit-code`.
+    told: Told = Told {}
 }
+
+/// How many hits have been printed, the last of them, and the last commit that git would have looked at if they are not enough.
+@derive(Copy)
+pub struct Told { shown: i64 = 0, hit: [u8; 20] = [0; 20], looked: [u8; 20] = [0; 20] }
+
+/// Whether the last commit that git compares with its parent is a hit: that is all that `git log --exit-code` says.
+pub fn Told.exit_code(t: Told, max_count: i64) -> u8 { if t.shown > 0 && (t.shown == max_count || std.bytes.eq(t.hit, t.looked)) { 1 } else { 0 } }
 
 pub fn Sink.new() -> Sink { Sink { out: std.bytes.Bytes.new(), started: false, closed: false, known: 0, sent: 0, sum: 0, failed: 0, word: "", needed: 0 } }
 
@@ -203,6 +212,8 @@ pub struct Question {
     walk: WalkOptions
     /// Which messages, authors and committers are asked for, if any are.
     sieve: Option<Sieve>
+    /// Which files of these commits are looked at: mostly those under the limits as well.
+    scope: PathSpec
 }
 
 /// Makes the filter for messages ready.
@@ -334,8 +345,13 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     // The way to a commit leads over those that come after it, and a walk that starts there alone meets none of them. What a
     // graph says about them is still to be checked.
     if !st.places.any({ d => d.graph || d.graphs }) && tip_flags.len() == 1 && tip_flags[0] == 0 { passed.clear() }
+    // git stops at a pattern that it cannot read, whether it is needed or not.
+    if q.shape.more.patterns.len() > 0 { let _ = ignored_lines(q, st.sizes)? }
+    if q.whole && !limits.is_empty() { fail Handoff { why: "merges that are compared under path limits" } }
+    let scope = if q.full_diff { PathSpec.none() } else { limits.clone() }
+    scope.within = q.shape.more.within.clone()
     watch.lap("question")
-    Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, bases_of: move bases_of, passed: move passed, limits: move limits, walk, sieve: .None }
+    Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, bases_of: move bases_of, passed: move passed, limits: move limits, walk, scope, sieve: .None }
 }
 
 /// Answers a question with the index, and with the history of the whole repository.
@@ -366,7 +382,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
             }
         }
     }
-    let Question { refs, tip_ids, tip_flags, bases_of, passed, limits, walk, sieve } = move question
+    let Question { refs, tip_ids, tip_flags, bases_of, passed, limits, walk, scope, sieve } = move question
     let Loaded { index, history: h, records } = move loaded
     h.extend(st, tip_ids, place.config.flag("core.commitgraph", true)?, workers)?
     watch.lap("commits")
@@ -444,9 +460,10 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     if q.max_count == 0 && q.git_does.is_empty() { return 0 }
 
     // Merges have no diff of their own, except with --first-parent.
-    commits.retain { c => walk.first_parent || h.parent_count(c.to_u64()) < 2 }
+    commits.retain { c => walk.merges || h.parent_count(c.to_u64()) < 2 }
     if commits.len() == 0 && q.git_does.is_empty() { return 0 }
     if commits.len() == 0 { fail Handoff { why: "there is no commit to look at" } }
+    if q.shape.more.says { sink.told.looked = own_oid(h.commits.id(commits[commits.len() - 1].to_u64())) }
 
     refuse_ways(q, place)?
     let shower: Option<Shower> = if q.git_does.is_empty() { .Some(Shower.new(q, style, place, st, names, from, refs, move flags, mut r)?) } else { .None }
@@ -454,7 +471,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     std.mem.swap(mut finder.case.converted, mut known.converted)
     finder.known = move known
     finder.sieve = move sieve
-    if q.full_diff { limits = PathSpec.none() }
+    limits = move scope
     let hits: Vec<u32> = []
     let searched = try finder.go(mut h, mut index, st, q, place, limits, commits, workers, mut shower, mut r, mut sink, mut hits, mut watch)
     if searched is .Err(e) { finder.writer.drop_file(); fail e }
@@ -563,6 +580,8 @@ struct Finder {
     unlinked: u64
     /// The filter for messages, if hits are still to go through it.
     sieve: Option<Sieve>
+    /// For merges that are compared with several parents: one for each core.
+    lookers: Vec<Looker>
 }
 
 /// `dir` is where the index is, or empty. `keeps`: write down what is found out, for the index.
@@ -575,18 +594,18 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
         case: Case {
             counts: Counts.new(), records, probe: make_probe(q, sizes)?,
             options: JudgeOptions {
-                lines: q.look == .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), git_renames: loose || (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, alike: q.shape.alike, trims: q.shape.hunks.context == 0, crowd: sizes.crowd, inside: [], attrs: .None, loose,
+                lines: q.look == .Lines, as_text: q.as_text, renames: !loose && (q.renames ?? by_default), git_renames: loose || (q.renames ?? by_default), rename_limit: place.config.rename_limit()?, alike: q.shape.alike, trims: q.shape.hunks.context == 0, crowd: sizes.crowd, inside: [], attrs: .None, loose, turned: q.shape.more.turned, merges: q.merges,
                 // One that moved has come and gone. With --pickaxe-all it is enough that another file is a hit.
-                came: q.shape.all || q.shape.takes('A') || q.shape.takes('R'), went: q.shape.all || q.shape.takes('D') || q.shape.takes('R'), stayed: q.shape.all || q.shape.takes('M') || q.shape.takes('T'),
+                came: q.shape.all || q.shape.takes(if q.shape.more.turned { 'D' } else { 'A' }) || q.shape.takes('R'), went: q.shape.all || q.shape.takes(if q.shape.more.turned { 'A' } else { 'D' }) || q.shape.takes('R'), stayed: q.shape.all || q.shape.takes('M') || q.shape.takes('T'),
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
-        whole_records: Records.new(), keep: 0, pending: [], asked: [], last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None,
+        whole_records: Records.new(), keep: 0, pending: [], asked: [], last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, lookers: [],
         writer: Writer.new(dir, if keeps { part_file(dir) } else { "" }, sizes),
     }
 }
 
-priv fn Finder.whole(f: Finder) -> bool { f.case.probe is .WholeText | .WholeMatches }
+pub fn Finder.whole(f: Finder) -> bool { f.case.probe is .WholeText | .WholeMatches }
 
 /// Searches the commits in batches and shows the hits, or collects them in `hits` when git is to show them.
 priv fn Finder.go(
@@ -699,6 +718,7 @@ pub fn Finder.show_some(
     mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut hits: Vec<u32>, mut watch: Stopwatch,
 ) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let known = [f.known.of(h.commits.id(c.to_u64())) for c in batch]
+    if q.merges.is_wide() { index.rest(mut h, mut f.case.records, workers)?; f.settle_merges(h, st, q, place, limits, batch, mut known, workers)? }
     let some: Vec<u32> = []
     for i in 0..batch.len() { if known[i] == OPEN { some.push(batch[i]) } }
     f.doubtful.clear()
@@ -709,6 +729,13 @@ pub fn Finder.show_some(
         let at: u64 = 0
         for i in 0..batch.len() {
             if at < judged.len() && judged[at] == batch[i] { found.push(batch[i]); at += 1 } else if known[i] == HIT { found.push(batch[i]); f.sure += 1 }
+            // A merge that only git can judge.
+            else if known[i] == HARD { found.push(batch[i]); f.doubtful.push(batch[i]) }
+        }
+        if f.doubtful.len() > 1 {
+            let asked: Set<u32> = Set.new()
+            for c in f.doubtful { asked.insert(c) }
+            f.doubtful = [c for c in found if asked.contains(c)]
         }
     }
     if f.sieve is .Some(_) { f.sift(h, st, mut found, workers)? }
@@ -1133,6 +1160,13 @@ pub fn repeats_bytes(p: [u8]) -> bool {
 /// Whether git looks for this text with a regular expression of the locale when the case does not
 /// matter. The escape character is not ASCII to git (`has_non_ascii`).
 pub fn follows_locale(text: [u8]) -> bool { text.any { c => c >= 128 || c == 0x1b } }
+
+/// What `-I` looks for.
+pub fn ignored_lines(q: Query, sizes: Sizes) -> Vec<Regex> needs { std.sys.Env } fails { Handoff } {
+    let out: Vec<Regex> = []
+    for text in q.shape.more.patterns { out.push(regex_for_locale(text, false, false, false, sizes)?) }
+    out
+}
 
 pub fn make_probe(q: Query, sizes: Sizes) -> Probe needs { std.sys.Env } fails { Handoff } {
     let text: [u8] = q.text
@@ -1559,6 +1593,7 @@ priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h:
         let sheets: Vec<Sheet> = []
         let ready: Vec<Painted> = []
         let places: Vec<u64> = []
+        let merges: Vec<(u64, Vec<u8>)> = []
         let files: u64 = 0
         let to = at
         while to < hits.len() && to - at < size && files < 20_000 {
@@ -1569,6 +1604,7 @@ priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h:
             to += 1
             if there is .None { if facts.known is .Some(k) { there = k.picture(h.commits.id(c)) } }
             if there is .Some(p) { ready[ready.len() - 1] = move p; continue }
+            if q.merges.is_wide() && h.parent_count(c) > 1 { merges.push((ready.len() - 1, h.trees_of(c))); files += 100; continue }
             let sheet = Sheet.new()
             let counted = h.has_pairs(c)
             if facts.known is .Some(k) { if k.of(h.commits.id(c)) != OPEN { counted = false } }
@@ -1594,6 +1630,13 @@ priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h:
             s.press = .Some(move press)
             let k: u64 = 0
             for p in move done { ready[places[k]] = move p; k += 1 }
+        }
+        if merges.len() > 0 {
+            if s.press is .None { s.press = .Some(Press.new(Painter.new(q, place, s.packs, s.homes)?)) }
+            let .Some(press) = std.mem.replace(mut s.press, .None) else { fail Handoff { why: "there is nothing to paint with" } }
+            let done = press.paint_merges(st, merges, facts.limits)
+            s.press = .Some(move press)
+            for one in move done { let (at, p) = move one; ready[at] = move p }
         }
         st.is_heard()?
         let held: u64 = 0
@@ -1632,6 +1675,8 @@ priv fn Shower.show_coloured(mut s: Shower, q: Query, place: Place, st: Store, h
             s.printer.add_foreign(s.format, said.out, mut sink.out)
         }
         s.shown += some.len().to_i64()
+        sink.told.shown = s.shown
+        sink.told.hit = own_oid(h.commits.id(some[some.len() - 1].to_u64()))
         sink.flush()
         if sink.closed { return true }
         st.is_heard()?
@@ -1649,6 +1694,8 @@ priv fn Shower.is_picked(_s: Shower, q: Query, place: Place, h: History, c: u32)
     if !trouble.is_empty() { fail Handoff { why: "a converter fails" } }
     kept.len() > 0
 }
+/// How many digits of an id are shown where it is shortened; 0 for all.
+priv fn Shower.short_of(mut s: Shower, st: Store, id: [u8]) -> u64 needs { std.sys.Fs } { let n = s.abbrev.length(st, id, s.least); if n == 40 { 0 } else { n } }
 
 /// Has git print a few commits in a row that cannot be printed here as it would.
 priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, commits: [u32], why: str, mut sink: Sink) needs { std.sys.Process } fails { Handoff } {
@@ -1678,12 +1725,14 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         if q.shape.picks() && n < painted.len() { if painted[n].is_blank() || (!painted[n].why.is_empty() && painted[n].why != HALTED && !s.is_picked(q, place, h, c)?) { continue } }
         s.shown += 1
         s.last = c
+        sink.told.shown = s.shown
+        sink.told.hit = own_oid(h.commits.id(c.to_u64()))
         table.clear()
         if n < painted.len() {
             let p = painted[n]
             if p.why == HALTED { fail Handoff { why: HALTED } }
-            why_foreign = if p.why.is_empty() && p.files == 0 { "a hit without a file" } else { p.why.clone() }
-            if why_foreign.is_empty() && q.shape.stat { why_foreign = try { p.stats.print(q.shape, s.columns, mut table)?; "" } catch { NeedsGit { why } => why.clone() } }
+            why_foreign = if p.why.is_empty() && p.files == 0 && !p.bare { "a hit without a file" } else { p.why.clone() }
+            if why_foreign.is_empty() && q.shape.stat { why_foreign = try { p.stats.print(q.shape, s.columns, mut table)?; for o in p.others { let own = std.bytes.Bytes.new(); o.stats.print(q.shape, s.columns, mut own)? }; "" } catch { NeedsGit { why } => why.clone() } }
             if !why_foreign.is_empty() { foreign.push(c); continue }
         }
         if foreign.len() > 0 { s.show_foreign(q, place, h, foreign, "git did not show a commit", mut sink)?; foreign.clear() }
@@ -1717,10 +1766,13 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         let tree_short = if want.tree_short { s.abbrev.length(st, tree, s.least) } else { 0 }
         let slot = r.load_oid(st, oid)?
         let mark: u8 = if k < s.flags.len() && (s.flags[k] & LEFT) != 0 { '<' } else { '>' }
+        let nobody: [u8] = []
+        let parent = if n < painted.len() { painted[n].parent } else { 0 }
         let why = try {
             s.printer.commit(s.format, Commit {
                 oid, raw: r.data[slot], parents, oid_short: if short == 40 { 0 } else { short }, tree_short: if tree_short == 40 { 0 } else { tree_short },
-                parent_shorts: shorts, refs: here, mark,
+                parent_shorts: shorts, refs: here, mark, from: if parent == 0 { nobody } else { h.parent_id(k, parent - 1) }, from_short: if parent == 0 { 0 } else { s.short_of(st, h.parent_id(k, parent - 1)) },
+                joined: n < painted.len() && painted[n].bare && q.shape.shows(),
             }, s.people, painted.len() > 0 && q.shape.shows(), q.shape.stat && q.shape.patch, mut sink.out)?
             ""
         } catch { NeedsGit { why } => why.clone() }
@@ -1728,7 +1780,21 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             // What is left over from the commits before cannot be had for one alone.
             if shows_leftovers(r.data[slot]) { fail Handoff { why } }
             s.show_foreign(q, place, h, [c], why, mut sink)?
-        } else if n < painted.len() { painted[n].print(q.shape, table, mut sink.out) }
+        } else if n < painted.len() {
+            painted[n].print(q.shape, table, mut sink.out)
+            for o in painted[n].others {
+                // The same merge once more, for the next parent.
+                table.clear()
+                try {
+                    if q.shape.stat { o.stats.print(q.shape, s.columns, mut table)? }
+                    s.printer.commit(s.format, Commit {
+                        oid, raw: r.data[slot], parents, oid_short: if short == 40 { 0 } else { short }, tree_short: if tree_short == 40 { 0 } else { tree_short },
+                        parent_shorts: shorts, refs: here, mark, from: h.parent_id(k, o.parent - 1), from_short: s.short_of(st, h.parent_id(k, o.parent - 1)), joined: false,
+                    }, s.people, q.shape.shows(), q.shape.stat && q.shape.patch, mut sink.out)?
+                } catch { NeedsGit { why } => fail Handoff { why } }
+                o.print(q.shape, table, mut sink.out)
+            }
+        }
         // The first lines one by one: whoever reads them may want no more, and only the next write can tell.
         if sink.out.len() > std.num.min(sink.sent, st.sizes.print) { sink.flush(); if sink.closed { return true } }
     }

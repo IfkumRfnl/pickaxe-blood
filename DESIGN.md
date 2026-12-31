@@ -189,7 +189,7 @@ Anything else runs `git log` with the same arguments, before a byte is printed. 
 There are two shades of this:
 
 - **All of it goes to git:** options that change the walk or draw it (`--graph`, `--follow`, `--topo-order`, `-L`), `--all-match` with several patterns, replace refs, grafts, shallow and partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, `A...B` with path limits, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
-- **Only the printing goes to git:** `-W` with a patch, `--binary`, `--dirstat`, `--diff-filter`, `--author`, `--grep` and their like. What says how `--grep` and `--author` read their patterns (`-E`, `-F`, `-P`, `--all-match`, `--invert-grep`) means nothing where neither is there, and `-W` nothing without a patch. Many type `-E` with `-G`, as they would for `grep`. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
+- **Only the printing goes to git:** lines that moved, in colour (`diff.colorMoved`); what a filter has found, in colour, when the filter is a pattern and no plain text; `--diff-filter` with a `*`; and numbers for `--stat`, `-U` or `-M` that git reads in a way of its own. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
 
 ## What was measured
 
@@ -838,7 +838,32 @@ And with two or four other programs that keep a core busy (`BUSY=4`), the median
 
 With two of them git wins nothing. With four it is ahead or level in three cells, all of them `-S -n20` in express with an index: 23 to 27 ms against 27 and 28. It loses the others.
 
-**What stays with git,** wholly: word diffs, `-W`, `--binary`, `--dirstat`, options that drop hits (`--author`, `--diff-filter`), patches in colour with `diff.colorMoved`, merges shown against several parents, a converter that has something to say, `diff.NAME.algorithm`. For one commit alone: files whose converter fails, submodules shown as logs, files of more than 1 GB, and what depends on a locale that is not known.
+**What stays with git,** wholly: word diffs, options that drop hits (`--author`, `--diff-filter`), patches in colour with `diff.colorMoved`, a converter that has something to say, `diff.NAME.algorithm`, and what the next section names. For one commit alone: files whose converter fails, binary patches, submodules shown as logs, files of more than 1 GB, and what depends on a locale that is not known.
+
+### Options for details of a patch
+
+`-W`, `-w` and its like, `-I`, `-R`, `--relative`, `--dirstat`, `--binary`, `--output-indicator-new` and the options for merges (`src/details.blood`, `src/script.blood`, `src/alike.blood`, `src/dirstat.blood`, `src/merges.blood`). Few people type them, but a program that hands over for them unpacks and searches every hit twice. Where none is given nothing is done for them.
+
+- **Blanks that do not count:** a copy of both files is made without them, and the same line diff runs over the copies (`src/alike.blood`). The patch is printed from the originals. git hashes and compares every line with a loop for each kind of blank instead.
+- **`-W`, `--ignore-blank-lines` and `-I`** need to know which changes are close to each other before any is printed, so they have a list of changes and a printer of their own (`src/script.blood`), as git has. The usual patch does not go through it.
+- **The search for `-G` sees none of these.** git compares there with its own flags, and only the context has a say (`-U0` leaves out the common end). `-W -U0` compares twice for that reason: the patch without leaving it out, `--stat` and the search with it.
+- **`--dirstat`** counts bytes in pieces of a line, wherever they are in the file. Lines that both versions begin or end with are the same on both sides, so only what is between them is counted.
+- **`-R`** swaps the sides of a commit before files that moved are looked for, so it can make another hit of `-G`, and a rename where there was none.
+- **`--relative`** only looks into that folder, but commits are not left out for it as under a path limit.
+- **Merges** (`src/merges.blood`): with `-m` a merge is compared with one parent after the other, on all cores. With `-c` and `--cc` git shows every merge, hit or not, and of its files only those that are hits against each parent. There is hardly ever one, and to find out takes only the folders that differ from those of all parents. If there is, git prints that merge.
+
+What surprised, each with a test:
+
+- With any option about blanks a missing line break at the end of a file is no change. With `--ignore-cr-at-eol` a carriage return in such a last line is one.
+- `--ignore-blank-lines` alone takes every line of a single byte for an empty one. With `-w` it looks at the byte.
+- `-I'^$'` leaves out everything: git's search for a match goes on behind the line break, and there is an empty place.
+- With `-w` or `-I`, `--name-only` and `--raw` leave out a file in which nothing counts. Until 2.50 they list it. 2.51 is left to git. The commit is shown even if nothing is left of it.
+- `--relative=s` turns `src/x` into `rc/x`. `--summary` and `--dirstat` show whole names all the same, but `--dirstat=lines` does not.
+- `--exit-code` only speaks of the last commit that git compared.
+- `--quiet` is a `-s` in front of all other options, wherever it stands.
+- `--binary` shows whole ids for a file that is binary, even if `-a` prints it as a text.
+
+What of these stays with git, wholly: `--remerge-diff` and `--combined-all-paths`, which need a merge done anew; `-m`, `--dd` and `--diff-merges=on` with a path limit, as git then no longer simplifies the history; `-c` and `--cc` with `--first-parent`, `-R` or `-I`; `--exit-code` with an option about blanks, with several parents or with anything that git prints; `--ext-diff` where a program is named; `-B`, `-C`, `-D`, `--check`, `--anchored`, `--line-prefix`, `--color-moved-ws`; short options in one word (`-pw`). For one commit alone: a binary patch, as its bytes depend on git's zlib; with `-c` and `--cc` a merge with a file of its own, or with `--stat` and the like; with `--binary` a file that a program converts; with `--submodule=log` a submodule in a patch.
 
 ### Files that a program converts
 

@@ -19,7 +19,9 @@ import common
 MARK = b"\x01commit "
 LOOKS = [["-G^"], ["-G."], ["-S\n"], ["-Sa"], ["-Gb*$"]]
 FORMS = [["-p"], ["--stat"], ["--numstat"], ["-p", "-U0"], ["-p", "-U1"], ["-p", "-U25"], ["-p", "--patience"], ["-p", "--histogram"], ["-p", "--minimal"], ["-p", "--stat", "--summary"], ["-p", "-a"], ["-p", "--inter-hunk-context=4"],
-         ["--shortstat", "--histogram"], ["-p", "--no-indent-heuristic"], ["--stat", "--patience"], ["-p", "-U100000"]]
+         ["--shortstat", "--histogram"], ["-p", "--no-indent-heuristic"], ["--stat", "--patience"], ["-p", "-U100000"],
+         ["-p", "-W"], ["-p", "-W", "-U0"], ["-p", "-w"], ["-p", "-b", "-W"], ["-p", "--ignore-blank-lines"], ["-p", "-w", "--histogram", "--ignore-blank-lines"], ["--stat", "--ignore-blank-lines", "-U1"], ["-p", "-I^$"],
+         ["-p", "--stat", "--ignore-space-at-eol", "-Ia"], ["-p", "-R"], ["--dirstat=lines,0"], ["--dirstat=0"]]
 
 
 def length(rng):

@@ -19,13 +19,20 @@ pub struct Painted {
     stats: Stats
     summary: std.bytes.Bytes
     patch: std.bytes.Bytes
+    /// For `--dirstat`.
+    folders: Folders
+    /// Of a merge that is compared with several parents: which one this is about, from 1 on, and the same for the parents after it. Or a
+    /// merge that is shown although it has nothing to show.
+    parent: u64
+    others: Vec<Painted>
+    bare: bool
 }
 
 /// Whether none of the files was one to show.
 pub fn Painted.is_blank(p: Painted) -> bool { p.files == 0 && p.why.is_empty() }
 
 pub fn Painted.new() -> Painted {
-    Painted { why: "", files: 0, raw: std.bytes.Bytes.new(), numbers: std.bytes.Bytes.new(), stats: Stats.new(), summary: std.bytes.Bytes.new(), patch: std.bytes.Bytes.new() }
+    Painted { why: "", files: 0, raw: std.bytes.Bytes.new(), numbers: std.bytes.Bytes.new(), stats: Stats.new(), summary: std.bytes.Bytes.new(), patch: std.bytes.Bytes.new(), folders: Folders.new(), parent: 0, others: [], bare: false }
 }
 
 /// Takes over what comes behind it.
@@ -38,6 +45,7 @@ pub fn Painted.join(mut p: Painted, move o: Painted) {
     p.stats.join(o.stats)
     p.summary.push_bytes(o.summary)
     p.patch.push_bytes(o.patch)
+    p.folders.join(o.folders)
 }
 
 /// Appends all that is shown, in git's order. `table`: `--stat`, laid out.
@@ -46,8 +54,9 @@ pub fn Painted.print(p: Painted, s: Shape, table: [u8], mut out: std.bytes.Bytes
     out.push_bytes(p.numbers)
     out.push_bytes(table)
     if s.short { p.stats.print_sum(mut out) }
+    if s.more.dirs { p.folders.print(s.more, mut out) }
     out.push_bytes(p.summary)
-    if s.patch {
+    if s.patch && !p.bare {
         if s.raw || s.counts() || !p.summary.is_empty() { out.push_byte(if s.nul { 0 } else { '\n' }) }
         out.push_bytes(p.patch)
     }
@@ -77,6 +86,9 @@ pub struct Painter {
     lines: Vec<XdiffLine>
     /// For `--word-diff`. One or none.
     words: Vec<Words>
+    damage: Damage
+    /// Ids are shown whole in the patch of the file at hand.
+    whole_ids: bool
 }
 
 /// `packs` and `homes`: the names of the packs, and the object folder that each is in.
@@ -90,10 +102,12 @@ pub fn Painter.new(q: Query, place: Place, packs: [str], homes: [u64]) -> Painte
     let (where, latin) = head_locale()
     let words: Vec<Words> = []
     if q.shape.patch && q.shape.words != .None { words.push(Words.new(place.config, q.shape, where)?) }
+    let hunker = Hunker.new()
+    if q.shape.patch || q.shape.compares() { hunker.set_patterns(ignored_lines(q, Sizes.usual())?) }
     Painter {
         shape: q.shape.clone(), probe: case.probe.clone(), options, scratch,
-        attrs: (try Attributes.open(place.dir, place.repo, place.config, q.textconv)).ok(), rename: RenameScratch.new(), hunker: Hunker.new(), heads: Heads.new(place.config, q.shape.version.to_u32(), where, latin),
-        abbrev: .None, packs: packs.to_vec(), homes: homes.to_vec(), midx: place.config.flag("core.multipackindex", true)?, usual: place.config.abbrev()?, least: q.abbrev, line: [], lines: [], words,
+        attrs: (try Attributes.open(place.dir, place.repo, place.config, q.textconv)).ok(), rename: RenameScratch.new(), hunker: move hunker, heads: Heads.new(place.config, q.shape.version.to_u32(), where, latin),
+        abbrev: .None, packs: packs.to_vec(), homes: homes.to_vec(), midx: place.config.flag("core.multipackindex", true)?, usual: place.config.abbrev()?, least: q.abbrev, line: [], lines: [], damage: Damage.new(), whole_ids: false, words,
     }
 }
 
@@ -102,13 +116,13 @@ pub fn Painter.like(p: Painter) -> Painter {
     let scratch: Vec<RegexScratch> = []
     match p.probe { .Lines { re } | .Matches { re } | .WholeMatches { re } => scratch.push(re.scratch()), _ => {} }
     Painter {
-        shape: p.shape.clone(), probe: p.probe.clone(), options: p.options.clone(), scratch, attrs: p.attrs.clone(), rename: RenameScratch.new(), hunker: Hunker.new(), heads: p.heads.like(),
-        abbrev: p.abbrev.clone(), packs: p.packs.clone(), homes: p.homes.clone(), midx: p.midx, usual: p.usual, least: p.least, line: [], lines: [], words: [w.like() for w in p.words],
+        shape: p.shape.clone(), probe: p.probe.clone(), options: p.options.clone(), scratch, attrs: p.attrs.clone(), rename: RenameScratch.new(), hunker: p.hunker.like(), heads: p.heads.like(),
+        abbrev: p.abbrev.clone(), packs: p.packs.clone(), homes: p.homes.clone(), midx: p.midx, usual: p.usual, least: p.least, line: [], lines: [], damage: Damage.new(), whole_ids: false, words: [w.like() for w in p.words],
     }
 }
 
 /// How the files at a path are treated, and the driver that its attribute names.
-priv fn Painter.about(mut p: Painter, path: [u8], mode: u32) -> About needs { std.sys.Fs } fails { NeedsGit } {
+pub fn Painter.about(mut p: Painter, path: [u8], mode: u32) -> About needs { std.sys.Fs } fails { NeedsGit } {
     if !is_regular(mode) { return About { kind: AS_AUTO, stored: AS_AUTO, driver: "default" } }
     let .Some(a) = std.mem.replace(mut p.attrs, .None) else { fail NeedsGit { why: "the attributes are not known" } }
     let found = a.about(path) catch { Handoff { why } => fail NeedsGit { why } }
@@ -123,6 +137,7 @@ const UNCHANGED: u8 = 0
 pub fn Painter.pair_up(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) needs { std.sys.Fs } fails { NeedsGit } {
     if s.paired { return }
     s.paired = true
+    if p.shape.more.turned { s.turn() }
     if !p.options.git_renames || s.came == 0 || s.went == 0 { return }
     let gone: Vec<RenameFile> = []
     let come: Vec<RenameFile> = []
@@ -217,7 +232,7 @@ priv fn Painter.has_match(mut p: Painter, re: Regex, d: [u8], ends: bool) -> Reg
 }
 
 /// Whether two versions make a hit. `true` in `compared`: `hunker` has the lines that differ, as the patch wants them.
-priv fn Painter.is_hit(mut p: Painter, a: [u8], b: [u8], mut compared: bool) -> bool fails { NeedsGit } {
+pub fn Painter.is_hit(mut p: Painter, a: [u8], b: [u8], mut compared: bool) -> bool fails { NeedsGit } {
     let unsure = NeedsGit { why: "a line that depends on the locale" }
     let probe = std.mem.replace(mut p.probe, .WholeText { needle: Needle.new(b"x", false) })
     let answer: Result<bool, NeedsGit> = try {
@@ -242,9 +257,8 @@ priv fn Painter.is_hit(mut p: Painter, a: [u8], b: [u8], mut compared: bool) -> 
                     if a.len() == 0 || b.len() == 0 { if x == .Unsure || y == .Unsure { fail unsure }; .Ok(true) }
                     else {
                         let o = p.shape.hunks
-                        o.algorithm = .Myers
-                        p.hunker.compare(a, b, o)?
-                        compared = p.shape.hunks.algorithm == .Myers
+                        p.hunker.compare(a, b, o.to_search())?
+                        compared = o.algorithm == .Myers && o.blanks == .Nothing && !o.skips()
                         .Ok(p.changed_matches(re, a, b)?)
                     }
                 }
@@ -333,13 +347,16 @@ priv fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x:
         }
     }
     out.files += 1
-    p.paint_names(st, s, x, mut out)?
-    if !p.shape.compares() { return }
+    // Whether a file is listed may depend on what differs in it.
+    let by_content = p.shape.names_by_content()
+    if !by_content { p.paint_names(st, s, x, true, mut out)? }
+    if p.shape.more.dirs && p.shape.more.measure != .Lines { p.paint_folder(mut r, st, s, x, old_about.stored, new_about.stored, mut out)? }
+    if !p.shape.patch && !p.shape.counts() && !by_content { return }
     if p.shape.modules && (x.old_mode == 0o160000 || x.new_mode == 0o160000) && p.shape.patch { fail NeedsGit { why: "a submodule is shown in another way" } }
 
     // Files that are known to be binary need not be unpacked to say that they differ.
     let binary = old_binary || new_binary
-    if !loaded && (!binary || x.state == 'T' || (p.shape.patch && p.options.as_text)) {
+    if !loaded && (!binary || x.state == 'T' || ((p.shape.patch || by_content) && p.options.as_text)) {
         a_at = load_version(mut r, st, x.old_mode, x.old, mut a_own)?
         b_at = load_version(mut r, st, x.new_mode, x.new, mut b_own)?
         loaded = true
@@ -358,25 +375,39 @@ priv fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x:
         binary = old_binary || new_binary
         if a.len() > XDIFF_MAX_SIZE || b.len() > XDIFF_MAX_SIZE { fail NeedsGit { why: "a very large file" } }
     }
+    let text = p.options.as_text
+    if by_content {
+        let differs = !same
+        if !same && (text || !binary) {
+            if !compared { p.hunker.compare(a, b, p.shape.hunks.to_count())?; compared = true }
+            differs = p.hunker.come() + p.hunker.gone() > 0
+        }
+        p.paint_names(st, s, x, differs || x.state != 'M' || x.old_mode != x.new_mode, mut out)?
+    }
     if p.shape.counts() {
         let (come, gone) = (0u64, 0u64)
         if binary { if !same { come = b_size; gone = a_size } }
         else if !same {
-            if !compared { p.hunker.compare(a, b, p.shape.hunks)?; compared = true }
+            if !compared { p.hunker.compare(a, b, p.shape.hunks.to_count())?; compared = true }
             come = p.hunker.come()
             gone = p.hunker.gone()
         }
         p.paint_counts(s, x, binary, come, gone, mut out)?
     }
     if !p.shape.patch { return }
+    if p.shape.hunks.cuts_twice() { compared = false }
+    let ids = p.shape.full_index
+    let bytes = p.shape.more.binary
+    p.whole_ids = ids || (bytes && binary)
     // The rule for the text after `@@`: that of the old file, or of the new one if the old one has none of its own.
     let rule = if old_about.driver.is_empty() { 0 } else { p.heads.rule(old_about.driver)? }
     if rule == 0 && !new_about.driver.is_empty() { rule = p.heads.rule(new_about.driver)? }
-    let text = p.options.as_text
     if !p.words.is_empty() { p.words[0].old = old_about.driver.clone(); p.words[0].new = new_about.driver.clone() }
     if x.state == 'T' {
         // A file that turns into a link is shown as gone, and the link as new.
+        p.whole_ids = ids || (bytes && old_binary)
         p.paint_patch(st, s, x, a, none, if text || !old_binary { AS_LINES } else if a.len() > 0 { AS_BYTES } else { AS_EMPTY }, rule, false, 1, mut out.patch)?
+        p.whole_ids = ids || (bytes && new_binary)
         p.paint_patch(st, s, x, none, b, if text || !new_binary { AS_LINES } else if b.len() > 0 { AS_BYTES } else { AS_EMPTY }, rule, false, 2, mut out.patch)?
         return
     }
@@ -432,6 +463,9 @@ priv fn Painter.paint_converted(mut p: Painter, mut r: Reader, st: Store, s: She
         if !p.shape.takes(x.state) { return }
         if p.shape.patch {
             if p.shape.modules && (x.old_mode == 0o160000 || x.new_mode == 0o160000) { fail NeedsGit { why: "a submodule is shown in another way" } }
+            if p.shape.more.binary { fail NeedsGit { why: "a file that is converted and may be binary" } }
+            p.whole_ids = p.shape.full_index
+            if p.shape.hunks.cuts_twice() { compared = false }
             let rule = if old_about.driver.is_empty() { 0 } else { p.heads.rule(old_about.driver)? }
             if rule == 0 && !new_about.driver.is_empty() { rule = p.heads.rule(new_about.driver)? }
             let none: [u8] = []
@@ -447,8 +481,28 @@ priv fn Painter.paint_converted(mut p: Painter, mut r: Reader, st: Store, s: She
         }
     }
     out.files += 1
-    p.paint_names(st, s, x, mut out)?
+    if p.shape.names_by_content() { fail NeedsGit { why: "a file that is converted and may not have changed" } }
+    p.paint_names(st, s, x, true, mut out)?
     if p.shape.counts() { p.count_stored(mut r, st, s, x, old_about.stored, new_about.stored, mut out)? }
+    if p.shape.more.dirs && p.shape.more.measure != .Lines { p.paint_folder(mut r, st, s, x, old_about.stored, new_about.stored, mut out)? }
+}
+
+/// How much has changed in a file, for `--dirstat`.
+priv fn Painter.paint_folder(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x: Row, old_kind: u8, new_kind: u8, mut out: Painted) needs { std.sys.Fs } fails { NeedsGit } {
+    if x.old_mode != 0 && x.new_mode != 0 && std.bytes.eq(x.old, x.new) { out.folders.add(s.name(x), 0); return }
+    if p.shape.more.measure == .Files { out.folders.add(s.name(x), 1); return }
+    let sum: u64 = 0
+    if x.old_mode == 0 || x.new_mode == 0 { sum = size_there(mut r, st, x.old_mode, x.old)? + size_there(mut r, st, x.new_mode, x.new)? } else {
+        let a_own: Vec<u8> = []
+        let b_own: Vec<u8> = []
+        let a_at = load_version(mut r, st, x.old_mode, x.old, mut a_own)?
+        let b_at = load_version(mut r, st, x.new_mode, x.new, mut b_own)?
+        let a: [u8] = if a_at.there { r.data[a_at.slot].view_of() } else { a_own.view_of() }
+        let b: [u8] = if b_at.there { r.data[b_at.slot].view_of() } else { b_own.view_of() }
+        if a.len() > BIG_FILE || b.len() > BIG_FILE { fail NeedsGit { why: "a very large file" } }
+        sum = p.damage.between(a, old_kind == AS_TEXT || (old_kind != AS_BINARY && !is_binary(a)), b, new_kind == AS_TEXT || (new_kind != AS_BINARY && !is_binary(b)))
+    }
+    out.folders.add(s.name(x), std.num.max(sum, 1))
 }
 
 /// The lines or bytes that came and went in the files as they are stored.
@@ -466,7 +520,7 @@ priv fn Painter.count_stored(mut p: Painter, mut r: Reader, st: Store, s: Sheet,
         binary = (old_kind == AS_AUTO && is_binary(a)) || (new_kind == AS_AUTO && is_binary(b))
         if a.len() > XDIFF_MAX_SIZE || b.len() > XDIFF_MAX_SIZE { fail NeedsGit { why: "a very large file" } }
         if !binary && !same {
-            p.hunker.compare(a, b, p.shape.hunks)?
+            p.hunker.compare(a, b, p.shape.hunks.to_count())?
             come = p.hunker.come()
             gone = p.hunker.gone()
         }
@@ -499,9 +553,38 @@ priv fn push_mode(mut out: std.bytes.Bytes, mode: u32) {
     for k in 0u32..6 { out.push_byte('0' + ((mode >> (15 - k * 3)) & 7).to_u8()) }
 }
 
-/// The lines that need no content: `--raw`, the names and `--summary`.
-priv fn Painter.paint_names(mut p: Painter, st: Store, s: Sheet, x: Row, mut out: Painted) needs { std.sys.Fs } fails { NeedsGit } {
+/// The lines that need no content: `--raw` and the names, unless the file is not `listed`, and `--summary`.
+priv fn Painter.paint_names(mut p: Painter, st: Store, s: Sheet, x: Row, listed: bool, mut out: Painted) needs { std.sys.Fs } fails { NeedsGit } {
+    if listed { p.paint_listed(st, x, p.shape.short_name(s.old_name(x)), p.shape.short_name(s.name(x)), mut out)? }
+    if !p.shape.summary { return }
     let name = s.name(x)
+    let high = p.shape.high
+    if x.state == 'A' || x.state == 'D' {
+        out.summary.push_str(if x.state == 'A' { " create mode " } else { " delete mode " })
+        push_mode(mut out.summary, if x.state == 'A' { x.new_mode } else { x.old_mode })
+        out.summary.push_byte(' ')
+        push_quoted(mut out.summary, name, high)
+        out.summary.push_byte('\n')
+        return
+    }
+    if x.state == 'R' {
+        out.summary.push_str(" rename ")
+        push_renamed(mut out.summary, s.old_name(x), name, high)
+        out.summary.push_str(" (")
+        out.summary.push_u64(x.score.to_u64() * 100 / RENAME_MAX_SCORE)
+        out.summary.push_str("%)\n")
+    }
+    if x.old_mode == x.new_mode { return }
+    out.summary.push_str(" mode change ")
+    push_mode(mut out.summary, x.old_mode)
+    out.summary.push_str(" => ")
+    push_mode(mut out.summary, x.new_mode)
+    if x.state != 'R' { out.summary.push_byte(' '); push_quoted(mut out.summary, name, high) }
+    out.summary.push_byte('\n')
+}
+
+/// The line of a file for `--raw`, `--name-status` or `--name-only`.
+priv fn Painter.paint_listed(mut p: Painter, st: Store, x: Row, old_name: [u8], name: [u8], mut out: Painted) needs { std.sys.Fs } fails { NeedsGit } {
     let (high, nul) = (p.shape.high, p.shape.nul)
     let gap: u8 = if nul { 0 } else { '\t' }
     let end: u8 = if nul { 0 } else { '\n' }
@@ -528,7 +611,7 @@ priv fn Painter.paint_names(mut p: Painter, st: Store, s: Sheet, x: Row, mut out
         }
         out.raw.push_byte(gap)
         if x.state == 'R' {
-            if nul { out.raw.push_bytes(s.old_name(x)) } else { push_quoted(mut out.raw, s.old_name(x), high) }
+            if nul { out.raw.push_bytes(old_name) } else { push_quoted(mut out.raw, old_name, high) }
             out.raw.push_byte(gap)
         }
     }
@@ -536,29 +619,6 @@ priv fn Painter.paint_names(mut p: Painter, st: Store, s: Sheet, x: Row, mut out
         if nul { out.raw.push_bytes(name) } else { push_quoted(mut out.raw, name, high) }
         out.raw.push_byte(end)
     }
-    if !p.shape.summary { return }
-    if x.state == 'A' || x.state == 'D' {
-        out.summary.push_str(if x.state == 'A' { " create mode " } else { " delete mode " })
-        push_mode(mut out.summary, if x.state == 'A' { x.new_mode } else { x.old_mode })
-        out.summary.push_byte(' ')
-        push_quoted(mut out.summary, name, high)
-        out.summary.push_byte('\n')
-        return
-    }
-    if x.state == 'R' {
-        out.summary.push_str(" rename ")
-        push_renamed(mut out.summary, s.old_name(x), name, high)
-        out.summary.push_str(" (")
-        out.summary.push_u64(x.score.to_u64() * 100 / RENAME_MAX_SCORE)
-        out.summary.push_str("%)\n")
-    }
-    if x.old_mode == x.new_mode { return }
-    out.summary.push_str(" mode change ")
-    push_mode(mut out.summary, x.old_mode)
-    out.summary.push_str(" => ")
-    push_mode(mut out.summary, x.new_mode)
-    if x.state != 'R' { out.summary.push_byte(' '); push_quoted(mut out.summary, name, high) }
-    out.summary.push_byte('\n')
 }
 
 /// What `--compact-summary` adds to a name.
@@ -572,19 +632,23 @@ priv fn note_about(x: Row) -> str {
 
 /// `--numstat`, and the row of `--stat`.
 priv fn Painter.paint_counts(mut p: Painter, s: Sheet, x: Row, binary: bool, come: u64, gone: u64, mut out: Painted) fails { NeedsGit } {
+    // Without a change that counts git leaves out what has only one.
+    if come + gone == 0 && !binary && x.state == 'M' && x.old_mode == x.new_mode { return }
     let (high, nul) = (p.shape.high, p.shape.nul)
     let from = out.stats.text.len()
-    if x.state == 'R' { push_renamed(mut out.stats.text, s.old_name(x), s.name(x), high) } else { push_quoted(mut out.stats.text, s.name(x), high) }
+    let (old_name, name) = (p.shape.short_name(s.old_name(x)), p.shape.short_name(s.name(x)))
+    if p.shape.more.dirs && p.shape.more.measure == .Lines { out.folders.add(name, if binary { (come + gone + 63) / 64 } else { come + gone }) }
+    if x.state == 'R' { push_renamed(mut out.stats.text, old_name, name, high) } else { push_quoted(mut out.stats.text, name, high) }
     let note = if p.shape.notes { note_about(x) } else { "" }
     if !note.is_empty() { out.stats.text.push_str(" ("); out.stats.text.push_str(note); out.stats.text.push_byte(')') }
     if p.shape.numbers {
         if binary { out.numbers.push_str("-\t-\t") } else { out.numbers.push_u64(come); out.numbers.push_byte('\t'); out.numbers.push_u64(gone); out.numbers.push_byte('\t') }
         if nul {
-            if x.state == 'R' { out.numbers.push_byte(0); out.numbers.push_bytes(s.old_name(x)); out.numbers.push_byte(0) }
-            out.numbers.push_bytes(s.name(x))
+            if x.state == 'R' { out.numbers.push_byte(0); out.numbers.push_bytes(old_name); out.numbers.push_byte(0) }
+            out.numbers.push_bytes(name)
             out.numbers.push_byte(0)
         } else {
-            if x.state == 'R' { out.numbers.push_bytes(out.stats.text.view_of()[from..]) } else { push_quoted(mut out.numbers, s.name(x), high) }
+            if x.state == 'R' { out.numbers.push_bytes(out.stats.text.view_of()[from..]) } else { push_quoted(mut out.numbers, name, high) }
             out.numbers.push_byte('\n')
         }
     }
@@ -595,18 +659,21 @@ priv fn after_slash(name: [u8]) -> [u8] { if name.len() > 0 && name[0] == '/' { 
 
 /// The patch of a pair, in colour if there are any. `half`: of a file that turns into something else only the old side, 1, or the new one, 2.
 priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8], b: [u8], how: u8, rule: u32, compared: bool, half: u8, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { NeedsGit } {
+    if how == AS_BYTES && p.shape.more.binary { fail NeedsGit { why: "a binary patch" } }
     if !p.words.is_empty() { p.paint_words(st, s, x, a, b, how, rule, compared, half, mut out)?; return }
-    if !p.shape.colours.are_on() { p.paint_plain(st, s, x, a, b, how, rule, compared, half, mut out)?; return }
+    let from = out.len()
+    if !p.shape.colours.are_on() { p.paint_plain(st, s, x, a, b, how, rule, compared, half, mut out)?; p.shape.more.change_signs(mut out, from); return }
     let plain = std.bytes.Bytes.new()
     p.paint_plain(st, s, x, a, b, how, rule, compared, half, mut plain)?
     let .Some(attrs) = std.mem.replace(mut p.attrs, .None) else { fail NeedsGit { why: "the attributes are not known" } }
-    let said = attrs.blanks(s.name(x)) catch { Handoff { why } => fail NeedsGit { why } }
+    // git asks by the name that it shows, even if that is not all of it.
+    let said = attrs.blanks(p.shape.short_name(s.name(x))) catch { Handoff { why } => fail NeedsGit { why } }
     p.attrs = .Some(move attrs)
     let o = p.shape
     let blanks = blanks_for(said, o.blanks, o.version)
     // A link never has a line break at its end. Before 2.54 git found fault with that.
     if half != 1 && x.new_mode == 0o120000 && o.version >= 2_054 { blanks &= std.u32.MAX ^ INCOMPLETE_LINE }
-    Tint { colours: o.colours, blanks, marks: o.marks, version: o.version }.push(plain, a, b, mut out)?
+    Tint { colours: o.colours, blanks, marks: o.marks, signs: o.more.signs, version: o.version }.push(plain, a, b, mut out)?
 }
 
 pub fn Painter.paint_plain(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8], b: [u8], how: u8, rule: u32, compared: bool, half: u8, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { NeedsGit } {
@@ -618,8 +685,8 @@ pub fn Painter.paint_plain(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8],
     let old: [u8; 20] = if old_mode == 0 { nobody } else { x.old }
     let new: [u8; 20] = if new_mode == 0 { nobody } else { x.new }
     // git leaves out a slash at the beginning, which only a broken tree has. What still begins with one it takes for no file.
-    let old_name = after_slash(s.old_name(x))
-    let new_name = after_slash(s.name(x))
+    let old_name = after_slash(p.shape.short_name(s.old_name(x)))
+    let new_name = after_slash(p.shape.short_name(s.name(x)))
     if (p.shape.before.len() == 0 && starts_with_at(old_name, 0, b"/")) || (p.shape.after.len() == 0 && starts_with_at(new_name, 0, b"/")) { fail NeedsGit { why: "a name begins with slashes" } }
     out.push_str("diff --git ")
     push_two_quoted(mut out, p.shape.before, old_name, high)
@@ -641,18 +708,18 @@ pub fn Painter.paint_plain(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8],
         out.push_str("similarity index ")
         out.push_u64(x.score.to_u64() * 100 / RENAME_MAX_SCORE)
         out.push_str("%\nrename from ")
-        push_quoted(mut out, s.old_name(x), high)
+        push_quoted(mut out, p.shape.short_name(s.old_name(x)), high)
         out.push_str("\nrename to ")
-        push_quoted(mut out, s.name(x), high)
+        push_quoted(mut out, p.shape.short_name(s.name(x)), high)
         out.push_byte('\n')
     }
     if !std.bytes.eq(old, new) {
         out.push_str("index ")
         // `--no-abbrev` is not meant for this line.
         let least = if p.least is .Some(n) { if n > 0 { p.least } else { p.usual } } else { p.usual }
-        push_hex(mut out, old, if p.shape.full_index { 40 } else { p.shorten(st, old, least)? })
+        push_hex(mut out, old, if p.whole_ids { 40 } else { p.shorten(st, old, least)? })
         out.push_str("..")
-        push_hex(mut out, new, if p.shape.full_index { 40 } else { p.shorten(st, new, least)? })
+        push_hex(mut out, new, if p.whole_ids { 40 } else { p.shorten(st, new, least)? })
         if old_mode == new_mode { out.push_byte(' '); push_mode(mut out, old_mode) }
         out.push_byte('\n')
     }

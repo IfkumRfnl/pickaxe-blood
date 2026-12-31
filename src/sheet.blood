@@ -45,6 +45,8 @@ pub struct Sheet {
     /// How many came and how many went.
     came: u64
     went: u64
+    /// The sides have changed places.
+    turned: bool = false
 }
 
 pub fn Sheet.new() -> Sheet { Sheet { names: [], rows: [], texts: [], paired: false, came: 0, went: 0 } }
@@ -65,6 +67,28 @@ pub fn Sheet.add(mut s: Sheet, name: [u8], old_mode: u32, old: [u8], new_mode: u
     let state: u8 = if old_mode == 0 { 'A' } else if new_mode == 0 { 'D' } else if (old_mode & 0o170000) != (new_mode & 0o170000) { 'T' } else { 'M' }
     if state == 'A' { s.came += 1 } else if state == 'D' { s.went += 1 }
     s.rows.push(Row { from, to, was_from: from, was_to: to, old_mode, new_mode, old: own_oid(old), new: own_oid(new), known: 0, state, score: 0, old_value: 0, new_value: 0, old_text: 0, new_text: 0 })
+}
+
+/// Shows the new versions as the old ones and the other way round, once.
+pub fn Sheet.turn(mut s: Sheet) {
+    if s.turned { return }
+    s.turned = true
+    std.mem.swap(mut s.came, mut s.went)
+    for i in 0..s.rows.len() {
+        let x = s.rows[i]
+        let y = x
+        y.old_mode = x.new_mode
+        y.new_mode = x.old_mode
+        y.old = x.new
+        y.new = x.old
+        y.old_value = x.new_value
+        y.new_value = x.old_value
+        y.old_text = x.new_text
+        y.new_text = x.old_text
+        y.known = (x.known & HOPELESS) | ((x.known & (OLD_COUNTED | OLD_BINARY)) << 1) | ((x.known & (NEW_COUNTED | NEW_BINARY)) >> 1)
+        y.state = if x.state == 'A' { 'D' } else if x.state == 'D' { 'A' } else { x.state }
+        s.rows[i] = y
+    }
 }
 
 /// The list of a commit, as triples of path, old and new file, as far as `inside` covers its paths. `counts` and `records` say

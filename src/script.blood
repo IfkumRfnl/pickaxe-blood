@@ -1,0 +1,254 @@
+/// Hunks from a list of all changes, as git's `xdl_emit_diff` puts them together.
+///
+/// `Hunker.print` is quicker, and does all that is usual. This one is for what needs more than the lines next to a change: `-W`, which
+/// shows whole functions, changes that are left out (`--ignore-blank-lines`, `-I`), and lines that count as equal though they
+/// are not (`src/alike.blood`), where the places of lines in one file say nothing about those in the other.
+namespace pickaxe
+
+/// A place where the files differ: how many lines are before it in each, and how many it takes away and puts there.
+@derive(Copy) priv struct Change {
+    a: i64
+    b: i64
+    gone: i64
+    come: i64
+    /// It holds nothing but lines that are left out.
+    skipped: bool
+}
+
+/// Says what `-I` looks for: `HunkOptions.skips_matching` is about these.
+pub fn Hunker.set_patterns(mut h: Hunker, list: [Regex]) {
+    h.patterns = list.to_vec()
+    h.pattern_scratch = [re.scratch() for re in list]
+}
+
+/// Finds the lines of both files.
+pub fn Hunker.make_tables(mut h: Hunker, a: [u8], b: [u8]) {
+    h.a_total = xdiff_split_lines(a, 0, a.len(), mut h.a_table)
+    h.b_total = xdiff_split_lines(b, 0, b.len(), mut h.b_table)
+    h.tabled = true
+    h.above_lines = 0
+}
+
+priv fn Hunker.a_line(h: Hunker, a: [u8], i: i64) -> [u8] from { a } { a[h.a_table[i.to_u64()].to_u64()..h.a_table[i.to_u64() + 1].to_u64()] }
+priv fn Hunker.b_line(h: Hunker, b: [u8], i: i64) -> [u8] from { b } { b[h.b_table[i.to_u64()].to_u64()..h.b_table[i.to_u64() + 1].to_u64()] }
+
+/// Makes the list from the runs, which have slid, and marks what is left out.
+priv fn Hunker.list_changes(mut h: Hunker, a: [u8], b: [u8], o: HunkOptions) fails { NeedsGit } {
+    h.changes.clear()
+    if !h.tabled {
+        h.make_tables(a, b)
+        if !h.simple { h.above_lines = std.bytes.count_byte(a[0..h.middle.from], '\n') }
+    }
+    if h.simple { h.changes.push(Change { a: 0, b: 0, gone: h.a_total.to_i64(), come: h.b_total.to_i64(), skipped: false }) }
+    else {
+        let above = h.above_lines.to_i64()
+        let (gone, come): (i64, i64) = (0, 0)
+        let (i, j): (u64, u64) = (0, 0)
+        while i < h.a_runs.len() || j < h.b_runs.len() {
+            let same = hunk_next_change(h.a_runs, i, h.b_runs, j)
+            let c = Change { a: above + same.to_i64() + gone, b: above + same.to_i64() + come, gone: 0, come: 0, skipped: false }
+            if i < h.a_runs.len() && h.a_runs[i].same == same { c.gone = (h.a_runs[i].to - h.a_runs[i].from).to_i64(); i += 1 }
+            if j < h.b_runs.len() && h.b_runs[j].same == same { c.come = (h.b_runs[j].to - h.b_runs[j].from).to_i64(); j += 1 }
+            gone += c.gone
+            come += c.come
+            h.changes.push(c)
+        }
+    }
+    if !o.skips() { return }
+    for k in 0..h.changes.len() { if h.is_skipped(a, b, h.changes[k], o)? { h.changes[k].skipped = true } }
+}
+
+/// git's `xdl_blankline`. Unless blanks are passed over, any line of a single byte is blank, whatever that byte is.
+priv fn is_empty_line(line: [u8], blanks: Blanks) -> bool { if blanks == .Nothing { line.len() <= 1 } else { !line.any({ c => !is_blank(c) }) } }
+
+/// Whether all lines of a change are empty, or all match one of the patterns.
+priv fn Hunker.is_skipped(mut h: Hunker, a: [u8], b: [u8], c: Change, o: HunkOptions) -> bool fails { NeedsGit } {
+    if o.skips_empty {
+        let only = for i in c.a..c.a + c.gone { if !is_empty_line(h.a_line(a, i), o.blanks) { break false } } else { true }
+        if only { only = for i in c.b..c.b + c.come { if !is_empty_line(h.b_line(b, i), o.blanks) { break false } } else { true } }
+        if only { return true }
+    }
+    if !o.skips_matching { return false }
+    for side in 0u64..2 {
+        for i in (if side == 0 { c.a } else { c.b }).to_u64()..(if side == 0 { c.a + c.gone } else { c.b + c.come }).to_u64() {
+            let from = (if side == 0 { h.a_table[i] } else { h.b_table[i] }).to_u64()
+            let to = (if side == 0 { h.a_table[i + 1] } else { h.b_table[i + 1] }).to_u64()
+            if !h.is_matched(if side == 0 { a[from..to] } else { b[from..to] })? { return false }
+        }
+    }
+    true
+}
+
+priv fn Hunker.is_matched(mut h: Hunker, line: [u8]) -> bool fails { NeedsGit } {
+    for k in 0..h.patterns.len() {
+        let v = h.patterns[k].matches(mut h.pattern_scratch[k], line)
+        if v == .Yes { return true }
+        if v == .Unsure { fail NeedsGit { why: "a line that depends on the locale" } }
+    }
+    false
+}
+
+/// git's `xdl_get_hunk`: the first and the last change from number `from` on that go into one hunk, or nothing if all that follow are
+/// left out.
+priv fn Hunker.next_hunk(h: Hunker, from: u64, o: HunkOptions) -> Option<(u64, u64)> {
+    let context = std.num.min(o.context, 0xffffffff).to_i64()
+    let most = context * 2 + std.num.min(o.between, 0xffffffff).to_i64()
+    // Those that are left out and too far before the others.
+    let list = h.changes
+    let first = from
+    let k = from
+    while k < list.len() && list[k].skipped {
+        if k + 1 == list.len() { return .None }
+        if list[k + 1].a - (list[k].a + list[k].gone) >= context { first = k + 1 }
+        k += 1
+    }
+    if first == list.len() { return .None }
+    let last = first
+    let empty: i64 = 0
+    for k in first + 1..list.len() {
+        let c = list[k]
+        let before = list[k - 1]
+        let distance = c.a - (before.a + before.gone)
+        if distance > most { break }
+        if distance < context && (!c.skipped || last == k - 1) { last = k; empty = 0 }
+        else if distance < context && c.skipped { empty += c.come }
+        else if last != k - 1 && c.a + empty - (list[last].a + list[last].gone) > most { break }
+        else if !c.skipped { last = k; empty = 0 }
+        else { empty += c.come }
+    }
+    .Some((first, last))
+}
+
+/// The lines that `--stat` counts when some are left out: those of all hunks.
+pub fn Hunker.count_shown(mut h: Hunker, a: [u8], b: [u8], o: HunkOptions) fails { NeedsGit } {
+    h.list_changes(a, b, o)?
+    let (gone, come): (i64, i64) = (0, 0)
+    let at: u64 = 0
+    while h.next_hunk(at, o) is .Some((first, last)) {
+        for k in first..last + 1 { gone += h.changes[k].gone; come += h.changes[k].come }
+        at = last + 1
+    }
+    h.gone = gone.to_u64()
+    h.come = come.to_u64()
+}
+
+/// The number of the line that starts at this byte of the first file.
+priv fn Hunker.number_of(h: Hunker, at: u64) -> i64 {
+    let (low, high): (u64, u64) = (0, h.a_total)
+    while low < high {
+        let mid = (low + high) / 2
+        if h.a_table[mid].to_u64() < at { low = mid + 1 } else { high = mid }
+    }
+    low.to_i64()
+}
+
+/// git's `get_func_line`: the nearest line of the first file that begins a function, from `start` on in the direction of `limit`, which
+/// does not count itself; and the text of it that is shown.
+priv fn Hunker.head_line(h: Hunker, mut heads: Heads, rule: u32, a: [u8], start: i64, limit: i64) -> Option<(i64, u64, u64)> fails { NeedsGit } {
+    let total = h.a_total.to_i64()
+    if start < 0 || start >= total { return .None }
+    if start > limit {
+        let from = h.a_table[(std.num.max(limit, -1) + 1).to_u64()].to_u64()
+        let .Some((x, y)) = hunk_find_head(mut heads, rule, a, from, h.a_table[start.to_u64() + 1].to_u64())? else { return .None }
+        // Whatever is shown of a line is not before its beginning, and before that of the next one.
+        return .Some((h.number_of(hunk_line_start(a, x)), x, y))
+    }
+    let l = start
+    while l < std.num.min(limit, total) {
+        if heads.find(rule, h.a_line(a, l))? is .Some((x, y)) { let from = h.a_table[l.to_u64()].to_u64(); return .Some((l, from + x, from + y)) }
+        l += 1
+    }
+    .None
+}
+
+/// git's `is_empty_rec`.
+priv fn Hunker.is_empty(h: Hunker, a: [u8], i: i64) -> bool { !h.a_line(a, i).any({ c => !is_blank(c) }) }
+
+/// `Hunker.print` for these options.
+pub fn Hunker.print_script(mut h: Hunker, a: [u8], b: [u8], o: HunkOptions, mut heads: Heads, rule: u32, mut out: std.bytes.Bytes) fails { NeedsGit } {
+    h.slide_both(a, b, o)
+    h.list_changes(a, b, o)?
+    let context = std.num.min(o.context, 0xffffffff).to_i64()
+    let (a_total, b_total) = (h.a_total.to_i64(), h.b_total.to_i64())
+    // Up to where a text behind the second `@@` was looked for, and the last one that was found.
+    let looked: i64 = -1
+    let (head_from, head_to): (u64, u64) = (0, 0)
+    let used: u64 = 0
+    let at: u64 = 0
+    while h.next_hunk(at, o) is .Some(found) {
+        let (first, last) = found
+        let (s1, s2): (i64, i64) = (0, 0)
+        // Whole functions may reach a change before this one that was left out. Then that is shown after all, and the function that it
+        // is in.
+        let before = at
+        while true {
+            let c = h.changes[first]
+            s1 = std.num.max(c.a - context, 0)
+            s2 = std.num.max(c.b - context, 0)
+            if !o.functions { break }
+            let i = c.a
+            if i >= a_total {
+                // When whole functions were added at the end of the file, nothing in front of them belongs to it.
+                let own = false
+                for l in c.b..b_total { if heads.find(rule, h.b_line(b, l))? is .Some(_) { own = true; break } }
+                if own { break }
+                i = a_total - 1
+            }
+            let from: i64 = if h.head_line(mut heads, rule, a, i, -1)? is .Some((l, _, _)) { l } else { -1 }
+            // What stands right above it belongs to it as well.
+            while from > 0 && !h.is_empty(a, from - 1) && !(heads.find(rule, h.a_line(a, from - 1))? is .Some(_)) { from -= 1 }
+            from = std.num.max(from, 0)
+            if from >= s1 { break }
+            s2 = std.num.max(s2 - (s1 - from), 0)
+            s1 = from
+            while before != first && h.changes[before].a + h.changes[before].gone <= s1 && h.changes[before].b + h.changes[before].come <= s2 { before += 1 }
+            if before == first { break }
+            first = before
+        }
+        let (e1, e2): (i64, i64) = (0, 0)
+        while true {
+            let c = h.changes[last]
+            let after = std.num.min(context, std.num.min(a_total - (c.a + c.gone), b_total - (c.b + c.come)))
+            e1 = c.a + c.gone + after
+            e2 = c.b + c.come + after
+            if !o.functions { break }
+            let to: i64 = if h.head_line(mut heads, rule, a, c.a + c.gone, a_total)? is .Some((l, _, _)) { l } else { -1 }
+            while to > 0 && h.is_empty(a, to - 1) { to -= 1 }
+            if to < 0 { to = a_total }
+            if to > e1 { e2 = std.num.min(e2 + (to - e1), b_total); e1 = to }
+            // The next change may be in the same function, or start so close to its end that the two hunks would touch.
+            if last + 1 == h.changes.len() { break }
+            let l = std.num.min(h.changes[last + 1].a, a_total - 1)
+            if l - context > e1 && h.head_line(mut heads, rule, a, l, e1)? is .Some(_) { break }
+            last += 1
+        }
+        if h.head_line(mut heads, rule, a, s1 - 1, looked)? is .Some((_, x, y)) { head_from = x; head_to = y }
+        looked = s1 - 1
+        out.push_bytes(h.page[0..used])
+        used = 0
+        let begin = out.len()
+        out.push_str("@@ -")
+        hunk_push_range(s1.to_u64(), (e1 - s1).to_u64(), mut out)
+        out.push_str(" +")
+        hunk_push_range(s2.to_u64(), (e2 - s2).to_u64(), mut out)
+        hunk_push_head(a[head_from..head_to], begin, mut out)
+        // What both files have is taken from the second one.
+        let shown = s2
+        for k in first..last + 1 {
+            let c = h.changes[k]
+            used = h.put_lines(used, b, shown, c.b, ' ', o.blank_empty, mut out)
+            used = hunk_text(mut h.page, used, a, h.a_table[c.a.to_u64()].to_u64(), h.a_table[(c.a + c.gone).to_u64()].to_u64(), '-', false, mut out)
+            used = h.put_lines(used, b, c.b, c.b + c.come, '+', false, mut out)
+            shown = c.b + c.come
+        }
+        used = h.put_lines(used, b, shown, e2, ' ', o.blank_empty, mut out)
+        at = last + 1
+    }
+    out.push_bytes(h.page[0..used])
+}
+
+/// Shows lines of the second file, if there are any between these two numbers.
+priv fn Hunker.put_lines(mut h: Hunker, used: u64, b: [u8], from: i64, to: i64, sign: u8, bare: bool, mut out: std.bytes.Bytes) -> u64 {
+    if from >= to { return used }
+    hunk_text(mut h.page, used, b, h.b_table[from.to_u64()].to_u64(), h.b_table[to.to_u64()].to_u64(), sign, bare, mut out)
+}

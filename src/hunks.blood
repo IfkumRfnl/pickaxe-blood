@@ -26,9 +26,35 @@ namespace pickaxe
     pub between: u64 = 0
     /// `diff.suppressBlankEmpty`: no blank in front of an empty line.
     pub blank_empty: bool = false
+    /// Which blanks do not count, see `src/alike.blood`.
+    pub blanks: Blanks = .Nothing
+    /// `--ignore-blank-lines` and `-I`: a change of nothing but such lines is left out, unless it stands close to another one. What the
+    /// second looks for is in `Hunker.set_patterns`.
+    pub skips_empty: bool = false
+    pub skips_matching: bool = false
+    /// `-W`: whole functions.
+    pub functions: bool = false
     /// git's version, 2098 for 2.98.
     pub version: u32
 }
+
+/// Without all that `-G` knows nothing of: it looks for the text in the lines that differ in anything.
+pub fn HunkOptions.to_search(o: HunkOptions) -> HunkOptions { HunkOptions { blanks: .Nothing, skips_empty: false, skips_matching: false, functions: false, algorithm: .Myers, ..o } }
+
+/// The same for `--stat`, which counts lines and shows no functions.
+pub fn HunkOptions.to_count(o: HunkOptions) -> HunkOptions { HunkOptions { functions: false, ..o } }
+
+/// Whether git compares the files again for the patch, although it has counted lines: without context it cuts off the end that both
+/// have, but not when it shows whole functions.
+pub fn HunkOptions.cuts_twice(o: HunkOptions) -> bool { o.functions && o.context == 0 }
+
+/// Whether some changes are left out.
+@inline
+pub fn HunkOptions.skips(o: HunkOptions) -> bool { o.skips_empty || o.skips_matching }
+
+/// Whether this takes a list of all changes, see `src/script.blood`.
+@inline
+priv fn HunkOptions.is_involved(o: HunkOptions) -> bool { o.blanks != .Nothing || o.functions || o.skips() }
 
 /// Lines next to each other that only one of the files has, numbered from the start of the middle. Numbers are
 /// below 0 where a run slid up into the lines before it.
@@ -73,6 +99,21 @@ pub struct Hunker {
     priv above: Vec<u32>
     priv below: Vec<u32>
     priv page: Vec<u8>
+    /// The files without the blanks that do not count, and where the lines of the files themselves start, all of them, with
+    /// one entry more for the end. The lists are there for those texts, and for `src/script.blood`.
+    priv a_alike: Vec<u8>
+    priv b_alike: Vec<u8>
+    priv a_table: Vec<u32>
+    priv b_table: Vec<u32>
+    priv a_total: u64
+    priv b_total: u64
+    /// Whether they are, and how many lines there are before the middle then.
+    priv tabled: bool
+    priv above_lines: u64
+    priv changes: Vec<Change>
+    /// What `-I` looks for in a line.
+    priv patterns: Vec<Regex>
+    priv pattern_scratch: Vec<RegexScratch>
 }
 
 pub fn Hunker.new() -> Hunker {
@@ -94,8 +135,22 @@ pub fn Hunker.new() -> Hunker {
         above: []
         below: []
         page: Vec.filled(HUNK_PAGE + HUNK_STEP, 0)
+        a_alike: []
+        b_alike: []
+        a_table: []
+        b_table: []
+        a_total: 0
+        b_total: 0
+        tabled: false
+        above_lines: 0
+        changes: []
+        patterns: []
+        pattern_scratch: []
     }
 }
+
+/// Another one for another core.
+pub fn Hunker.like(h: Hunker) -> Hunker { let other = Hunker.new(); other.set_patterns(h.patterns); other }
 
 /// Finds the lines that differ. That is enough for `--stat`; what is to be printed goes to [[Hunker.print]] next.
 /// Both files must be at most `XDIFF_MAX_SIZE` long. Fails where git would fail too.
@@ -105,30 +160,53 @@ pub fn Hunker.compare(mut h: Hunker, a: [u8], b: [u8], o: HunkOptions) fails { N
     h.above.clear()
     h.below.clear()
     h.slid = false
+    h.tabled = false
     h.a_len = a.len()
     h.b_len = b.len()
     h.simple = a.len() == 0 || b.len() == 0
     if h.simple {
         h.gone = xdiff_line_count(a)
         h.come = xdiff_line_count(b)
+        if o.skips() { h.count_shown(a, b, o)? }
         return
     }
-    if o.context == 0 {
+    if o.context == 0 && !o.functions {
         let cut = xdiff_tail_cut(a, b)
         h.a_len -= cut
         h.b_len -= cut
     }
     let a_cut = a[0..h.a_len]
     let b_cut = b[0..h.b_len]
+    if o.blanks == .Nothing { h.search(a_cut, b_cut, o)? } else {
+        h.make_tables(a_cut, b_cut)
+        let x = std.mem.take(mut h.a_alike)
+        let y = std.mem.take(mut h.b_alike)
+        write_alike(a_cut, o.blanks, mut x)
+        write_alike(b_cut, o.blanks, mut y)
+        let done = try h.search(x, y, o)
+        h.above_lines = std.bytes.count_byte(x[0..h.middle.from], '\n')
+        h.a_alike = move x
+        h.b_alike = move y
+        done?
+    }
+    // Here sliding can end in fewer lines, and where changes lie decides which are left out.
+    if hunk_searches_again(o) || o.skips() { h.slide_both(a_cut, b_cut, o) }
+    if o.skips() { h.count_shown(a_cut, b_cut, o)?; return }
+    h.gone = hunk_total(h.a_runs)
+    h.come = hunk_total(h.b_runs)
+}
+
+/// The lines that differ in two texts, as runs.
+priv fn Hunker.search(mut h: Hunker, a: [u8], b: [u8], o: HunkOptions) fails { NeedsGit } {
     match o.algorithm {
-        .Myers => { h.middle = xdiff_middle(a_cut, b_cut, XdiffHow {}, mut h.x) },
-        .Minimal => { h.middle = xdiff_middle(a_cut, b_cut, XdiffHow { minimal: true, clean: o.version < 2050 }, mut h.x) },
+        .Myers => { h.middle = xdiff_middle(a, b, XdiffHow {}, mut h.x) },
+        .Minimal => { h.middle = xdiff_middle(a, b, XdiffHow { minimal: true, clean: o.version < 2050 }, mut h.x) },
         .Patience => {
-            h.middle = xdiff_classify_all(a_cut, b_cut, mut h.x)
+            h.middle = xdiff_classify_all(a, b, mut h.x)
             if !h.middle.whole { patience_mark(mut h.patience, mut h.x) }
         },
         .Histogram => {
-            h.middle = xdiff_classify_all(a_cut, b_cut, mut h.x)
+            h.middle = xdiff_classify_all(a, b, mut h.x)
             if !h.middle.whole && !histogram_mark(mut h.histogram, mut h.x) {
                 fail NeedsGit { why: "git's histogram gives up on a file" }
             }
@@ -141,10 +219,6 @@ pub fn Hunker.compare(mut h: Hunker, a: [u8], b: [u8], o: HunkOptions) fails { N
         let _ = hunk_runs(h.x.a_action[0..h.x.a_lines], 0, 0, mut h.a_runs)
         let _ = hunk_runs(h.x.b_action[0..h.x.b_lines], 0, 0, mut h.b_runs)
     }
-    // Here sliding can end in fewer lines.
-    if hunk_searches_again(o) { h.slide_both(a_cut, b_cut, o) }
-    h.gone = hunk_total(h.a_runs)
-    h.come = hunk_total(h.b_runs)
 }
 
 /// How many lines went.
@@ -217,16 +291,29 @@ priv fn hunk_runs(changed: [u8], base: i32, same: i32, mut runs: Vec<HunkRun>) -
 pub fn Hunker.slide_both(mut h: Hunker, a: [u8], b: [u8], o: HunkOptions) {
     if h.slid { return }
     h.slid = true
-    h.slide(a, o)
+    if o.blanks == .Nothing {
+        h.slide(a, a, o)
+        h.turn()
+        h.slide(b, b, o)
+        h.turn()
+        return
+    }
+    // Lines are equal when these are.
+    let x = std.mem.take(mut h.a_alike)
+    let y = std.mem.take(mut h.b_alike)
+    h.slide(x, a, o)
     h.turn()
-    h.slide(b, o)
+    h.slide(y, b, o)
     h.turn()
+    h.a_alike = move x
+    h.b_alike = move y
 }
 
 /// Makes the first file the second and the other way round.
 priv fn Hunker.turn(mut h: Hunker) {
     xdiff_turn(mut h.x)
     std.mem.swap(mut h.a_runs, mut h.b_runs)
+    if h.tabled { std.mem.swap(mut h.a_table, mut h.b_table); std.mem.swap(mut h.a_total, mut h.b_total) }
 }
 
 /// Where line `i` starts: `starts` for the middle, and beyond it the lines found so far, or as many more as it takes.
@@ -309,9 +396,9 @@ priv fn Hunker.meets(mut h: Hunker, same: i32, later: i32) -> bool {
 
 /// git's `xdl_change_compact`: moves each run of the first file, whose text is `d`, up and down as long as the lines it
 /// gives up equal those it takes. Runs that touch become one. Then it goes back to where the other file has a run
-/// too, or to where the indents look best.
+/// too, or to where the indents look best. `text` is the file with all its blanks, which say how far a line is indented.
 @overflow(wrap)
-priv fn Hunker.slide(mut h: Hunker, d: [u8], o: HunkOptions) {
+priv fn Hunker.slide(mut h: Hunker, d: [u8], text: [u8], o: HunkOptions) {
     // The runs behind are in one list and those to come in another, so that taking one from either side is cheap.
     hunk_reverse(mut h.a_runs, mut h.a_next)
     hunk_reverse(mut h.b_runs, mut h.b_next)
@@ -322,7 +409,7 @@ priv fn Hunker.slide(mut h: Hunker, d: [u8], o: HunkOptions) {
         r.same += later
         let was = r
         if h.can_rise(d, r) || h.can_sink(d, r) {
-            r = h.settle(d, r, later, o.indent)
+            r = h.settle(d, text, r, later, o.indent)
             if hunk_searches_again(o) && (r.from != was.from || r.to != was.to) && h.meets(r.same, later) {
                 later += h.search_again(r)
                 continue
@@ -345,7 +432,7 @@ priv fn hunk_reverse(mut from: Vec<HunkRun>, mut to: Vec<HunkRun>) {
 
 /// Finds the place for a run that can move.
 @overflow(wrap)
-priv fn Hunker.settle(mut h: Hunker, d: [u8], given: HunkRun, later: i32, indent: bool) -> HunkRun {
+priv fn Hunker.settle(mut h: Hunker, d: [u8], text: [u8], given: HunkRun, later: i32, indent: bool) -> HunkRun {
     let r = given
     let highest: i32 = 0
     let meeting = HUNK_NOWHERE
@@ -376,7 +463,7 @@ priv fn Hunker.settle(mut h: Hunker, d: [u8], given: HunkRun, later: i32, indent
     }
     let up: i32 = 0
     if r.to == highest { return r }
-    if meeting != HUNK_NOWHERE { up = r.same - meeting } else if indent { up = r.to - h.best_end(d, r, highest) }
+    if meeting != HUNK_NOWHERE { up = r.same - meeting } else if indent { up = r.to - h.best_end(d, text, r, highest) }
     HunkRun { from: r.from - up, to: r.to - up, same: r.same - up }
 }
 
@@ -400,15 +487,15 @@ priv fn Hunker.search_again(mut h: Hunker, r: HunkRun) -> i32 {
 
 /// git's indent heuristic: the end, from `highest` to `r.to`, that leaves the best cuts above and below the run.
 @overflow(wrap)
-priv fn Hunker.best_end(mut h: Hunker, d: [u8], r: HunkRun, highest: i32) -> i32 {
+priv fn Hunker.best_end(mut h: Hunker, d: [u8], text: [u8], r: HunkRun, highest: i32) -> i32 {
     let size = r.to - r.from
     let end = std.num.max(highest, std.num.max(r.to - size - 1, r.to - HUNK_MOST_SLIDING))
     let best = HUNK_NOWHERE
     let score = HunkScore { indent: 0, penalty: 0 }
     while end <= r.to {
         let now = HunkScore { indent: 0, penalty: 0 }
-        h.add_score(d, end, mut now)
-        h.add_score(d, end - size, mut now)
+        h.add_score(d, text, end, mut now)
+        h.add_score(d, text, end - size, mut now)
         let order: i32 = if now.indent > score.indent { 60 } else if now.indent < score.indent { -60 } else { 0 }
         if best == HUNK_NOWHERE || order + now.penalty - score.penalty <= 0 {
             score = now
@@ -421,15 +508,15 @@ priv fn Hunker.best_end(mut h: Hunker, d: [u8], r: HunkRun, highest: i32) -> i32
 
 /// git's `measure_split` and `score_add_split` for a cut above line `at`.
 @overflow(wrap)
-priv fn Hunker.add_score(mut h: Hunker, d: [u8], at: i32, mut score: HunkScore) {
+priv fn Hunker.add_score(mut h: Hunker, d: [u8], text: [u8], at: i32, mut score: HunkScore) {
     let last = h.edge(d, at) == d.len()
-    let indent = if last { -1 } else { h.indent(d, at) }
+    let indent = if last { -1 } else { h.indent(text, at) }
     let before: i32 = 0
     let before_indent: i32 = -1
     let i = at
     while h.edge(d, i) > 0 {
         i -= 1
-        before_indent = h.indent(d, i)
+        before_indent = h.indent(text, i)
         if before_indent != -1 { break }
         before += 1
         if before == HUNK_MOST_BLANKS { before_indent = 0; break }
@@ -439,7 +526,7 @@ priv fn Hunker.add_score(mut h: Hunker, d: [u8], at: i32, mut score: HunkScore) 
     if !last {
         i = at + 1
         while h.edge(d, i) < d.len() {
-            after_indent = h.indent(d, i)
+            after_indent = h.indent(text, i)
             if after_indent != -1 { break }
             after += 1
             if after == HUNK_MOST_BLANKS { after_indent = 0; break }
@@ -466,8 +553,9 @@ priv fn Hunker.add_score(mut h: Hunker, d: [u8], at: i32, mut score: HunkScore) 
 /// How far a line is indented, or -1 when it is blank.
 @overflow(wrap)
 priv fn Hunker.indent(mut h: Hunker, d: [u8], line: i32) -> i32 {
-    let from = h.edge(d, line)
-    let to = h.edge(d, line + 1)
+    let at = (h.above_lines.to_i64() + line.to_i64()).to_u64()
+    let from = if h.tabled { h.a_table[at].to_u64() } else { h.edge(d, line) }
+    let to = if h.tabled { h.a_table[at + 1].to_u64() } else { h.edge(d, line + 1) }
     let n: i32 = 0
     for i in from..to {
         let c = d[i]
@@ -481,7 +569,8 @@ priv fn Hunker.indent(mut h: Hunker, d: [u8], line: i32) -> i32 {
 
 // Printing
 
-/// After `compare` with the same arguments: appends all hunks. When it fails, `out` is as it was.
+/// After `compare` with the same arguments: appends all hunks. When it fails, `out` is as it was. `heads` and `rule` know the lines
+/// that begin a function.
 pub fn Hunker.print(
     mut h: Hunker
     a: [u8]
@@ -492,6 +581,7 @@ pub fn Hunker.print(
     mut out: std.bytes.Bytes
 ) fails { NeedsGit } {
     if h.simple {
+        // With all lines left out there is no hunk.
         if h.gone + h.come == 0 { return }
         out.push_str("@@ -")
         hunk_push_range(0, h.gone, mut out)
@@ -504,7 +594,7 @@ pub fn Hunker.print(
         return
     }
     let begin = out.len()
-    try { h.print_hunks(a[0..h.a_len], b[0..h.b_len], o, mut heads, rule, mut out)? } catch {
+    try { if o.is_involved() { h.print_script(a[0..h.a_len], b[0..h.b_len], o, mut heads, rule, mut out)? } else { h.print_hunks(a[0..h.a_len], b[0..h.b_len], o, mut heads, rule, mut out)? } } catch {
         NeedsGit { why } => { out.truncate(begin); fail NeedsGit { why } },
     }
 }
@@ -579,14 +669,7 @@ priv fn Hunker.print_hunks(
         hunk_push_range((a_line - before).to_u64(), (both + gone.to_i64()).to_u64(), mut out)
         out.push_str(" +")
         hunk_push_range((b_line - before).to_u64(), (both + come.to_i64()).to_u64(), mut out)
-        out.push_str(" @@")
-        if head_from < head_to {
-            out.push_byte(' ')
-            // git's buffer has 128 bytes, which only matters with numbers of nine digits.
-            let text = a[head_from..std.num.min(head_to, head_from + 127 - (out.len() - begin))]
-            out.push_bytes(text[0..hunk_sane(text)])
-        }
-        out.push_byte('\n')
+        hunk_push_head(a[head_from..head_to], begin, mut out)
         used = hunk_text(mut h.page, used, b, b_from, b_at, ' ', o.blank_empty, mut out)
         let shown = b_at
         let p = i_first
@@ -627,6 +710,18 @@ priv fn hunk_push_range(before: u64, lines: u64, mut out: std.bytes.Bytes) {
     if lines == 1 { return }
     out.push_byte(',')
     out.push_u64(lines)
+}
+
+/// The rest of the line that began at `begin`, with the text behind the second `@@`, if there is any.
+priv fn hunk_push_head(head: [u8], begin: u64, mut out: std.bytes.Bytes) {
+    out.push_str(" @@")
+    if head.len() > 0 {
+        out.push_byte(' ')
+        // git's buffer has 128 bytes, which only matters with numbers of nine digits.
+        let text = head[0..std.num.min(head.len(), 127 - (out.len() - begin))]
+        out.push_bytes(text[0..hunk_sane(text)])
+    }
+    out.push_byte('\n')
 }
 
 /// Where the `lines` lines before `at` start. At the start of a line, with that many before it.

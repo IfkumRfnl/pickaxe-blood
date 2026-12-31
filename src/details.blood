@@ -1,0 +1,152 @@
+/// Options that few people give: what does not count as a change, which side is which, and what else a patch or a table may look
+/// like. `Shape` has those that everybody gives.
+namespace pickaxe
+
+/// What `--dirstat` goes by: how much of the files has changed, their lines, or only how many files there are.
+@derive(Copy, Eq) pub enum Measure { Bytes, Lines, Files }
+
+pub struct Details {
+    /// `-I`, each time.
+    patterns: Vec<str> = []
+    /// What stands in front of a line that went, came or stayed.
+    signs: [u8; 3] = ['-', '+', ' ']
+    /// `--binary`.
+    binary: bool = false
+    /// `-R`: the new version is shown as the old one.
+    turned: bool = false
+    /// `--relative`, the folder that it names, and the one that git was called in. `within` is the one that counts: only files whose name
+    /// begins like that are looked at, and that part of it is not shown.
+    relative: bool = false
+    below: Option<str> = .None
+    here: str = ""
+    within: Vec<u8> = []
+    /// `--dirstat`, what it goes by, from how many of a thousand parts on a folder is shown, and whether it still counts for those that it
+    /// is in then.
+    dirs: bool = false
+    measure: Measure = .Bytes
+    least: u64 = 30
+    cumulative: bool = false
+    /// The settings name a program that shows patches, which only counts with `--ext-diff`.
+    programs: bool = false
+    /// `--exit-code`: there is one for the last commit.
+    says: bool = false
+    /// `--quiet` counts as a `-s` in front of all others. Whether one of those came that take the place of a `-s`.
+    quiet: bool = false
+    spoken: bool = false
+}
+
+/// As the settings have them.
+pub fn Details.new(c: Config) -> Details fails { Handoff } {
+    let d = Details { relative: c.flag("diff.relative", false)?, programs: c.keys.any { k => k == "diff.external" || (k.starts_with("diff.") && k.ends_with(".command")) } }
+    if c.get("diff.dirstat") is .Some(v) { if !d.read_dirs(v) { fail Handoff { why: "the setting diff.dirstat is unusual" } } }
+    d
+}
+
+/// git's `parse_dirstat_params`. False for something that it does not know.
+priv fn Details.read_dirs(mut d: Details, v: str) -> bool {
+    if v.is_empty() { return true }
+    for part in v.split(",") {
+        if part == "changes" { d.measure = .Bytes }
+        else if part == "lines" { d.measure = .Lines }
+        else if part == "files" { d.measure = .Files }
+        else if part == "cumulative" { d.cumulative = true }
+        else if part == "noncumulative" { d.cumulative = false }
+        else {
+            // A number, of which the first digit behind the point counts.
+            let dot = part.find(".") ?? part.len()
+            let whole: str = part[0..dot].clone()
+            if whole.is_empty() { return false }
+            let .Some(n) = few_digits(whole) else { return false }
+            let more: str = part[std.num.min(dot + 1, part.len())..].clone()
+            for i in 0..more.len() { if more.byte(i) < '0' || more.byte(i) > '9' { return false } }
+            d.least = n * 10 + (if more.is_empty() { 0 } else { (more.byte(0) - '0').to_u64() })
+        }
+    }
+    true
+}
+
+/// Takes in one of these options. False when it is none of them, or has a value that only git should judge.
+pub fn Shape.detail(mut s: Shape, a: str) -> bool {
+    if a == "-W" || a == "--function-context" { s.hunks.functions = true; return true }
+    if a == "--no-function-context" { s.hunks.functions = false; return true }
+    if a == "-w" || a == "--ignore-all-space" { s.pass_over(.All); return true }
+    if a == "-b" || a == "--ignore-space-change" { s.pass_over(.Amount); return true }
+    if a == "--ignore-space-at-eol" { s.pass_over(.AtEnd); return true }
+    if a == "--ignore-cr-at-eol" { s.pass_over(.LastReturn); return true }
+    if a == "--ignore-blank-lines" { s.hunks.skips_empty = true; return true }
+    if a.starts_with("-I") || a.starts_with("--ignore-matching-lines=") {
+        s.more.patterns.push(a[if a.starts_with("-I") { 2u64 } else { 24 }..].clone())
+        s.hunks.skips_matching = true
+        return true
+    }
+    if a.starts_with("--output-indicator-") {
+        let at = a.find("=") ?? a.len()
+        // git wants a single byte.
+        if at + 2 != a.len() { return false }
+        let which: str = a[19..at].clone()
+        let k: u64 = if which == "old" { 0 } else if which == "new" { 1 } else if which == "context" { 2 } else { return false }
+        s.more.signs[k] = a.byte(at + 1)
+        return true
+    }
+    if a == "--binary" { s.patch = true; s.silent = false; s.more.spoken = true; s.more.binary = true; return true }
+    if a == "-R" { s.more.turned = true; return true }
+    if a == "--relative" { s.more.relative = true; return true }
+    if a == "--no-relative" { s.more.relative = false; return true }
+    if a.starts_with("--relative=") { s.more.relative = true; s.more.below = .Some(a[11..].clone()); return true }
+    let by_file = a.starts_with("--dirstat-by-file")
+    if by_file || a.starts_with("--dirstat") || a.starts_with("-X") || a == "--cumulative" {
+        let from: u64 = if a.starts_with("-X") { 2 } else if by_file { 17 } else if a == "--cumulative" { a.len() } else { 9 }
+        let value: str = a[from..].clone()
+        if from > 2 && !value.is_empty() { if !value.starts_with("=") { return false }; value = value[1..].clone() }
+        if by_file { s.more.measure = .Files }
+        if a == "--cumulative" { s.more.cumulative = true }
+        if !s.more.read_dirs(value) { return false }
+        s.more.dirs = true
+        s.silent = false
+        s.more.spoken = true
+        return true
+    }
+    if a == "--submodule" || a == "--submodule=log" || a == "--submodule=diff" { s.modules = true; return true }
+    if a == "--submodule=short" { s.modules = false; return true }
+    if a == "--no-color-moved" || a == "--color-moved=no" || a == "--color-moved=false" { s.moved = false; return true }
+    if a == "--color-moved" || ["true", "default", "plain", "blocks", "zebra", "dimmed-zebra", "dimmed_zebra"].any({ w => a == "--color-moved=$w" }) { s.moved = true; return true }
+    if a == "--ext-diff" { return !s.more.programs }
+    if a == "--exit-code" { s.more.says = true; return true }
+    if a == "--no-exit-code" { s.more.says = false; return true }
+    if a == "-q" || a == "--quiet" { s.more.quiet = true; return true }
+    false
+}
+
+/// Of several of these options the one counts that passes over most.
+priv fn Shape.pass_over(mut s: Shape, b: Blanks) { if b.rank() > s.hunks.blanks.rank() { s.hunks.blanks = b } }
+
+/// Whether git compares the files to find out whether there is a change at all. Since 2.52 it does so for names as well. The release
+/// between them did it in another way.
+pub fn Shape.names_by_content(s: Shape) -> bool { (s.raw || s.names || s.states) && s.goes_by_content() && s.version >= 2_052 }
+pub fn Shape.goes_by_content(s: Shape) -> bool { s.hunks.blanks != .Nothing || s.hunks.skips_matching }
+
+/// After the last option.
+pub fn Shape.settle_details(mut s: Shape) fails { Handoff } {
+    if s.goes_by_content() && s.version == 2_051 && (s.raw || s.names || s.states) { fail Handoff { why: "this git may list files in another way" } }
+    if s.more.turned { std.mem.swap(mut s.before, mut s.after) }
+    if s.more.relative { s.more.within = std.bytes.of_str(s.more.below ?? s.more.here) }
+}
+
+/// A name as it is shown: with `--relative` without the folder that all of them are in.
+pub fn Shape.short_name(s: Shape, name: [u8]) -> [u8] from { name } {
+    if s.more.within.len() == 0 || name.len() == 0 || name[0] == '/' { return name }
+    let left = name[std.num.min(s.more.within.len(), name.len())..]
+    if left.len() > 0 && left[0] == '/' { left[1..] } else { left }
+}
+
+/// Puts these signs in the place of git's usual ones in the hunks of a patch, which begins at `from`.
+pub fn Details.change_signs(d: Details, mut out: std.bytes.Bytes, from: u64) {
+    if d.signs == ['-', '+', ' '] { return }
+    let at = std.bytes.find(out.view_of(), from, out.len(), b"\n@@ -") + 1
+    while at < out.len() {
+        let sign = out.view_of()[at]
+        let k: u64 = if sign == '-' { 0 } else if sign == '+' { 1 } else { 2 }
+        if sign == '-' || sign == '+' || sign == ' ' { out.set(at, d.signs[k]) }
+        at = std.bytes.find_byte(out.view_of(), at, out.len(), '\n') + 1
+    }
+}

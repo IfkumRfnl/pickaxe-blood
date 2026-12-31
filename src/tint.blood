@@ -104,7 +104,7 @@ priv fn count_lines(d: [u8]) -> u64 {
 
 /// What a patch is coloured with: the colours, the rules for blanks, where those count, and git's version.
 @derive(Copy)
-pub struct Tint { colours: view Colours, blanks: u32, marks: u8, version: u64 }
+pub struct Tint { colours: view Colours, blanks: u32, marks: u8, version: u64, signs: [u8; 3] = ['-', '+', ' '] }
 
 /// Appends `patch` in colour. It is about the versions `a` and `b`.
 pub fn Tint.push(t: Tint, patch: [u8], a: [u8], b: [u8], mut out: std.bytes.Bytes) fails { NeedsGit } {
@@ -130,11 +130,20 @@ pub fn Tint.push(t: Tint, patch: [u8], a: [u8], b: [u8], mut out: std.bytes.Byte
     let marks = if k.blank.is_empty() { 0 } else { t.marks }
     let (a_line, b_line): (u64, u64) = (0, 0)
     let last: u8 = ' '
+    let changed = t.signs != ['-', '+', ' ']
+    let own_line: Vec<u8> = []
     while at < patch.len() {
         let end = std.bytes.find_byte(patch, at, patch.len(), '\n')
         let line = patch[at..std.num.min(end + 1, patch.len())]
         at = end + 1
         let sign = line[0]
+        if changed && (sign == '-' || sign == '+' || sign == ' ') {
+            own_line.clear()
+            own_line.push_bytes(line)
+            let k: u64 = if sign == '-' { 0 } else if sign == '+' { 1 } else { 2 }
+            own_line[0] = t.signs[k]
+            line = own_line.view_of()
+        }
         if sign == '@' {
             a_line = pretty_number(line, 4).value
             b_line = pretty_number(line, std.bytes.find_byte(line, 0, line.len(), '+') + 1).value
