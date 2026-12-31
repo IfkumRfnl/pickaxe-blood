@@ -3,7 +3,8 @@
 damaged ones, in many time zones, at moments drawn at random and often close to a change of the clocks.
 
   ages.py --work DIR --trees TREE... [--seed N] [--rounds N]      TREE: a built checkout of git, of any version
-  ages.py --work DIR --git GIT... [--seed N] [--rounds N]         with git itself, where there is no such tree, as on macOS and Windows
+  ages.py --work DIR --git GIT... [--seed N] [--rounds N]         with git itself, where there is no such tree, as on macOS and Windows;
+                                                                   from within any repository
 
 `blood build pickaxe_fuzz.ages.main -o DIR/ages_fuzz` comes first. --how apple, clock or hidden: see ages_fuzz.blood; they need a
 reference with the C library of that system: --libc FILE.o, see tools/ages_ref.c and tools/windows_time.c.
@@ -196,8 +197,8 @@ def asked(git, texts, env):
     for i, (now, text) in enumerate(texts): groups[now].append((i, text))
     answers = [None] * len(texts)
     for now, some in groups.items():
-        for k in range(0, len(some), 300):
-            part = some[k:k + 300]
+        for k in range(0, len(some), 200):
+            part = some[k:k + 200]
             lines = subprocess.run([git, "rev-parse"] + ["--since=" + t for _, t in part], env=dict(env, GIT_TEST_DATE_NOW=str(now)), stdout=subprocess.PIPE, check=True).stdout.decode().splitlines()
             assert len(lines) == len(part)
             for (i, _), l in zip(part, lines): answers[i] = l[len("--max-age="):]
