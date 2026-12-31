@@ -84,13 +84,14 @@ def is_right(want, got, before):
         return True
     if want.code is not None and want.code < 0 and got.code == 128 - want.code:   # git died of a signal, for us as well: as a shell says it
         return got.out == want.out
-    if want.code != 0 and before.code == 0 and not before.out.startswith(got.out):
+    # With --exit-code a good answer that has hits ends with 1.
+    if want.code != 0 and before.code in (0, 1) and not before.out.startswith(got.out):
         return False
     if got.handed is not None:
         return not got.out
     if want.code == 0:
         return got.same(want)
-    return got.out.startswith(want.out) and got.code in (0, want.code)
+    return got.out.startswith(want.out) and (got.code in (0, want.code) or got.same(before))
 
 
 def main():
