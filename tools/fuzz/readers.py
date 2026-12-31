@@ -50,7 +50,7 @@ def main():
     env.update(PATH=os.path.dirname(git) + os.pathsep + env["PATH"], GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, LC_ALL="C", TZ="UTC", PICKAXE_NO_GIT="1", PICKAXE_CACHE_DIR=tempfile.mkdtemp(prefix="readers-"))
     rng, count, end, wants, bad = random.Random(1), collections.Counter(), time.time() + o.time, {}, 0
     folders = [x for x in subprocess.run([git, "-c", "core.quotePath=false", "ls-tree", "--name-only", "HEAD"], cwd=o.repo, env=env, capture_output=True).stdout.decode("utf-8", "surrogateescape").split("\n") if x]
-    n = left = 0
+    n = 0
     commits = int(subprocess.run([git, "rev-list", "--count", "--first-parent", "HEAD"], cwd=o.repo, env=env, capture_output=True).stdout or b"1")
     while time.time() < end:
         n += 1
@@ -84,19 +84,18 @@ def main():
                 time.sleep(rng.random() / 50)
         reader.close()
         said, code = child.stderr.read(), child.wait()
-        right = not said and (code == 0 and out == wants[args] if how in ("all", "half closed") else code in (0, -13))
+        right = not said and (code == 0 and out == wants[args] if how in ("all", "half closed") else code in (0, 141, -13))
         begun = [os.path.join(d, f) for d, _, names in os.walk(env["PICKAXE_CACHE_DIR"]) for f in names if f.endswith(".part")]
-        left += len(begun)
-        if begun and code == 0:
+        if begun:
             right = False
-            print("LEFT BEHIND", begun, flush=True)
+            print("LEFT BEHIND", kind, how, args, more, code, flush=True)
         for f in begun:
             os.remove(f)
         count[kind, how] += 1
         if not right:
             bad += 1
             print("DIFFERENT", kind, how, args, more, code, said[:200], len(out), len(wants[args]), flush=True)
-    print("readers: %d searches, %d wrong, %d files left behind by a signal; " % (sum(count.values()), bad, left) + ", ".join("%s %s %d" % (*k, v) for k, v in sorted(count.items())))
+    print("readers: %d searches, %d wrong; " % (sum(count.values()), bad) + ", ".join("%s %s %d" % (*k, v) for k, v in sorted(count.items())))
     sys.exit(1 if bad else 0)
 
 

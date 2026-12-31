@@ -119,7 +119,7 @@ pub struct Sink {
     out: std.bytes.Bytes
     started: bool
     closed: bool
-    /// A file is being written that a signal would leave behind, and to print for nobody ends in one. So somebody asks before.
+    /// A file is being written that a signal would leave behind, and to print for nobody ends in one.
     wary: bool = false
     /// How much of what comes next has been printed already, see `start_over`.
     known: u64
@@ -155,17 +155,18 @@ pub fn add_to_sum(sum: u64, d: [u8]) -> u64 {
     s
 }
 
-pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio, std.sys.Poll } {
+pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio } {
     let skip = std.num.min(s.known, s.out.len())
     s.known -= skip
     if s.out.len() == skip || s.closed { s.out.clear(); return }
-    if s.wary && reader_is_gone() { s.closed = true; s.out.clear(); return }
     s.started = true
     s.sent += s.out.len() - skip
     s.sum = add_to_sum(s.sum, s.out.view_of()[skip..])
-    try { std.sys.Stdio.write_out(s.out.view_of()[skip..])? } catch {
+    try { if s.wary { std.sys.Stdio.write_out_no_sigpipe(s.out.view_of()[skip..])? } else { std.sys.Stdio.write_out(s.out.view_of()[skip..])? } } catch {
         std.sys.IoError { kind, .. } => {
             s.closed = true
+            // What the signal would have said.
+            if s.wary && (kind is .BrokenPipe) && !(std.os.target() is .Windows) { s.failed = 128 + std.sys.SIGPIPE.to_u8() }
             // Git puts /dev/null in the place of a stdout that is closed.
             if !is_gone(kind) { s.failed = 128; s.speak(); std.sys.Stdio.eprintln(write_failure(kind)) }
         },
@@ -537,7 +538,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
 }
 
 /// The end of a search: whatever git is to print. `any` is one of the commits that were looked at.
-pub fn finish(q: Query, style: Style, place: Place, st: Store, h: History, any: u32, move hits: Vec<u32>, mut shows: Shows, mut sink: Sink) -> u8 needs { std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
+pub fn finish(q: Query, style: Style, place: Place, st: Store, h: History, any: u32, move hits: Vec<u32>, mut shows: Shows, mut sink: Sink) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     if hits.len() == 0 && !q.git_does.is_empty() {
         // Nothing to show, but git should still get to complain about its options.
         hits.push(any)
@@ -1496,7 +1497,7 @@ pub fn plain_modules(text: [u8]) -> bool {
 /// Lets git print the commits we found, with the options we do not have. To show a patch takes git longer
 /// than all that was done to find it, so several of them share the hits, if it is known what git puts between
 /// two commits.
-priv fn git_shows(q: Query, style: Style, place: Place, h: History, hits: [u32], mut sink: Sink) -> u8 needs { std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Handoff } {
+priv fn git_shows(q: Query, style: Style, place: Place, h: History, hits: [u32], mut sink: Sink) -> u8 needs { std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Handoff } {
     let args = show_args(q)
     // Where git picks some of the hits only one can count them.
     let all = q.max_count < 0 || q.reverse || hits.len().to_i64() <= q.max_count
@@ -1521,7 +1522,7 @@ pub fn show_args(q: Query) -> Vec<str> {
 }
 
 /// Prints what several gits have said about the commits in `lines`.
-pub fn join_shown(dir: str, args: [str], vars: Option<Vec<str>>, lines: [u8], format: Option<Format>, move said: Vec<GitSaid>, mut sink: Sink) -> u8 needs { std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { Handoff } {
+pub fn join_shown(dir: str, args: [str], vars: Option<Vec<str>>, lines: [u8], format: Option<Format>, move said: Vec<GitSaid>, mut sink: Sink) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { Handoff } {
     // One that shows nothing may have left out all of its commits, or shown them with an empty format.
     if said.len() > 1 && said.any({ s => s.out.is_empty() }) { said = [run_and_read(dir, args, lines, vars)?] }
     if said.any({ s => !s.ok || !s.quiet }) { fail Handoff { why: "git log did not take the commits" } }
@@ -1909,7 +1910,7 @@ priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, c
 
 /// Prints commits. `painted` has the files of each, or nothing when they are not shown.
 priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History, hits: [u32], painted: [Painted], mut r: Reader, mut sink: Sink) -> bool
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Handoff } {
     let want = s.format.wants()
     let parents: Vec<u8> = []
     let shorts: Vec<u8> = []

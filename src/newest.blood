@@ -833,7 +833,7 @@ priv fn Newest.go_on(
 /// The end of an answer: what git prints, or has to say. `.None` when it is not for us to tell after all.
 priv fn Newest.end(
     mut l: Newest, over: bool, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], finder: Finder, shower: Option<Shower>, mut shows: Shows, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
-) -> Option<u8> needs { std.sys.Poll, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
+) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     if !over && l.broken { return .None }
     // Nothing to show, but git should still get to complain about its options.
     let (none, any) = (l.hits.len() == 0, if l.queue.len() > 0 { l.queue[0] } else { NONE })

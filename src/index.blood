@@ -799,8 +799,7 @@ priv fn write_index(dir: str, z: Sizes, names: Vec<str>, file: str) needs { std.
     }
 }
 
-/// Removes files that somebody began to write and never ended: Ctrl-C, or a reader that went away in the middle of a long text, ends the program
-/// at once. One that nobody has written to for a tenth of `age` is such a file. If it is not, because its writer waits for a pager, that search
+/// Removes files that somebody began to write and never ended: Ctrl-C ends the program at once. One that nobody has written to for a tenth of `age` is such a file. If it is not, because its writer waits for a pager, that search
 /// goes on without it and leaves no index.
 pub fn sweep(dir: str, age: u64) needs { std.sys.Fs, std.sys.Clock } {
     for e in std.sys.Fs.list(dir) ?? [] {

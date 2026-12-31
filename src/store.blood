@@ -42,7 +42,7 @@ pub const HALTED: str = "nobody wants to know"
 
 /// `| head -5` ends when it has its five lines, and git notices when it prints the next one, which may be a
 /// long time later. On Linux and macOS the pipe can tell at once. On Windows the next line finds out.
-pub fn reader_is_gone() -> bool needs { std.sys.Poll } {
+priv fn reader_is_gone() -> bool needs { std.sys.Poll } {
     let mac = std.os.target() is .MacOs
     if !std.os.linux() && !mac { return false }
     let p = try { std.sys.Poll.open()? } catch { std.sys.IoError { .. } => return false }
