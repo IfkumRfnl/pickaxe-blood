@@ -174,7 +174,7 @@ Anything else runs `git log` with the same arguments, before a byte is printed. 
 
 There are two shades of this:
 
-- **All of it goes to git:** options that change the walk or draw it (`--graph`, `--follow`, `--topo-order`, `-L`), `--all-match` with several patterns, replace refs, grafts, shallow and partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, `A...B` with path limits, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
+- **All of it goes to git:** options that change the walk in rarer ways (`--follow`, `-g`, `-L`, `--simplify-merges`, `--simplify-by-decoration`, `--children`, `--show-linear-break`), a graph together with `--author` or `--grep`, `--all-match` with several patterns, replace refs, grafts, shallow and partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, `A...B` with path limits, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
 - **Only the printing goes to git:** `--word-diff` and `-W` with a patch, `--binary`, `--dirstat`, `--diff-filter`, `--author`, `--grep` and their like. What says how `--grep` and `--author` read their patterns (`-E`, `-F`, `-P`, `--all-match`, `--invert-grep`) means nothing where neither is there, and `-W` nothing without a patch. Many type `-E` with `-G`, as they would for `grep`. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
 
 ## What was measured
@@ -825,6 +825,38 @@ And with two or four other programs that keep a core busy (`BUSY=4`), the median
 With two of them git wins nothing. With four it is ahead or level in three cells, all of them `-S -n20` in express with an index: 23 to 27 ms against 27 and 28. It loses the others.
 
 **What stays with git,** wholly: word diffs, `-W`, `--binary`, `--dirstat`, options that drop hits (`--author`, `--diff-filter`), patches in colour with `diff.colorMoved`, merges shown against several parents, a converter that has something to say, `diff.NAME.algorithm`. For one commit alone: files whose converter fails, submodules shown as logs, files of more than 1 GB, and what depends on a locale that is not known.
+
+### Other orders, other parents and graphs
+
+`git log` shows commits by date. `--topo-order`, `--date-order` and `--author-date-order` promise that no commit comes before one of its children, and `--graph` needs that to draw its lines. All of them are done here: `src/order.blood` for the orders, `src/kin.blood` for the parents, `src/drawing.blood` for the lines. The first look, the direct way and the index all take their commits from the same walk, so none of them had to learn anything about orders.
+
+**git has two ways to get such an order,** and so has this program, step by step the same. With generation numbers in a commit-graph it goes down bit by bit, always just far enough to know that the next commit has no child left. So `-n3 --topo-order` is as quick as `-n3`. Without them it has to list the whole history first. Where the list differs between the two ways it differs here as well: with `--first-parent` one of them counts the children by all parents and the other by the first, and where something is excluded in a history with odd dates only the one with numbers finds out about all of it.
+
+**Without generation numbers all commits are needed before the first can be shown.** Here all cores read them out of the packs at once, 230 ms for the 83,000 commits of git's repository, where git takes 750. With an index they are known already.
+
+**Under path limits a graph draws lines between the commits that are left,** so each parent gives way to the nearest of its ancestors that is shown. To find it git may look at commits that its walk has not come to yet, and what it looks at too early it sometimes never looks at again. With `--first-parent` it even asks for the parents of commits that it has not read, gets none, and leaves that branch out for good. All of that shows in the order, so it is done at the same moments here. A merge that is left with one parent is no merge any more: git compares it like any other commit, but with that parent, which may be another one than its first.
+
+**The graph is about all commits of the walk, not only the hits.** So the lines go on underneath with each commit that is passed over, without being drawn, and where something was left out git prints a `...`. Whether there is a line to a parent is a question about the future: will it be shown? git answers it with what its walk knows by then, and since 2.56 it is two commits ahead, but only if `-n` allows for that many. So the question is asked at three moments here, and the answer is taken that fits the version and the number of hits so far.
+
+**Three versions of the drawing** are in `src/drawing.blood`: before 2.56, 2.56, which moves a commit without parents to the right if the next one would seem to be its parent, and 2.98, which does that in fewer cases and puts a line right that runs into a merge from the right.
+
+**A patch or `--stat` under a graph** is made as usual, and each of its lines gets the same margin, as by then the lines all go straight down. The table of `--stat` is as much narrower as the margin is wide. Before 2.54 git counted the invisible letters of the colours as well.
+
+**What was left to git:** with `--first-parent` git may read a commit while it waits in a queue as one that it knows nothing about. It is in the wrong place then, and hides others behind it, in a way that depends on how the queue is built, which has changed in 2.56. That takes a merge with three parents, or new commits that are not in the commit-graph yet. `--no-graph` after `--graph` goes to git because git asks a graph for its lines that it has given back: 2.46 may print until the disk is full.
+
+git's repository, `-Serror`, three hits, without an index, on a quiet machine with 4 cores, the median of three:
+
+| | git, no commit-graph | here | git, with one | here |
+|---|---|---|---|---|
+| `--topo-order` | 803 ms | 257 ms | 31 ms | 16 ms |
+| `--date-order` | 862 ms | 246 ms | 78 ms | 29 ms |
+| `--author-date-order` | 825 ms | 324 ms | 61 ms | 26 ms |
+| `--graph --oneline` | 822 ms | 331 ms | 32 ms | 19 ms |
+| `--graph --oneline --all` | 860 ms | 299 ms | 91 ms | 56 ms |
+| `--graph -p` | 866 ms | 277 ms | 26 ms | 14 ms |
+| `--topo-order -- revision.c` | 1,071 ms | 408 ms | 218 ms | 87 ms |
+| `--full-history -- revision.c` | 867 ms | 579 ms | 695 ms | 506 ms |
+| `--graph -- Documentation` | 1,489 ms | 1,218 ms | 26 ms | 20 ms |
 
 ### Files that a program converts
 
