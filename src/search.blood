@@ -316,6 +316,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     }
     q.paths = move paths
     if named.sides.len() > 0 { named.part(st, graph, place.config.version, (place.config.get("commitgraph.generationversion") ?? "2") == "2")? }
+    walk.limited = q.cherry || (place.config.version >= 2_050 && (walk.left_only || walk.right_only))
     if q.cherry && !named.is_one_sided() { fail Handoff { why: "both sides may have the same change" } }
     // The way to a commit leads over those that come after it, and a walk that starts there alone meets none of them. What a
     // graph says about them is still to be checked.
