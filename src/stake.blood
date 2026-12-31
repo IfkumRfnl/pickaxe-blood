@@ -21,9 +21,9 @@ pub const ENDLESS: u64 = 20
 /// With a `price`, what the other way costs, another rule holds: what has been spent on the hits so far says what those cost that are
 /// still missing, and the look goes on as long as that is less than one and a half times the price. It ends at twice the price in any case,
 /// and `least` may be spent for a single hit, half of that for four, and a third for nine: a hit may be nearer than anybody would guess,
-/// and then git has it at once. For the first one it is never less than three fifths, as somebody may be waiting for that alone.
+/// and then git has it at once. For the first one it is never less than `first`, as somebody may be waiting for that alone.
 @derive(Copy)
-pub struct Stake { base: u64, most: u64, gap: u64, price: u64 = 0, least: u64 = 0 }
+pub struct Stake { base: u64, most: u64, gap: u64, price: u64 = 0, least: u64 = 0, first: u64 = 0 }
 
 /// How much may be spent when this many hits have been met and so many are wanted.
 pub fn Stake.now(b: Stake, found: u64, wanted: u64) -> u64 {
@@ -31,7 +31,7 @@ pub fn Stake.now(b: Stake, found: u64, wanted: u64) -> u64 {
         let left = std.num.max(wanted, found + 1) - found
         let far = std.num.min(b.price / 2 * 3 / left * (found + 1), b.price * 2)
         let gap = b.gap / (found + 1)
-        let few = std.num.max(b.least / root_of(wanted), if found == 0 { b.least / 5 * 3 } else { 0 })
+        let few = std.num.max(b.least / root_of(wanted), if found == 0 { b.first } else { 0 })
         return std.num.max(std.num.max(b.base, few), if far > gap { far - gap } else { 0 })
     }
     let far = b.most / std.num.max(wanted, 1) * (found + 1)
@@ -77,10 +77,13 @@ pub fn Stake.first_few_under(w: Weight, narrow: bool, z: Sizes) -> Stake {
 /// How far away the first hit is can only be guessed from how many of the blocks may hold the text. `doubt`: so many percent of the
 /// price where that is half of them, and a tenth of it where it is all of them. But where there is one in every hundred kilobytes of
 /// changes, it is not far away in a large repository either. `least`: for a single hit of a text that is in all blocks, and less for one
-/// that fewer of them may hold.
+/// that fewer of them may hold. Three fifths of it are for the first hit however many are wanted, and a glance in any case.
 priv fn Stake.against(price: u64, part: u64, doubt: u64, least: u64, z: Sizes) -> Stake {
     let some = std.num.clamp(part, 1, 100)
-    Stake { base: 0, most: 0, gap: std.num.min(price / 10_000 * doubt * (10_000 / some - 90), z.bet * 20_000 / some / some), price: std.num.max(price, 1), least: least / 100 * some }
+    let worth = least / 100 * some
+    // A commit that needs more than what is left of it is not begun, so this has some room in it.
+    let glance = std.num.min(z.look / 4, price / 2) / RARE * std.num.min(some, RARE)
+    Stake { base: 0, most: 0, gap: std.num.min(price / 10_000 * doubt * (10_000 / some - 90), z.bet * 20_000 / some / some), price: std.num.max(price, 1), least: worth, first: std.num.max(worth / 5 * 3, glance) }
 }
 
 /// In less than so many percent of the blocks of the index a text is a rare one.
