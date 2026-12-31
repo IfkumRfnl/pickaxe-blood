@@ -166,10 +166,9 @@ priv fn Fork.wash(mut f: Fork) { for i in 0..f.flags.len() { f.flags[i] = 0; f.w
 
 /// Every merge base of two commits, in git's order.
 priv fn Fork.bases(mut f: Fork, a: u32, b: u32) -> Vec<u32> needs { std.sys.Fs } fails { Handoff } {
-    f.make_room()
-    if a == b { return [a] }
     f.read(a)?
     f.read(b)?
+    if a == b { return [a] }
     f.wash()
     let list = f.descend(a, [b], 0)?
     list.retain { c => (f.flags[c.to_u64()] & STALE) == 0 }
