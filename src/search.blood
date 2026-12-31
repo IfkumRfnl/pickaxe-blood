@@ -721,11 +721,13 @@ priv fn Finder.go(
     // Whoever reads with `| head` wants the first few at once, and they are often among the very first commits.
     let early = if long && q.max_count < 0 && !q.reverse && commits.len() > size * 4 { std.num.max(size / 8, std.num.min(size, 16)) } else { 0 }
     let step = std.num.clamp(q.max_count, 4, 1_000_000).to_u64() * 4
-    let cuts: u64 = 0
+    // How often a batch, or a part of one, ends early for the sake of one large commit. Whoever wants all hits gains nothing by it but the
+    // first line.
+    let cuts: u64 = if q.max_count < 0 { 2 } else { MOST_CUTS }
     while at < commits.len() {
         let end = std.num.min(at + (if at == 0 && early > 0 { early } else { size }), commits.len())
-        let cut = if f.unkept.len() > 0 && cuts < MOST_CUTS && !q.reverse && (q.max_count >= 0 || f.sure < ENDLESS) { f.cover(h, limits)?; f.stops_before_unkept(h, commits, at, end) } else { end }
-        if cut < end { cuts += 1 }
+        let cut = if f.unkept.len() > 0 && cuts > 0 && !q.reverse && (q.max_count >= 0 || f.sure < ENDLESS) { f.cover(h, limits)?; f.stops_before_unkept(h, commits, at, end) } else { end }
+        if cut < end { cuts -= 1 }
         let batch = commits[at..cut]
         at = cut
         f.last = at == commits.len() && limits.is_empty()
@@ -742,8 +744,8 @@ priv fn Finder.go(
             let end = std.num.min(from + step, batch.len())
             // The lists of files are there only once somebody has asked for them, which nobody does where a rare text has no hits.
             let listed = index.whole || index.segments.len() == 0
-            let part = batch[from..(if shower is .Some(s) { if listed && cuts < MOST_CUTS && s.shown < ENDLESS.to_i64() && !q.reverse { f.stops_before(h, batch, from, end, st.sizes.moved) } else { end } } else { end })]
-            if part.len() < end - from { cuts += 1 }
+            let part = batch[from..(if shower is .Some(s) { if listed && cuts > 0 && s.shown < ENDLESS.to_i64() && !q.reverse { f.stops_before(h, batch, from, end, st.sizes.moved) } else { end } } else { end })]
+            if part.len() < end - from { cuts -= 1 }
             from += part.len()
             if part.len() == step { step *= 4 }
             st.is_heard()?
@@ -759,8 +761,8 @@ priv fn Finder.go(
     f.warn(mut sink)
 }
 
-/// How often a batch, or a part of one, may end early for the sake of one large commit. Each has its price, and there are histories in which
-/// every commit changes a large file, or moves many.
+/// More often than that no batch ends early in one search. Each time has its price, and there are histories in which every commit changes a
+/// large file, or moves many.
 const MOST_CUTS: u64 = 8
 
 /// How far to go before the first commit with a file that is too large for the index to keep its text, and so has to be unpacked.

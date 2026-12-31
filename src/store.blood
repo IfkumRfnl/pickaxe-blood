@@ -68,7 +68,7 @@ pub fn Store.is_heard(st: Store) needs { std.sys.Poll } fails { Handoff } {
 /// The same before something that takes tens of milliseconds and cannot ask in between. A reader who is content with what it has got
 /// needs a moment to go, so it gets one.
 pub fn Store.is_still_heard(st: Store) needs { std.sys.Poll, std.sys.Clock } fails { Handoff } {
-    for _ in 0..5 {
+    for _ in 0..2 {
         st.is_heard()?
         if !st.talking.load(.Relaxed) || std.os.target() is .Windows { return }
         std.sys.Clock.sleep(std.time.nanos(200_000))
