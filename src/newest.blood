@@ -500,9 +500,9 @@ priv fn is_whole(q: Query, question: Question) -> bool { q.max_count < 0 && ques
 priv fn may_look(q: Query, question: Question, way: str) -> bool {
     // Options that drop hits need git to say when there are enough. With `--reverse -n5` git only looks at the newest five
     // commits, so that is no more than a look. Without a limit it needs all of them before it prints the first.
-    if q.reverse && (q.max_count <= 0 || q.max_count > 256 || !q.git_does.is_empty()) { return false }
-    // A stretch of the history is looked through to its end, and then all hits are there for git to show or to drop.
     let whole = is_whole(q, question)
+    if q.reverse && !whole && (q.max_count <= 0 || q.max_count > 256 || !q.git_does.is_empty()) { return false }
+    // A stretch of the history is looked through to its end, and then all hits are there for git to show or to drop.
     (way.is_empty() || way == "newest") && (whole || !q.git_drops || q.by_letter) && (whole || q.max_count > 0 || q.git_does.is_empty()) && question.bases_of.len() == 0 && question.tip_flags.len() > 0 && !(q.full_diff && !question.limits.is_empty())
 }
 
@@ -571,7 +571,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
 
     // To ask the index how common the text is takes about as long as to settle a few small commits, and often those are
     // enough. So they come first, whatever the text is. They are never enough for whoever wants all hits.
-    let asked = way == "newest" || q.reverse
+    let asked = way == "newest" || (q.reverse && !endless)
     let stretch = question.is_stretch()
     let stake = if asked { Stake { base: std.u64.MAX / 4, most: 0, gap: 0 } } else { Stake { base: l.work() + std.num.min(st.sizes.glance, 100_000 + st.packed() / 1000), most: 0, gap: 0 } }
     let within: Option<u64> = .None
@@ -580,7 +580,8 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let heard = false
     while true {
         // The first few on this core alone: to wake the others would take longer.
-        if asked || !endless || stretch { l.begin(st, question.limits, stake, std.num.min(if asked { if endless && !question.limits.is_empty() { l.work() + st.sizes.glance } else { st.sizes.look } } else { std.u64.MAX }, stake.now(l.found(finder, shower), wanted)), wanted, limit - l.found(finder, shower), q.skip) }
+        // Whoever wants all hits gets the first ones at once as well, where all of them take so long that a glance is nothing.
+        if asked || !endless || stretch || (question.limits.is_empty() && st.packed() >= st.sizes.vast) { l.begin(st, question.limits, stake, std.num.min(if asked { if endless && !question.limits.is_empty() { l.work() + st.sizes.glance } else { st.sizes.look } } else { std.u64.MAX }, stake.now(l.found(finder, shower), wanted)), wanted, limit - l.found(finder, shower), q.skip) }
         watch.lap("first commits")
         over = l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)?
         if over || l.stuck || asked || l.is_through() { break }
