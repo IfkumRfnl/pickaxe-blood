@@ -170,8 +170,8 @@ def main():
     env = {k: v for k, v in base_env(git).items() if not k.startswith("LC_")}
     if o.locpath:
         env["LOCPATH"] = os.path.abspath(o.locpath)
-    if o.windows:
-        env["PICKAXE_LOCALE"] = "windows"
+    if o.windows:   # where i and I are always the two cases of one letter
+        env["PICKAXE_LOCALE"], known = "windows", [x for x in known if not x.startswith(("tr", "az"))]
     count, reasons, seed, end = collections.Counter(), collections.Counter(), o.seed, time.time() + o.time
     try:
         while time.time() < end and count["DIFFERENT"] < 10:

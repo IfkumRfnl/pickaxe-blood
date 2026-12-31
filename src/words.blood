@@ -395,9 +395,12 @@ priv fn begins_well(d: [u8]) -> bool {
 /// git's `find_word_boundaries`, for all of a text. Each search begins anew behind the word before, as if a line began there. A word
 /// ends with its line, and one that is empty is none.
 priv fn WordRegex.cut(mut r: WordRegex, d: [u8], mut out: Vec<WordPlace>) fails { NeedsGit } {
+    let left = RX_AT_BEGBUF | RX_AT_NEWLINE
     let at: u64 = 0
     while at < d.len() {
-        let m = rx_find(r.re, mut r.scratch, d, at, d.len(), RX_AT_BEGBUF | RX_AT_NEWLINE)
+        // Most words begin right here, and what begins here comes before all others.
+        let (here, stop) = rx_longest(r.re, mut r.scratch.here, mut r.scratch.seen, mut r.scratch.round, d, at, left)
+        let m = if here == .Yes && stop > at { RegexMatch { verdict: here, start: at, end: stop } } else { rx_find(r.re, mut r.scratch, d, at, d.len(), left) }
         if m.verdict == .No { return }
         if m.verdict == .Unsure { fail NeedsGit { why: "words that depend on the locale" } }
         let end = std.bytes.find_byte(d, m.start, m.end, '\n')
