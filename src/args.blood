@@ -264,6 +264,8 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     q.whole = merges.whole
     if q.merges == .Together && (q.walk.first_parent || q.shape.more.turned || q.shape.hunks.skips_matching) { fail Handoff { why: "a combined diff with other options" } }
     if q.merges.is_wide() && q.shape.picks() { fail Handoff { why: "--diff-filter for merges" } }
+    // Which merges are left then depends on how git simplifies the history.
+    if q.merges.is_wide() && (q.walk.whole || q.walk.sparse || q.walk.pulls) { fail Handoff { why: "merges against all parents in a history that is not simplified as usual" } }
     q.wish.fold = q.fold
     // git marks in colours what it has found there. Otherwise it need not look again.
     if !q.wish.is_empty() && style.shows_finds() {
