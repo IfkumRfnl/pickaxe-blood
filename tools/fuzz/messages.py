@@ -43,6 +43,8 @@ def message(rng):
         lines += paragraph(rng, pick(rng, [(5, "trailers"), (5, "mixed"), (1.5, "text"), (1, "end")]))
     if rng.random() < 0.35:
         lines += [rng.choice(BLANK) for _ in range(rng.randint(0, 2))] + paragraph(rng, "end")
+    if rng.random() < 0.08:   # with an empty value first, git may take away blanks that stand in front of all this
+        lines += [b"", rng.choice([b"Signed-off-by:", b"Fix:", b"Fix:\t"]), rng.choice([b"# c", b"#"]), rng.choice([b" ", b"\t", b" x"])]
     return b"\n".join(lines) + rng.choice([b"\n", b"\n", b"\n", b"\n", b"", b"\n\n", b"\n \n"])
 
 
@@ -83,7 +85,7 @@ def options(rng):
     return b",".join(out) + rng.choice([b"", b"", b"", b"", b"", b"", b"", b","])
 
 
-PIECES = [b"%h", b"[", b"]", b"%n", b" ", b"%s", b"%b", b"%+s", b"%N", b"%+N", b"%-N", b"% N", b"%%N", b"%<(4)%N", b"%<(9)", b"%x00", b"%w(20,1,2)", b"%w()", b"%C(auto)", b"%Cred", b"x  ", b"\t", b"%%", b"%+%N"]
+PIECES = [b"%h", b"[", b"]", b"%n", b" ", b"%s", b"%b", b"%+s", b"%N", b"%+N", b"%-N", b"% N", b"%%N", b"%<(4)%N", b"%<(9)", b"%x00", b"%w(20,1,2)", b"%w()", b"%C(auto)", b"%Cred", b"x  ", b"x  ", b"x  ", b"\t", b"%%", b"%+%N"]
 
 
 def format(rng):
