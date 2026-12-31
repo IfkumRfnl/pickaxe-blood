@@ -1,5 +1,5 @@
 #!/bin/sh
-# Compares the line diff, the printed hunks and the rename detection with git itself.
+# Compares the line diff, the printed hunks, the rename detection and the reading of dates with git itself.
 #   sh tools/fuzz.sh GIT_TREE WORKDIR [FIRST_SEED]      GIT_TREE: a built checkout of git v2.98.0
 # OLDER="TREE..." are built trees of older versions, for what they print differently.
 # REPOS="REPO..." are repositories whose file versions are printed too, besides those made up here.
@@ -38,6 +38,7 @@ cd "$here/.."
 blood build pickaxe_fuzz.xdiff.main -o "$work/xdiff_fuzz"
 blood build pickaxe_fuzz.hunks.main -o "$work/hunks_fuzz"
 blood build pickaxe_fuzz.rename.main -o "$work/rename_fuzz"
+blood build pickaxe_fuzz.ages.main -o "$work/ages_fuzz"
 round=0
 while [ $round -lt "${TIMES:-1}" ]; do
     # Shape and number of cases per seed: see diff_ref.c.
@@ -60,3 +61,4 @@ for repo in $REPOS; do
 done
 rm "$work/cases" "$work/want" "$work/got"
 python3 -I "$here/rename_fuzz.py" "$git/git" "$work/rename_fuzz" "$work" "$seed" $((seed + 9))
+python3 -I "$here/fuzz/ages.py" --work "$work" --trees "$git" $OLDER --seed "$seed" --rounds $((10 * ${TIMES:-1}))
