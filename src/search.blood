@@ -237,7 +237,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
             let word: str = if text.starts_with("^") { text[1..].clone() } else { text.clone() }
             let word_is_path = !q.dashdash && path_exists(join(place.dir, word))
             let no_file = ""
-            let as_rev = try { no_file = r.name_tips(st, refs, graph, text, flags, mut named)?; "" } catch { Handoff { why } => why.clone() }
+            let as_rev = try { no_file = r.name_tips(st, refs, place.config, graph, text, flags, mut named)?; "" } catch { Handoff { why } => why.clone() }
             if as_rev.is_empty() {
                 if word_is_path || (!q.dashdash && !no_file.is_empty() && no_file != word && path_exists(join(place.dir, no_file))) { fail Handoff { why: "$text is both a revision and a file" } }
                 continue

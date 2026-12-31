@@ -4,7 +4,8 @@
     walks.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N]
 
 `-G.` finds every commit that changes a line, so nothing that the walk gets wrong stays hidden. Each question is asked
-three times, with PICKAXE_WAY=direct, =index and =newest (--set PICKAXE_WAY=... pins it). --prints: with -p, --stat and the like. Saved differences: compare.py replay.
+three times, with PICKAXE_WAY=direct, =index and =newest (--set PICKAXE_WAY=... pins it). --prints: with -p, --stat and the like. --ranges: nearly all of them
+about `A...B`, `A^!` and patterns for refs, together with whatever else ends a walk. Saved differences: compare.py replay.
 """
 import os
 import random
@@ -28,6 +29,7 @@ GRAPHS = ["none", "none", "none", "none", "none", "", "bloom", "bloom", "bloom",
 START = 1700000000
 WAYS = ["direct", "index", "newest"]    # wide.py asks in others
 MIDDLE = 0.1    # how often a search is to change its way while it goes on
+RANGES = 0.45   # how often a question is about `A...B` and its like
 PARENTS = []    # of the commits in the last repository, so that few names lead nowhere
 
 
@@ -187,7 +189,7 @@ def question(rng, n):
         # Everything that ends a walk early, together: it decides which parents of an old merge are read at all.
         revs = [ref() for _ in range(rng.randrange(1, 4))] + ["--not"] + [ref() for _ in range(rng.randrange(1, 3))] + ["--not", "--since=%d" % since()]
     more = []
-    if rng.random() < 0.45:
+    if rng.random() < RANGES:
         # Where two sides part git reads ahead of its walk, and that shows where dates run backwards: alone, and with all that ends a walk.
         some = [lambda: [ref() + "..." + ref()]] * 6 + [lambda: ["..." + ref()], lambda: [ref() + "..."], lambda: [around()], lambda: [around()], lambda: many(rng)]
         revs = rng.choice(some)()
@@ -263,7 +265,11 @@ def walk_seed(o, seed, deadline):
 
 
 def main():
+    global RANGES
     sys.argv.insert(1, "walks")
+    if "--ranges" in sys.argv:
+        sys.argv.remove("--ranges")
+        RANGES = 0.95
     if "--seed" in sys.argv:   # the first of the seeds
         at = sys.argv.index("--seed")
         sys.argv[at:at + 2] = ["--seeds", "%s:1000000000000" % sys.argv[at + 1]]
