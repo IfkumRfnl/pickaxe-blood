@@ -225,10 +225,11 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
 }
 
 /// Reads the commits that a question names: those to start from, and those passed on the way to them.
-pub fn LazyCommits.take_tips(mut commits: LazyCommits, question: Question) -> (Vec<Tip>, Vec<u32>) needs { std.sys.Fs } fails { Handoff } {
+pub fn LazyCommits.take_tips(mut commits: LazyCommits, question: Question) -> (Vec<Tip>, Vec<u32>) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     let tips: Vec<Tip> = []
     let read: Vec<u32> = []
     commits.take_notes(question.notes)
+    commits.read_ends(question.tip_ids)
     for i in 0..question.tip_flags.len() {
         let c = commits.name(question.tip_ids, i * 20)
         commits.read(c.to_u64())?

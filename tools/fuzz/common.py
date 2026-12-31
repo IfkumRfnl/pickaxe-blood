@@ -106,6 +106,8 @@ SETTINGS = {
     "PICKAXE_SPARE": _some("1", "500"),
     # From which length on packed refs are looked into instead of read.
     "PICKAXE_REFS": _some("1", usual=1),
+    # From how many ends of branches on all cores read them.
+    "PICKAXE_ENDS": _some("1", "3", usual=2),
     "PICKAXE_CELLS": _some("1", "400"),
     "PICKAXE_PRINT": _some("1", "200"),
     # What is printed of the files: how much one core unpacks for a hit, or a part of one, before another core is worth it. With

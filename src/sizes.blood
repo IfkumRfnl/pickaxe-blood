@@ -93,6 +93,8 @@ pub struct Sizes {
     spare: u64
     /// A list of packed refs that is longer is looked into, not read, if its names are in order.
     refs: u64
+    /// So many ends of branches are worth waking other cores for.
+    ends: u64
     /// Cells in a table of the regular expressions, and bytes that are printed at once.
     cells: u64
     print: u64
@@ -109,7 +111,7 @@ pub fn Sizes.usual() -> Sizes {
         look: 1_500_000, glance: 300_000, heavy: 8_000_000, bet: 4_000_000, patience: 2_000_000, vast: 1_000_000_000, wide: 100_000_000,
         // To start a process takes much longer on Windows.
         shown: if std.os.target() is .Windows { 8_000_000 } else { 1_500_000 },
-        canvas: 1_000_000, memory: 0, spare: 8_000_000, refs: 100_000, cells: 1 << 18, print: 32_768,
+        canvas: 1_000_000, memory: 0, spare: 8_000_000, refs: 100_000, ends: 256, cells: 1 << 18, print: 32_768,
     }
 }
 
@@ -132,7 +134,7 @@ pub fn Sizes.read() -> Sizes needs { std.sys.Env } {
         single: setting("PICKAXE_SINGLE", u.single), every: setting("PICKAXE_EVERY", u.every), alone: setting("PICKAXE_ALONE", u.alone),
         ahead: setting("PICKAXE_AHEAD", u.ahead), rounds: setting("PICKAXE_ROUNDS", u.rounds), steps: setting("PICKAXE_STEPS", u.steps), stage: setting("PICKAXE_STAGE", u.stage), pause: setting("PICKAXE_PAUSE", u.pause), samples: setting("PICKAXE_SAMPLES", u.samples), long: setting("PICKAXE_LONG", u.long), few: setting("PICKAXE_FEW", u.few), row: setting("PICKAXE_ROW", u.row),
         look: setting("PICKAXE_LOOK", u.look), glance: setting("PICKAXE_GLANCE", u.glance), heavy: setting("PICKAXE_HEAVY", u.heavy), bet: setting("PICKAXE_BET", u.bet), patience: setting("PICKAXE_PATIENCE", u.patience), shown: setting("PICKAXE_SHOWN", u.shown), vast: setting("PICKAXE_VAST", u.vast), wide: setting("PICKAXE_WIDE", u.wide),
-        canvas: setting("PICKAXE_CANVAS", u.canvas), memory: setting("PICKAXE_MEMORY", u.memory), spare: setting("PICKAXE_SPARE", u.spare), refs: setting("PICKAXE_REFS", u.refs), cells: setting("PICKAXE_CELLS", u.cells), print: setting("PICKAXE_PRINT", u.print),
+        canvas: setting("PICKAXE_CANVAS", u.canvas), memory: setting("PICKAXE_MEMORY", u.memory), spare: setting("PICKAXE_SPARE", u.spare), refs: setting("PICKAXE_REFS", u.refs), ends: setting("PICKAXE_ENDS", u.ends), cells: setting("PICKAXE_CELLS", u.cells), print: setting("PICKAXE_PRINT", u.print),
     }
     // The one that is meant for users.
     let mb = setting("PICKAXE_CACHE_MB", 0)

@@ -197,7 +197,7 @@ def check(asker, query, index, no_git=True, want=None):
             got = asker.program(query, index, no_git)
             want = asker.git(query, fresh=True)
             kind = difference(want, got, o.stderr)
-        if kind == "stdout" and disagrees_with_itself(asker, query, want):
+        if kind == "stdout" and (disagrees_with_itself(asker, query, want) or reads_past_names(want, got)):
             check.undecided += 1
             kind = None
     return kind, want, got
@@ -218,6 +218,13 @@ def disagrees_with_itself(asker, query, want):
     finally:
         asker.env = env
     return False
+
+
+def reads_past_names(want, got):
+    """Until 2.55 a table that has less than three columns for a name showed what is in memory behind the end of the name. That is
+    whatever git wrote there before, so for the same commit it depends on the commits in front."""
+    past = rb"(?m)^ \.\.\.[^|]{0,40}?\| "
+    return want.code == got.code and b"\n ... | " in want.out + got.out and re.sub(past, b"", want.out) == re.sub(past, b"", got.out)
 
 
 def same_family(a, b):
