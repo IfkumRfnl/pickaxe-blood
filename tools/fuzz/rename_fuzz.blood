@@ -6,14 +6,17 @@ namespace pickaxe_fuzz.rename
     to: u64
 }
 
-/// `rename BLOBS CASES MIN_SCORE LIMIT`. Prints `<deleted index> <percent>` or `-` per added file.
+/// `rename BLOBS CASES MIN_SCORE LIMIT MODE`. Prints `<index of the source> <percent>` or `-` per added file. MODE: 0 for renames, 1 for
+/// copies, 2 for copies of any file. Each case has all files of the tree before, with a byte that says what became of them: gone, changed or the same.
 pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
     let args = std.os.args()
     let blobs = std.sys.Fs.read(args[0])?
     let d = std.sys.Fs.read(args[1])?
+    let mode = std.num.parse_u64(args[4]) ?? 0
     let options = pickaxe.RenameOptions {
         min_score: std.num.parse_u64(args[2]) ?? 0
         limit: std.num.parse_i64(args[3]) ?? 0
+        copies: mode > 0
     }
     let index: Map<Vec<u8>, Blob> = Map.new()
     let at: u64 = 0
@@ -26,6 +29,8 @@ pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.I
     let out = std.bytes.Bytes.new()
     let found: Vec<pickaxe.RenameMatch> = []
     let sides: [Vec<pickaxe.RenameFile>; 2] = [[], []]
+    // Which number a source has among all files of its case.
+    let numbers: Vec<u64> = []
     let sized: u64 = 0
     let loaded: u64 = 0
     let spent: u64 = 0
@@ -33,19 +38,24 @@ pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.I
     while at < d.len() {
         let counts = [std.bytes.load_u32_le(d, at).to_u64(), std.bytes.load_u32_le(d, at + 4).to_u64()]
         at += 8
+        numbers.clear()
         for side in 0u64..2 {
             sides[side].clear()
-            for _ in 0..counts[side] {
+            for n in 0..counts[side] {
                 let len = std.bytes.load_u32_le(d, at).to_u64()
                 let oid: [u8; 20] = [0; 20]
-                for k in 0u64..20 { oid[k] = d[at + 9 + k] }
-                let path = at + 29
+                for k in 0u64..20 { oid[k] = d[at + 10 + k] }
+                let path = at + 30
+                let fate = d[at + 9]
+                if side == 0 { if fate.to_u64() > mode { at = path + len; continue }; numbers.push(n) }
                 sides[side].push(pickaxe.RenameFile {
                     path_from: path.to_u32()
                     path_to: (path + len).to_u32()
                     mode: std.bytes.load_u32_le(d, at + 4)
                     oid
                     text: match d[at + 8] { 1 => .Text, 2 => .Binary, _ => .Auto }
+                    stays: fate > 0
+                    same: fate == 2
                 })
                 at = path + len
             }
@@ -73,7 +83,7 @@ pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.I
             if m.from == pickaxe.RENAME_NONE {
                 out.push_str("-\n")
             } else {
-                out.push_u64(m.from.to_u64())
+                out.push_u64(numbers[m.from.to_u64()])
                 out.push_byte(' ')
                 out.push_u64(m.score.to_u64() * 100 / 60000)
                 out.push_byte('\n')

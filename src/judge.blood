@@ -177,6 +177,8 @@ pub fn Case.tally(k: Case, h: History, commit: u64, mut known: Map<u32, Tally>) 
 /// The verdict where the numbers are enough for one.
 pub fn Tally.verdict(t: Tally, k: Case) -> Option<Verdict> {
     let o = k.options
+    // The same goes for the hits among these.
+    if o.harder && t.came > 0 { return .Some(.No) }
     if t.changed > 0 { return .Some(.Yes) }
     let held = t.holds + t.may_hold + t.held > 0
     if held && t.pairs_up(o) { return .None }
@@ -187,6 +189,8 @@ pub fn Tally.verdict(t: Tally, k: Case) -> Option<Verdict> {
 
 /// Far too many files that came and went: git gives up on renames and says so.
 priv fn Tally.is_crowded(t: Tally, o: JudgeOptions) -> bool {
+    // Then it takes all files of the parent to say, see `Finder.look_harder`.
+    if o.harder { return false }
     o.git_renames && o.rename_limit > 0 && t.came.to_u64() * (t.went + t.both).to_u64() > (o.rename_limit * o.rename_limit).to_u64()
 }
 

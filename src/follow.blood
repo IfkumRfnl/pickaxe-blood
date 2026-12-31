@@ -252,6 +252,7 @@ pub fn follow_file(q: Query, question: Question, style: Style, place: Place, st:
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let watch = Stopwatch.start()
     if !q.git_does.is_empty() || q.git_colours || q.full_diff { fail Handoff { why: "git prints a file that is followed" } }
+    if q.shape.harder { fail Handoff { why: "copies of any file while one is followed" } }
     if question.bases_of.len() > 0 { fail Handoff { why: "a symmetric range of a file that is followed" } }
     for g in graph { if !g.dates_are_sound() { fail Handoff { why: GRAPH_DAMAGED } } }
     let o = question.walk

@@ -13,6 +13,8 @@ pub struct Painted {
     why: str
     /// How many files are shown.
     files: u64
+    /// See `Sheet.crowd`.
+    crowd: u64
     /// `--raw` or names, and `--numstat`.
     raw: std.bytes.Bytes
     numbers: std.bytes.Bytes
@@ -25,12 +27,14 @@ pub struct Painted {
 pub fn Painted.is_blank(p: Painted) -> bool { p.files == 0 && p.why.is_empty() }
 
 pub fn Painted.new() -> Painted {
-    Painted { why: "", files: 0, raw: std.bytes.Bytes.new(), numbers: std.bytes.Bytes.new(), stats: Stats.new(), summary: std.bytes.Bytes.new(), patch: std.bytes.Bytes.new() }
+    Painted { why: "", files: 0, crowd: 0, raw: std.bytes.Bytes.new(), numbers: std.bytes.Bytes.new(), stats: Stats.new(), summary: std.bytes.Bytes.new(), patch: std.bytes.Bytes.new() }
 }
 
 /// Takes over what comes behind it.
 pub fn Painted.join(mut p: Painted, move o: Painted) {
     if p.why.is_empty() { p.why = o.why.clone() }
+    o.crowd = both_limits(p.crowd, o.crowd)
+    p.crowd = o.crowd
     if p.files == 0 && p.why.is_empty() { p = move o; return }
     p.files += o.files
     p.raw.push_bytes(o.raw)
@@ -72,6 +76,8 @@ pub struct Painter {
     /// `core.abbrev`, and what `--abbrev` says, as in `Query.abbrev`.
     usual: Option<u64>
     least: Option<u64>
+    /// With `--find-copies-harder` the path limits, as the files under them may have been copied.
+    limits: PathSpec
     /// Unfinished last lines with their line break, and the lines that differ.
     line: Vec<u8>
     lines: Vec<XdiffLine>
@@ -89,7 +95,7 @@ pub fn Painter.new(q: Query, place: Place, packs: [str], homes: [u64]) -> Painte
     Painter {
         shape: q.shape.clone(), probe: case.probe.clone(), options, scratch,
         attrs: (try Attributes.open(place.dir, place.repo, place.config, q.textconv)).ok(), rename: RenameScratch.new(), hunker: Hunker.new(), heads: Heads.new(place.config, q.shape.version.to_u32(), where, latin),
-        abbrev: .None, packs: packs.to_vec(), homes: homes.to_vec(), midx: place.config.flag("core.multipackindex", true)?, usual: place.config.abbrev()?, least: q.abbrev, line: [], lines: [],
+        abbrev: .None, packs: packs.to_vec(), homes: homes.to_vec(), midx: place.config.flag("core.multipackindex", true)?, usual: place.config.abbrev()?, least: q.abbrev, limits: PathSpec.none(), line: [], lines: [],
     }
 }
 
@@ -99,12 +105,12 @@ pub fn Painter.like(p: Painter) -> Painter {
     match p.probe { .Lines { re } | .Matches { re } | .WholeMatches { re } => scratch.push(re.scratch()), _ => {} }
     Painter {
         shape: p.shape.clone(), probe: p.probe.clone(), options: p.options.clone(), scratch, attrs: p.attrs.clone(), rename: RenameScratch.new(), hunker: Hunker.new(), heads: p.heads.like(),
-        abbrev: p.abbrev.clone(), packs: p.packs.clone(), homes: p.homes.clone(), midx: p.midx, usual: p.usual, least: p.least, line: [], lines: [],
+        abbrev: p.abbrev.clone(), packs: p.packs.clone(), homes: p.homes.clone(), midx: p.midx, usual: p.usual, least: p.least, limits: p.limits.clone(), line: [], lines: [],
     }
 }
 
 /// How the files at a path are treated, and the driver that its attribute names.
-priv fn Painter.about(mut p: Painter, path: [u8], mode: u32) -> About needs { std.sys.Fs } fails { NeedsGit } {
+pub fn Painter.about(mut p: Painter, path: [u8], mode: u32) -> About needs { std.sys.Fs } fails { NeedsGit } {
     if !is_regular(mode) { return About { kind: AS_AUTO, stored: AS_AUTO, driver: "default" } }
     let .Some(a) = std.mem.replace(mut p.attrs, .None) else { fail NeedsGit { why: "the attributes are not known" } }
     let found = a.about(path) catch { Handoff { why } => fail NeedsGit { why } }
@@ -120,6 +126,7 @@ pub fn Painter.pair_up(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) n
     if s.paired { return }
     s.paired = true
     if !p.may_pair(s) { return }
+    if s.parent is .Some(tree) { p.pair_with_all(mut r, st, mut s, tree)?; return }
     let copies = p.options.copies
     let gone: Vec<RenameFile> = []
     let come: Vec<RenameFile> = []

@@ -219,7 +219,6 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     q.shape.colours = style.colours.clone()
     q.shape.nul = style.nul
     q.shape.settle()?
-    if q.shape.harder { fail Handoff { why: "copies are looked for among all files" } }
     q.wish.fold = q.fold
     // git marks in colours what it has found there, so then it prints. Otherwise it need not look again.
     if !q.wish.is_empty() && style.colours.are_on() { for a in q.wish.args { q.show_args.push(a.clone()) }; if q.git_does.is_empty() { q.git_does = q.wish.args[0].clone() } }

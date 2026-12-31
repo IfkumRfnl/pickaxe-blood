@@ -87,6 +87,7 @@ pub fn Press.paint(mut p: Press, st: Store, mut sheets: Vec<Sheet>, mut r: Reade
                 let mine = sheets[c.sheet].clone()
                 one[0].painter.paint_whole(mut one[0].reader, st, mut mine)
             } else { one[0].painter.paint(mut one[0].reader, st, sheets[c.sheet], c.from, c.to) }
+            if c.from == 0 { got.crowd = both_limits(got.crowd, sheets[c.sheet].crowd) }
             one[0].done.push((k, c.sheet, move got))
         }
     }
@@ -106,7 +107,9 @@ pub fn Press.paint(mut p: Press, st: Store, mut sheets: Vec<Sheet>, mut r: Reade
 /// Paints a commit from its files as the trees list them.
 pub fn Painter.paint_whole(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) -> Painted needs { std.sys.Fs } {
     if (try p.pair_up(mut r, st, mut s)) is .Err(e) { let out = Painted.new(); out.why = e.why.clone(); return out }
-    p.paint(mut r, st, s, 0, s.rows.len())
+    let out = p.paint(mut r, st, s, 0, s.rows.len())
+    out.crowd = s.crowd
+    out
 }
 
 /// The changed files of a commit from its trees, 20 bytes each: its own and that of its parent, if it has one.
