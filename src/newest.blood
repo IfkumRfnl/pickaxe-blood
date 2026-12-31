@@ -545,7 +545,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     finder.case.options.attrs = (try Attributes.open(place.dir, place.repo, place.config, q.textconv)).ok()
     let walk = Walk.start(commits, tips, read, o)
     commits.begin(walk, o)
-    if o.order != .Dates && !commits.list_all(mut walk, question, o, way.is_empty() && !store.home.is_empty() && store.is_there())? { return .Nothing }
+    if o.order != .Dates && !commits.list_all(mut walk, question, o, way.is_empty() && !store.home.is_empty() && store.is_there(), !way.is_empty())? { return .Nothing }
     // Whoever wants a few hits does not want to compare the whole way.
     commits.surveyed = true
     let looker = Looker.new(finder.case, finder.converts, st.sizes)
@@ -759,7 +759,7 @@ priv fn Newest.is_through(l: Newest) -> bool { l.front.at == l.queue.len() && (l
 priv fn Newest.found(_l: Newest, f: Finder, shower: Option<Shower>) -> u64 { if shower is .Some(s) { s.shown.to_u64() } else { f.sure } }
 
 /// Goes on with the walk until it is two commits past the last one that is settled, as a graph needs them. False if that does not work.
-priv fn Newest.looks_beyond(mut l: Newest, skip: i64) -> bool needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } {
+priv fn Newest.looks_beyond(mut l: Newest, skip: i64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
     if l.front.at == l.told { return true }
     while l.places[l.front.at - 1].to_u64() + 2 >= l.walk.out.len() && !l.ended && !l.broken { l.walk_on(skip, .None) }
     l.fill(0, 0, skip, .None)

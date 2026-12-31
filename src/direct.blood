@@ -307,7 +307,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     }
 
     let early = begun is .Some(_)
-    let walk = if move begun is .Some(w) { w } else { let w = Walk.start(commits, tips, read, o); commits.begin(w, o); w }
+    let walk = if move begun is .Some(w) { w } else { let w = Walk.start(commits, tips, read, o); commits.begin(w, o); if question.is_listed(w, o) && graph.len() == 0 { commits.read_packs(o.order == .Written)?; commits.hire(workers) }; w }
     // So many hits say how far away the last one is, and whoever wants them all wants the first few soon.
     let wanted: u64 = if !at_once { 0 } else if q.max_count >= 0 { q.max_count.to_u64() } else if again { 0 } else { ENDLESS / 4 }
     // A rare text is hardly in the next few commits, so either all of them or none. But the index speaks of all files, and most

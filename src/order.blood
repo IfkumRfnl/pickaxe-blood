@@ -331,11 +331,14 @@ pub fn LazyCommits.read_packs(mut s: LazyCommits, authors: bool) needs { std.sys
     s.st.is_heard()?
 }
 
-/// Makes the whole list for a walk that has to do that first, if nothing makes it end early. `there`: an index knows all commits.
-/// False if that index is the better way.
-pub fn LazyCommits.list_all(mut s: LazyCommits, mut w: Walk, question: Question, o: WalkOptions, there: bool) -> bool needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
-    if !w.limited || question.is_stretch() || !question.limits.is_empty() { return true }
-    if there { return false }
+/// Whether a walk has to go through the whole history before it can show anything.
+pub fn Question.is_listed(x: Question, w: Walk, o: WalkOptions) -> bool { o.order != .Dates && w.limited && !x.is_stretch() }
+
+/// Makes the whole list for such a walk. `there`: an index knows all commits. False if that index is the better way, or under path limits,
+/// where the direct way compares all commits at once.
+pub fn LazyCommits.list_all(mut s: LazyCommits, mut w: Walk, question: Question, o: WalkOptions, there: bool, forced: bool) -> bool needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    if !question.is_listed(w, o) || (forced && !question.limits.is_empty()) { return true }
+    if there || !question.limits.is_empty() { return false }
     s.read_packs(o.order == .Written)?
     while true {
         let c = w.upcoming()
