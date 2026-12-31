@@ -1,0 +1,82 @@
+"""The order in which commits come, the parents that they are shown with, and the graph: options and settings for all generators."""
+import functools
+import re
+import subprocess
+
+from common import pick
+
+COLOURS = ["red", "red,blue", "red,bold green,cyan", "yellow", "red,normal", "red,blue", "red,bold green,cyan", "yellow", "red,normal", "brightred, 200 ,#102030", "red,nocolour,blue", "red,", ",red", "red,,blue", "", "reset"]
+FORMATS = ["%h %ct", "%h", "%h%n%P", "%p %h", "%h%n%n", "%n%h", "%h %s%n%b", "%H%n%T%n%P", "", "%B", "%C(red)%h%C(reset)%nx", "%h %an%+an%n%-b", "%h%n%w(12,2,4)%an %ad %cd"]
+
+
+@functools.lru_cache
+def version_of(git):
+    """2056 for 2.56."""
+    a, b = re.search(rb"(\d+)\.(\d+)", subprocess.run([git, "--version"], capture_output=True).stdout).groups()
+    return int(a) * 1000 + int(b)
+
+
+def order(rng):
+    return pick(rng, [(4, ["--topo-order"]), (3, ["--date-order"]), (3, ["--author-date-order"]), (0.3, ["--topo-order", "--date-order"])])
+
+
+def choice(rng):
+    """How much of the history counts under path limits."""
+    return pick(rng, [(3, ["--full-history"]), (1, ["--sparse"]), (0.3, ["--dense"]), (0.4, ["--full-history", "--sparse"]), (0.4, ["--show-pulls"]), (0.2, ["--show-pulls", "--full-history"]), (0.15, ["--simplify-merges"]), (0.15, ["--simplify-by-decoration"])])
+
+
+def graph(rng, version):
+    out = [["--graph"]]
+    if version >= 2055 and rng.random() < 0.25:
+        out.append(["--graph-lane-limit=%d" % rng.choice([0, 1, 1, 2, 2, 3, 4, 5, 8, 20])])
+    if version >= 2056 and rng.random() < 0.15:
+        out.insert(rng.randrange(len(out) + 1), [rng.choice(["--no-graph-indent", "--no-graph-indent", "--graph-indent"])])
+    # Not --no-graph behind --graph: git 2.46 asks a graph for its lines that it has given back, and may print until the disk is full.
+    if rng.random() < 0.02:   # not in every version
+        out.append([rng.choice(["--graph-lane-limit=2", "--no-graph-indent", "--graph-lane-limit=x", "--show-linear-break"])])
+    return out
+
+
+def look(rng):
+    """What a commit looks like beside a graph."""
+    out = [pick(rng, [(3, ["--oneline"]), (4, ["--format=" + rng.choice(FORMATS)]), (2, ["--format=format:" + rng.choice(FORMATS)]), (2, []), (1, ["--pretty=" + rng.choice(["short", "full", "fuller", "raw", "medium", "oneline", "reference"])])])]
+    if rng.random() < 0.3:
+        out.append(["--color=always"])
+    if rng.random() < 0.15:
+        out.append(["--decorate"])
+    if rng.random() < 0.35:
+        out += rng.choice([[["-p"]], [["-p"]], [["--stat"]], [["--stat"], ["-p"]], [["--stat=%d" % rng.choice([20, 40, 60, 100])]], [["--name-only"]], [["--raw"]], [["--numstat"]], [["--shortstat"]], [["--summary"], ["--stat"]], [["-s"]], [["--name-status"]],
+                           [["--compact-summary"]], [["-p"], ["-U0"]], [["--raw"], ["-p"], ["--summary"]], [["-p"], ["--word-diff"]]])
+    if rng.random() < 0.03:
+        out.append(["-z"])
+    return out
+
+
+def some(rng, version, limited=True):
+    """(options, settings): groups of options that belong together, in any order, and pairs of names and values. limited: there are
+    path limits."""
+    out, settings, kind = [], [], rng.random()
+    if kind < 0.35:
+        out.append(order(rng))
+    elif kind < 0.85:
+        out += graph(rng, version)
+        if rng.random() < 0.35:
+            out.append(order(rng))
+        if rng.random() < 0.3:
+            settings.append(("log.graphColors", rng.choice(COLOURS)))
+        if rng.random() < 0.15:
+            settings.append(("log.graphIndent", rng.choice(["true", "true", "false", "false", "false", "0", "maybe"])))
+        out += look(rng)
+    elif kind < 0.95:
+        out.append(["--parents"])
+        if rng.random() < 0.5:
+            out.append(order(rng))
+        if rng.random() < 0.6:
+            out.append(rng.choice([["--oneline"], ["--format=%h %P"], [], ["--pretty=raw"]]))
+    else:
+        out.append(rng.choice([["--children"], ["--show-linear-break"], ["--boundary"], ["--no-graph"]]))
+    if rng.random() < (0.35 if limited else 0.05):
+        out.append(choice(rng))
+    if rng.random() < 0.5:   # in any order: the last one counts
+        rng.shuffle(out)
+    return out, settings

@@ -102,7 +102,7 @@ def build(rng, root, git):
     return repo
 
 
-def question(rng, n):
+def question(rng, n, *_):
     folders, busy, count = build.last
     look = pick(rng, [(4, "-Sfoo"), (3, "-Gfoo"), (3, "-Sbar"), (2, "-Gbar"), (2, "-Srare"), (1, "-Grare"), (1, "-Snot there"), (1, "-G."), (1, "-Gfoo.*foo"), (1, "-S}"), (0.5, "-S7")])
     limit = rng.choice([[rng.choice(folders)], [rng.choice(folders)], [rng.choice(folders)], rng.sample(folders, min(2, len(folders))), [rng.choice(busy)], rng.sample(busy, min(len(busy), 3)), ["d%d" % rng.randrange(5)], [rng.choice(folders) + "/f1*"], ["*f3"], ["d1", "top"],

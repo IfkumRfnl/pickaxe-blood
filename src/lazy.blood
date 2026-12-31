@@ -35,6 +35,8 @@ struct Scout {
     trouble: Option<Handoff>
     /// How far a round of `read_neighbours` has got here: a place in its list, and the date of the last commit.
     reached: (u64, i64)
+    /// The dates of authors, if somebody wants them.
+    authors: Vec<([u8; 20], u64)>
 }
 
 pub struct LazyCommits {
@@ -111,6 +113,11 @@ pub struct LazyCommits {
     changed: Map<u32, (u32, u32)>
     /// The tables for files are the ones a search works with; those for commits are filled later.
     files: History
+    /// What some orders need, see `Descent`: whether each layer of the graph has dates to sort by, and the authors' dates of commits.
+    dated: bool
+    authors: Map<u32, u64>
+    /// Commits that are shown with other parents than their own, see `Kin`.
+    heirs: Map<u32, Vec<u32>>
     /// The filter for messages, if there is one, and what it has said so far.
     ear: Option<Ear>
 }
@@ -122,8 +129,10 @@ const PAGE: u64 = 4096
 pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool, move layers: Vec<GraphLayer>, move sieve: Option<Sieve>, most: u64, workers: u64) -> LazyCommits {
     let total: u64 = 0
     let filter: Option<PathFilter> = .None
+    let dated = true
     for g in layers {
         total += g.count
+        if g.offsets == 0 { dated = false }
         if g.filter_kind() is .Some(kind) { filter = PathFilter.new(limits, kind) }
     }
     let s = LazyCommits {
@@ -131,6 +140,7 @@ pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool
         from: [], dates: [], parent_at: [], parent_n: [], parents: [], state: [], later: Map.new(), filter,
         reader: Reader.new(st.sizes.reader(4_000_000)), scouts: [], ahead: 1, reach: st.sizes.ahead, rounds: 0, steps: 0, compared: 0, passed: 0, top: 0, seen_ahead: 0, leaps: Map.new(), trodden: [], most, too_many: false,
         surveyed: false, stages: false, gone: 0, horizon: std.i64.MAX, marks: [], every: 0, sample: [], packs: [], ready: false, helpers: 0, helped: 0, errands: 0, oldest: -1, changed: Map.new(), files: History.new(),
+        dated, authors: Map.new(), heirs: Map.new(),
         ear: if move sieve is .Some(x) { .Some(Ear.new(move x, st.sizes)) } else { .None },
     }
     s.hire(workers)
@@ -146,7 +156,7 @@ pub fn LazyCommits.hire(mut s: LazyCommits, workers: u64) {
 }
 
 pub fn Scout.new(budget: u64) -> Scout {
-    Scout { reader: Reader.new(budget), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(), commits: [], same: [], tasks: [], done: [], trouble: .None, reached: (0, 0) }
+    Scout { reader: Reader.new(budget), walker: TreeWalker.new(), found: TreeDiffs.new(), aside: TreeDiffs.new(), commits: [], same: [], tasks: [], done: [], trouble: .None, reached: (0, 0), authors: [] }
 }
 
 /// Compares the trees of an errand.
@@ -169,7 +179,7 @@ priv fn later_key(c: u64, n: u64) -> u64 { (c << 24) | n }
 /// Whether it is enough to know of a commit that it differs from its first parent. The files of a merge do not
 /// matter, unless it is compared like any other commit.
 @inline
-priv fn LazyCommits.is_quick(s: LazyCommits, c: u64) -> bool { !s.first_parent && s.parent_count(c) > 1 }
+priv fn LazyCommits.is_quick(s: LazyCommits, c: u64) -> bool { !s.first_parent && s.parent_count(c) > 1 && !s.heirs.contains(c.to_u32()) }
 
 /// Which layer holds this position.
 @inline
@@ -196,6 +206,13 @@ impl Commits for LazyCommits {
     }
     @inline
     fn has_nothing(s: LazyCommits, c: u64) -> bool { (s.state[c] & FIRST_KNOWN) == FIRST_SAME }
+    fn rank(s: LazyCommits, c: u64) -> u64 {
+        if s.from[c] >= OTHER { return NO_RANK }
+        let at = s.from[c].to_u64()
+        let k = s.layer(at)
+        s.layers[k].rank(at - s.layers[k].first, s.dated)
+    }
+    fn written(s: LazyCommits, c: u64) -> u64 { s.authors.get_cloned(c.to_u32()) ?? 0 }
 }
 
 pub fn LazyCommits.id(s: LazyCommits, c: u64) -> [u8] {
@@ -561,17 +578,19 @@ pub struct Kept {
     oldest: i64
     changed: Map<u32, (u32, u32)>
     files: History
+    authors: Map<u32, u64>
+    heirs: Map<u32, Vec<u32>>
     ear: Option<Ear>
 }
 
 pub fn LazyCommits.put_away(move s: LazyCommits) -> Kept {
-    let LazyCommits { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, leaps, oldest, changed, files, ear, .. } = move s
-    Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, leaps, oldest, changed, files, ear }
+    let LazyCommits { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, leaps, oldest, changed, files, authors, heirs, ear, .. } = move s
+    Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, leaps, oldest, changed, files, authors, heirs, ear }
 }
 
 /// Goes on from there, with the same graph and limits.
 pub fn LazyCommits.take_up(mut s: LazyCommits, move k: Kept) {
-    let Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, leaps, oldest, changed, files, ear } = move k
+    let Kept { place, others, trees, other_place, from, dates, parent_at, parent_n, parents, state, later, reader, scouts, ahead, rounds, steps, compared, passed, leaps, oldest, changed, files, authors, heirs, ear } = move k
     s.place = move place
     s.others = move others
     s.trees = move trees
@@ -596,6 +615,8 @@ pub fn LazyCommits.take_up(mut s: LazyCommits, move k: Kept) {
     s.oldest = oldest
     s.changed = move changed
     s.files = move files
+    s.authors = move authors
+    s.heirs = move heirs
     s.ear = move ear
 }
 
@@ -698,14 +719,17 @@ pub fn LazyCommits.next(mut s: LazyCommits, mut w: Walk, o: WalkOptions) -> u32 
 
 /// Gets ready for the walk's next step, which is about `c`.
 pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u64, crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    // Going down in another order, git comes to parents that it has not read, see `Walk.step_down`.
+    if (s.state[c] & CHECKED) == 0 { s.read(c)? }
+    if o.order == .Written { s.ask_author(c)? }
     let count = s.parent_count(c)
     s.passed += 1
     if s.limits.is_empty() {
         // Every commit counts, whatever it changes.
         let old = w.has(c, UNINTERESTING) || (o.max_age != -1 && s.date(c) < o.max_age)
         for n in 0..(if s.first_parent && !old { std.num.min(count, 1) } else { count }) { s.read(s.parent(c, n).to_u64())? }
-    } else if w.has(c, UNINTERESTING) || (o.max_age != -1 && s.date(c) < o.max_age) {
-        // These are not compared with anything.
+    } else if w.has(c, UNINTERESTING) || (o.max_age != -1 && s.date(c) < o.max_age && w.kin.turn == NONE) {
+        // These are not compared with anything. But who looks for a parent to show does not ask how old it is.
         for n in 0..count { s.read(s.parent(c, n).to_u64())? }
     } else {
         if (s.state[c] & FIRST_KNOWN) == 0 && s.filter is .Some(_) && s.from[c] < OTHER {
@@ -721,7 +745,7 @@ pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u
             w.make_room(s.size())
             if n > 0 && !s.later.contains(later_key(c, n)) { s.compare_later(c, n)? }
             // The walk goes on from this parent alone, and nobody asks about the others.
-            if s.same(c, n) && w.relevant(s.parent(c, n).to_u64()) { break }
+            if !o.whole && s.same(c, n) && w.relevant(s.parent(c, n).to_u64()) { break }
         }
     }
     w.make_room(s.size())
@@ -1175,6 +1199,7 @@ priv fn LazyCommits.take_in(mut s: LazyCommits, d: TreeDiffs, done: [(u32, u32)]
 
 /// The files that a commit changes under the limits, if the walk had to find that out. Not so for a merge.
 pub fn LazyCommits.files_of(s: LazyCommits, c: u32) -> Option<TreeDiffs> {
+    if s.strays(c) { return .None }
     let .Some((from, n)) = s.changed.get_cloned(c) else { return .None }
     let d = TreeDiffs.new()
     for i in from.to_u64()..(from + n).to_u64() {
@@ -1211,8 +1236,9 @@ pub fn LazyCommits.show_only(mut s: LazyCommits, list: [u32], files: bool) fails
     let known: Vec<u32> = []
     for c in list { let _ = h.commits.add(s.id(c.to_u64()), 0); known.push(c) }
     for c in list {
-        for n in 0..s.parent_count(c.to_u64()) {
-            let p = s.parent(c.to_u64(), n)
+        let heirs = s.heirs.get_view(c)
+        for n in 0..(if heirs is .Some(list) { list.len() } else { s.parent_count(c.to_u64()) }) {
+            let p = if heirs is .Some(list) { list[n] } else { s.parent(c.to_u64(), n) }
             let (id, fresh) = h.commits.add(s.id(p.to_u64()), 0)
             if fresh { known.push(p) }
             h.parents.push(id)
@@ -1233,3 +1259,53 @@ pub fn LazyCommits.show_only(mut s: LazyCommits, list: [u32], files: bool) fails
     }
     s.files = move h
 }
+
+/// Makes the date of a commit's author known.
+pub fn LazyCommits.ask_author(mut s: LazyCommits, c: u64) needs { std.sys.Fs } fails { Handoff } {
+    if s.authors.contains(c.to_u32()) { return }
+    let oid = own_oid(s.id(c))
+    s.reader.tidy()
+    let slot = s.reader.load_oid(s.st, oid)?
+    let t = author_time(s.reader.data[slot])
+    s.authors.insert(c.to_u32(), t)
+}
+
+/// How many parents the commit has that is number `i` of those that the walk has shown, and from now on who they are, if they are not its
+/// own any more.
+pub fn LazyCommits.parents_shown(mut s: LazyCommits, w: Walk, i: u64) -> u64 {
+    let c = w.out[i]
+    if !w.kin.on || s.limits.is_empty() { return s.parent_count(c.to_u64()) }
+    let (from, to) = w.kin.run(i)
+    if s.parent_count(c.to_u64()) > 0 { s.heirs.insert(c, w.kin.parents[from..to].to_vec()) }
+    to - from
+}
+
+/// The commit that this one is compared with, or `NONE`.
+pub fn LazyCommits.first_shown(s: LazyCommits, c: u32) -> u32 {
+    if s.heirs.get_view(c) is .Some(list) { return if list.len() == 0 { NONE } else { list[0] } }
+    if s.parent_count(c.to_u64()) == 0 { NONE } else { s.parent(c.to_u64(), 0) }
+}
+
+/// Whether a commit may be shown with a parent that has other files under the path limits than its own first one: a merge may lose that
+/// one, and with --first-parent git goes past merges that differ from theirs.
+priv fn LazyCommits.strays(s: LazyCommits, c: u32) -> bool { s.heirs.contains(c) && (s.first_parent || s.parent_count(c.to_u64()) > 1) }
+
+/// Compares those among these commits with the parent that they are shown with.
+pub fn LazyCommits.compare_heirs(mut s: LazyCommits, list: [u32]) needs { std.sys.Fs } fails { Handoff } {
+    for c in list {
+        if !s.strays(c) { continue }
+        let trees: Vec<u8> = s.tree(c.to_u64()).to_vec()
+        let p = s.first_shown(c)
+        if s.changed.contains(c) { if p == s.parent(c.to_u64(), 0) { continue }; let _ = s.changed.remove(c) }
+        if p != NONE { trees.push_bytes(s.tree(p.to_u64())) }
+        let known = s.state[c.to_u64()]
+        let t = Task { commit: c, at: 0, first: 0, end: if p == NONE { 0 } else { 1 }, quick: false }
+        s.scouts[0].compare(s.st, s.limits, t, 0, trees)?
+        s.take_from(0, [t])?
+        // What the walk knows about it is something else.
+        s.state[c.to_u64()] = known
+    }
+}
+
+/// Whether it is known which files a commit changes, and there are any.
+pub fn LazyCommits.has_files(s: LazyCommits, c: u32) -> bool { s.changed.contains(c) }

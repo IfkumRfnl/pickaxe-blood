@@ -120,7 +120,7 @@ def pattern(rng, people):
     return rng.choice(some)
 
 
-def question(rng, n):
+def question(rng, n, *_):
     a = [rng.choice([b"-Sfoo", b"-Sfoo", b"-Gfoo", b"-G.", b"-G.", b"-Gfoo$", b"-Sbar", b"-G}"])]
     for _ in range(pick(rng, [(8, 1), (4, 2), (1, 3)]) if rng.random() < 0.93 else 0):
         kind = rng.choice([b"--author", b"--author", b"--committer", b"--grep", b"--grep", b"--grep"])

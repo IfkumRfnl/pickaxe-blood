@@ -9,6 +9,7 @@ import sys
 
 import ages
 import bodies
+import orders
 import pager
 import prints
 from common import pick, quote_all
@@ -51,6 +52,9 @@ SPECIAL = re.compile(rb"([*?\[\]\\])")
 
 
 class Maker:
+    version = 2098    # of the git that is asked
+    ordered = 0.12    # how often the commits come in another order, with other parents or beside a graph
+
     def __init__(self, rng, repo, few_hits=False, much=False):
         self.rng, self.repo = rng, repo
         self.much = much            # nearly every question prints something of the files
@@ -409,10 +413,14 @@ class Maker:
             args += paths
         args = [a.replace(b"\0", b"") for a in args]
         # Drawn on its own, so that the rest of the question is the same as without it.
+        own = random.Random("orders %r" % args)
+        more, lines = orders.some(own, self.version, bool(paths)) if own.random() < self.ordered else ([], [])
+        args = [a.encode() for g in more for a in g] + [a for a in args if not (more and a == b"--reverse" and own.random() < 0.8)]
         own = random.Random(repr(args))
         variables, items = pager.some(own)
         if any(b"(trailers" in a for a in args) and own.random() < 0.3:
             items = items + bodies.settings(own)
+        items = items + lines
         if variables or items:
             more = [a for g in pager.options(own) for a in g]
             if any(a.startswith(b"--format=") for a in more):   # the last format counts

@@ -192,7 +192,7 @@ def build(rng, root, git):
     return repo
 
 
-def question(rng, n):
+def question(rng, n, *_):
     there, known, paths = build.known
     look = rng.choice([b"-Gfoo", b"-Gfoo", b"-Gfoo", b"-G.", b"-G^", b"-Sfoo", b"-Gbar", b"-Gfoo$", b"-GSubproject", b"-SSubproject"])
     more = rng.choice([[], [], [b"--stat"], [b"-p"], [b"--numstat"], [b"-p", b"--stat"], [b"--name-only"], [b"-a"], [b"--pickaxe-all", b"--stat"], [b"-p", b"--no-textconv"]])

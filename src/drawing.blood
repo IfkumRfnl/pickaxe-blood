@@ -1,0 +1,626 @@
+/// The lines beside the commits: `--graph`, a port of git's graph.c.
+///
+/// The graph is about all commits of the walk, but only the hits are printed. So it takes in one commit after the other
+/// ([[Drawing.update]]) and draws nothing until there is something to print. Where some were passed over in between, there is a `...`.
+///
+/// Versions of git draw differently. From 2.55 on the number of lines can be limited, and from 2.56 on a commit that begins a history
+/// of its own is moved to the right, for which git looks at the next two commits. 2.98 does that in fewer cases, and corrects a line
+/// beside a merge.
+namespace pickaxe
+
+/// Why git takes over when it may have come by the commits in another order.
+pub const UNSURE_WALK: str = "a walk whose order depends on the version of git"
+
+/// Options and settings.
+pub struct DrawingStyle {
+    pub on: bool = false
+    /// `--graph-lane-limit`, or 0.
+    pub lanes: u64 = 0
+    /// `--no-graph-indent`, `log.graphIndent`
+    pub flat: bool = false
+    /// The colours of the lines, or nothing. `kinds`: how many there would be.
+    pub colours: Vec<str> = []
+    pub kinds: u64 = 12
+    pub coloured: bool = false
+    pub first_parent: bool = false
+    /// How many commits stand before the first one, which the graph never sees.
+    pub skip: u64 = 0
+    pub version: u64 = 0
+}
+
+const USUAL_LINES: [str; 12] = ["\x1b[31m", "\x1b[32m", "\x1b[33m", "\x1b[34m", "\x1b[35m", "\x1b[36m", "\x1b[1;31m", "\x1b[1;32m", "\x1b[1;33m", "\x1b[1;34m", "\x1b[1;35m", "\x1b[1;36m"]
+
+/// The commits of a walk, as far as the graph has to know them.
+pub struct Rows { commits: Vec<u32>, ends: Vec<u32>, parents: Vec<u32>, marks: Vec<u8> }
+
+pub fn Rows.new() -> Rows { Rows { commits: [], ends: [], parents: [], marks: [] } }
+
+/// Takes in what a walk has shown since the last time: `out` is all so far.
+priv fn Rows.follow(mut r: Rows, out: [u32], kin: Kin) {
+    let have = r.commits.len()
+    // More may be known by now about the parents of the last two.
+    if have >= 1 { for k in (if have >= 3 { r.ends[have - 3].to_u64() } else { 0 })..r.parents.len() { r.marks[k] = kin.marks[k] } }
+    for i in have..out.len() { r.commits.push(out[i]); r.ends.push(kin.ends[i]) }
+    for k in r.parents.len()..kin.parents.len() { r.parents.push(kin.parents[k]); r.marks.push(kin.marks[k]) }
+}
+
+/// Whether there is no line down from a commit, as far as git can say when it knows `ahead` commits behind it.
+priv fn Rows.is_root(r: Rows, i: u64, ahead: u64) -> bool {
+    for k in (if i == 0 { 0 } else { r.ends[i - 1].to_u64() })..r.ends[i].to_u64() { if (r.marks[k] >> (ahead * 2).to_u8()) & 3 == COMES { return false } }
+    true
+}
+
+/// The parents that a commit has a line to.
+priv fn Rows.lines_of(r: Rows, i: u64, ahead: u64, first_only: bool, mut out: Vec<u32>) {
+    out.clear()
+    let from: u64 = if i == 0 { 0 } else { r.ends[i - 1].to_u64() }
+    for k in from..r.ends[i].to_u64() {
+        if (r.marks[k] >> (ahead * 2).to_u8()) & 3 == COMES { out.push(r.parents[k]) }
+        if first_only { return }
+    }
+}
+
+@derive(Copy)
+struct Lane { commit: u32, colour: u32, joins: bool }
+
+@derive(Copy, Eq)
+enum Moment { Padding, Skip, BeforeCommit, BeforeRoot, Commit, AfterMerge, Collapsing }
+
+/// `struct git_graph`
+pub struct Drawing {
+    style: DrawingStyle
+    /// Which commit this is about, by number, and those that it has lines to.
+    commit: u32
+    parents: Vec<u32>
+    /// How many commits it has taken in.
+    at: u64
+    width: u64
+    row: u64
+    stage: Moment
+    before: Moment
+    /// The column of this commit, and that of the one before.
+    column: u64
+    column_before: u64
+    /// Whether the first parent is to the left of a merge (0) or not (1), and how many columns the merge adds.
+    layout: i64
+    added: i64
+    added_before: i64
+    lanes: Vec<Lane>
+    next: Vec<Lane>
+    /// Which column each character of a line belongs to, or -1. The whole of both is kept, as git looks at what an earlier line has
+    /// left there.
+    mapping: Vec<i64>
+    old: Vec<i64>
+    mapped: u64
+    colour: u64
+    is_root: bool
+    depth: u64
+    cascades: bool
+    had_lane: bool
+    /// Whether the last commit that was printed ended in the middle of a line.
+    open: bool
+}
+
+pub fn Drawing.new(move style: DrawingStyle) -> Drawing {
+    let (kinds, skip) = (style.kinds, style.skip)
+    Drawing {
+        style: move style, commit: NONE, parents: [], at: skip, width: 0, row: 0, stage: .Padding, before: .Padding, column: 0, column_before: 0, layout: 0, added: 0, added_before: 0,
+        lanes: [], next: [], mapping: [], old: [], mapped: 0, colour: kinds - 1, is_root: false, depth: 0, cascades: false, had_lane: false, open: false,
+    }
+}
+
+priv fn Drawing.cuts(g: Drawing, lane: u64) -> bool { g.style.lanes > 0 && lane >= g.style.lanes }
+
+/// One line under construction.
+struct Stroke { out: std.bytes.Bytes, width: u64 }
+
+priv fn Stroke.text(mut s: Stroke, t: str) { s.out.push_str(t); s.width += t.len() }
+priv fn Stroke.blanks(mut s: Stroke, n: u64) { for _ in 0..n { s.out.push_byte(' ') }; s.width += n }
+
+priv fn Drawing.stroke(g: Drawing, mut s: Stroke, lane: Lane, c: str) {
+    let has = lane.colour.to_u64() < g.style.colours.len()
+    if has { s.out.push_str(g.style.colours[lane.colour.to_u64()]) }
+    s.text(c)
+    if has { s.out.push_str(RESET) }
+}
+
+priv fn Drawing.find_next(g: Drawing, commit: u32) -> i64 {
+    for i in 0..g.next.len() { if g.next[i].commit == commit { return i.to_i64() } }
+    -1
+}
+
+/// No colour is a number beyond the last one.
+priv fn Drawing.colour_of(g: Drawing, commit: u32) -> u32 {
+    for l in g.lanes { if l.commit == commit { return l.colour } }
+    (if g.style.coloured { g.colour } else { g.style.kinds }).to_u32()
+}
+
+/// `graph_insert_into_new_columns`. `at`: the column of the merge whose parent this is, or -1.
+priv fn Drawing.insert(mut g: Drawing, commit: u32, at: i64) {
+    let layout = g.layout
+    let i = g.find_next(commit)
+    if i < 0 {
+        i = g.next.len().to_i64()
+        let colour = g.colour_of(commit)
+        g.next.push(Lane { commit, colour, joins: false })
+    }
+    let place: i64 = 0
+    let width = g.width.to_i64()
+    if g.parents.len() > 1 && at > -1 && g.layout == -1 {
+        let far = at - i
+        let shift: i64 = if far > 1 { 2 * far - 3 } else { 1 }
+        g.layout = if far > 0 { 0 } else { 1 }
+        g.added = g.parents.len().to_i64() + g.layout - 2
+        place = width + (g.layout - 1) * shift
+        g.width = (width + 2 * g.layout).to_u64()
+    } else if (at < 0 || g.style.version < 2_098) && g.added > 0 && i == g.mapping[g.width - 2] {
+        place = width - 2
+        g.added = -1
+    } else {
+        place = width
+        g.width += 2
+    }
+    g.mapping[place.to_u64()] = i
+    if g.parents.len() > 1 && layout >= 0 && at > -1 { g.next[i.to_u64()].joins = true }
+}
+
+/// `graph_update_columns`
+priv fn Drawing.take_columns(mut g: Drawing) {
+    std.mem.swap(mut g.lanes, mut g.next)
+    g.next.clear()
+    let most = g.lanes.len() + g.parents.len()
+    // What is new there was never written by git either.
+    while g.mapping.len() < most * 2 { g.mapping.push(-2) }
+    while g.old.len() < g.mapping.len() { g.old.push(-2) }
+    g.mapped = most * 2
+    for i in 0..g.mapped { g.mapping[i] = -1 }
+    g.width = 0
+    g.added_before = g.added
+    g.added = 0
+    let seen = false
+    g.had_lane = true
+    for i in 0..g.lanes.len() + 1 {
+        if i == g.lanes.len() {
+            if seen { break }
+            g.had_lane = false
+        }
+        let c = if i == g.lanes.len() { g.commit } else { g.lanes[i].commit }
+        if c == g.commit {
+            seen = true
+            g.column = i
+            g.layout = -1
+            for p in g.parents.clone() {
+                if g.parents.len() > 1 || !g.had_lane { g.colour = (g.colour + 1) % g.style.kinds }
+                g.insert(p, i.to_i64())
+            }
+            if g.parents.len() == 0 { g.width += 2 }
+        } else {
+            g.insert(c, -1)
+            if g.lanes[i].joins { let j = g.find_next(c); g.next[j.to_u64()].joins = true }
+        }
+    }
+    if g.style.lanes > 0 { g.width = std.num.min(g.width, g.style.lanes * 2 + 2) }
+    while g.mapped > 1 && g.mapping[g.mapped - 1] < 0 { g.mapped -= 1 }
+}
+
+priv fn Drawing.dashes(g: Drawing) -> i64 { g.parents.len().to_i64() + g.layout - 3 }
+
+priv fn Drawing.needs_room(g: Drawing) -> bool { g.parents.len() >= 3 && g.column + 1 < g.lanes.len() && g.row.to_i64() < g.dashes() * 2 }
+
+/// `graph_update`: goes on to commit number `i`. `wants`: how many of those behind it git asks for, up to two.
+priv fn Drawing.update(mut g: Drawing, rows: Rows, i: u64, wants: u64) {
+    let ahead = std.num.min(rows.commits.len() - 1 - i, wants)
+    g.commit = rows.commits[i]
+    rows.lines_of(i, wants, g.style.first_parent, mut g.parents)
+    g.column_before = g.column
+    g.take_columns()
+    if g.style.version >= 2_056 {
+        let next_is_root = ahead >= 2 && rows.is_root(i + 1, 1)
+        g.is_root = ahead > 0 && rows.is_root(i, wants) && !(g.had_lane && g.lanes[g.column].joins) && (g.column + 1 >= g.lanes.len() || g.style.version < 2_098)
+            && (g.find_next(rows.commits[i + 1]) < 0 || g.depth > 0)
+        if g.is_root {
+            if g.depth == 0 && next_is_root { g.cascades = true }
+            if !next_is_root && g.depth > 0 && g.depth % 4 == 0 { g.cascades = false }
+            g.depth += 1
+        } else {
+            g.depth = 0
+            g.cascades = false
+        }
+    }
+    g.row = 0
+    g.stage = if g.stage != .Padding { .Skip }
+        else if g.had_lane && g.is_root && g.lanes.len() > 0 && !g.cascades && !g.style.flat { .BeforeRoot }
+        else if g.needs_room() { .BeforeCommit } else { .Commit }
+}
+
+priv fn Drawing.go_to(mut g: Drawing, s: Moment) { g.before = g.stage; g.stage = s }
+
+priv fn Drawing.is_in_place(g: Drawing) -> bool {
+    for i in 0..g.mapped { let to = g.mapping[i]; if to >= 0 && to != (i / 2).to_i64() { return false } }
+    true
+}
+
+priv fn Drawing.draw_padding(g: Drawing, mut s: Stroke) {
+    for i in 0..g.next.len() {
+        if g.cuts(i) { s.text("~ "); break }
+        g.stroke(mut s, g.next[i], "|")
+        s.blanks(1)
+    }
+}
+
+priv fn Drawing.draw_room(mut g: Drawing, mut s: Stroke) {
+    let seen = false
+    for i in 0..g.lanes.len() {
+        let l = g.lanes[i]
+        if l.commit == g.commit {
+            seen = true
+            g.stroke(mut s, l, "|")
+            s.blanks(g.row)
+        } else if seen && g.cuts(i) { s.text("~ "); break }
+        else if seen && g.row == 0 { g.stroke(mut s, l, if g.before == .AfterMerge && g.column_before < i { "\\" } else { "|" }) }
+        else { g.stroke(mut s, l, if seen { "\\" } else { "|" }) }
+        s.blanks(1)
+    }
+    g.row += 1
+    if !g.needs_room() { g.go_to(.Commit) }
+}
+
+priv fn Drawing.draw_root(mut g: Drawing, mut s: Stroke) {
+    for l in g.lanes {
+        if l.commit == g.commit { s.blanks(1); g.stroke(mut s, l, "\\") } else { g.stroke(mut s, l, "|") }
+        s.blanks(1)
+    }
+    g.go_to(.Commit)
+}
+
+/// The dashes of a merge with more than two parents.
+priv fn Drawing.draw_octopus(g: Drawing, mut s: Stroke) {
+    let n = g.dashes()
+    for i in 0i64..n {
+        let l = g.next[g.mapping[(g.column + i.to_u64() + 2) * 2].to_u64()]
+        g.stroke(mut s, l, "-")
+        if g.cuts(g.column + 1 + i.to_u64()) { s.text("~ "); break }
+        g.stroke(mut s, l, if i == n - 1 { "." } else { "-" })
+    }
+}
+
+priv fn Drawing.draw_commit(mut g: Drawing, mut s: Stroke) {
+    let seen = false
+    for i in 0..g.lanes.len() + 1 {
+        if i == g.lanes.len() && seen { break }
+        let l = if i == g.lanes.len() { Lane { commit: g.commit, colour: 0, joins: false } } else { g.lanes[i] }
+        if l.commit == g.commit {
+            seen = true
+            if g.is_root && !g.style.flat {
+                let room = ((g.depth - (if g.cascades { 1u64 } else { 0 })) % 4) * 2
+                s.blanks(room)
+                g.width += room
+            }
+            s.text("*")
+            if g.cuts(i) { s.blanks(1); break }
+            if g.parents.len() > 2 { g.draw_octopus(mut s) }
+        } else if g.cuts(i) { s.text("~ "); seen = true; break }
+        else if seen && g.added > 1 { g.stroke(mut s, l, "\\") }
+        else if seen && g.added == 1 { g.stroke(mut s, l, if g.before == .AfterMerge && g.added_before > 0 && g.column_before < i { "\\" } else { "|" }) }
+        else if g.before == .Collapsing && g.old[2 * i + 1] == i.to_i64() && g.mapping[2 * i] < i.to_i64() { g.stroke(mut s, l, "/") }
+        else { g.stroke(mut s, l, "|") }
+        s.blanks(1)
+    }
+    if g.parents.len() > 1 && !(g.cuts(g.column) && g.cuts(g.find_next(g.parents[0]).to_u64())) { g.go_to(.AfterMerge) }
+    else { g.go_to(if g.is_in_place() { .Padding } else { .Collapsing }) }
+}
+
+const MERGE_MARKS: [str; 3] = ["/", "|", "\\"]
+
+priv fn Drawing.draw_merge(mut g: Drawing, mut s: Stroke) {
+    let seen = false
+    let first = g.parents[0]
+    let over: Option<Lane> = .None
+    let count = g.parents.len()
+    for i in 0..g.lanes.len() + 1 {
+        if i == g.lanes.len() && seen { break }
+        let l = if i == g.lanes.len() { Lane { commit: g.commit, colour: 0, joins: false } } else { g.lanes[i] }
+        if l.commit == g.commit {
+            seen = true
+            let k = g.layout.to_u64()
+            let cut = false
+            for j in 0..count {
+                g.stroke(mut s, g.next[g.find_next(g.parents[j]).to_u64()], MERGE_MARKS[k])
+                if g.cuts(j / 2 + i) && j / 2 + i <= g.lanes.len() {
+                    if (j + i * 2) % 2 != 0 { s.blanks(1) }
+                    s.text("~ ")
+                    cut = true
+                    break
+                }
+                if k == 2 {
+                    if g.cuts((j + 1) / 2 + i) && j + 1 < count { s.text("~ "); cut = true; break }
+                    if g.added > 0 || j + 1 < count { s.blanks(1) }
+                } else { k += 1 }
+            }
+            if cut { break }
+            if g.added == 0 { s.blanks(1) }
+        } else if g.cuts(i) { s.text("~ "); break }
+        else if seen {
+            g.stroke(mut s, l, if g.added > 0 { "\\" } else { "|" })
+            if !g.cuts(i + 1) { s.blanks(1) }
+        } else {
+            g.stroke(mut s, l, "|")
+            if g.layout != 0 || i + 1 != g.column { if over is .Some(x) { g.stroke(mut s, x, "_") } else { s.blanks(1) } }
+        }
+        // git takes the place behind the last column for one, but nothing comes after that.
+        if l.commit == first { over = .Some(l) }
+    }
+    g.go_to(if g.is_in_place() { .Padding } else { .Collapsing })
+}
+
+priv fn Drawing.draw_collapsing(mut g: Drawing, mut s: Stroke) {
+    let used = false
+    let edge: i64 = -1
+    let edge_to: i64 = -1
+    std.mem.swap(mut g.mapping, mut g.old)
+    for i in 0..g.mapped { g.mapping[i] = -1 }
+    for i in 0..g.mapped {
+        let to = g.old[i]
+        if to < 0 { continue }
+        if to * 2 == i.to_i64() { g.mapping[i] = to; continue }
+        // Nothing to the left, or another line that this one crosses, or one to the same column.
+        let step: u64 = if g.mapping[i - 1] < 0 { 1 } else if g.mapping[i - 1] == to { 0 } else { 2 }
+        if step == 0 { continue }
+        g.mapping[i - step] = to
+        if edge == -1 {
+            edge = (if step == 1 { i } else { i - 1 }).to_i64()
+            edge_to = to
+            let j = to * 2 + 3
+            while j < i.to_i64() - 2 { g.mapping[j.to_u64()] = to; j += 2 }
+        }
+    }
+    for i in 0..g.mapped { g.old[i] = g.mapping[i] }
+    if g.mapping[g.mapped - 1] < 0 { g.mapped -= 1 }
+    let cut = false
+    for i in 0..g.mapped {
+        let to = g.mapping[i]
+        if !cut && g.cuts(i / 2) { s.text("~ "); cut = true }
+        if to < 0 { if !cut { s.blanks(1) } }
+        else if to * 2 == i.to_i64() { if !cut { g.stroke(mut s, g.next[to.to_u64()], "|") } }
+        else if to == edge_to && i.to_i64() != edge - 1 {
+            if i.to_i64() != to * 2 + 3 { g.mapping[i] = -1 }
+            used = true
+            if !cut { g.stroke(mut s, g.next[to.to_u64()], "_") }
+        } else {
+            if used && i.to_i64() < edge { g.mapping[i] = -1 }
+            if !cut { g.stroke(mut s, g.next[to.to_u64()], "/") }
+        }
+    }
+    if g.is_in_place() { g.go_to(.Padding) }
+}
+
+/// `graph_next_line`: true when this was the line with the commit.
+priv fn Drawing.next_line(mut g: Drawing, mut out: std.bytes.Bytes) -> bool {
+    let s = Stroke { out: std.mem.replace(mut out, std.bytes.Bytes.new()), width: 0 }
+    let is_commit = g.stage == .Commit
+    match g.stage {
+        .Padding => g.draw_padding(mut s),
+        .Skip => { s.text("..."); let room = g.needs_room(); g.go_to(if room { .BeforeCommit } else { .Commit }) },
+        .BeforeCommit => g.draw_room(mut s),
+        .BeforeRoot => g.draw_root(mut s),
+        .Commit => g.draw_commit(mut s),
+        .AfterMerge => g.draw_merge(mut s),
+        .Collapsing => g.draw_collapsing(mut s),
+    }
+    if s.width < g.width { let n = g.width - s.width; s.blanks(n) }
+    out = move s.out
+    is_commit
+}
+
+/// `graph_padding_line`: goes on without the commit itself.
+priv fn Drawing.padding_line(mut g: Drawing, mut out: std.bytes.Bytes) {
+    if g.stage != .Commit { let _ = g.next_line(mut out); return }
+    let s = Stroke { out: std.mem.replace(mut out, std.bytes.Bytes.new()), width: 0 }
+    for i in 0..g.lanes.len() {
+        if g.cuts(i) { s.text("~ "); break }
+        g.stroke(mut s, g.lanes[i], "|")
+        s.blanks(if g.lanes[i].commit == g.commit && g.parents.len() > 2 { (g.parents.len() - 2) * 2 } else { 1 })
+    }
+    if s.width < g.width { let n = g.width - s.width; s.blanks(n) }
+    out = move s.out
+    g.before = .Padding
+}
+
+/// Goes on to commit number `i`, past all before it. `left`: how many more than this one git still wants to know, or -1 for all.
+pub fn Drawing.reach(mut g: Drawing, rows: Rows, i: u64, left: i64) {
+    while g.at <= i {
+        let wants: u64 = if g.style.version < 2_056 { 0 } else if left >= 0 { std.num.min(left.to_u64(), 2) } else { 2 }
+        let k = g.at
+        g.update(rows, k, wants)
+        g.at += 1
+    }
+}
+
+/// What a commit looks like in print: `line` is what stands beside it, `text` what follows on its own lines, if `lines`, or else on the
+/// same one. git adds what is missing at the end only if there is something to draw below.
+pub struct Printed { line: std.bytes.Bytes, text: std.bytes.Bytes, lines: bool }
+
+/// `show_log` in git's log-tree.c, as far as the graph has a say in it. `ends`: each commit has its line end behind it, else there is
+/// one between two.
+pub fn Drawing.show(mut g: Drawing, p: Printed, first: bool, ends: bool, end: u8, blank: bool, mut out: std.bytes.Bytes) {
+    if !first && !ends {
+        if end == '\n' && !g.open { g.padding_line(mut out) }
+        out.push_byte(end)
+    }
+    // `graph_show_commit`
+    if g.stage == .Padding { g.padding_line(mut out) } else { while !g.next_line(mut out) { out.push_byte('\n') } }
+    out.push_bytes(p.line)
+    if p.lines { out.push_byte('\n'); let _ = g.next_line(mut out) }
+    // `graph_show_commit_msg`
+    let text: [u8] = p.text
+    let at: u64 = 0
+    while at < text.len() {
+        let to = std.num.min(std.bytes.find_byte(text, at, text.len(), '\n') + 1, text.len())
+        out.push_bytes(text[at..to])
+        at = to
+        if at < text.len() { let _ = g.next_line(mut out) }
+    }
+    g.open = text.len() == 0 || text[text.len() - 1] != '\n'
+    if g.stage != .Padding {
+        if g.open { out.push_byte('\n') }
+        while true { let _ = g.next_line(mut out); if g.stage == .Padding { break }; out.push_byte('\n') }
+        if !g.open { out.push_byte('\n') }
+    }
+    if ends && !blank {
+        if !g.open { g.padding_line(mut out) }
+        out.push_byte(end)
+    }
+}
+
+/// What stands in front of every line about the files of a commit that has just been shown.
+pub fn Drawing.margin(mut g: Drawing) -> std.bytes.Bytes { let out = std.bytes.Bytes.new(); g.padding_line(mut out); out }
+
+/// How many columns of a terminal that takes. Before 2.54 git counted the colours as well.
+pub fn Drawing.margin_width(g: Drawing, margin: [u8]) -> u64 {
+    if g.style.version < 2_054 { return margin.len() }
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < margin.len() {
+        if margin[i] == 0x1b { while i < margin.len() && margin[i] != 'm' { i += 1 }; i += 1; continue }
+        n += 1
+        i += 1
+    }
+    n
+}
+
+/// What the command line says about the graph. `asked_last`: about its indent after the last `--graph`, else a setting counts.
+@derive(Copy)
+pub struct DrawingAsked { on: bool = false, lanes: u64 = 0, limited: bool = false, flat: bool = false, asked: bool = false, asked_last: bool = false }
+
+/// The options that decide in which order commits come, which parents they have, and whether they are drawn.
+pub fn Query.order_option(mut q: Query, a: str, mut style: Style) -> bool fails { Handoff } {
+    if a == "--topo-order" { q.walk.order = .Lines; return true }
+    if a == "--date-order" { q.walk.order = .Newest; return true }
+    if a == "--author-date-order" { q.walk.order = .Written; return true }
+    if a == "--full-history" { q.walk.whole = true; return true }
+    if a == "--sparse" { q.walk.sparse = true; return true }
+    if a == "--show-pulls" { q.walk.pulls = true; return true }
+    if a == "--dense" { q.walk.sparse = false; return true }
+    if a == "--parents" { q.walk.kin = true; style.kin = true; return true }
+    if a == "--graph" { q.drawing.on = true; q.drawing.asked_last = false; return true }
+    if a == "--no-graph" {
+        // git throws the graph away and asks it for its lines all the same.
+        if q.drawing.on { fail Handoff { why: "--no-graph after --graph" } }
+        return true
+    }
+    if a == "--graph-indent" || a == "--no-graph-indent" {
+        q.drawing.flat = a == "--no-graph-indent"
+        q.drawing.asked = true
+        q.drawing.asked_last = true
+        return true
+    }
+    if a.starts_with("--graph-lane-limit=") {
+        let .Some(n) = few_digits(a[19..]) else { fail Handoff { why: "a number is unusual: $a" } }
+        if a.len() == 19 { fail Handoff { why: "a number is unusual: $a" } }
+        q.drawing.lanes = n
+        q.drawing.limited = true
+        return true
+    }
+    false
+}
+
+/// After the last option.
+pub fn Query.settle_order(mut q: Query) fails { Handoff } {
+    let d = q.drawing
+    if (d.asked && q.shape.version < 2_056) || (d.limited && q.shape.version < 2_055) { fail Handoff { why: "this git has no such option" } }
+    if !d.on && (d.asked || d.lanes > 0) { fail Handoff { why: "an option of --graph without it" } }
+    if d.on {
+        if q.reverse { fail Handoff { why: "--graph and --reverse are both given" } }
+        if q.walk.order == .Dates { q.walk.order = .Lines }
+        q.walk.kin = true
+        q.walk.draws = true
+        // A parent may be among those that are passed over.
+        if q.skip > 0 && q.walk.first_parent { fail Handoff { why: "a graph of first parents that does not begin with the first commit" } }
+        if q.shape.nul && q.shape.shows() { fail Handoff { why: "a graph beside names with a NUL" } }
+    }
+    if !q.walk.kin { return }
+    // Who a parent is, and whether there is a line to it, depends on the messages of all commits then.
+    if !q.wish.is_empty() { fail Handoff { why: "other parents or a graph together with a filter for messages" } }
+    if !q.git_does.is_empty() || q.git_colours { fail Handoff { why: "git has to print a part of a graph, or parents" } }
+    if q.full_diff { fail Handoff { why: "--full-diff with other parents" } }
+    if q.merges.is_wide() || q.shape.more.says || q.cherry { fail Handoff { why: "other parents or a graph together with options for merges or sides" } }
+}
+
+/// With the settings.
+pub fn DrawingStyle.of(q: Query, c: Config) -> DrawingStyle fails { Handoff } {
+    let d = q.drawing
+    let s = DrawingStyle { on: d.on, lanes: d.lanes, flat: d.flat, coloured: q.shape.colours.are_on(), first_parent: q.walk.first_parent, skip: std.num.max(q.skip, 0).to_u64(), version: q.shape.version }
+    if !d.on { return s }
+    if q.shape.version >= 2_056 && !d.asked_last && c.get("log.graphindent") is .Some(_) { s.flat = !c.flag("log.graphindent", true)? }
+    let lines: Vec<str> = [x.clone() for x in USUAL_LINES]
+    if c.get("log.graphcolors") is .Some(v) {
+        lines.clear()
+        for one in v.split(",") { lines.push(try { lossy(pretty_colour(one)?) } catch { Unsupported { .. } => fail Handoff { why: "a colour is unusual" } }) }
+        // git would divide by the number of colours.
+        if v.is_empty() || v.ends_with(",") || v.contains(",,") || lines.len() == 0 { fail Handoff { why: "log.graphColors is unusual" } }
+    }
+    s.kinds = lines.len()
+    if s.coloured { s.colours = move lines }
+    s
+}
+
+/// The rows of a graph so far, and what is to be known about the hits: which row each is, by its number in the history, and who its
+/// parents are where the history says something else. `idle`: commits that are shown although nothing in them differs from the parent that they are compared with.
+pub struct Trail { drawing: Drawing, rows: Rows, row_of: Vec<u32>, heirs: Map<u32, Vec<u32>>, idle: Set<u32> }
+
+pub fn Trail.new(move style: DrawingStyle) -> Trail { Trail { drawing: Drawing.new(move style), rows: Rows.new(), row_of: [], heirs: Map.new(), idle: Set.new() } }
+
+/// Takes in how far a walk has come. `list`: the hits are numbered by their place in it.
+pub fn Trail.follow(mut t: Trail, w: Walk, list: [u32]) {
+    if !t.drawing.style.on { return }
+    t.rows.follow(w.out, w.kin)
+    t.row_of = [w.kin.spot[c.to_u64()] - 1 for c in list]
+}
+
+/// The same for a walk over a whole history, which has made this list. `sums`: see `AllCommits.sums`; with path limits the parents may be
+/// others than those in the history.
+pub fn Trail.take_all(mut t: Trail, h: History, w: Walk, list: [u32], sums: [u64]) fails { Handoff } {
+    if w.is_unsure() { fail Handoff { why: UNSURE_WALK } }
+    if !w.kin.on { return }
+    if t.drawing.style.on {
+        t.rows.follow(list, w.kin)
+        t.row_of = [if x == 0 { NONE } else { x - 1 } for x in w.kin.spot]
+    }
+    if sums.len() == 0 { return }
+    for i in 0..list.len() {
+        let (from, to) = w.kin.run(i)
+        t.heirs.insert(list[i], w.kin.parents[from..to].to_vec())
+        if to - from > 1 && !w.first_parent { continue }
+        // What git compares it with, and what the history has it compared with.
+        let c = list[i].to_u64()
+        let theirs: u64 = if to == from { 0 } else { sums[w.kin.parents[from].to_u64()] }
+        let ours: u64 = if h.parent_count(c) == 0 { 0 } else { sums[h.first_parent(c).to_u64()] }
+        if theirs == sums[c] { let _ = t.idle.insert(list[i]) } else if theirs != ours { fail Handoff { why: "a commit that is compared with another one than its first parent" } }
+    }
+}
+
+/// Whether a commit has a diff of its own, which a merge has not, unless only its first parent counts or it is shown with a single one.
+pub fn Trail.has_diff(t: Trail, h: History, c: u32, first_parent: bool) -> bool {
+    if t.idle.contains(c) { return false }
+    first_parent || (if t.heirs.get_view(c) is .Some(list) { list.len() } else { h.parent_count(c.to_u64()) }) < 2
+}
+
+/// Puts what `Printer.bare` and `Painted.print` have written beside the lines of the graph. `cut`: where the text beside the commit
+/// ends. `files`: whether something is shown of the files, and `table` how `--stat` is laid out for so many columns.
+pub fn Trail.weave(mut t: Trail, f: Format, first: bool, text: [u8], cut: u64, mut out: std.bytes.Bytes) {
+    let lines = cut < text.len()
+    let p = Printed { line: std.bytes.Bytes.new(), text: std.bytes.Bytes.new(), lines }
+    if f.kind is .User { p.text.push_bytes(text) } else { p.line.push_bytes(text[0..cut]); if lines { p.text.push_bytes(text[cut + 1..]) } }
+    t.drawing.show(p, first, f.terminator, f.end, f.blank, mut out)
+}
+
+/// Appends text with something in front of each line.
+pub fn push_behind(mut out: std.bytes.Bytes, margin: [u8], text: [u8]) {
+    let at: u64 = 0
+    while at < text.len() {
+        let to = std.num.min(std.bytes.find_byte(text, at, text.len(), '\n') + 1, text.len())
+        out.push_bytes(margin)
+        out.push_bytes(text[at..to])
+        at = to
+    }
+}

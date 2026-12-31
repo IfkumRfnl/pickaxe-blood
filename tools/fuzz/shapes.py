@@ -19,6 +19,7 @@ import sys
 import time
 
 import gen_repo
+import orders
 import prints
 from common import Settings, base_env, new_scratch, pick
 from compare import Asker, Tally, check, options, run_seeds, save_failure, shrink, summary
@@ -284,6 +285,10 @@ def shape_seed(o, seed, deadline):
             (query, shows), want = question(rng, repo), None
             more = prints.some(rng, o.prints)
             query.args[:0], shows = more, shows or bool(more)
+            if rng.random() < (0.9 if o.orders else 0.12):
+                groups, lines = orders.some(rng, orders.version_of(o.git), b"--" in query.args)
+                query.args[:] = [a.encode() for g in groups for a in g] + [a for a in query.args if a != b"--reverse"]
+                query.env = prints.config_variables(lines)
             for way in rng.sample(WAYS, 5) if "PICKAXE_WAY" not in o.set else [o.set["PICKAXE_WAY"]]:
                 index = rng.choice([None, "full", "stale"])
                 no_git = not shows and rng.random() < 0.85

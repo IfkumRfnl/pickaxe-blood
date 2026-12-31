@@ -18,7 +18,7 @@ const UNNUMBERED: u64 = 0x7FFF_FFFF_FFFF_FFFF
 
 /// When the way down ends.
 @derive(Copy, Eq)
-pub enum Descent {
+pub enum Frontier {
     /// Up to git 2.54: as soon as all that wait are stale. A commit may wait several times.
     AllStale
     /// 2.55: once the last one is done with that was not stale when it was put there.
@@ -28,12 +28,12 @@ pub enum Descent {
 }
 
 /// `version` is git's, 2098 for 2.98.
-pub fn Descent.of(version: u64) -> Descent { if version < 2_055 { .AllStale } else if version == 2_055 { .LastFresh } else { .SideDone } }
+pub fn Frontier.of(version: u64) -> Frontier { if version < 2_055 { .AllStale } else if version == 2_055 { .LastFresh } else { .SideDone } }
 
 /// The way down from one commit and some others.
 struct Fork {
     s: LazyCommits
-    descent: Descent
+    descent: Frontier
     /// What the commit-graph has: a number for each commit, and whether that is a date.
     numbered: bool
     dated: bool
@@ -51,7 +51,7 @@ struct Fork {
 }
 
 /// `dated`: git may use the dates in the commit-graph as numbers.
-priv fn Fork.new(move s: LazyCommits, descent: Descent, dated: bool) -> Fork {
+priv fn Fork.new(move s: LazyCommits, descent: Frontier, dated: bool) -> Fork {
     let top = s.layers.len()
     let numbered = top > 0 && s.layers[top - 1].count > 0 && s.layers[top - 1].level(0) != 0
     let all = dated && top > 0 && !s.layers.any({ g => g.offsets == 0 })
@@ -299,7 +299,7 @@ pub fn Named.part(mut x: Named, st: Store, graph: [GraphLayer], version: u64, da
     if x.sides.len() == 0 { return }
     if graph.len() > 0 && graph[graph.len() - 1].count == 0 { fail Handoff { why: "a layer of the commit-graph is empty" } }
     let all = PathSpec.none()
-    let f = Fork.new(LazyCommits.new(st, all, false, graph.to_vec(), .None, std.u64.MAX, 1), Descent.of(version), dated)
+    let f = Fork.new(LazyCommits.new(st, all, false, graph.to_vec(), .None, std.u64.MAX, 1), Frontier.of(version), dated)
     let ids = std.mem.take(mut x.ids)
     let flags = std.mem.take(mut x.flags)
     let names = std.mem.take(mut x.names)

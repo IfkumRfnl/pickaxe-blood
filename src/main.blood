@@ -193,6 +193,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
     if std.sys.Env.var("GIT_EXTERNAL_DIFF") is .Some(_) { shape.more.programs = true }
     let q = Query.parse(args[i..], mut style, move shape)?
     if style.finds is .Some(_) { style.know_letters(match head_locale().0 { .Unknown => false, .Mac => is_utf8_or_bytes(locale_name()), _ => true }) }
+    q.settle_order()?
     if config.get("core.fsyncobjectfiles") is .Some(_) {
         let english = DateLocale.Messages.is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), "", env_or_empty("LANG"), env_or_empty("LANGUAGE"))
         if !english || !q.git_does.is_empty() { fail Handoff { why: "git has something to say about core.fsyncObjectFiles" } }

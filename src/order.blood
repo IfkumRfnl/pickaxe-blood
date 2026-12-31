@@ -1,0 +1,391 @@
+/// `--topo-order`, `--date-order` and `--author-date-order`: no commit comes before one of its children.
+///
+/// git has two ways to get there. Without generation numbers it makes the whole list and sorts it (`sort_in_topological_order`). With
+/// them it goes down step by step and answers as it goes (`init_topo_walk` and what follows it in revision.c). It keeps three queues: one
+/// looks at commits, another counts how many children each has, and the third has those whose children have all been shown. The first
+/// two are always as far down as the next commit to show needs it.
+///
+/// Both ways give the same list as a rule, but not where dates run backwards and something is excluded, and not with `--first-parent`,
+/// so both are here, step by step as they are there.
+namespace pickaxe
+
+@derive(Copy, Eq)
+pub enum Sorting {
+    /// By date, as they come.
+    Dates
+    /// `--topo-order`: what a merge has brought stays together.
+    Lines
+    /// `--date-order` and `--author-date-order`
+    Newest
+    Written
+}
+
+/// The generation number of a commit that is not in the commit-graph.
+pub const NO_RANK: u64 = 0x7FFF_FFFF_FFFF_FFFF
+
+/// A commit in one of the first two queues: the highest rank first, then the latest date, and then first come, first served.
+@derive(Copy)
+pub struct Due { rank: u64, date: i64, turn: u64, commit: u32 }
+
+@inline
+priv fn is_before(a: Due, b: Due) -> bool {
+    if a.rank != b.rank { return a.rank > b.rank }
+    if a.date != b.date { a.date > b.date } else { a.turn < b.turn }
+}
+
+priv fn put_due(mut q: Vec<Due>, x: Due) {
+    q.push(x)
+    let i = q.len() - 1
+    while i > 0 {
+        let up = (i - 1) / 2
+        if !is_before(x, q[up]) { break }
+        q[i] = q[up]
+        i = up
+    }
+    q[i] = x
+}
+
+/// Takes the first one out. There has to be one.
+priv fn take_due(mut q: Vec<Due>) -> Due {
+    let first = q[0]
+    let n = q.len() - 1
+    let last = q[n]
+    q.truncate(n)
+    if n == 0 { return first }
+    let i: u64 = 0
+    while true {
+        let k = i * 2 + 1
+        if k >= n { break }
+        if k + 1 < n && is_before(q[k + 1], q[k]) { k += 1 }
+        if !is_before(q[k], last) { break }
+        q[i] = q[k]
+        i = k
+    }
+    q[i] = last
+    first
+}
+
+/// The commits that may be shown next. In the order of lines the last to come is the first to go, else the latest date, and first come,
+/// first served.
+pub struct Ready { order: Sorting, list: Vec<Due>, turns: u64 }
+
+pub fn Ready.new(order: Sorting) -> Ready { Ready { order, list: [], turns: 0 } }
+
+priv fn Ready.put(mut r: Ready, commit: u32, key: u64) {
+    let x = Due { rank: key, date: 0, turn: r.turns, commit }
+    r.turns += 1
+    if r.order == .Lines { r.list.push(x) } else { put_due(mut r.list, x) }
+}
+
+priv fn Ready.take(mut r: Ready) -> u32 {
+    if r.list.len() == 0 { return NONE }
+    if r.order != .Lines { return take_due(mut r.list).commit }
+    let x = r.list[r.list.len() - 1]
+    r.list.truncate(r.list.len() - 1)
+    x.commit
+}
+
+const EXPLORED: u8 = 1
+const COUNTED: u8 = 2
+
+/// How far a walk with generation numbers has come.
+pub struct Descent {
+    on: bool
+    /// Commits to look at, and those whose parents are to be counted.
+    explore: Vec<Due>
+    counting: Vec<Due>
+    turns: u64
+    state: Vec<u8>
+    /// How many children of a commit are still to be shown, plus one; 0 before anybody has asked.
+    degree: Vec<i32>
+    ready: Ready
+    /// Those to start from.
+    tips: Vec<u32>
+    begun: bool
+    /// Down to which rank everything has been counted, and whether that is under way.
+    lowest: u64
+    digs: bool
+    /// The commit whose parents are counted as soon as all of its rank have been looked at.
+    counts: u32
+    /// The commit that is to be shown, and which of its parents is next. `sure`: that one is known not to be excluded.
+    next: u32
+    nth: u64
+    sure: bool
+    /// Commits in the first queue that git has not read yet, and whether it has read one of them while it was there. That one is in the
+    /// wrong place then, and hides others behind it, in a way that depends on the version of git. It takes `--first-parent` and more than
+    /// one such commit at a time.
+    unread: Vec<u32>
+    unsure: bool
+}
+
+pub fn Descent.new(on: bool, order: Sorting) -> Descent {
+    Descent { on, explore: [], counting: [], turns: 0, state: [], degree: [], ready: Ready.new(order), tips: [], begun: false, lowest: NO_RANK, digs: false, counts: NONE, next: NONE, nth: 0, sure: false, unread: [], unsure: false }
+}
+
+pub fn Descent.make_room(mut d: Descent, n: u64) { while d.state.len() < n { d.state.push(0); d.degree.push(0) } }
+
+/// What a commit is sorted by for the queues. What git has not read yet it takes for one that is not in the graph.
+priv fn Walk.due<S: Commits>(mut w: Walk, s: S, c: u64) -> Due {
+    let turn = w.down.turns
+    w.down.turns += 1
+    let read = w.has(c, PARSED)
+    Due { rank: if read { s.rank(c) } else { NO_RANK }, date: if read { s.date(c) } else { 0 }, turn, commit: c.to_u32() }
+}
+
+priv fn Walk.explore_later<S: Commits>(mut w: Walk, s: S, c: u64) {
+    if (w.down.state[c] & EXPLORED) != 0 { return }
+    w.down.state[c] |= EXPLORED
+    let x = w.due(s, c)
+    put_due(mut w.down.explore, x)
+    if !w.has(c, PARSED) { w.down.unread.push(c.to_u32()) }
+}
+
+priv fn Walk.count_later<S: Commits>(mut w: Walk, s: S, c: u64) {
+    if (w.down.state[c] & COUNTED) != 0 { return }
+    w.down.state[c] |= COUNTED
+    let x = w.due(s, c)
+    put_due(mut w.down.counting, x)
+}
+
+priv fn Walk.is_ready<S: Commits>(mut w: Walk, s: S, c: u64) {
+    let key = sort_key(s, w.down.ready.order, c)
+    w.down.ready.put(c.to_u32(), key)
+}
+
+priv fn sort_key<S: Commits>(s: S, order: Sorting, c: u64) -> u64 { if order == .Newest { s.date(c).to_u64() } else if order == .Written { s.written(c) } else { 0 } }
+
+/// `init_topo_walk`. The commits to start from wait in the usual queue.
+pub fn Walk.begin_down<S: Commits>(mut w: Walk, s: S, o: WalkOptions) {
+    while w.take_first() is .Some(c) { w.down.tips.push(c) }
+    for c0 in w.down.tips.clone() {
+        let c = c0.to_u64()
+        w.explore_later(s, c)
+        w.count_later(s, c)
+        w.down.lowest = std.num.min(w.down.lowest, s.rank(c))
+        w.down.degree[c] = 1
+    }
+    w.down.digs = true
+    let _ = w.go_down(s, o)
+}
+
+/// `explore_walk_step`, for the first commit in the queue, and all that can be done after it before another one is needed.
+pub fn Walk.step_down<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
+    if w.down.explore.len() == 0 { return false }
+    let x = take_due(mut w.down.explore)
+    let c = x.commit.to_u64()
+    if w.down.unread.len() > 0 { w.down.unread.retain { u => u != x.commit } }
+    w.set(c, PARSED)
+    if o.max_age != -1 && s.date(c) < o.max_age { w.set(c, UNINTERESTING) }
+    w.process(s, c)
+    if w.has(c, UNINTERESTING) { w.spread(s, c) }
+    if w.down.unread.len() > 0 && w.down.unread.any({ u => (w.flags[u.to_u64()] & PARSED) != 0 }) { w.down.unsure = true }
+    for n in 0..w.parent_count(s, c) { let p = w.parent(s, c, n); w.explore_later(s, p) }
+    w.go_down(s, o)
+}
+
+/// Goes on until another commit has to be looked at; false at the end.
+pub fn Walk.go_down<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
+    while true {
+        if w.down.counts != NONE {
+            // `indegree_walk_step`: first `explore_to_depth`, then the parents.
+            let c = w.down.counts.to_u64()
+            if w.down.explore.len() > 0 && w.down.explore[0].rank >= s.rank(c) { return true }
+            w.down.counts = NONE
+            for n in 0..w.parent_count(s, c) {
+                let p = w.parent(s, c, n)
+                w.set(p, PARSED)
+                w.down.degree[p] = if w.down.degree[p] == 0 { 2 } else { w.down.degree[p] + 1 }
+                w.count_later(s, p)
+                if w.first_parent { break }
+            }
+            continue
+        }
+        if w.down.digs {
+            // `compute_indegrees_to_depth`
+            if w.down.counting.len() > 0 && w.down.counting[0].rank >= w.down.lowest { w.down.counts = take_due(mut w.down.counting).commit; continue }
+            w.down.digs = false
+        }
+        if !w.down.begun {
+            w.down.begun = true
+            for c in w.down.tips.clone() { if w.down.degree[c.to_u64()] == 1 { w.is_ready(s, c.to_u64()) } }
+            if o.order == .Lines { w.down.ready.list.reverse() }
+            continue
+        }
+        if w.down.next != NONE {
+            // `expand_topo_walk`
+            let c = w.down.next.to_u64()
+            if w.down.nth < w.parent_count(s, c) {
+                let p = w.parent(s, c, w.down.nth)
+                if !w.down.sure {
+                    if w.has(p, UNINTERESTING) { w.down.nth += 1; continue }
+                    w.down.sure = true
+                    if s.rank(p) < w.down.lowest { w.down.lowest = s.rank(p); w.down.digs = true; continue }
+                }
+                w.down.sure = false
+                w.down.degree[p] -= 1
+                if w.down.degree[p] == 1 { w.is_ready(s, p) }
+                w.down.nth = if w.first_parent { std.u64.MAX } else { w.down.nth + 1 }
+                continue
+            }
+            w.down.next = NONE
+            w.show(s, o, c.to_u32())
+            if w.kin.turn != NONE { return true }
+            continue
+        }
+        let c = w.down.ready.take()
+        if c == NONE { w.down.explore.clear(); w.end_kin(s, o); return false }
+        w.down.degree[c.to_u64()] = 0
+        if o.max_age != -1 && s.date(c.to_u64()) < o.max_age { continue }
+        w.down.next = c
+        w.down.nth = 0
+    }
+    false
+}
+
+/// `sort_in_topological_order`, for the list that a walk without generation numbers has made.
+pub fn Walk.sort_down<S: Commits>(mut w: Walk, s: S, order: Sorting) -> Vec<u32> {
+    let list = std.mem.take(mut w.list)
+    let degree: Vec<i32> = Vec.filled(w.flags.len(), 0)
+    for c in list { degree[c.to_u64()] = 1 }
+    for c in list { for n in 0..w.parent_count(s, c.to_u64()) { let p = w.parent(s, c.to_u64(), n); if degree[p] != 0 { degree[p] += 1 } } }
+    let ready = Ready.new(order)
+    for c in list { if degree[c.to_u64()] == 1 { ready.put(c, sort_key(s, order, c.to_u64())) } }
+    if order == .Lines { ready.list.reverse() }
+    let out: Vec<u32> = Vec.with_capacity(list.len())
+    while true {
+        let c = ready.take()
+        if c == NONE { return out }
+        for n in 0..w.parent_count(s, c.to_u64()) {
+            let p = w.parent(s, c.to_u64(), n)
+            if degree[p] == 0 { continue }
+            degree[p] -= 1
+            if degree[p] == 1 { ready.put(p.to_u32(), sort_key(s, order, p)) }
+        }
+        degree[c.to_u64()] = 0
+        out.push(c)
+    }
+    out
+}
+
+/// The date of a commit's author as `record_author_date` in git's commit.c reads it, 0 where it does not make sense.
+pub fn author_time(d: [u8]) -> u64 {
+    let at: u64 = 0
+    while at < d.len() && d[at] != '\n' {
+        let end = std.bytes.find_byte(d, at, d.len(), '\n')
+        if starts_with_at(d, at, b"author ") {
+            let who = pretty_ident(d[at + 7..end])
+            if !who.valid { return 0 }
+            let v: u64 = 0
+            for x in who.date {
+                let digit = (x - '0').to_u64()
+                if v > (std.u64.MAX - digit) / 10 { return std.u64.MAX }
+                v = v * 10 + digit
+            }
+            return v
+        }
+        at = end + 1
+    }
+    0
+}
+
+/// Reads all commits that the packs have as they are, on all cores, for a walk that needs every one of them before it can show the first.
+/// Those that are described against others, or in no pack, the walk reads itself.
+pub fn LazyCommits.read_packs(mut s: LazyCommits, authors: bool) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    s.st.is_heard()?
+    s.hire(std.tasks.Tasks.width())
+    let next = std.sync.Atomic.new(0u64)
+    let ends: Vec<u64> = []
+    let all: u64 = 0
+    for p in s.st.packs { all += p.count; ends.push(all) }
+    let step: u64 = 512
+    let scouts = std.mem.take(mut s.scouts)
+    std.tasks.par_for_chunks_mut(mut scouts[0..], 1) { _, mut one =>
+        let raw: Vec<u8> = []
+        while true {
+            let from = next.fetch_add(step, .Relaxed)
+            if from >= all { break }
+            let k: u64 = 0
+            while from >= ends[k] { k += 1 }
+            for n in from..std.num.min(from + step, all) {
+                while n >= ends[k] { k += 1 }
+                let p = s.st.packs[k]
+                let i = n - (ends[k] - p.count)
+                let off = p.offset(i)
+                if off >= p.data.len() || ((p.data[off] >> 4) & 7) != KIND_COMMIT { continue }
+                one[0].reader.tidy()
+                // What does not unpack is for the walk to find out.
+                let .Ok(slot) = try one[0].reader.load(s.st, ((k + 1) << 48) | off) else { continue }
+                raw.clear()
+                let .Ok(date) = try commit_links(s.st, p.idx[1032 + i * 20..1052 + i * 20], one[0].reader.data[slot], mut raw) else { continue }
+                let id = p.idx[1032 + i * 20..1052 + i * 20]
+                one[0].note(id, date, raw)
+                if authors { one[0].authors.push((own_oid(id), author_time(one[0].reader.data[slot]))) }
+            }
+        }
+    }
+    s.scouts = move scouts
+    s.take_commits()
+    for k in 0..s.scouts.len() { for x in std.mem.take(mut s.scouts[k].authors) { let c = s.name(x.0, 0); s.authors.insert(c, x.1) } }
+    // From now on this is for one core again.
+    s.scouts.truncate(1)
+    s.st.is_heard()?
+}
+
+/// Whether a walk has to go through the whole history before it can show anything.
+pub fn Question.is_listed(x: Question, w: Walk, o: WalkOptions) -> bool { o.order != .Dates && w.limited && !x.is_stretch() }
+
+/// Makes the whole list for such a walk. `there`: an index knows all commits. False if that index is the better way, or under path limits,
+/// where the direct way compares all commits at once.
+pub fn LazyCommits.list_all(mut s: LazyCommits, mut w: Walk, question: Question, o: WalkOptions, there: bool, forced: bool) -> bool needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    if !question.is_listed(w, o) || (forced && !question.limits.is_empty()) { return true }
+    if there || !question.limits.is_empty() { return false }
+    s.read_packs(o.order == .Written)?
+    while true {
+        let c = w.upcoming()
+        if c != NONE { s.prepare(mut w, o, c.to_u64(), .None)? }
+        if !w.step(s, o) { return true }
+    }
+    true
+}
+
+/// The options for a walk with this commit-graph.
+pub fn WalkOptions.over(o: WalkOptions, graph: [GraphLayer]) -> WalkOptions { WalkOptions { ranked: o.order != .Dates && !o.limited && has_ranks(graph), ..o } }
+
+/// What an order needs to know of all commits: their numbers in git's commit-graph, if `exact`, and the dates of their authors.
+/// Sets `WalkOptions.ranked`.
+pub fn History.numbers_for(h: History, mut o: WalkOptions, st: Store, c: Config, exact: bool, workers: u64) -> (Vec<u64>, Vec<u64>) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+    let ranks: Vec<u64> = []
+    let authors: Vec<u64> = []
+    if o.order == .Dates { return (ranks, authors) }
+    if c.flag("core.commitgraph", true)? {
+        let maps = Vec.new_linear<std.ReadMap>()
+        let whole = true
+        for name in graph_files(st.places) { match try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(name)) { .Ok(m) => maps.push_linear(move m), .Err(_) => { whole = false } } }
+        let files = [maps[k].view_of() for k in 0..maps.len()]
+        if whole { if (try open_graph(files)) is .Ok(found) {
+            let layers = found.clone()
+            leave_out_dates(mut layers, c)
+            o.ranked = !o.limited && has_ranks(layers)
+            if o.ranked && exact {
+                let dated = layers.all { g => g.offsets != 0 }
+                ranks = Vec.filled(h.len(), NO_RANK)
+                for i in 0..h.len() { for g in layers { if g.count > 0 { let at = g.find(h.commits.id(i), 0); if at != NONE { ranks[i] = g.rank(at.to_u64(), dated) } } } }
+            }
+        } else { whole = false } }
+        Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
+        if !whole { fail Handoff { why: GRAPH_DAMAGED } }
+    }
+    if o.order == .Written {
+        let size = h.len() / workers + 1
+        let parts: Vec<Result<Vec<u64>, Handoff>> = std.tasks.run_workers(workers) { w =>
+            let r = Reader.new(st.sizes.reader(4_000_000))
+            let some: Vec<u64> = []
+            try {
+                for i in std.num.min(w * size, h.len())..std.num.min((w + 1) * size, h.len()) { r.tidy(); let slot = r.load_oid(st, h.commits.id(i))?; some.push(author_time(r.data[slot])) }
+                .Ok(move some)
+            } catch { e => .Err(e) }
+        }
+        for p in move parts { for x in (move p)? { authors.push(x) } }
+    }
+    (ranks, authors)
+}

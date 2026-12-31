@@ -1,0 +1,124 @@
+/// The orders of a walk, the parents that commits are shown with, and the graph. `tools/fuzz/walks.py --orders` compares whole answers.
+namespace pickaxe
+
+/// A history made by hand: parents, dates, and which files each commit has under the path limits, if there are any.
+struct Toy { parents: Vec<Vec<u32>>, dates: Vec<i64>, files: Vec<u64>, ranks: Vec<u64> }
+
+impl Commits for Toy {
+    fn size(s: Toy) -> u64 { s.parents.len() }
+    fn date(s: Toy, c: u64) -> i64 { s.dates[c] }
+    fn parent_count(s: Toy, c: u64) -> u64 { s.parents[c].len() }
+    fn parent(s: Toy, c: u64, n: u64) -> u32 { s.parents[c][n] }
+    fn has_limits(s: Toy) -> bool { s.files.len() > 0 }
+    fn same(s: Toy, c: u64, n: u64) -> bool { s.files[c] == s.files[s.parents[c][n].to_u64()] }
+    fn has_nothing(s: Toy, c: u64) -> bool { s.files[c] == 0 }
+    fn rank(s: Toy, c: u64) -> u64 { s.ranks[c] }
+    fn written(s: Toy, c: u64) -> u64 { s.dates[c].to_u64() }
+}
+
+/// Ranks are how many commits lie behind each other.
+priv fn toy(move parents: Vec<Vec<u32>>, move dates: Vec<i64>, move files: Vec<u64>) -> Toy {
+    let ranks: Vec<u64> = []
+    for list in parents { let most: u64 = 0; for p in list { most = std.num.max(most, ranks[p.to_u64()]) }; ranks.push(most + 1) }
+    Toy { parents: move parents, dates: move dates, files: move files, ranks: move ranks }
+}
+
+priv fn walked(t: Toy, tips: [u32], o: WalkOptions) -> Walk {
+    let w = Walk.start(t, [Tip { commit: c, flags: 0 } for c in tips], [], o)
+    while w.step(t, o) {}
+    w
+}
+
+/// Two lines that part at 0 and meet in 5: 1 and 3 on one side, 2 and 4 on the other.
+priv fn diamond(move dates: Vec<i64>) -> Toy { toy([[], [0], [0], [1], [2], [3, 4]], move dates, []) }
+
+test "order: lines stay together, dates do not" {
+    for ranked in [false, true] {
+        let t = diamond([10, 11, 12, 13, 14, 15])
+        assert walked(t, [5], WalkOptions { order: .Lines, ranked }).out == [5u32, 4, 2, 3, 1, 0]
+        assert walked(t, [5], WalkOptions { order: .Newest, ranked }).out == [5u32, 4, 3, 2, 1, 0]
+        // Older than its parent: it still comes first.
+        let odd = diamond([10, 11, 99, 13, 1, 15])
+        assert walked(odd, [5], WalkOptions { order: .Newest, ranked }).out == [5u32, 3, 1, 4, 2, 0]
+    }
+    assert walked(diamond([10, 11, 99, 13, 1, 15]), [5], WalkOptions {}).out == [5u32, 3, 1, 0, 4, 2]
+}
+
+test "order: only the first parent counts, and only with generation numbers" {
+    // 3 merges 1 into 2, and 1 is a tip as well. Without numbers git counts 3 as its child, though it never goes there from 3.
+    let t = toy([[], [0], [0], [2, 1]], [10, 20, 11, 12], [])
+    assert walked(t, [3, 1], WalkOptions { order: .Newest, ranked: false, first_parent: true }).out == [3u32, 1, 2, 0]
+    assert walked(t, [3, 1], WalkOptions { order: .Newest, ranked: true, first_parent: true }).out == [1u32, 3, 2, 0]
+}
+
+test "order: nobody guesses where git's queue is out of order" {
+    // An octopus whose third parent is the first parent of the second one: git reads it while it waits in the queue as one that is not read.
+    let t = toy([[], [0], [1], [0], [3, 2, 1]], [10, 11, 12, 13, 14], [])
+    assert walked(t, [4], WalkOptions { order: .Lines, ranked: true, first_parent: true }).is_unsure()
+    assert !walked(t, [4], WalkOptions { order: .Lines, ranked: true }).is_unsure()
+    assert !walked(t, [4], WalkOptions { order: .Lines, ranked: false, first_parent: true }).is_unsure()
+}
+
+test "kin: a parent gives way to the nearest one that is shown" {
+    // 1 and 3 change something, 2 and 4 do not.
+    let t = toy([[], [0], [1], [2], [3]], [1, 2, 3, 4, 5], [0, 7, 7, 8, 8])
+    let w = walked(t, [4], WalkOptions { order: .Lines, kin: true, draws: true })
+    assert w.out == [3u32, 1] && w.kin.ends == [1u32, 1] && w.kin.parents == [1u32]
+    // With --full-history a merge that ties two such lines together is shown as well, and two parents that become the same are one.
+    let m = toy([[], [0], [0], [1, 2]], [1, 2, 3, 4], [5, 5, 5, 5])
+    let all = walked(m, [3], WalkOptions { order: .Lines, kin: true, whole: true })
+    assert all.out == [3u32, 0] && all.kin.parents == [0u32]
+    assert walked(m, [3], WalkOptions { order: .Lines, whole: true }).out == [0u32]
+}
+
+test "kin: with --first-parent another parent that git has not read yet is a dead end" {
+    // 4 merges 3 into 2. git asks 3 for its parents before it has read it, and never again, so 1 is not reached through 3.
+    let t = toy([[], [0], [0], [1], [2, 3], [3, 4]], [1, 2, 3, 4, 5, 6], [1, 2, 3, 4, 5, 6])
+    let w = walked(t, [4], WalkOptions { kin: true, first_parent: true })
+    assert w.out == [4u32, 2, 0]
+}
+
+test "kin: what git knows about a parent depends on how far it has gone" {
+    // 1 changes nothing, so 0 takes its place. It is too old, but git finds that out only when it looks for the next commit to show.
+    let t = toy([[], [0], [1]], [1, 8, 9], [3, 3, 5])
+    let w = walked(t, [2], WalkOptions { order: .Lines, ranked: true, kin: true, draws: true, max_age: 5 })
+    assert w.out == [2u32] && w.kin.parents == [0u32]
+    assert w.kin.marks == [COMES | (AWAY << 2) | (AWAY << 4)]
+}
+
+test "author: the date that counts for --author-date-order" {
+    let head = "tree 1234\nparent 5678\n"
+    assert author_time("${head}author A <a@b> 17 +0000\ncommitter C <c@d> 5 +0000\n\nm") == 17
+    assert author_time("${head}author A <a@b> 17\ncommitter") == 0
+    assert author_time("${head}author A <a@b> 1x +0000\n") == 0
+    assert author_time("${head}author A <a>b> 18 -0100\n") == 18
+    assert author_time("${head}author A a@b 17 +0000\n") == 0
+    assert author_time("${head}author A <a@b> 99999999999999999999 +0000\n") == std.u64.MAX
+    assert author_time("$head\nauthor A <a@b> 17 +0000\n") == 0
+}
+
+/// Draws all commits of a walk as `git log --graph --format=%h` would.
+priv fn drawn(t: Toy, tips: [u32], version: u64, lanes: u64 = 0) -> str {
+    let w = walked(t, tips, WalkOptions { order: .Lines, kin: true, draws: true })
+    let trail = Trail.new(DrawingStyle { on: true, version, lanes })
+    trail.follow(w, w.out)
+    let out = std.bytes.Bytes.new()
+    for i in 0..w.out.len() {
+        trail.drawing.reach(trail.rows, i, -1)
+        let p = Printed { line: std.bytes.Bytes.new(), text: std.bytes.Bytes.new(), lines: false }
+        p.text.push_u64(w.out[i].to_u64())
+        trail.drawing.show(p, i == 0, true, '\n', false, mut out)
+    }
+    lossy(out)
+}
+
+test "graph: a merge of three beside another line" {
+    let t = toy([[], [0], [0], [0], [1, 2, 3], [0]], [1, 2, 3, 4, 5, 6], [])
+    assert drawn(t, [5, 4], 2_098) == "* 5\n| *-.   4\n| |\\ \\  \n| | | * 3\n| |_|/  \n|/| |   \n| | * 2\n| |/  \n|/|   \n| * 1\n|/  \n* 0\n"
+}
+
+test "graph: a history of its own is moved to the right since 2.56" {
+    let t = toy([[], [0], [], [2]], [1, 2, 3, 4], [])
+    assert drawn(t, [3, 1], 2_046) == "* 3\n* 2\n* 1\n* 0\n"
+    assert drawn(t, [3, 1], 2_056) == "* 3\n \\ \n  * 2\n* 1\n* 0\n"
+}

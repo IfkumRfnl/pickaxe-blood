@@ -143,6 +143,27 @@ pub fn GraphLayer.generation(g: GraphLayer, i: u64, dated: bool) -> u64 {
     if n == 0 { UNNUMBERED } else { n }
 }
 
+/// The generation number that git goes by (`fill_commit_graph_info`): the date that it sorts by, if all layers have those (`dated`), or
+/// else the level.
+pub fn GraphLayer.rank(g: GraphLayer, i: u64, dated: bool) -> u64 {
+    if !dated { let level = g.level(i); return if level == 0 { NO_RANK } else { level } }
+    let v = std.bytes.load_u32_be(g.data, g.offsets + i * 4)
+    if v < 0x8000_0000 { return g.date(i).to_u64() + v.to_u64() }
+    let k = (v & 0x7FFF_FFFF).to_u64()
+    if k >= g.large { return NO_RANK }
+    g.date(i).to_u64().wrapping_add(std.bytes.load_u64_be(g.data, g.large_at + k * 8))
+}
+
+/// Whether git takes the numbers in this graph for its orders (`generation_numbers_enabled`).
+pub fn has_ranks(layers: [GraphLayer]) -> bool {
+    if layers.len() == 0 { return false }
+    let g = layers[layers.len() - 1]
+    g.count > 0 && g.level(0) != 0
+}
+
+/// Without `commitGraph.generationVersion` above 1 git does not look at the dates to sort by.
+pub fn leave_out_dates(mut layers: Vec<GraphLayer>, c: Config) { if c.get("commitgraph.generationversion") is .Some(v) { if v != "2" { for g in mut layers { g.offsets = 0 } } } }
+
 /// Whether a commit has more than one parent.
 pub fn GraphLayer.is_merge(g: GraphLayer, i: u64) -> bool { std.bytes.load_u32_be(g.data, g.commits + i * 36 + 24) != GRAPH_NO_PARENT }
 

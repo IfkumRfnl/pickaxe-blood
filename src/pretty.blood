@@ -59,6 +59,8 @@ pub struct Style {
     priv pluses: bool
     /// `--source`
     priv source: bool
+    /// `--parents`
+    priv kin: bool
 }
 
 /// Whether git keeps in mind from which name it has reached a commit. A `%S` in the last user format is enough, even when a named
@@ -80,7 +82,7 @@ pub fn Style.new(config: PrettyConfig) -> Style fails { Unsupported } {
         kind: .Medium, user: [], terminator: false, pretty_given: false,
         abbrev_commit: config.abbrev_commit, abbrev_given: false, tabs: .None, tabs_default: 8,
         date: DateMode.normal(), date_given: false, refs: .Off, refs_given: false,
-        notes: .None, usual_notes: true, nul: false, mailmap: config.mailmap, own_formats: config.own_formats, colours: config.colours.clone(), finds: .None, sides: false, pluses: false, source: false,
+        notes: .None, usual_notes: true, nul: false, mailmap: config.mailmap, own_formats: config.own_formats, colours: config.colours.clone(), finds: .None, sides: false, pluses: false, source: false, kin: false,
     }
     if config.pretty is .Some(v) { s.pretty(v)? }
     if config.date is .Some(v) { s.date = s.date_mode(v)? }
@@ -142,6 +144,9 @@ pub fn Style.option(mut s: Style, arg: [u8]) -> bool fails { Unsupported } {
     }
     false
 }
+
+/// Whether a commit has a mark in front of its id. A graph would draw it instead of its star.
+pub fn Style.has_marks(s: Style) -> bool { s.sides || s.pluses }
 
 /// Whether git marks in colours what a filter has found: not in formats that pick single fields, nor in subjects.
 pub fn Style.shows_finds(s: Style) -> bool { s.colours.are_on() && !(s.kind is .User | .Oneline) }
@@ -345,6 +350,8 @@ pub struct Format {
     priv sides: bool
     priv pluses: bool
     priv sources: bool
+    /// The ids of the parents stand beside that of the commit.
+    priv kin: bool
 }
 
 /// What this format needs to know of each commit.
@@ -387,7 +394,7 @@ pub fn Format.compile(s: Style) -> Format fails { Unsupported } {
         refs: s.refs, notes: false, has_notes: false, mailmap: false,
         wants: Wants { raw: false, oid_short: false, tree_short: false, parent_shorts: false, parents: false, refs: false },
         ops: [], pads: [], wraps: [], ref_texts: [], trailers: [], trailer_rules: TrailerRules.usual(), pool: std.bytes.Bytes.new(), colours: s.colours.clone(), coloured: s.colours.are_on(), auto: false,
-        header: false, message: false, body: false, blank: false, finds: if s.shows_finds() { s.finds.clone() } else { .None }, sides: s.sides, pluses: s.pluses, sources: s.asks_source(),
+        header: false, message: false, body: false, blank: false, finds: if s.shows_finds() { s.finds.clone() } else { .None }, sides: s.sides, pluses: s.pluses, sources: s.asks_source(), kin: s.kin,
     }
     if s.date.needs_zone() && !(std.os.target() is .Linux | .MacOs) { fail Unsupported { what: "local dates on this system" } }
     // git looks for `%N` in the last user format, even when a named one is in use by now.
@@ -437,7 +444,7 @@ pub fn Format.compile(s: Style) -> Format fails { Unsupported } {
     f.mailmap = s.mailmap && !(f.kind is .Raw | .Oneline)
     f.wants.raw = true
     f.wants.oid_short = f.abbrev_commit
-    f.wants.parents = !(f.kind is .Raw | .Oneline)
+    f.wants.parents = !(f.kind is .Raw | .Oneline) || f.kin
     f.wants.parent_shorts = f.wants.parents
     f.wants.refs = !(f.refs is .Off)
     f
@@ -1005,6 +1012,14 @@ pub fn Printer.commit(mut p: Printer, f: Format, c: Commit, people: Mailmap, dif
     if c.joined { out.push_byte(f.end) } else if diff && !(f.kind is .Oneline) { out.push_str(if dashes { "---\n" } else { "\n" }) }
 }
 
+/// The same with nothing around it, for a graph, which draws its lines on the left of each line. Answers where the text ends that stands
+/// beside the commit itself, if there is more to come below, or `out.len()`.
+pub fn Printer.bare(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut out: std.bytes.Bytes) -> u64 needs { std.sys.Clock } fails { NeedsGit } {
+    if f.kind is .User { p.user(f, c, people, mut out)?; return out.len() }
+    p.named(f, c, people, mut out)?
+    if f.kind is .Oneline { out.len() } else { std.bytes.find_byte(out, 0, out.len(), '\n') }
+}
+
 /// The object as git's C strings see it: up to the first NUL.
 @inline
 priv fn pretty_message(raw: [u8]) -> [u8] from { raw } { raw[0..std.bytes.find_byte(raw, 0, raw.len(), 0)] }
@@ -1038,6 +1053,7 @@ priv fn Printer.named(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut
     if !oneline { out.push_str("commit ") }
     if f.sides || f.pluses { out.push_byte(if f.sides { c.mark } else { '+' }); out.push_byte(' ') }
     pretty_push_oid(mut out, c.oid, if f.abbrev_commit { c.oid_short } else { 0 })
+    if f.kin { pretty_push_parents(mut out, c, f.abbrev_commit, true)? }
     if c.from.len() > 0 {
         out.push_str(" (from ")
         pretty_push_oid(mut out, c.from, if f.abbrev_commit { c.from_short } else { 0 })

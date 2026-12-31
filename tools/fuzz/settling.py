@@ -176,7 +176,7 @@ def build(rng, root, git, loose=False):
     return repo
 
 
-def question(rng, n):
+def question(rng, n, *_):
     look = rng.choice(["-Sfoo", "-Sfoo", "-Gfoo", "-Gfoo", "-Gfoo$", "-Sfoo x", "-Sbar", "-G^x", "-G}", "-Gfoo.*foo", "-Gfoo.", "-Gf[^x]*foo", "-SFOO", "-GFOO", "-G^$", "-G.", "-Sfoo\nfoo"])
     more = ["-n%d" % rng.choice([1, 1, 2, 3, 5, 9, 60])] if rng.random() < 0.9 else []
     for _ in range(rng.choice([0, 0, 0, 1, 2])):
