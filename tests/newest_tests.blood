@@ -266,10 +266,11 @@ test "stake: the look for a few hits goes on while what is missing costs less th
     for found in 0u64..9 { assert s.now(found + 1, 10) >= s.now(found, 10) && s.now(found, 10) <= price * 2 }
     assert s.now(4, 4) <= price * 2
     // The rarer it is the sooner the index has its turn, and for a rare text all but at once.
-    assert Stake.first_few(half, false, z).now(0, 1) < s.now(0, 1) && Stake.first_few(half, false, z).now(0, 10) < price / 20
+    assert Stake.first_few(half, false, z).now(0, 1) < s.now(0, 1) && Stake.first_few(half, false, z).now(0, 10) < price / 12
     assert Stake.first_few(rare, false, z).now(0, 1) < price / 400
-    // Whoever wants more hits is worth less of a look for the first one.
-    assert Stake.first_few(half, false, z).now(0, 9) < Stake.first_few(half, false, z).now(0, 4)
+    // Whoever wants more hits is worth less of a look, but not for the first one.
+    let h = Stake.first_few(half, false, z)
+    assert h.now(0, 9) < h.now(0, 1) && h.now(0, 9) == h.now(0, 20) && h.now(1, 100) < h.now(0, 100)
     // To compare lines takes the index longer, and few files take it less than many.
     assert Stake.first_few(common, true, z).now(0, 3) > s.now(0, 3)
     assert Stake.first_few_under(common, true, z).now(1, 3) < Stake.first_few_under(common, false, z).now(1, 3)

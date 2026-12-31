@@ -19,9 +19,9 @@ pub const ENDLESS: u64 = 20
 /// one is expected before `most` bytes, a part of what the other way costs.
 ///
 /// With a `price`, what the other way costs, another rule holds: what has been spent on the hits so far says what those cost that are
-/// still missing, and the look goes on as long as that is less than a quarter more than the price. It ends at twice the price in any case,
+/// still missing, and the look goes on as long as that is less than one and a half times the price. It ends at twice the price in any case,
 /// and `least` may be spent for a single hit, half of that for four, and a third for nine: a hit may be nearer than anybody would guess,
-/// and then git has it at once.
+/// and then git has it at once. For the first one it is never less than three fifths, as somebody may be waiting for that alone.
 @derive(Copy)
 pub struct Stake { base: u64, most: u64, gap: u64, price: u64 = 0, least: u64 = 0 }
 
@@ -29,9 +29,10 @@ pub struct Stake { base: u64, most: u64, gap: u64, price: u64 = 0, least: u64 = 
 pub fn Stake.now(b: Stake, found: u64, wanted: u64) -> u64 {
     if b.price > 0 {
         let left = std.num.max(wanted, found + 1) - found
-        let far = std.num.min(b.price / 4 * 5 / left * (found + 1), b.price * 2)
+        let far = std.num.min(b.price / 2 * 3 / left * (found + 1), b.price * 2)
         let gap = b.gap / (found + 1)
-        return std.num.max(std.num.max(b.base, b.least / root_of(wanted)), if far > gap { far - gap } else { 0 })
+        let few = std.num.max(b.least / root_of(wanted), if found == 0 { b.least / 5 * 3 } else { 0 })
+        return std.num.max(std.num.max(b.base, few), if far > gap { far - gap } else { 0 })
     }
     let far = b.most / std.num.max(wanted, 1) * (found + 1)
     // What was taken for granted before the first hit counts for less and less.
@@ -61,7 +62,7 @@ pub fn Stake.of(w: Weight, bet: u64) -> Stake {
 /// For the first few hits in the whole history. For `-G` the other way costs about twice as much, as it has to compare `lines`.
 pub fn Stake.first_few(w: Weight, lines: bool, z: Sizes) -> Stake {
     let there = w.price_of_all(w.commits, false) / 100 * z.price * (if lines { 2 } else { 1 })
-    Stake.against(there, w.part, 100, there / 4, z)
+    Stake.against(there, w.part, 50, there / 4, z)
 }
 
 /// The same under some paths. `narrow`: they have few files, which the index is all the quicker at. But in a small repository git has a
@@ -78,8 +79,8 @@ pub fn Stake.first_few_under(w: Weight, narrow: bool, z: Sizes) -> Stake {
 /// changes, it is not far away in a large repository either. `least`: for a single hit of a text that is in all blocks, and less for one
 /// that fewer of them may hold.
 priv fn Stake.against(price: u64, part: u64, doubt: u64, least: u64, z: Sizes) -> Stake {
-    let part = std.num.clamp(part, 1, 100)
-    Stake { base: 0, most: 0, gap: std.num.min(price / 10_000 * doubt * (10_000 / part - 90), z.bet * 20_000 / part / part), price: std.num.max(price, 1), least: least / 100 * part }
+    let some = std.num.clamp(part, 1, 100)
+    Stake { base: 0, most: 0, gap: std.num.min(price / 10_000 * doubt * (10_000 / some - 90), z.bet * 20_000 / some / some), price: std.num.max(price, 1), least: least / 100 * some }
 }
 
 /// In less than so many percent of the blocks of the index a text is a rare one.
@@ -89,11 +90,13 @@ pub const RARE: u64 = 15
 pub fn Stake.at_least(s: Stake, base: u64) -> Stake { let t = s; t.base = std.num.max(s.base, base); t }
 
 /// For a search that wants all hits: hardly anything of what is to come. What is found out counts for the rest of
-/// it as well, unless that writes an index, which is why there may be more without one.
-pub fn Stake.small(st: Store, writes: bool) -> Stake {
+/// it as well, unless that writes an index, which is why there may be more without one. `slow`: no commit-graph, so the other way
+/// first lists the whole history, and prints nothing until then.
+pub fn Stake.small(st: Store, writes: bool, slow: bool) -> Stake {
     let packs = st.packed()
     // A few milliseconds are always worth it.
-    Stake { base: packs / 40 + st.sizes.look / 2, most: if writes { packs / 8 } else { packs / 2 } + st.sizes.bet * 2, gap: packs / 200 }
+    let base = std.num.max(packs / 40 + st.sizes.look / 2, if slow { std.num.min(st.objects() * UNKNOWN / 1600 * st.sizes.price, st.sizes.bet * 5) } else { 0 })
+    Stake { base, most: if writes { packs / 8 } else { packs / 2 } + st.sizes.bet * 2, gap: packs / 200 }
 }
 
 /// The same with an index, for a common text: a part of what it takes to load the tables, which is what the first hit
@@ -116,6 +119,11 @@ priv fn share(there: u64, slow: bool, z: Sizes) -> (u64, u64) {
 /// commit, and it has to be unpacked, and its trees, to see whether it changes anything under the limits. Git finds what is near before
 /// that is done, so a third of it is always worth a look.
 const UNKNOWN: u64 = 1_000
+
+/// What a stretch of the history is worth that is searched without an index. The other way has to list the whole history first where there
+/// is no commit-graph, and then compares the stretch as this look does. But it leaves an index, which makes the next search a quick one, so
+/// a long stretch is for that way.
+pub fn Store.without_index(st: Store, slow: bool) -> u64 { st.packed() / 8 + (if slow { st.objects() * UNKNOWN / 8 } else { 0 }) }
 
 /// For a search in a few files. The direct way goes on where the look ends, so nothing is lost with it. `spent`: what the first
 /// commits have cost already, and `w`: what the index says, if there is one.
@@ -148,7 +156,11 @@ pub fn Weight.price_of_all(w: Weight, commits: u64, limited: bool) -> u64 {
 /// What may be spent on so many commits to compare all of them, if that is likely to cost less than the index. What they really cost
 /// comes out on the way, and several cores share it.
 pub fn Weight.room_for(w: Weight, commits: u64, limited: bool, percent: u64) -> Option<u64> {
-    let there = w.price_of_all(commits, limited) / 100 * percent
+    room_within(w.price_of_all(commits, limited) / 100 * percent, commits, limited)
+}
+
+/// The same where the other way costs `there`.
+pub fn room_within(there: u64, commits: u64, limited: bool) -> Option<u64> {
     // Under path limits the look has compared folders to get to them, so there is less to gain.
     if commits * EACH * (if limited { 2 } else { 1 }) <= there { .Some(there * 3) } else { .None }
 }
@@ -187,7 +199,7 @@ pub fn Stake.ask(st: Store, weight: Option<Weight>, all: bool, wanted: u64, limi
             // For the first few hits, if they are near. All others are quicker to find on the ways that come after this.
             Stake { base: std.num.min(std.num.min(s.base, st.sizes.bet), there / 8), most: std.num.min(s.most, std.num.max(there / 4, st.sizes.bet * 2)), gap: s.gap }
         },
-        .None => if all { Stake.small(st, writes && !limited) } else if limited && slow {
+        .None => if all { Stake.small(st, writes && !limited, slow) } else if limited && slow {
             let there = st.objects() * UNKNOWN / 100 * st.sizes.price
             Stake { base: std.num.max(packs / 16, there / 3), most: std.num.max(packs / 2, there) + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) }
         } else { Stake { base: packs / 16, most: packs / 2 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) } },

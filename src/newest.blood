@@ -582,6 +582,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     // enough. So they come first, whatever the text is. They are never enough for whoever wants all hits.
     let asked = way == "newest" || (q.reverse && !endless)
     let stretch = question.is_stretch()
+    let unknown = st.without_index(graph.len() == 0)
     let stake = if asked { Stake { base: std.u64.MAX / 4, most: 0, gap: 0 } } else { Stake { base: l.work() + std.num.min(st.sizes.glance, 100_000 + st.packed() / 1000), most: 0, gap: 0 } }
     let within: Option<u64> = .None
     let over = false
@@ -620,25 +621,27 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         // In a few files the direct way is the quickest of all where the graph has filters for paths, and otherwise mostly the index is.
         if !endless && question.sieve is .None && !(narrow && l.commits.filter is .Some(_)) { if weight is .Some(w) { stake = if question.limits.is_empty() { Stake.first_few(w, q.look == .Lines, st.sizes) } else { Stake.first_few_under(w, narrow, st.sizes) } } }
         // The index has the first hits of a common text after some tens of milliseconds, and a glance may have one after two or three.
-        if endless && !stretch && question.sieve is .None && question.limits.is_empty() && !store.home.is_empty() && (st.packed() < st.sizes.vast || stake.base == 0) {
-            stake = Stake { base: 0, most: 0, gap: 0 }
-            if weight is .Some(w) { if w.some >= w.total / 2 && w.price_of_all(w.commits, false) / 100 * st.sizes.price >= st.sizes.glance * 100 { stake = Stake { base: l.work() + st.sizes.glance, most: 0, gap: 0 } } }
-        }
+        if weight is .Some(w) { if endless && !stretch && question.sieve is .None && question.limits.is_empty() && (st.packed() < st.sizes.vast || stake.base == 0) {
+            let there = w.price_of_all(w.commits, false) / 100 * st.sizes.price
+            // A patch or two fill the screen, so the first hit is worth as much as if only a few were wanted.
+            let some = if q.shape.patch { std.num.max(Stake.first_few(w, q.look == .Lines, st.sizes).now(0, ENDLESS), st.sizes.glance) } else { st.sizes.glance }
+            stake = Stake { base: if w.some >= w.total / 2 && there >= st.sizes.glance * 100 { l.work() + some } else { 0 }, most: 0, gap: 0 }
+        } }
         asked = true
         // A stretch of the history whose commits are compared for less than the index costs. Where something is excluded, all of them are
         // known as soon as the first is.
-        if stretch && !narrow && (endless || question.limits.is_empty()) { if weight is .Some(w) {
+        if stretch && !narrow && (endless || question.limits.is_empty()) {
             // Where nothing is excluded each commit has to be read for that, and the first few hits of a common text are found before.
             later = question.limits.is_empty() && !endless && !l.walk.limited && stake.now(0, wanted) >= LEAST
-            if !later { if l.room_to_the_end(w, st.sizes.price, q.skip) is .Some(room) {
+            if !later { if l.room_to_the_end(weight, unknown, st.sizes.price, q.skip) is .Some(room) {
                 stake = stake.at_least(l.work() + room)
                 short = true
-            } else if !question.limits.is_empty() && l.front.at >= l.queue.len() {
+            } else if weight is .Some(w) { if !question.limits.is_empty() && l.front.at >= l.queue.len() {
                 // It is a long one, and nothing is there to compare yet. That is only worth going on with for a common text.
                 if w.some < w.total / 2 { l.stuck = true }
                 stake = Stake { base: stake.base, most: stake.most / 3 * 2, gap: stake.gap }
-            } }
-        } }
+            } } }
+        }
         // Where the messages leave little to compare, this look is the shorter way to the very end.
         if question.sieve is .Some(_) {
             let there = if weight is .Some(w) { (if question.limits.is_empty() { w.price_of_all(w.commits, false) } else { w.worth() }) / 100 * st.sizes.price } else { st.packed() }
@@ -658,11 +661,11 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         }
         watch.lap(if narrow { "a look at the limits" } else { "asking the filter" })
         // Where even the first commits take long to list, a rare text is better left to the index.
-        // The first few may have been all that it is worth. Then nobody has to be woken.
-        let spent = stake.price > 0 && l.waiting == 0 && stake.now(l.found(finder, shower), wanted) <= l.work()
-        if l.stuck || spent || stake.now(0, wanted) == 0 || (question.tip_flags.len() > 100 && !narrow && stake.now(0, wanted) < st.sizes.look) { l.stuck = true; break }
+        if l.stuck || stake.now(0, wanted) == 0 || (question.tip_flags.len() > 100 && !narrow && stake.now(0, wanted) < st.sizes.look) { l.stuck = true; break }
     }
     if over || (!l.stuck && l.is_through()) { return if l.end(over, q, question, style, place, st, names, from, finder, shower, mut shows, mut r, mut sink, mut watch)? is .Some(code) { .Done { code } } else { .Nothing } }
+    // The first few may have been all that it is worth. Then nobody has to be woken.
+    if !later && l.waiting == 0 && stake.now(l.found(finder, shower), wanted) <= l.work() { l.stuck = true }
     // With an index the other way takes over soon. All hits of -G take it several times as long as those of -S, so there
     // the look may go on for longer. And the direct way is quicker at many hits than this one.
     let most_hits: u64 = if !endless || short { std.u64.MAX } else if !question.limits.is_empty() { ENDLESS / 4 } else if store.home.is_empty() { std.u64.MAX } else if q.look == .Lines { ENDLESS + 10 } else { ENDLESS / 2 }
@@ -683,8 +686,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
             .Over => {
                 if !later || l.stuck || l.broken { break }
                 later = false
-                let .Some(w) = known.weight else { break }
-                let .Some(room) = l.room_to_the_end(w, st.sizes.price, q.skip) else { break }
+                let .Some(room) = l.room_to_the_end(known.weight, unknown, st.sizes.price, q.skip) else { break }
                 stake = stake.at_least(l.work() + room)
             },
             .Complete => { crew.send_home(st); return if l.end(true, q, question, style, place, st, names, from, finder, shower, mut shows, mut r, mut sink, mut watch)? is .Some(code) { .Done { code } } else { .Nothing } },
@@ -717,15 +719,17 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
 /// What may be unpacked of folders to find out whether a stretch of the history is a short one.
 const IN_FOLDERS: u64 = 3_300_000
 
-/// Lists a stretch of the history, as far as that is worth it, and says what may be unpacked to compare all of it, if that costs less than the index.
-priv fn Newest.room_to_the_end(mut l: Newest, w: Weight, percent: u64, skip: i64) -> Option<u64> needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
+/// Lists a stretch of the history, as far as that is worth it, and says what may be unpacked to compare all of it, if that costs less than the
+/// index, or less than `unknown` where there is none.
+priv fn Newest.room_to_the_end(mut l: Newest, weight: Option<Weight>, unknown: u64, percent: u64, skip: i64) -> Option<u64> needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
     let limited = l.commits.has_limits()
-    let there = w.price_of_all(1_000, limited) / 100 * percent
+    let there = if weight is .Some(w) { w.price_of_all(1_000, limited) } else { unknown } / 100 * percent
     // Under path limits each step compares folders. A few milliseconds of that are enough to see whether it is a short stretch.
-    let most = if limited { std.num.min(there / 8, IN_FOLDERS) } else { there / 16 }
+    let most = if limited { std.num.min(there / 8, IN_FOLDERS) } else if weight is .Some(_) { there / 16 } else { there / 4 }
     l.fill(l.front.at + there / EACH + 1, l.work() + most, skip, .None)
     if !l.ended || l.broken { return .None }
-    w.room_for(l.queue.len() - l.front.at, limited, percent)
+    let commits = l.queue.len() - l.front.at
+    if weight is .Some(w) { w.room_for(commits, limited, percent) } else { room_within(there, commits, limited) }
 }
 
 /// How many files are under the path limits at the first commit to start from, if they are few.
