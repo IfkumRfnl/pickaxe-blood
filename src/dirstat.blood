@@ -21,10 +21,14 @@ pub fn Folders.join(mut f: Folders, o: Folders) {
 
 priv fn Folders.name(f: Folders, k: u64) -> [u8] { f.names[f.files[k].0.to_u64()..f.files[k].1.to_u64()] }
 
+/// How far git counts here: in an `unsigned long`, which has 32 bits on Windows. A folder with more than 4 MB of changes comes out too small
+/// there, or is not shown at all, as git multiplies by a thousand first.
+priv fn widest() -> u64 { if std.os.target() is .Windows { 0xffff_ffff } else { std.u64.MAX } }
+
 /// Appends the lines for the folders.
 pub fn Folders.print(f: Folders, d: Details, mut out: std.bytes.Bytes) {
     let all: u64 = 0
-    for x in f.files { all += x.2 }
+    for x in f.files { all = (all + x.2) & widest() }
     // Files that only moved have not changed.
     if all == 0 { return }
     let s = Folders { names: f.names.clone(), files: f.files.clone() }
@@ -45,16 +49,16 @@ priv fn Folders.gather(f: Folders, mut at: u64, d: Details, all: u64, first: u64
         if !starts_with_at(name, 0, base) { break }
         let slash = std.bytes.find_byte(name, len, name.len(), '/')
         if slash < name.len() {
-            sum += f.gather(mut at, d, all, at, slash + 1, mut out)
+            sum = (sum + f.gather(mut at, d, all, at, slash + 1, mut out)) & widest()
             sources += 1
         } else {
-            sum += f.files[at].2
+            sum = (sum + f.files[at].2) & widest()
             at += 1
             sources += 2
         }
     }
     if len == 0 || sources == 1 || sum == 0 { return sum }
-    let part = sum * 1000 / all
+    let part = ((sum * 1000) & widest()) / all
     if part < d.least { return sum }
     if part < 1000 { out.push_byte(' ') }
     if part < 100 { out.push_byte(' ') }

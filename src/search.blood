@@ -491,8 +491,13 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     if q.max_count == 0 && q.git_does.is_empty() { return 0 }
 
     // Merges have no diff of their own, except with --first-parent.
+    let any = commits.len() > 0
     commits.retain { c => trail.has_diff(h, c, walk.merges) }
-    if commits.len() == 0 && q.git_does.is_empty() { return 0 }
+    if commits.len() == 0 && q.git_does.is_empty() {
+        // git reads the pattern for a commit that changes nothing here as well, and stops if it is none.
+        if any { let _ = make_probe(q, st.sizes)? }
+        return 0
+    }
     if commits.len() == 0 { fail Handoff { why: "there is no commit to look at" } }
     if q.shape.more.says { sink.told.looked = own_oid(h.commits.id(commits[commits.len() - 1].to_u64())) }
 

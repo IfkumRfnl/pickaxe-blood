@@ -132,7 +132,15 @@ priv fn git_from(args: [str], sent: u64, sum: u64, vars: Option<Vec<str>>, befor
         }
         if !same || seen < sent { child.abort(); return .None }
         let end = std.sys.IoChild.close(move child)?
-        std.sys.Stdio.write_err_bytes(end.stderr) ?? ()
+        let said: [u8] = end.stderr
+        // git would have ended where the room did. This one went on, and what it died of later is not to be told.
+        if gone {
+            let last = said.len()
+            if last > 0 { last -= 1 }
+            while last > 0 && said[last - 1] != '\n' { last -= 1 }
+            if starts_with_at(said, last, "fatal: ") { said = said[0..last] }
+        }
+        std.sys.Stdio.write_err_bytes(said) ?? ()
         // Git may be done with all of it by now, and content.
         if !failure.is_empty() { std.sys.Stdio.eprintln(failure); return .Some(128) }
         .Some(match end.status { .Code { code } => code, .Signal { number } => 128 + number, .Unknown => 128 })
