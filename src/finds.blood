@@ -1,0 +1,73 @@
+/// In colours git marks what `--author`, `--committer` and `--grep` have found: the people, and the lines of the message. For texts
+/// without operators the places are easy to tell: the first one from the left, and the longest where two begin together, as in git's
+/// `append_line_with_color` and `grep_next_match`. Where a pattern has operators git prints the commits.
+namespace pickaxe
+
+priv struct MarkedText { field: Field, text: Vec<u8> }
+
+pub struct Finds {
+    priv texts: Vec<MarkedText>
+    priv fold: bool
+    /// What a character is in this locale is known, so that no byte of ASCII is a part of another one.
+    pub sure: bool
+}
+
+/// What a filter finds, or nothing when it has a pattern that is no plain text.
+pub fn Wish.finds(w: Wish) -> Option<Finds> {
+    let m = Finds { texts: [], fold: w.fold, sure: false }
+    for p in w.patterns {
+        let text = std.bytes.of_str(p.1)
+        if text.any({ c => c >= 128 || c == '\n' || (is_special(c) && w.syntax != .Fixed) }) { return .None }
+        m.texts.push(MarkedText { field: p.0, text: move text })
+    }
+    .Some(move m)
+}
+
+/// Where the text stands in the line from `at` on.
+priv fn Finds.find(m: Finds, line: [u8], at: u64, text: [u8]) -> Option<u64> {
+    if !m.fold { let i = std.bytes.find(line, at, line.len(), text); return if i < line.len() || (text.len() == 0 && at <= line.len()) { .Some(i) } else { .None } }
+    for i in at..line.len() {
+        if line.len() - i < text.len() { return .None }
+        if same_text(line[i..i + text.len()], text, true) { return .Some(i) }
+    }
+    .None
+}
+
+/// The next place in the line that a pattern for this field has found.
+priv fn Finds.next(m: Finds, line: [u8], at: u64, field: Field) -> Option<(u64, u64)> {
+    if at >= line.len() { return .None }
+    let best: Option<(u64, u64)> = .None
+    for t in m.texts {
+        if t.field != field { continue }
+        let .Some(i) = m.find(line, at, t.text) else { continue }
+        let end = i + t.text.len()
+        if best is .Some(b) { if i > b.0 || (i == b.0 && end < b.1) { continue } }
+        best = .Some((i, end))
+    }
+    best
+}
+
+/// Appends a line, or a part of one that git looks at on its own.
+pub fn Finds.push(m: Finds, mut out: std.bytes.Bytes, line: [u8], field: Field, k: Colours) fails { NeedsGit } {
+    if line.any({ c => c >= 128 }) {
+        // To some libraries the sign for kelvin is a `k` and the long s an `s`.
+        let odd = !m.sure || (try std.text.from_utf8_slice(line)) is .Err(_)
+            || (m.fold && (std.bytes.find(line, 0, line.len(), b"\xe2\x84\xaa") < line.len() || std.bytes.find(line, 0, line.len(), b"\xc5\xbf") < line.len()))
+        if odd { fail NeedsGit { why: "a mark in a line that locales read in different ways" } }
+    }
+    let at: u64 = 0
+    while m.next(line, at, field) is .Some(x) {
+        // An empty one is no reason to go on.
+        if x.0 == x.1 { break }
+        push_coloured(mut out, k.around, line[at..x.0])
+        push_coloured(mut out, k.found, line[x.0..x.1])
+        at = x.1
+    }
+    if at == 0 { out.push_bytes(line) } else { push_coloured(mut out, k.around, line[at..]) }
+}
+
+priv fn push_coloured(mut out: std.bytes.Bytes, colour: str, text: [u8]) {
+    out.push_str(colour)
+    out.push_bytes(text)
+    if !colour.is_empty() { out.push_str(RESET) }
+}

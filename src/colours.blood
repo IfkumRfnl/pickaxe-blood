@@ -35,6 +35,9 @@ pub struct Colours {
     pub head: str = "\x1b[1;36m"
     pub grafted: str = "\x1b[1;34m"
     pub none: str = RESET
+    /// `color.grep.*`: what a filter has found in a message, and the rest of that line.
+    pub found: str = "\x1b[1;31m"
+    pub around: str = ""
 }
 
 /// Whether there are any.
@@ -65,6 +68,8 @@ pub fn Colours.read(c: Config) -> Colours needs { std.sys.Env } fails { Handoff 
         else if key.starts_with("color.diff.") { k.set_diff(key[11..], v)? }
         else if key.starts_with("diff.color.") { k.set_diff(key[11..], v)? }
         else if key.starts_with("color.decorate.") { k.set_names(key[15..], v)? }
+        else if key == "color.grep.match" || key == "color.grep.matchselected" { k.found = sequence_of(v)? }
+        else if key == "color.grep.selected" { k.around = sequence_of(v)? }
     }
     k.when = diff ?? ui
     if pager && shows {

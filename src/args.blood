@@ -216,8 +216,12 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     q.shape.nul = style.nul
     q.shape.settle()?
     q.wish.fold = q.fold
-    // git marks in colours what it has found there, so then it prints. Otherwise it need not look again.
-    if !q.wish.is_empty() && style.colours.are_on() { for a in q.wish.args { q.show_args.push(a.clone()) }; if q.git_does.is_empty() { q.git_does = q.wish.args[0].clone() } }
+    // git marks in colours what it has found there. Otherwise it need not look again.
+    if !q.wish.is_empty() && style.shows_finds() {
+        style.finds = q.wish.finds()
+        for a in q.wish.args { q.show_args.push(a.clone()) }
+        if style.finds is .None && q.git_does.is_empty() { q.git_does = q.wish.args[0].clone() }
+    }
     if q.shape.patch && !about_patches.is_empty() && q.git_does.is_empty() { q.git_does = about_patches }
     q.git_colours = q.git_does.is_empty() && q.shape.patch && q.shape.moved && style.colours.are_on()
     // Whatever git is to print, it looks at the files of each commit once more by its own rules.

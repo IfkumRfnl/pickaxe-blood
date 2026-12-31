@@ -76,6 +76,8 @@ def build(rng, root, git, loose=False):
         os.makedirs(os.path.join(top, d))
     config = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n" + rng.choice(["", "", "", "[diff]\n\trenameLimit = %d\n" % rng.choice([1, 2, 3]), "[diff]\n\trenames = false\n"])
     config += rng.choice([""] * 6 + ["[grep]\n\tpatternType = %s\n" % rng.choice(["basic", "extended", "fixed", "default", "perl"]), "[grep]\n\textendedRegexp = true\n", "[grep]\n\tpatternType = default\n\textendedRegexp = true\n", "[log]\n\tmailmap = false\n"])
+    if rng.random() < 0.15:   # what a filter has found is marked in these
+        config += "[color \"grep\"]\n" + "".join("\t%s = %s\n" % (rng.choice(["match", "matchSelected", "selected", "matchContext", "context"]), rng.choice(["blue", "ul red", "", "normal", "reset"])) for _ in range(rng.randint(1, 3)))
     if rng.random() < 0.1:
         config += "[diff \"up\"]\n\ttextconv = tr a-z A-Z <\n"
     if rng.random() < 0.05:   # notes are searched as well when they are shown
@@ -127,10 +129,10 @@ def question(rng, n):
     for chance, more in ((0.25, [b"-i"]), (0.2, [rng.choice([b"-E", b"-F", b"-P", b"--basic-regexp", b"--extended-regexp", b"--fixed-strings"])]), (0.15, [b"--invert-grep"]), (0.15, [b"--all-match"]), (0.08, [rng.choice([b"--no-mailmap", b"--mailmap"])]),
                          (0.3, [b"--diff-filter=" + rng.choice([b"A", b"D", b"M", b"R", b"T", b"d", b"a", b"AM", b"AD", b"mr", b"Aa", b"A*", b"C", b"m"])]),
                          (0.7, [b"-n%d" % rng.choice([1, 1, 2, 3, 5, 9, 60])]), (0.15, [b"--skip=%d" % rng.randrange(6)]), (0.15, [b"--reverse"]), (0.05, [b"--first-parent"]), (0.04, [b"--no-merges"]), (0.04, [b"--merges", b"--first-parent"]),
-                         (0.05, [b"--pickaxe-all"]), (0.05, [b"--no-renames"]), (0.04, [b"--word-diff"]), (0.03, [b"--color=always"]), (0.03, [b"--since=@%d" % (START + rng.randrange(60))])):
+                         (0.05, [b"--pickaxe-all"]), (0.05, [b"--no-renames"]), (0.04, [b"--word-diff"]), (0.2, [b"--color=always"]), (0.06, [rng.choice([b"--expand-tabs=4", b"--no-expand-tabs", b"--expand-tabs=1"])]), (0.03, [b"--since=@%d" % (START + rng.randrange(60))])):
         if rng.random() < chance:
             a += more
-    a += rng.choice([[b"--format=%h %an %cn"], [b"--format=%h %aN %cE"], [b"--oneline"], [], [b"--format=%H", b"--name-status"], [b"--oneline", b"-p"], [b"--stat"], [b"--format="], [b"--format=", b"--name-only"], [b"--raw"]])
+    a += rng.choice([[b"--format=%h %an %cn"], [b"--format=%h %aN %cE"], [b"--oneline"], [], [b"--format=%H", b"--name-status"], [b"--oneline", b"-p"], [b"--stat"], [b"--format="], [b"--format=", b"--name-only"], [b"--raw"], [b"--pretty=full"], [b"--pretty=fuller"], [b"--pretty=short"], [b"--pretty=raw"], [b"--pretty=medium", b"-s"]])
     rng.shuffle(a)
     # A value that stands alone has to stay behind its option.
     if any(x in (b"--author", b"--committer", b"--grep") for x in a):
