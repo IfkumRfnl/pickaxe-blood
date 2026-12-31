@@ -372,16 +372,35 @@ pub fn Refs.refuse_second_head(rs: Refs) needs { std.sys.Fs } fails { Handoff } 
 pub fn Refs.follow_head(mut rs: Refs) needs { std.sys.Fs } fails { Handoff } { if rs.tip is .None { let t = rs.resolve("HEAD")?; rs.tip = .Some(t) } }
 
 /// Every ref, in git's order, symbolic ones resolved. Refs that lead nowhere are left out.
-pub fn Refs.all(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
-    let loose: Vec<Ref> = []
-    list_loose(rs.common_dir, "refs", mut loose)?
-    if rs.git_dir != rs.common_dir {
-        loose.retain { r => !is_per_worktree(r.name) }
-        list_loose(rs.git_dir, "refs", mut loose)?
-    }
+pub fn Refs.all(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } { rs.under("refs/")? }
+
+/// The same for those whose names begin like that. Where there are thousands of others, nobody looks at them.
+pub fn Refs.under(rs: Refs, start: str) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
+    let folder = if start.starts_with("refs/heads/") { "refs/heads" } else if start.starts_with("refs/tags/") { "refs/tags" } else if start.starts_with("refs/remotes/") { "refs/remotes" } else { "" }
     let p: [u8] = rs.packed
     let at: u64 = 0
-    while at < p.len() {
+    let end = p.len()
+    let loose: Vec<Ref> = []
+    if folder.is_empty() {
+        list_loose(rs.common_dir, "refs", mut loose)?
+        if rs.git_dir != rs.common_dir {
+            loose.retain { r => !is_per_worktree(r.name) }
+            list_loose(rs.git_dir, "refs", mut loose)?
+        }
+    } else {
+        list_loose(rs.common_dir, folder, mut loose)?
+        let head = std.bytes.find_byte(p, 0, p.len(), '\n')
+        // They stand in a row there, if git says that they are in order.
+        if p.len() > 0 && p[0] == '#' && std.bytes.find(p, 0, head, b" sorted ") < head {
+            let what = " $start"
+            let first = std.bytes.find(p, 0, p.len(), what)
+            if first < p.len() && (first < 41 || p[first - 41] != '\n') { fail Handoff { why: "packed-refs is damaged" } }
+            at = if first < p.len() { first - 40 } else { p.len() }
+            end = at
+            while end + 41 + start.len() <= p.len() && (p[end] == '^' || starts_with_at(p, end + 41, start)) { end = std.num.min(std.bytes.find_byte(p, end, p.len(), '\n') + 1, p.len()) }
+        }
+    }
+    while at < end {
         let e = std.bytes.find_byte(p, at, p.len(), '\n')
         if p[at] != '#' && p[at] != '^' {
             if e < at + 42 { fail Handoff { why: "packed-refs is damaged" } }
@@ -404,6 +423,7 @@ pub fn Refs.all(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
         // It does so even when it leads nowhere.
         if r.name == last { continue }
         last = r.name.clone()
+        if !last.starts_with(start) { continue }
         let oid = r.oid
         if !r.target.is_empty() {
             let .Some(o) = rs.resolve(r.name)? else { continue }

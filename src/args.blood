@@ -14,6 +14,13 @@ pub struct RevArg { kind: RevKind, text: str, negated: bool, except: Vec<str> }
 /// Whether `--exclude` leaves out a ref with this name, as git calls it here: a branch by its short name for `--branches`, but not for `--all`.
 pub fn RevArg.is_left_out(a: RevArg, name: str) -> bool { a.except.any { x => wild_match(x, name, false, false) } }
 
+/// How every name begins that fits a pattern.
+pub fn plain_start(pattern: str) -> str {
+    let n: u64 = 0
+    while n < pattern.len() && !is_glob_byte(pattern.byte(n)) { n += 1 }
+    pattern[0..n].clone()
+}
+
 /// The pattern that git makes of the one in `--glob` or `--branches`: without a wildcard it means all that is in that folder.
 pub fn ref_pattern(start: str, text: str) -> str {
     let full = if start == "refs/" && text.starts_with("refs/") { text.clone() } else { "$start$text" }

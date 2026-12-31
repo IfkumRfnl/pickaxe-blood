@@ -168,7 +168,7 @@ class Maker:
         if k == "peel":
             return rng.choice((repo.tags or [b"HEAD"]) + [b"main"]) + rng.choice([b"^{commit}", b"^{}", b"^0", b"^{tree}"])
         if k == "at":
-            return rng.choice([b"@", b"HEAD@{1}", b"main@{0}", b"@{u}", b"@{-1}", b"HEAD@{yesterday}", b"main@{2005-04-08}"])
+            return rng.choice([b"@", b"HEAD@{1}", b"main@{0}", b"@{1}", b"HEAD@{2}^0", b"@{upstream}", b"@{u}", b"@{-1}", b"HEAD@{yesterday}", b"main@{2005-04-08}"])
         if k == "message":
             return rng.choice([b":/Fix", b"HEAD^{/foo}", b":/nothing like this"])
         if k == "other" and repo.others:
@@ -187,8 +187,8 @@ class Maker:
         rng, repo = self.rng, self.repo
         if repo.window and rng.random() < 0.99:
             return [self.short_range()]
-        k = pick(rng, [(40, "none"), (70 if self.saves else 18, "all"), (12, "one"), (10, "range"), (3, "sym"), (4, "not"), (3, "several"), (4, "kind"), (15 if self.saves else 3, "glob"),
-                       (0.6, "exclude"), (0.5, "reflog"), (0.4, "walk"), (0.4, "not_all")])
+        k = pick(rng, [(40, "none"), (70 if self.saves else 18, "all"), (12, "one"), (10, "range"), (6, "sym"), (4, "not"), (3, "several"), (4, "kind"), (15 if self.saves else 3, "glob"),
+                       (4, "around"), (2, "exclude"), (0.5, "reflog"), (0.4, "walk"), (0.4, "not_all")])
         r = self.rev
         if k == "all":
             return [b"--all"]
@@ -197,9 +197,11 @@ class Maker:
         if k == "range":
             return [pick(rng, [(8, r() + b".." + r()), (1, b".." + r()), (3, r() + b"..")])]
         if k == "sym":
-            return [r() + b"..." + r()] + ([rng.choice([b"--left-right", b"--cherry-pick", b"--left-only", b"--cherry-mark", b"--boundary"])] if rng.random() < 0.2 else [])
+            return [r() + b"..." + r()] + ([rng.choice([b"--left-right", b"--cherry-pick", b"--left-only", b"--right-only", b"--cherry-mark", b"--cherry", b"--boundary", b"--source", b"--format=%m %h", b"--format=%h %S"])] if rng.random() < 0.4 else []) + (rng.choice([[b"^" + r()], [b"--not", r()], [r()], [b"--since=@%d" % rng.randrange(1100000000, 1800000000)], [r() + b".." + r()]]) if rng.random() < 0.3 else [])
         if k == "not":
             return rng.choice([[r(), b"^" + r()], [b"^" + r(), r()], [r(), b"--not", r()], [r(), b"^" + r(), b"^" + r()]])
+        if k == "around":
+            return [rng.choice([b"", b"", b"", b"^"]) + r() + rng.choice([b"^!", b"^!", b"^@", b"^-", b"^-1", b"^-2"])] + rng.choice([[], [], [r()], [b"--not", r()], [b"--source"], [b"--all", b"--source"]])
         if k == "several":
             return [r() for _ in range(rng.randint(2, 5))]
         if k == "kind":
@@ -210,7 +212,7 @@ class Maker:
             return [rng.choice([b"--glob=refs/heads/*", b"--glob=heads", b"--glob=refs/snapshots/*", b"--branches=feature/*", b"--branches=t*", b"--tags=v*",
                                 b"--remotes=origin", b"--glob=nothing*", b"--branches=feature", b"--tags=v[01]*", b"--glob=refs/*/ma?n"])]
         if k == "exclude":
-            return [rng.choice([b"--exclude=refs/heads/t*", b"--exclude=refs/snapshots/*", b"--exclude=main"]), rng.choice([b"--all", b"--branches"])]
+            return [rng.choice([b"--exclude=refs/heads/t*", b"--exclude=refs/snapshots/*", b"--exclude=main", b"--exclude=*HEAD", b"--exclude=origin/*", b"--exclude=refs/remotes/*"]), rng.choice([b"--all", b"--branches", b"--remotes", b"--glob=heads", b"--tags"])]
         if k == "reflog":
             return rng.choice([[b"-g"], [b"--reflog"], [b"--walk-reflogs", b"main"]])
         if k == "walk":

@@ -230,8 +230,6 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     let paths: Vec<str> = q.paths.clone()
     let named = Named.new()
     named.keeps_names = q.walk.sources
-    let every: Vec<Ref> = []
-    if q.revs.any({ a => a.kind != .Name }) { every = refs.all()? }
     for n in 0..q.revs.len() {
         let a = q.revs[n]
         let flags: u8 = if a.negated { UNINTERESTING | BOTTOM } else { 0 }
@@ -258,11 +256,11 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
         let first = named.flags.len()
         let start = if a.kind == .Branches { "refs/heads/" } else if a.kind == .Tags { "refs/tags/" } else if a.kind == .Remotes { "refs/remotes/" } else { "refs/" }
         let whole = a.kind == .All || a.kind == .Glob
-        for ref in every {
-            let inside = if a.text.is_empty() { ref.name.starts_with(start) } else { wild_match(a.text, ref.name, false, false) }
-            if !inside || (a.except.len() > 0 && a.is_left_out(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() })) {
-                // Git complains about one that leads to nothing even if it is not asked for.
-                if (inside || !a.text.is_empty()) && st.locate(ref.oid) == 0 { let _ = r.load_oid(st, ref.oid)?; r.tidy() }
+        for ref in refs.under(if a.text.is_empty() { start } else { plain_start(a.text) })? {
+            if !a.text.is_empty() && !wild_match(a.text, ref.name, false, false) { continue }
+            if a.except.len() > 0 && a.is_left_out(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() }) {
+                // Git complains about one that leads to nothing.
+                if st.locate(ref.oid) == 0 { let _ = r.load_oid(st, ref.oid)?; r.tidy() }
                 continue
             }
             if peel_to_commit(mut r, st, ref.oid)? is .Some(c) { named.call(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() }); named.add(c, flags) }
