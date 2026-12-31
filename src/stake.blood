@@ -179,13 +179,16 @@ pub fn room_within(there: u64, commits: u64, limited: bool) -> Option<u64> {
 /// only, so it may cost more than what is only over sooner.
 pub fn Weight.worth(w: Weight) -> u64 { 3_000_000 + w.tables / 10 * 19 + w.some / 16 + w.gaps * 10_000 }
 
-/// What the index says about the texts of a search, if there is one. It is asked once.
+/// What the index says about the texts of a search, if there is one. It is asked once. One that is `slight` says nothing: a search of one
+/// branch leaves it, and it speaks for the newest commits alone. Then the search begins as if there were none, but does not do again what
+/// is in there.
 pub fn Known.weigh(mut k: Known, mut store: IndexFiles, probe: Probe, limited: bool, z: Sizes) -> Option<Weight> needs { std.sys.Fs } {
-    if k.weight is .None {
+    if k.weight is .None && !k.slight {
         store.open(z)
         if store.names.len() > 0 {
             let files = [store.maps[k].view_of() for k in 0..store.names.len()]
-            k.weight = Index.weigh(store.dir, z, store.names, files, probe.texts(), limited, 16_000_000)
+            k.slight = Index.is_slight(store.dir, z, store.names, files)
+            if !k.slight { k.weight = Index.weigh(store.dir, z, store.names, files, probe.texts(), limited, 16_000_000) }
         }
     }
     k.weight

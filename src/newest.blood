@@ -43,9 +43,9 @@ priv fn Apart.job(p: Apart, k: u64) -> Job {
 /// How many commits it has compared under the path limits, how many hits it has met, and how much it has unpacked for that.
 /// `weight`: what the index has said about the text, and `weighed`: the direct way has been given up because the index is the
 /// shorter one. `converted`: the texts of converted files that it has met.
-pub struct Known { ids: Oids, got: Vec<u8>, painted: Vec<([u8; 20], Painted)>, compared: u64, hits: u64, spent: u64, weight: Option<Weight>, weighed: bool, converted: Converted }
+pub struct Known { ids: Oids, got: Vec<u8>, painted: Vec<([u8; 20], Painted)>, compared: u64, hits: u64, spent: u64, weight: Option<Weight>, slight: bool, weighed: bool, converted: Converted }
 
-pub fn Known.new() -> Known { Known { ids: Oids.new(), got: [], painted: [], compared: 0, hits: 0, spent: 0, weight: .None, weighed: false, converted: Converted.new() } }
+pub fn Known.new() -> Known { Known { ids: Oids.new(), got: [], painted: [], compared: 0, hits: 0, spent: 0, weight: .None, slight: false, weighed: false, converted: Converted.new() } }
 
 /// The files of a hit that was printed.
 pub fn Known.picture(k: Known, id: [u8]) -> Option<Painted> {
@@ -554,8 +554,8 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     // common text before that, but not that of a rare one, and not where there are many ends of branches to read for it.
     if q.max_count < 0 && question.limits.is_empty() && !question.is_stretch() && question.sieve is .None && st.packed() < st.sizes.vast && store.is_there() {
         if question.tip_flags.len() > 100 && graph.len() == 0 { return .Nothing }
-        let .Some(w) = known.weigh(mut store, make_probe(q, st.sizes)?, false, st.sizes) else { return .Nothing }
-        if w.some < w.total / 2 { return .Nothing }
+        let weight = known.weigh(mut store, make_probe(q, st.sizes)?, false, st.sizes)
+        if !known.slight { if weight is .Some(w) { if w.some < w.total / 2 { return .Nothing } } else { return .Nothing } }
     }
     let crew = Crew.new(["${st.dirs[from[k]]}/pack/${names[k]}" for k in 0..names.len()])
     // It takes about as long to start git as to find the first hits, so it starts now.

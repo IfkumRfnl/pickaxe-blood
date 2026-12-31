@@ -605,8 +605,6 @@ struct Finder {
     pending: Vec<(u32, BlockRef)>
     /// Which files among them are so large that the index does not keep their text.
     unkept: Vec<bool>
-    /// The commits that were asked about last have been judged.
-    judged: bool
     asked: Vec<bool>
     /// The commits for which blocks are read together with those of the next batch.
     reach: Vec<u32>
@@ -662,7 +660,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
-        whole_records: Records.new(), keep: 0, pending: [], unkept: [], judged: false, asked: [], reach: [], steady: false, covers: (0, 0, 0), last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, lookers: [],
+        whole_records: Records.new(), keep: 0, pending: [], unkept: [], asked: [], reach: [], steady: false, covers: (0, 0, 0), last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, lookers: [],
         writer: Writer.new(dir, if keeps { part_file(dir) } else { "" }, sizes),
     }
 }
@@ -737,8 +735,6 @@ priv fn Finder.go(
     // first line.
     let cuts: u64 = if q.max_count < 0 { 2 } else { MOST_CUTS }
     let asks = st.sizes.asks
-    // So many commits have been judged, so their files have their records.
-    let through: u64 = 0
     while at < commits.len() {
         let end = std.num.min(at + (if at == 0 && early > 0 { early } else { size }), commits.len())
         let cut = if f.unkept.len() > 0 && cuts > 0 && !q.reverse && (q.max_count >= 0 || f.sure < ENDLESS) { f.cover(h, limits)?; f.stops_before_unkept(h, commits, at, end) } else { end }
@@ -767,15 +763,13 @@ priv fn Finder.go(
             if short { cuts -= 1 }
             from += part.len()
             if part.len() == step { step *= 4 }
-            f.judged = false
             let shown = try {
                 if after && has_plenty(shower) { st.is_still_heard()? } else { st.is_heard()? }
                 f.show_some(mut h, mut index, st, q, place, limits, part, workers, mut shower, mut r, mut sink, mut hits, mut watch)?
             }
-            if shown is .Ok(_) || f.judged { through = at - batch.len() + from }
             match move shown {
                 .Ok(enough) => over = enough,
-                // Nobody reads any more, but what has been unpacked until now can still go into the index.
+                // Nobody reads any more, but what has been unpacked until now can still go into the index, and the next search has it there.
                 .Err(e) => { if f.leaves_it_whole(e) { sink.closed = true; over = true } else { fail e } },
             }
             f.reach.clear()
@@ -783,13 +777,6 @@ priv fn Finder.go(
         // `| head -5` has got what it wants, but it takes a moment to go, and the next batch is a long one.
         if !over && (at == early || cut < end) && has_plenty(shower) {
             if (try st.is_still_heard()) is .Err(e) { if f.leaves_it_whole(e) { sink.closed = true; over = true } else { fail e } }
-        }
-        if sink.closed && f.writer.made {
-            // It is worth more than the little that is left to do, where the next search finds most commits in there. A first index with a
-            // few of them would only be in the way of the first look. To one that is there already every commit is a gain.
-            let there = through
-            for c in commits[through..] { if h.done.byte(c.to_u64()) != 0 { there += 1 } }
-            if index.segments.len() == 0 && there * 2 < commits.len() { f.writer.drop_file() }
         }
         if over { break }
         if f.writer.at > limit { f.writer.drop_file() }
@@ -1169,7 +1156,6 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
         if verdicts[i] == .AskGit || f.case.options.loose || unread { f.doubtful.push(batch[i]) } else { f.sure += 1 }
     }
     watch.lap("judging")
-    f.judged = true
     hits
 }
 

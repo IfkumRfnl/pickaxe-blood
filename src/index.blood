@@ -444,6 +444,28 @@ pub struct Weight {
     part: u64
 }
 
+/// Whether it has the files of less than so many percent of the commits that it knows. In a busy project half of them are merges, which it
+/// has none of.
+const SLIGHT: u64 = 20
+
+/// Whether that is so, by a sample. Only how long somebody tries another way depends on it.
+pub fn Index.is_slight(dir: str, sizes: Sizes, names: [str], files: [[u8]]) -> bool {
+    let x = Index.none(dir, sizes)
+    if !x.open_all(names, files) { return false }
+    let (done, all) = (0u64, 0u64)
+    for s in x.segments {
+        let there = s.section(S_DONE)
+        let step = there.len() / 2048 + 1
+        let k: u64 = 0
+        while k < there.len() { if there[k] != 0 { done += step }; k += step }
+        all += there.len()
+        // What was found out later is in later segments.
+        let late = s.section(S_LATE_COMMITS)
+        for i in 0..late.len() / 16 { if nth(late, i * 4 + 3) != 0 { done += 1 } }
+    }
+    done * 100 < all * SLIGHT
+}
+
 /// Finds out how common a text is. `.None` when the index is damaged. Takes nothing else into memory, and stops once `plenty` have
 /// come together: then the rest is likely to be like what was seen. That is counted for ordinary texts and for large files on their
 /// own, as a repository may begin with a gigabyte of models and none of its words in them.

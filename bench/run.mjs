@@ -40,7 +40,8 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
   const all = searches(repo, cwd, data);
   const pick = (names) => Object.fromEntries(Object.entries(all).filter(([n]) => names.includes(n)));
   const whole = ["common", "rare", "absent", "recent", "regex", "folder"];
-  // The usual setup of someone who has searched nothing but single files here so far: there is no index.
+  // The usual setup of someone who has searched nothing but single files, folders and branches here so far. A search of a branch may leave a
+  // small index of its commits.
   const bare = { ...env, PICKAXE_CACHE_DIR: path.join(data, "cache", "bare") };
   spawnSync(exe, ["log", "-1", "-Sx", "--", all.file.at(-1)], { cwd, env: bare });
   const paths = (name, searches) => ({ name: `${name}, `, searches, rounds: [15, repo.snapshots ? 5 : 15], modes: [{ workload: "no index", env: bare }, { workload: "with index", env: withIndex }] });
@@ -83,7 +84,7 @@ benchPrograms({
     "git runs with core.deltaBaseCacheLimit=2g, which makes it 18% faster on git/git than its default",
     "packed into one pack, with a commit-graph that has changed-path filters, everything in the page cache",
     "first: the index does not exist, and building and saving it counts. later: it does",
-    "one file, small folder: without any index, and with the one that a search of the whole history has left",
+    "a part of it, one file, small folder: with no more of an index than these searches leave themselves, which is none or a small one of the newest commits, and with the one that a search of the whole history has left",
     "newest five: the common word with -n5, once with -S and once with -G",
     "a part of it: the common word in the newest 200 commits, in the last 30 days, and its newest five hits by one author and with a word in the message",
     "a workload of several searches is their geometric mean",

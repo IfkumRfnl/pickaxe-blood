@@ -6,6 +6,7 @@
 //
 // With BUSY=4 that many programs keep a core busy all the while, as on a computer where others are at work. Then each search runs
 // eleven times, and the table shows the median and the ninth: a program that waits for a helper without a core has a long tail.
+// ONLY=express,git picks repositories, and RARE=0 leaves out the rare word, for which git needs minutes in the large ones.
 import { spawn, spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import path from "node:path";
@@ -59,6 +60,7 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
   };
   const rows = [];
   for (const [name, args] of Object.entries(kinds)) {
+    if (name.startsWith("rare") && process.env.RARE === "0") continue;
     let hits = Infinity;
     for (const [i, n] of [1, 5, 20].entries()) {
       // With fewer hits than were wanted before, every larger limit is the same search.
