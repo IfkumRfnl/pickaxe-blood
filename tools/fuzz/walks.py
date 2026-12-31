@@ -95,16 +95,16 @@ def build(rng, root, git):
         os.makedirs(os.path.join(top, d))
     refs = ["%s refs/heads/t%d\n" % (c, i) for i, c in enumerate(commits)]
     # Few tags and remote branches, for the patterns: some of them tags of tags, and one of a file.
-    for i in rng.sample(range(count), min(count, rng.choice([0, 0, 3, 9]))):
+    for i in rng.sample(range(count), min(count, rng.choice([0, 0, 3, 9, 30]))):
         at = commits[i]
         for _ in range(rng.choice([0, 1, 1, 2])):
             at = s.put(b"tag", b"object " + at.encode() + (b"\ntype commit" if at == commits[i] else b"\ntype tag") + b"\ntag v%d\ntagger T <t@example.com> %d +0000\n\nx\n" % (i, START + i))
         name = rng.choice(["refs/tags/v%d", "refs/tags/v%d", "refs/tags/deep/v%d", "refs/remotes/origin/r%d", "refs/remotes/up/r%d", "refs/other/o%d"]) % i
-        refs.append("%s %s\n" % (at, name))
+        refs.append("%s %s\n" % (at, name) + ("^%s\n" % commits[i] if at != commits[i] else ""))
         TAGS.append(re.sub("^refs/(tags|remotes)/", "", name))
     if len(refs) > count and rng.random() < 0.3:
         refs.append("%s refs/tags/file\n" % blobs[paths[0], 0])
-    refs.sort(key=lambda x: x[41:-1].encode())
+    refs.sort(key=lambda x: x[41:].split("\n")[0].encode())
     for name, text in (("HEAD", "ref: refs/heads/t%d\n" % (count - 1)), ("config", "[core]\n\trepositoryformatversion = 0\n\tbare = true\n"),
                        ("packed-refs", "# pack-refs with: peeled fully-peeled sorted \n" + "".join(refs))):
         with open(os.path.join(top, name), "w") as f:
@@ -209,7 +209,9 @@ def question(rng, n, version=2098, ordered=False, odd=False):
         # Everything that ends a walk early, together: it decides which parents of an old merge are read at all.
         revs = [ref() for _ in range(rng.randrange(1, 4))] + ["--not"] + [ref() for _ in range(rng.randrange(1, 3))] + ["--not", "--since=%d" % since()]
     more = []
-    if rng.random() < RANGES:
+    if TAGS and rng.random() < 0.1:   # the commit behind a tag is read when its turn comes
+        revs = rng.choice([["^" + ref(), rng.choice(TAGS), ref()], [ref() + ".." + rng.choice(TAGS), ref()], ["--not", ref(), "--not", "--tags"], ["--not"] + rng.sample(TAGS, min(2, len(TAGS))) + ["--not", "--tags"], [ref(), "^" + rng.choice(TAGS), rng.choice(TAGS)]])
+    elif rng.random() < RANGES:
         # Where two sides part git reads ahead of its walk, and that shows where dates run backwards: alone, and with all that ends a walk.
         some = [lambda: [ref() + "..." + ref()]] * 6 + [lambda: ["..." + ref()], lambda: [ref() + "..."], lambda: [around()], lambda: [around()], lambda: many(rng)]
         revs = rng.choice(some)()

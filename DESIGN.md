@@ -194,7 +194,9 @@ Names are turned into commits here, in `src/revs.blood`: branches, tags, short i
 
 What comes next is decided by dates alone, or by levels, or by the corrected dates of the commit-graph, depending on the version, the graph and `commitGraph.generationVersion`. Of several common commits those are dropped that are ancestors of others, for which git has two ways, with and without a graph. One case cannot be told: two commits with the same number and the same date, where the order is up to the sort of the C library. That goes to git.
 
-**`--branches`, `--tags`, `--remotes` and `--glob`** read only the refs whose names begin like the pattern. In a clone with 12,000 remote branches that takes 0.8 ms for `--branches` and not 10, as they stand in a row in `packed-refs`. What an `--exclude` counts for and when it is forgotten is as in git: for the next of these options, and for `--branches` by the short name.
+**`--branches`, `--tags`, `--remotes` and `--glob`** read only the refs whose names begin like the pattern. In a clone with 12,000 remote branches that takes 0.8 ms for `--branches` and not 10, as they stand in a row in `packed-refs`. A `packed-refs` of more than 100 KB is not read at all for a single name: it is mapped, and the name is looked up in it, as it is in order. In that clone, whose file has 1 MB, that saves @@REFS@@ ms of every search. And with `--all` or `--branches` the commits at the ends of 256 branches and more are read on all cores where no commit-graph knows them, @@ENDS@@.
+
+What an `--exclude` counts for and when it is forgotten is as in git: for the next of these options, and for `--branches` by the short name.
 
 **How a commit was reached** can be asked: `--left-right`, `--left-only`, `--right-only`, `%m`, `--source` and `%S`. The walk keeps a flag for the left side and the number of a name for each commit. `--cherry-pick` and `--cherry-mark` compare the patches of both sides, which is not done here. But often all commits are on one side, as in `--cherry-pick main..topic` or where one is an ancestor of the other, and then there is nothing to compare.
 
@@ -407,6 +409,8 @@ For the newest few hits of a common word git looks at the newest commit, then at
 
 A test build whose helpers take a job and never come back still gives every answer, and beats git in every row of `few.mjs` with a common word: `-n5` takes it 21 ms on git's repository where git takes 50, and 54 ms on rust where git takes 107.
 
+**The first hit goes out before the next is looked for.** The first commits used to be settled up to the last hit that is wanted, or until the look had spent what it may, and then all were printed at once. Whoever waits for the first line has it up to 14% sooner on average over random searches in five repositories, and the last one comes at the same time.
+
 **A few commits come before any question.** To ask the index how common a text is means to open its files and to read a piece of the filter: 0.13 to 0.55 ms here, about 2 ms on a Windows laptop. For that price the first commits can be settled, and often they are enough. So with `-n` up to 300 KB are unpacked first, in small repositories 100, whatever the text is. If the hits are there, the index is not even opened. If not, it is asked, and what was opened for that stays open. Where the first hit lies that near this gains 0.1 to 0.4 ms, and a rare text pays for it in vain: 0.1 ms of 5 on express, and nothing that can be measured where such a search takes 30 ms and more.
 
 **The look has a stake** (`src/stake.blood`), counted in bytes to unpack. The filter is asked how much of all records may hold the text; for a common one that is clear after a single piece of the filter, and a rare one drops out of each piece early. How far it is to the next hit is told by the ordinary texts alone: large files have blocks to themselves, and a repository full of models or pictures would make a word look rare that nearly every commit has. A rare text is left to the index after next to nothing. For a common one a fortieth of what the index would read may be spent in vain. Beyond that the look goes on as long as the last hit is expected before a third of what the other way costs, and with each hit the distance between them is known better. Where every commit changes a lot, the index has much to read for its first commits as well, so the look may take longer. Without an index the packs take the place of the records.
@@ -466,6 +470,8 @@ Single rows are slower. In five of the ten repositories the worst was a `-n1` th
 
 Ten random rows in each cell, on the machine of the benchmark. In rust, beside other work, it was 2.6 → 0.47 for five commits, 2.5 → 0.24 for thirty and 0.22 → 0.25 for two hundred.
 
+**Under a path** a stretch is short if its folders are compared for 3.3 MB, which takes some milliseconds. That is tried where all hits are wanted, and then the same rule holds, with the price of an index under path limits, whose walk along the whole history alone takes 15 ms in git's repository. `-Serror HEAD~5.. -- Library` in Homebrew takes 17 ms with it and 48 without, where git takes 32, and a word that never occurs since last month in `builtin` 11 and 28, where git takes 14. A long stretch pays up to a tenth for the attempt.
+
 **What it has found out is kept.** When the look gives up without an index, the search that goes on takes over which commits are hits and which are none, and looks at the others only. With an index it does not: that one writes down what it finds, and should not have holes.
 
 ### Filters for messages, people and letters
@@ -481,7 +487,7 @@ Ten random rows in each cell, on the machine of the benchmark. In rust, beside o
 - **Messages are read while their commits are read.** Without a commit-graph each commit has to be unpacked anyway, and then the filter hears it on the spot. With one they are read ahead, a few at first and then more and more, on all cores.
 - **Where the filter leaves little to compare** the first look goes on to the end of the history: what that costs can be told from how many commits it has let through so far. With an index and all hits wanted, the hits are found first and their messages read afterwards, as there are fewer of those.
 
-**`--diff-filter`** is decided where a hit is painted (`Shape.takes`): git pairs the files that moved, looks for the text, and then asks for the letter, in this order, and a commit of which no file is left is no hit. Whether a commit can have files of the wanted kind at all is known from its list of changed files, so most are out before a file is unpacked. A `*` among the letters lets one file decide about all, and that stays with git.
+**`--diff-filter`** is decided where a hit is painted (`Shape.takes`): git pairs the files that moved, looks for the text, and then asks for the letter, in this order, and a commit of which no file is left is no hit. Whether a commit can have files of the wanted kind at all is known from its list of changed files, so most are out before a file is unpacked. A `*` among the letters lets one file decide about all, and that stays with git. All nine small letters ask for a file of no kind, which is not the same as no filter.
 
 **In a terminal** git marks what the filter has found. For plain texts that is done here (`src/finds.blood`): the first place from the left, and the longest text where two begin together. For patterns with operators git prints the hits, which it is given.
 
@@ -491,7 +497,7 @@ FILTER_TABLE
 
 **Git decides about the arguments first.** What stays with git can mostly be seen from the arguments alone. They are read once without any settings, before the repository is looked for, so such a search costs the start of this program and nothing else. To put git in our place (`exec`) would save a millisecond of waiting on Linux and macOS. The standard library has it as an unsafe service only, and Windows has nothing like it, so a git that takes over remains a child.
 
-**The other way goes on bit by bit.** It used to search all blocks that may hold the text before it judged one commit. Now, if that is more than 24 MB, or 4 MB when all hits are wanted, and more than 1 KB for each commit, each batch of commits searches the blocks with versions that it needs, together with those that these are described against. How many commits are in a batch depends on how much there is to read for each. For the hits of a search without a limit that costs next to nothing, as all blocks have to be read anyway, and the newest are printed after a tenth of the time.
+**The other way goes on bit by bit.** It used to search all blocks that may hold the text before it judged one commit. Now, if that is more than 4 MB, or 24 with `--reverse`, and more than 1 KB for each commit, each batch of commits searches the blocks with versions that it needs, together with those that these are described against. How many commits are in a batch depends on how much there is to read for each. For the hits of a search without a limit that costs next to nothing, as all blocks have to be read anyway, and the newest are printed after a tenth of the time. Where there is more than 24 MB to read, an eighth of the first batch comes before it, because the first few hits of a common text are mostly among the very first commits: `| head -5` in Homebrew takes 22 ms that way and 33 without.
 
 **`pickaxe -Sword | head -5`** is the same question, and the usual way to ask it for a coding agent. It has to end and not only to answer, because the shell waits for all programs of a pipeline.
 
@@ -875,7 +881,7 @@ And with two or four other programs that keep a core busy (`BUSY=4`), the median
 
 With two of them git wins nothing. With four it is ahead or level in three cells, all of them `-S -n20` in express with an index: 23 to 27 ms against 27 and 28. It loses the others.
 
-**What stays with git,** wholly: word diffs, options that drop hits (`--author`, `--diff-filter`), patches in colour with `diff.colorMoved`, a converter that has something to say, `diff.NAME.algorithm`, and what the next section names. For one commit alone: files whose converter fails, binary patches, submodules shown as logs, files of more than 1 GB, and what depends on a locale that is not known.
+**What stays with git,** wholly: patches in colour with `diff.colorMoved`, a converter that has something to say, `diff.NAME.algorithm`, and what the next section names. For one commit alone: files whose converter fails, binary patches, submodules shown as logs, files of more than 1 GB, and what depends on a locale that is not known.
 
 ### Options for details of a patch
 
@@ -900,7 +906,7 @@ What surprised, each with a test:
 - `--quiet` is a `-s` in front of all other options, wherever it stands.
 - `--binary` shows whole ids for a file that is binary, even if `-a` prints it as a text.
 
-What of these stays with git, wholly: `--remerge-diff` and `--combined-all-paths`, which need a merge done anew; `-m`, `--dd` and `--diff-merges=on` with a path limit, as git then no longer simplifies the history; `-c` and `--cc` with `--first-parent`, `-R` or `-I`; `--exit-code` with an option about blanks, with several parents or with anything that git prints; `--ext-diff` where a program is named; `-B`, `-C`, `-D`, `--check`, `--anchored`, `--line-prefix`, `--color-moved-ws`; short options in one word (`-pw`). For one commit alone: a binary patch, as its bytes depend on git's zlib; with `-c` and `--cc` a merge with a file of its own, or with `--stat` and the like; with `--binary` a file that a program converts; with `--submodule=log` a submodule in a patch.
+What of these stays with git, wholly: `--remerge-diff` and `--combined-all-paths`, which need a merge done anew; `-m`, `--dd` and `--diff-merges=on` with a path limit, as git then no longer simplifies the history; `-c` and `--cc` with `--first-parent`, `-R` or `-I`; `--exit-code` with an option about blanks, with several parents or with anything that git prints; `--ext-diff` where a program is named; `-B`, `-D`, `--check`, `--anchored`, `--line-prefix`, `--color-moved-ws`; short options in one word (`-pw`); names alone with an option about blanks where a setting or an option brings a pattern of its own, as since 2.52 git makes the whole patch then and stops at a pattern that it cannot read. For one commit alone: a binary patch, as its bytes depend on git's zlib; with `-c` and `--cc` a merge with a file of its own, or with `--stat` and the like; with `--binary` a file that a program converts; with `--submodule=log` a submodule in a patch.
 
 ### Other orders, other parents and graphs
 
@@ -918,7 +924,9 @@ What of these stays with git, wholly: `--remerge-diff` and `--combined-all-paths
 
 **A patch or `--stat` under a graph** is made as usual, and each of its lines gets the same margin, as by then the lines all go straight down. The table of `--stat` is as much narrower as the margin is wide. Before 2.54 git counted the invisible letters of the colours as well.
 
-**What was left to git:** with `--first-parent` git may read a commit while it waits in a queue as one that it knows nothing about. It is in the wrong place then, and hides others behind it, in a way that depends on how the queue is built, which has changed in 2.56. That takes a merge with three parents, or new commits that are not in the commit-graph yet. `--no-graph` after `--graph` goes to git because git asks a graph for its lines that it has given back: 2.46 may print until the disk is full.
+**When a commit is read matters as well.** Where something is excluded, git excludes the ancestors as far as it has read them. It reads a commit when it is named, but the one behind an annotated tag only when the turn of that tag has come. So `^main v1 topic -- f` and `^main v1^{} topic -- f` can show different commits, and here as well. And on which side of `A...B` a commit is, or from which name it was reached, is what is known at the moment when it is shown: with nothing excluded and dates that run backwards something else may come out later.
+
+**What was left to git:** the names of `--source` in another order with `--first-parent`, where git comes to parents that it has no name for. A merge that is the same as one parent under path limits is a commit with that parent alone for git, and `--sparse` and `--show-pulls` show it all the same, so with `--full-diff` or `--exit-code` it is searched: these go to git. With `--first-parent` git may read a commit while it waits in a queue as one that it knows nothing about. It is in the wrong place then, and hides others behind it, in a way that depends on how the queue is built, which has changed in 2.56. That takes a merge with three parents, or new commits that are not in the commit-graph yet. `--no-graph` after `--graph` goes to git because git asks a graph for its lines that it has given back: 2.46 may print until the disk is full.
 
 git's repository, `-Serror`, three hits, without an index, on a quiet machine with 4 cores, the median of three:
 
@@ -959,7 +967,7 @@ Left to git: copies together with `-R`, with merges against several parents, or 
 
 Everything that goes to git for a single commit elsewhere sends the whole question to git here, as a git that is asked about one commit does not know which name the file had by then. That goes for files that a program converts, lines that depend on the locale, and whatever only git prints. So do patterns, other walk orders, `-R`, `--relative`, `--exit-code`, and options for merges.
 
-Medians on the cloud machine with 4 cores, git 2.98.0, no index unless it says so. git's own repository has 83,000 commits, t3code 25,000. "Filters" is a commit-graph with changed-path filters.
+Medians on the cloud machine with 4 cores, git 2.98.0, no index unless it says so. git's own repository has 83,000 commits, the TypeScript project's `HEAD` 25,000. "Filters" is a commit-graph with changed-path filters.
 
 | | git | here |
 |---|--:|--:|
@@ -968,13 +976,13 @@ Medians on the cloud machine with 4 cores, git 2.98.0, no index unless it says s
 | git, `-Sstatic -C -C -n3` | 755 ms | 226 ms |
 | express, `-Srequire -C`, all hits | 521 ms | 92 ms, with an index 27 ms |
 | express, `-Srequire -C -C`, all hits | 1.55 s | 169 ms, with an index 88 ms |
-| t3code, `-Serror -C -C -n3` | 815 ms | 298 ms |
+| a TypeScript project, `-Serror -C -C -n3` | 815 ms | 298 ms |
 | git, `-Sstatic --follow -- builtin/log.c`, all hits | 2.04 s | 0.47 s |
 | the same with filters | 1.30 s | 142 ms |
 | the same with filters, git 2.56.1 | 8.95 s | 1.77 s |
 | the same with filters, `-n1` | 25 ms | 6 ms |
 | git, `--follow -n1` | 33 ms | 27 ms |
-| t3code, `-Sreact --follow -n3 -- package.json` | 413 ms | 126 ms |
+| a TypeScript project, `-Sreact --follow -n3 -- package.json` | 413 ms | 126 ms |
 | the same with filters | 171 ms | 26 ms |
 | express, `-Srequire --follow -- lib/router/index.js` | 69 ms | 37 ms |
 | express, `-Srequire --follow -n3 -- lib/utils.js` | 5.7 ms | 6.1 ms |
@@ -1234,7 +1242,7 @@ The switches found another fault at once, older than all of this: when the direc
 - **The pager's variables** are git's except for two: `PATH` and `GIT_EXEC_PATH` have the folder of git's own programs there, which only git knows. On Windows it also gets no `TMPDIR`, `MSYSTEM` and `PLINK_PROTOCOL`.
 - **A caller that ignores Ctrl-C** (`trap '' INT`). git without a pager goes on then, and this program ends.
 - **A repository that lacks objects.** git stops with an error as soon as it wants a missing one. The same goes for one that is damaged. Here the search goes on if nothing needs it, or if the index has seen it before, and may have printed more than git when it stops.
-- **Damage that nobody asked about.** A `packed-refs` with a broken line behind the ref that is wanted ends git, and here it is not noticed. With `--glob` and, before 2.54, `--branches=...` it also complains about every ref that leads to a missing object, and here only about those that begin like the pattern. In a tree whose entries are not in order, which only a broken tool writes, git stops at the first name that lies behind all path limits, and may miss a file that this program finds.
+- **Damage that nobody asked about.** A `packed-refs` of more than 100 KB with a broken line ends git, and here it is only noticed when all refs are read. With `--glob` and, before 2.54, `--branches=...` it also complains about every ref that leads to a missing object, and here only about those that begin like the pattern. In a tree whose entries are not in order, which only a broken tool writes, git stops at the first name that lies behind all path limits, and may miss a file that this program finds.
 - **A text of more than 512 MB that moved.** git goes by the size when it calls such a file binary, but not after it has unpacked it to find out where it came from. What is shown of such a commit is left to git, but if nothing else in it is a hit for `-G`, it is not found.
 - **Complaints about `.gitattributes`.** git warns on stderr about a line it does not like in any such file next to a changed file, and about a file that does not open or is a link. Here only the files that could change the answer are read, and if there is something to say about one of those, git takes over.
 - **A hand-over after some hits are printed** passes on what git says on stderr as text, so a byte there that is not UTF-8 is replaced.

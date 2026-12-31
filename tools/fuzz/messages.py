@@ -126,6 +126,11 @@ def question(rng, n, *_):
         kind = rng.choice([b"--author", b"--author", b"--committer", b"--grep", b"--grep", b"--grep"])
         value = pattern(rng, kind != b"--grep")
         a += [kind, value] if rng.random() < 0.2 else [kind + b"=" + value]
+    if rng.random() < 0.08:   # two finds that begin together, or lie across each other: the longer one is marked
+        w = rng.choice(PEOPLE).split(b" <")[0] if rng.random() < 0.3 else rng.choice(WORDS)
+        for part in rng.sample([w, w[:3], w[1:], w[:2], w[2:5]], 2):
+            a.append((b"--author=" if w in [x.split(b" <")[0] for x in PEOPLE] else b"--grep=") + part)
+        a.append(b"--color=always")
     for chance, more in ((0.25, [b"-i"]), (0.2, [rng.choice([b"-E", b"-F", b"-P", b"--basic-regexp", b"--extended-regexp", b"--fixed-strings"])]), (0.15, [b"--invert-grep"]), (0.15, [b"--all-match"]), (0.08, [rng.choice([b"--no-mailmap", b"--mailmap"])]),
                          (0.3, [b"--diff-filter=" + rng.choice([b"A", b"D", b"M", b"R", b"T", b"d", b"a", b"AM", b"AD", b"mr", b"Aa", b"A*", b"C", b"m", b"A*M", b"*D", b"acdmrtuxb", b"acdmrt"])]), (0.05, [b"--diff-filter=" + rng.choice([b"A", b"*M", b"acd", b"mrtuxb", b"M*"])]),
                          (0.7, [b"-n%d" % rng.choice([1, 1, 2, 3, 5, 9, 60])]), (0.15, [b"--skip=%d" % rng.randrange(6)]), (0.15, [b"--reverse"]), (0.05, [b"--first-parent"]), (0.04, [b"--no-merges"]), (0.04, [b"--merges", b"--first-parent"]),

@@ -591,9 +591,10 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         // Whoever wants all hits gets the first ones at once as well, where all of them take so long that a glance is nothing.
         let alone = if asked || !endless || stretch || (question.limits.is_empty() && st.packed() >= st.sizes.vast) { std.num.min(if asked { if endless && !question.limits.is_empty() { l.work() + st.sizes.glance } else { st.sizes.look } } else { std.u64.MAX }, stake.now(l.found(finder, shower), wanted)) } else { 0 }
         // The very first hit is shown before the next is looked for.
+        let before = l.found(finder, shower)
         for _ in 0..2 {
             let found = l.found(finder, shower)
-            if alone > 0 { l.begin(st, question.scope, stake, alone, wanted, limit - found, found == 0, q.skip) }
+            if alone > 0 { l.begin(st, question.scope, stake, alone, wanted, limit - found, found - before, found == 0 && !q.reverse, q.skip) }
             watch.lap("first commits")
             over = l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)?
             if alone == 0 || over || l.stuck || found > 0 || l.found(finder, shower) == 0 { break }
@@ -713,7 +714,7 @@ priv fn Newest.room_to_the_end(mut l: Newest, w: Weight, percent: u64, skip: i64
     let limited = l.commits.has_limits()
     let there = w.price_of_all(1_000, limited) / 100 * percent
     // Under path limits each step compares folders. A few milliseconds of that are enough to see whether it is a short stretch.
-    let most = if limited { std.num.min(there / 16, IN_FOLDERS) } else { there / 16 }
+    let most = if limited { std.num.min(there / 8, IN_FOLDERS) } else { there / 16 }
     l.fill(l.front.at + there / EACH + 1, l.work() + most, skip, .None)
     if !l.ended || l.broken { return .None }
     w.room_for(l.queue.len() - l.front.at, limited, percent)
@@ -726,8 +727,8 @@ priv fn files_within(mut r: Reader, st: Store, commits: LazyCommits, tips: [Tip]
 }
 
 /// Settles commits one after the other on this core alone, until `alone` bytes have been unpacked or `need` hits are there, or just
-/// `one` if that is asked for.
-priv fn Newest.begin(mut l: Newest, st: Store, limits: PathSpec, stake: Stake, alone: u64, wanted: u64, need: u64, one: bool, skip: i64) needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
+/// `one` if that is asked for. `had`: how many it has found since `alone` was set.
+priv fn Newest.begin(mut l: Newest, st: Store, limits: PathSpec, stake: Stake, alone: u64, wanted: u64, need: u64, had: u64, one: bool, skip: i64) needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
     while l.front.hits < (if one { 1 } else { need }) {
         let spent = l.work()
         if spent >= alone { break }
@@ -738,7 +739,7 @@ priv fn Newest.begin(mut l: Newest, st: Store, limits: PathSpec, stake: Stake, a
         let c = l.queue[l.front.at]
         // One that was begun may take longer than that. `alone` is never more than the stake, but that was asked for with
         // all hits so far, and here only those count that nobody has delivered yet.
-        let room = std.num.min(std.num.max(stake.now(l.front.hits, wanted), alone) - spent, st.sizes.heavy)
+        let room = std.num.min(std.num.max(stake.now(had + l.front.hits, wanted), alone) - spent, st.sizes.heavy)
         let trees = trees_of(l.commits, c)
         let got = l.looker.settle(st, limits, trees, l.commits.files_of(c), room)
         if got == OPEN || (got == HEAVY && room < st.sizes.heavy) { break }

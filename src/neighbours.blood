@@ -76,11 +76,21 @@ priv fn Scout.read_all(mut x: Scout, st: Store, pack: u64, list: [u32]) -> Optio
     last
 }
 
+/// Whether a commit that no graph knows has been read.
+priv fn LazyCommits.is_read(s: LazyCommits, oid: [u8], at: u64) -> bool {
+    let i = s.others.find(oid, at)
+    i != NONE && (s.state[s.other_place[i.to_u64()].to_u64()] & CHECKED) != 0
+}
+
 /// Reads these commits, 20 bytes each, on all cores where there are many of them and no graph knows them: the ends of thousands of branches.
 /// What does not unpack is left for whoever needs it.
 pub fn LazyCommits.read_ends(mut s: LazyCommits, ids: [u8]) needs { std.sys.Fs, std.tasks.Tasks } {
-    let n = ids.len() / 20
-    if n < s.st.sizes.ends || s.total > 0 { return }
+    if ids.len() / 20 < s.st.sizes.ends || s.total > 0 { return }
+    // Whoever goes on with the commits of a first look knows them already.
+    let open = [i.to_u32() for i in 0..ids.len() / 20 if !s.is_read(ids, i * 20)]
+    let n = open.len()
+    if n < s.st.sizes.ends { return }
+    let before = s.scouts.len()
     s.hire(std.tasks.Tasks.width())
     let next = std.sync.Atomic.new(0u64)
     let scouts = std.mem.take(mut s.scouts)
@@ -89,7 +99,8 @@ pub fn LazyCommits.read_ends(mut s: LazyCommits, ids: [u8]) needs { std.sys.Fs, 
         while true {
             let from = next.fetch_add(32, .Relaxed)
             if from >= n { break }
-            for i in from..std.num.min(from + 32, n) {
+            for i0 in from..std.num.min(from + 32, n) {
+                let i = open[i0].to_u64()
                 let id = ids[i * 20..i * 20 + 20]
                 one[0].reader.tidy()
                 let .Ok(slot) = try one[0].reader.load_oid(s.st, id) else { continue }
@@ -102,8 +113,8 @@ pub fn LazyCommits.read_ends(mut s: LazyCommits, ids: [u8]) needs { std.sys.Fs, 
     }
     s.scouts = move scouts
     s.take_commits()
-    // From now on this is for one core again.
-    s.scouts.truncate(1)
+    // As many as there were before.
+    s.scouts.truncate(std.num.max(before, 1))
 }
 
 /// Reads up to `many` commits that lie behind `c` in its pack, and answers how far back they go: the date of the last one.

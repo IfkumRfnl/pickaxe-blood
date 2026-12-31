@@ -587,6 +587,8 @@ struct Finder {
     /// so far have asked about, with all that these build on.
     pending: Vec<(u32, BlockRef)>
     asked: Vec<bool>
+    /// The commits for which blocks are read together with those of the next batch.
+    reach: Vec<u32>
     /// Everything that is left is in this batch, so there is nothing to pick.
     last: bool
     /// How many changed files make a long list, see `History.need_pairs`.
@@ -636,7 +638,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
-        whole_records: Records.new(), keep: 0, pending: [], asked: [], last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, lookers: [],
+        whole_records: Records.new(), keep: 0, pending: [], asked: [], reach: [], last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, lookers: [],
         writer: Writer.new(dir, if keeps { part_file(dir) } else { "" }, sizes),
     }
 }
@@ -690,6 +692,7 @@ priv fn Finder.go(
     let first = size
     // Whoever reads with `| head` wants the first few at once, and they are often among the very first commits.
     let early = if long && q.max_count < 0 && !q.reverse && commits.len() > size * 4 { std.num.max(size / 8, std.num.min(size, 16)) } else { 0 }
+    let step = std.num.clamp(q.max_count, 4, 1_000_000).to_u64() * 4
     while at < commits.len() {
         let batch = commits[at..std.num.min(at + (if at == 0 && early > 0 { early } else { size }), commits.len())]
         at += batch.len()
@@ -697,8 +700,21 @@ priv fn Finder.go(
         if at != early { size *= 4 }
         // When the last hit that is wanted seems far away, or all are wanted, the rest of the index is read in one go.
         if f.pending.len() > 0 && at > first * 4 && !(q.max_count >= 0 && at / (f.sure + 1) < commits.len() / 2 / std.num.max(q.max_count.to_u64(), 1)) { size = commits.len() }
-        st.is_heard()?
-        if f.show_some(mut h, mut index, st, q, place, limits, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)? { break }
+        // Blocks are best read for many commits at once. But whoever wants a few hits does not want to wait until all of these are judged,
+        // and their files converted.
+        if q.max_count < 0 || q.reverse || (f.pending.len() == 0 && f.asked.len() == 0) { step = batch.len() }
+        if step < batch.len() { f.reach = [c for c in batch if h.done.byte(c.to_u64()) != 0] }
+        let over = false
+        let from: u64 = 0
+        while from < batch.len() && !over {
+            let part = batch[from..std.num.min(from + step, batch.len())]
+            from += part.len()
+            if part.len() == step { step *= 4 }
+            st.is_heard()?
+            over = f.show_some(mut h, mut index, st, q, place, limits, part, workers, mut shower, mut r, mut sink, mut hits, mut watch)?
+            f.reach.clear()
+        }
+        if over { break }
         if f.writer.at > limit { f.writer.drop_file() }
     }
     watch.lap("done")
@@ -1027,7 +1043,9 @@ priv fn Finder.read_on(mut f: Finder, mut h: History, index: Index, st: Store, c
     let now: Vec<(u32, BlockRef)> = []
     if f.last { now = std.mem.take(mut f.pending) } else {
         while f.asked.len() < h.blobs.len() { f.asked.push(false) }
-        for c in commits {
+        let all = h.with_bases(f.reach)
+        for c in commits { all.push(c) }
+        for c in all {
             let list = h.list_of(c.to_u64())
             for i in 0..list.len() / 12 {
                 if f.case.options.inside[nth(list, i * 3).to_u64()] == 0 { continue }
@@ -1043,6 +1061,7 @@ priv fn Finder.read_on(mut f: Finder, mut h: History, index: Index, st: Store, c
                 }
             }
         }
+        if wanted.len() == 0 && first >= f.case.records.fresh.len() { return }
         // How many of them have a lower number than this one.
         let below: Vec<u32> = Vec.filled(h.blobs.len() + 1, 0)
         for b in wanted { below[b.to_u64() + 1] = 1 }
