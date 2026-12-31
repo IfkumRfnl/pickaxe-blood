@@ -223,8 +223,8 @@ pub fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, settings: Config, 
         let count = links.len() / 20 - 1
         if what == '-' && only > count { fail Handoff { why: "there is no revision $text" } }
         for k in 1..=count { if what != '-' || k == only { x.add(links[k * 20..k * 20 + 20], if what == '@' { own } else { other }) } }
-        // Whether there is a file with that name git does not ask then.
-        if what == '@' { return "" }
+        // Whether there is a file with that name git does not ask then. But it has read the commit itself.
+        if what == '@' { x.passed.push_bytes(oid); return "" }
     }
     x.add(oid, own)
     base

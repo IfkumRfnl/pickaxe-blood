@@ -35,6 +35,8 @@ def history(commits):
 # To find where two sides part git reads commits, some of them beyond that place. Where dates run backwards the walk ends elsewhere then.
 AHEAD = history([([], 14, "f1", "0"), ([0], -3, "f2", "0"), ([1], 18, "f3", "0"), ([2], -9, "f4", "0"), ([3], -14, "f6", "0"), ([4], 23, "f23", "0"), ([5, 4], 21, "f37", "0"), ([6], -247, "f38", "0"), ([7, 5], 23, "f42", "0")])
 AHEAD_BELOW = history([([], -61, "a", "1"), ([0], 18, "a", "0"), ([0], -1, "b", "1"), ([2], 1, "b", "0"), ([0, 1], 29, "b", "1"), ([3, 0], 10, "b", "0"), ([4, 3], 32, "a", "1")])
+# And to know the parents of `t7^@` it reads t7, which is none of the commits to start from.
+PARENTS_ALONE = history([([], -18, "f0", "0"), ([0], -2, "f1", "0"), ([0], -67, "f2", "0"), ([2, 0], -16, "f4", "0"), ([3, 1], 26, "f6", "0"), ([2], 29, "f12", "0"), ([4, 3], 6, "f13", "0"), ([6, 5], 32, "f16", "0"), ([7, 4], -84, "f17", "0"), ([8, 0], 17, "f24", "0")])
 
 
 def few(looks, numbers=(1, 2, 3, 9), more=" --oneline"):
@@ -49,6 +51,7 @@ CASES = [
     ("two sides with a path", BASE + "git branch side HEAD~2; git checkout -q side; echo foo > d/c; git add .; c 5; git merge -q main -m m; echo foo2 >> d/c; git add .; c 6", "r", ["-Sfoo main...side -- d", "-Sfoo main...side"]),
     *[("two sides that are read ahead of the walk" + how, AHEAD + graph, "r", ["-G. --format=%s t8...t7 --since=1700000300", "-G. --format=%s%m t7...t8 --since=1700000300", "-G. --format=%s t8...t7 ^t5", "-G. --format=%s t5...t7 ^t2"]) for how, graph in (("", ""), (", with a graph", "git commit-graph write --reachable"))],
     *[("two sides that are read ahead of the walk, and a path" + how, AHEAD_BELOW + graph, "r", ["-G. --format=%s t5...t6 -- a", "-G. --format=%s t6...t5 -- a b", "-G. --format=%s t5...t6 -- b"]) for how, graph in (("", ""), (", with a graph", "git commit-graph write --reachable --changed-paths"))],
+    ("the parents of a commit without it", PARENTS_ALONE, "r", ["-G. --format=%s t7^@ ^t9", "-G. --format=%s ^t9 t7^@", "-G. --format=%s t7^@", "! -G. --format=%s 't7^!'", "-G. --format=%s t7^-2 ^t2", "! -G. --format=%s '^t7^!' t9"]),
     ("doubtful commits and -z", BASE + "printf 'x\\303\\251\\n' > u; git add .; c 5; printf 'x\\303\\251\\ny\\n' > v; git add .; c 6", "r", ["LC_ALL=en_US.UTF-8 ! -Gx. -z", "LC_ALL=en_US.UTF-8 ! -Gx. -z --oneline", "LC_ALL=en_US.UTF-8 ! -Gx.", "LC_ALL=en_US.UTF-8 ! -G'\u00e9?'", "LC_ALL=C.UTF-8 ! -G'\u00e9?'", "LC_ALL=C ! -G'\u00e9?'", "LC_ALL=en_US.UTF-8 ! -G'(\u00e9y)*'"]),
     ("a branch whose commit is gone", BASE + "cd ..; git clone -q --bare r b.git; git -C b.git update-ref refs/heads/main HEAD~1; cd b.git; "
         "x=$(echo gone | git commit-tree HEAD^{tree} -p HEAD); mkdir -p refs/heads; echo $x > refs/heads/gone; rm -f objects/$(echo $x | cut -c1-2)/$(echo $x | cut -c3-)", "b.git", ["-Sfoo refs/heads/gone", "-Gfoo refs/heads/gone --oneline", "-Sfoo refs/heads/main"]),

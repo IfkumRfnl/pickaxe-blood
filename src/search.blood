@@ -1433,7 +1433,7 @@ pub fn tell_ways(mut shower: Option<Shower>, w: Walk, list: [u32], names: [str])
     let .Some(s) = std.mem.replace(mut shower, .None) else { return }
     s.flags = if w.sided { [w.flags[c.to_u64()] for c in list] } else { [] }
     s.sources = if w.sources.len() > 0 { [w.sources[c.to_u64()] for c in list] } else { [] }
-    s.names = names.to_vec()
+    if s.names.len() == 0 { s.names = names.to_vec() }
     shower = .Some(move s)
 }
 
