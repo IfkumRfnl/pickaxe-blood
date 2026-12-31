@@ -181,7 +181,7 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
     // For tests: `direct` forces this way, `index` forbids it. `far` compares everything ahead at once,
     // and `short` gives up early on.
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
-    let possible = way != "index" && !question.limits.is_empty() && !q.full_diff && question.bases_of.len() == 0 && question.tip_flags.len() > 0
+    let possible = way != "index" && !question.limits.is_empty() && !q.full_diff && !q.merges.is_wide() && question.bases_of.len() == 0 && question.tip_flags.len() > 0
 
     let maps = Vec.new_linear<std.ReadMap>()
     let answer: Result<Option<u8>, Handoff> = try {
@@ -424,7 +424,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             if (used - 1).to_i64() < q.skip { continue }
             if q.reverse && q.max_count >= 0 && counted >= q.max_count { continue }
             counted += 1
-            if o.first_parent || commits.parent_count(c.to_u64()) < 2 { list.push(c); places.push(used - 1) }
+            if o.merges || commits.parent_count(c.to_u64()) < 2 { list.push(c); places.push(used - 1) }
         }
         if q.max_count == 0 && q.git_does.is_empty() { return .Some(0) }
         if list.len() == 0 { continue }

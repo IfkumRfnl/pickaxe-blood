@@ -316,7 +316,7 @@ class Maker:
         maybe(0.06, b"--no-merges")
         maybe(0.015, b"--merges", b"--min-parents=2", b"--max-parents=0", b"--no-min-parents")
         maybe(0.09 if limited else 0.05, b"--first-parent")
-        maybe(0.05, b"-m", b"-c", b"--cc", b"--diff-merges=on", b"--diff-merges=first-parent", b"--diff-merges=off", b"--dd", b"--remerge-diff")
+        maybe(0.08, lambda: prints.merges(rng), lambda: prints.merges(rng), lambda: prints.merges(rng), b"--remerge-diff")
         maybe(0.14, b"--name-only", b"--name-only", b"--name-status")
         maybe(0.13, b"-p", b"-p", b"--patch", b"-u")
         maybe(0.09, b"--stat", b"--stat", b"--shortstat", b"--numstat", b"--stat=60", b"--stat=60,20,3", b"--summary", b"--raw", b"--patch-with-stat",

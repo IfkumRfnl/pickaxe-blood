@@ -1,0 +1,78 @@
+/// `-W`, `-w` and its like, `--ignore-blank-lines` and `-I`. `tools/fuzz.sh` compares hundreds of thousands of pairs with git itself;
+/// what is expected here was printed by git 2.98.
+namespace pickaxe
+
+priv const THREE: str = "int one(void)\n{\n\ta;\n\tb;\n}\n\nint two(void)\n{\n\tc;\n\td;\n\te;\n\tf;\n\tg;\n}\n\nint three(void)\n{\n\th;\n}\n"
+
+test "script: a whole function, without the empty lines around it" {
+    let o = HunkOptions { functions: true, context: 1, ..HUNKS_NOW }
+    assert hunks_show(THREE, THREE.replace("\tf;", "\tF;"), o) == "@@ -7,8 +7,8 @@ int one(void)\n int two(void)\n {\n \tc;\n \td;\n \te;\n-\tf;\n+\tF;\n \tg;\n }\n"
+    // What was added is a function of its own, so the one before it is not shown.
+    assert hunks_show(THREE, "${THREE}int four(void)\n{\n\ti;\n}\n", o) == "@@ -19 +19,5 @@ int three(void)\n }\n+int four(void)\n+{\n+\ti;\n+}\n"
+    // Without a function there is only the whole file.
+    assert hunks_show("1\n2\n3\n4\n5\n6\n", "1\n2\n3\n4\n5\n7\n", HunkOptions { functions: true, context: 0, ..HUNKS_NOW }) == "@@ -1,6 +1,6 @@\n 1\n 2\n 3\n 4\n 5\n-6\n+7\n"
+}
+
+test "script: a function shows a change that was left out" {
+    let a = "f\n1\n\n2\n3\n4\n5\n6\n7\n"
+    let b = "f\n1\n2\n3\n4\n5\n6\nx\n"
+    assert hunks_show(a, b, HunkOptions { context: 1, skips_empty: true, ..HUNKS_NOW }) == "@@ -8,2 +7,2 @@ f\n 6\n-7\n+x\n"
+    assert hunks_show(a, b, HunkOptions { context: 1, skips_empty: true, functions: true, ..HUNKS_NOW }) == "@@ -1,9 +1,8 @@\n f\n 1\n-\n 2\n 3\n 4\n 5\n 6\n-7\n+x\n"
+}
+
+test "script: blanks that do not count" {
+    let a = "a b\nc\n  d\ne"
+    let b = "ab\nC\n\td \ne\n"
+    assert hunks_show(a, b, HunkOptions { blanks: .All, ..HUNKS_NOW }) == "@@ -1,4 +1,4 @@\n ab\n-c\n+C\n \td \n e\n"
+    assert hunks_show(a, b, HunkOptions { blanks: .Amount, ..HUNKS_NOW }) == "@@ -1,4 +1,4 @@\n-a b\n-c\n+ab\n+C\n \td \n e\n"
+    assert hunks_show(a, "a b\nc\n  d\ne\n", HunkOptions { blanks: .LastReturn, ..HUNKS_NOW }) == ""
+    // A carriage return counts where the file ends behind it.
+    assert hunks_show("a\r\nb\r", "a\nb", HunkOptions { blanks: .LastReturn, ..HUNKS_NOW }) == "@@ -1,2 +1,2 @@\n a\n-b\r\n\\ No newline at end of file\n+b\n\\ No newline at end of file\n"
+    assert hunks_show("a\r\nb\r", "a\nb", HunkOptions { blanks: .AtEnd, ..HUNKS_NOW }) == ""
+}
+
+test "script: changes of empty lines, and what git takes for one" {
+    let a = "a\n\nb\nc\nd\ne\nf\ng\nh\n"
+    let b = "a\nb\n\nc\nd\ne\nf\ng\nX\n"
+    let o = HunkOptions { context: 1, skips_empty: true, ..HUNKS_NOW }
+    assert hunks_show(a, b, o) == "@@ -8,2 +8,2 @@ f\n g\n-h\n+X\n"
+    let h = Hunker.new()
+    h.compare(a, b, o)?
+    assert h.gone() == 1 && h.come() == 1
+    // Close enough to another change they are shown and counted.
+    h.compare(a, b, HunkOptions { context: 5, ..o })?
+    assert h.gone() == 1 && h.come() == 1
+    h.compare("a\n\nb\n", "a\nx\nb\n\n", HunkOptions { context: 3, ..o })?
+    assert h.gone() == 1 && h.come() == 2
+    // A line of one byte is empty to git, whatever that byte is.
+    assert hunks_show("x", "y", o) == ""
+    assert hunks_show("", "\n\n", o) == ""
+    assert hunks_show("", "\n \n", o) == "@@ -0,0 +1,2 @@\n+\n+ \n"
+    assert hunks_show("", "\n \n", HunkOptions { blanks: .AtEnd, ..o }) == ""
+}
+
+test "script: lines that match a pattern" {
+    let h = Hunker.new()
+    h.set_patterns([Regex.compile("^[ab]$", false, false)?, Regex.compile("^[[:space:]]", false, false)?])
+    let o = HunkOptions { context: 1, skips_matching: true, ..HUNKS_NOW }
+    let out = std.bytes.Bytes.new()
+    let (a, b) = ("a\n\nb\nc\nd\ne\nf\ng\nh\n", "b\nc\nd\ne\nf\ng\nX\n")
+    h.compare(a, b, o)?
+    assert h.gone() == 1 && h.come() == 1
+    h.print(a, b, o, mut hunks_heads(), 0, mut out)?
+    assert lossy(out) == "@@ -8,2 +6,2 @@ f\n g\n-h\n+X\n"
+    // Behind the break of a line there is an empty place, which this matches: git leaves out everything then.
+    h.set_patterns([Regex.compile("^$", false, false)?])
+    h.compare(a, b, o)?
+    assert h.gone() + h.come() == 0
+    // Another core looks for the same.
+    let other = h.like()
+    other.compare(a, b, o)?
+    assert other.gone() == 0
+}
+
+test "script: --stat cuts off the common end where -W does not" {
+    let o = HunkOptions { functions: true, context: 0, ..HUNKS_NOW }
+    assert o.cuts_twice() && !o.to_count().functions
+    assert !(HunkOptions { context: 0, ..HUNKS_NOW }).cuts_twice()
+}

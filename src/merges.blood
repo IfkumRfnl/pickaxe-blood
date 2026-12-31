@@ -1,0 +1,226 @@
+/// Merges, when the command line says how they are to be looked at: `-m`, `-c`, `--cc`, `--dd` and `--diff-merges`.
+///
+/// Without a word about them git passes over merges, and with `--first-parent` it compares them with their first parent. With `-m` it
+/// compares a merge with one parent after the other, and shows it once for each that makes it a hit. With `-c` and `--cc` it shows all
+/// merges, whether they are hits or not, and of the files those that are hits against every parent. Hardly any merge has one, and to find
+/// that out takes only the folders that differ from those of all parents. How such a file is shown is left to git.
+namespace pickaxe
+
+/// Which merges are looked at: none, or all, against the first parent, each parent, or all of them together.
+@derive(Copy, Eq) pub enum Merges { Skipped, First, Each, Together }
+
+/// Whether a merge is compared with more than its first parent.
+pub fn Merges.is_wide(m: Merges) -> bool { m == .Each || m == .Together }
+
+/// What the command line says about merges, as far as it has been read.
+pub struct MergeWords {
+    said: bool = false
+    how: Merges = .Skipped
+    /// A patch is shown when nothing else is asked for.
+    implies: bool = false
+    /// The history is not simplified under path limits. Once an option has said so, no other takes it back.
+    whole: bool = false
+}
+
+/// Takes in one of these options. False when it is none of them, or one that only git knows.
+pub fn MergeWords.option(mut m: MergeWords, a: str) -> bool {
+    let value: str = if a.starts_with("--diff-merges=") { a[14..].clone() } else { "" }
+    if a == "-m" || value == "m" || value == "on" || value == "separate" { m.how = .Each }
+    else if a == "-c" || a == "--cc" || value == "c" || value == "cc" || value == "combined" || value == "dense-combined" { m.how = .Together }
+    else if a == "--dd" || value == "1" || value == "first-parent" { m.how = .First }
+    else if a == "--no-diff-merges" || value == "off" || value == "none" { m.how = .Skipped }
+    else { return false }
+    m.said = true
+    m.implies = a != "-m" && m.how != .Skipped
+    if m.how == .Each || m.how == .First { m.whole = true }
+    true
+}
+
+/// How merges are looked at in the end.
+pub fn MergeWords.settle(m: MergeWords, first_parent: bool) -> Merges {
+    if first_parent && (!m.said || m.how == .Each) { .First } else { m.how }
+}
+
+/// Settles a merge. `trees`: its own and that of each parent, 20 bytes each. `blank`: the text is in no file at all, so only the number
+/// of files that came and went may have a say.
+pub fn Looker.settle_merge(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], blank: bool) -> u8 needs { std.sys.Fs } {
+    if w.case.options.merges == .Together { return HIT }
+    let answer = MISS
+    for k in 1..trees.len() / 20 {
+        let two = trees[0..20].to_vec()
+        two.push_bytes(trees[k * 20..k * 20 + 20])
+        let got = if blank { w.is_crowded(st, limits, two) } else { w.settle(st, limits, two, .None, std.u64.MAX / 4) }
+        if got == HIT || got == OPEN { return got }
+        if got != MISS { answer = HARD }
+        w.judge.reader.tidy()
+    }
+    answer
+}
+
+/// Paints a merge, against each parent that makes it a hit.
+pub fn Painter.paint_merge(mut p: Painter, mut r: Reader, st: Store, limits: PathSpec, trees: [u8]) -> Painted needs { std.sys.Fs } {
+    let out = Painted.new()
+    let trouble = try {
+        if p.options.merges == .Together {
+            out.bare = true
+            if p.shape.counts() || p.shape.summary || p.shape.more.dirs { fail NeedsGit { why: "a merge with a table of its files" } }
+            if p.shape.shows() { p.refuse_joined(mut r, st, limits, trees)? }
+        } else {
+            for k in 1..trees.len() / 20 {
+                let two = trees[0..20].to_vec()
+                two.push_bytes(trees[k * 20..k * 20 + 20])
+                let s = sheet_of_trees(mut r, st, two, limits) catch { Handoff { why } => fail NeedsGit { why } }
+                let got = p.paint_whole(mut r, st, mut s)
+                if !got.why.is_empty() { fail NeedsGit { why: got.why.clone() } }
+                if got.files == 0 { continue }
+                got.parent = k
+                if out.files == 0 { out = move got } else { out.others.push(move got) }
+            }
+        }
+        ""
+    } catch { NeedsGit { why } => why.clone() }
+    if !trouble.is_empty() { out = Painted.new(); out.why = move trouble }
+    out
+}
+
+/// Fails when some file of a merge may be a hit against every parent.
+priv fn Painter.refuse_joined(mut p: Painter, mut r: Reader, st: Store, limits: PathSpec, trees: [u8]) needs { std.sys.Fs } fails { NeedsGit } {
+    let list = try { joined_files(mut r, st, limits, trees)? } catch { Handoff { why } => fail NeedsGit { why } }
+    if list.len() > 0 && p.shape.all { fail NeedsGit { why: "all files of a merge" } }
+    for f in list {
+        r.tidy()
+        let hits = true
+        let new_mode = f.modes[0]
+        let kind = p.about(f.path, new_mode)?.kind
+        for k in 1..f.modes.len() {
+            let old_mode = f.modes[k]
+            // It may have moved, or a program converts it.
+            if new_mode == 0 || old_mode == 0 || kind == AS_CONVERTED || !is_regular(new_mode) || !is_regular(old_mode) { fail NeedsGit { why: "a merge with a file of its own" } }
+            if std.bytes.eq(f.ids[0..20], f.ids[k * 20..k * 20 + 20]) { hits = false; break }
+            let none: Vec<u8> = []
+            let b_at = load_version(mut r, st, new_mode, f.ids[0..20], mut none)?
+            let a_at = load_version(mut r, st, old_mode, f.ids[k * 20..k * 20 + 20], mut none)?
+            if !p.differs(r.data[a_at.slot], r.data[b_at.slot], kind)? { hits = false; break }
+        }
+        if hits { fail NeedsGit { why: "a merge with a file of its own" } }
+    }
+}
+
+/// Whether two versions of a file make it a hit.
+priv fn Painter.differs(mut p: Painter, a: [u8], b: [u8], kind: u8) -> bool fails { NeedsGit } {
+    if p.options.lines && !p.options.as_text && (kind == AS_BINARY || (kind == AS_AUTO && (is_binary(a) || is_binary(b)))) { return false }
+    if a.len() > XDIFF_MAX_SIZE || b.len() > XDIFF_MAX_SIZE { fail NeedsGit { why: "a very large file" } }
+    let compared = false
+    p.is_hit(a, b, mut compared)?
+}
+
+/// Whether so many files came and went that git has something to say about it. Else it is a miss.
+priv fn Looker.is_crowded(mut w: Looker, st: Store, limits: PathSpec, trees: [u8]) -> u8 needs { std.sys.Fs } {
+    let got = w.open(st, limits, trees, .None, false) catch { Handoff { .. } => return if w.judge.reader.is_stopped(st) { OPEN } else { HARD } }
+    if got == OPEN { MISS } else { got }
+}
+
+/// A file that differs from the one at its path in every parent: the modes and ids in the merge and in the parents, 0 where there is none.
+priv struct Joined { path: Vec<u8>, modes: Vec<u32>, ids: Vec<u8> }
+
+/// Lists them. A folder is opened only where it is the same in no parent.
+priv fn joined_files(mut r: Reader, st: Store, limits: PathSpec, trees: [u8]) -> Vec<Joined> needs { std.sys.Fs } fails { Handoff } {
+    let out: Vec<Joined> = []
+    let n = trees.len() / 20
+    let none: [u8; 20] = [0; 20]
+    // Folders to open: their paths, and their trees, null where a side has none.
+    let paths: Vec<Vec<u8>> = [[]]
+    let ids: Vec<u8> = trees.to_vec()
+    let at: u64 = 0
+    while at < paths.len() {
+        r.tidy()
+        let slots: Vec<u64> = []
+        for k in 0..n {
+            let id = own_oid(ids[(at * n + k) * 20..(at * n + k) * 20 + 20])
+            if std.bytes.eq(id, none) { slots.push(NO_TREE); continue }
+            let slot = r.load_oid(st, id)?
+            if r.kinds[slot] != KIND_TREE { fail Handoff { why: "a tree is not a tree" } }
+            slots.push(slot)
+        }
+        // The same names stand in the same order everywhere, a folder as if its name ended in a slash.
+        let places: Vec<u64> = Vec.filled(n, 0)
+        while true {
+            let next: Option<(Vec<u8>, bool)> = .None
+            for k in 0..n {
+                if slots[k] == NO_TREE || places[k] >= r.data[slots[k]].len() { continue }
+                let d: [u8] = r.data[slots[k]]
+                let e = tree_entry(d, places[k])?
+                let first = if next is .Some((name, dir)) { tree_name_cmp(d[e.name..e.id - 1], e.mode == MODE_DIR, name, dir) is .Less } else { true }
+                if first { next = .Some((d[e.name..e.id - 1].to_vec(), e.mode == MODE_DIR)) }
+            }
+            let .Some((name, dir)) = next else { break }
+            let modes: Vec<u32> = []
+            let here: Vec<u8> = []
+            for k in 0..n {
+                let found = false
+                if slots[k] != NO_TREE && places[k] < r.data[slots[k]].len() {
+                    let d: [u8] = r.data[slots[k]]
+                    let e = tree_entry(d, places[k])?
+                    if (e.mode == MODE_DIR) == dir && std.bytes.eq(d[e.name..e.id - 1], name) {
+                        found = true
+                        modes.push(e.mode)
+                        here.push_bytes(d[e.id..e.id + 20])
+                        places[k] = e.id + 20
+                    }
+                }
+                if !found { modes.push(0); here.push_bytes(none) }
+            }
+            let apart = true
+            for k in 1..n { if modes[k] == modes[0] && std.bytes.eq(here[0..20], here[k * 20..k * 20 + 20]) { apart = false; break } }
+            if !apart { continue }
+            let path = paths[at].clone()
+            path.push_bytes(name)
+            if dir {
+                path.push('/')
+                if !limits.is_empty() && !limits.may_hold(path) { continue }
+                if paths.len() > 100_000 { fail Handoff { why: "a merge with very many folders" } }
+                paths.push(move path)
+                ids.push_bytes(here)
+                continue
+            }
+            if modes.contains(MODE_GITLINK) { st.note_link() }
+            if !limits.is_empty() && !limits.matches(path, false) && !limits.matches(path, true) { continue }
+            out.push(Joined { path: move path, modes: [git_mode(m << BLOB_BITS) for m in modes], ids: move here })
+        }
+        at += 1
+    }
+    out
+}
+
+/// How a merge stands among the commits of a batch: what is known of the commits, by their place in it, is filled in for merges.
+pub fn Finder.settle_merges(mut f: Finder, h: History, st: Store, q: Query, place: Place, limits: PathSpec, batch: [u32], mut known: Vec<u8>, workers: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+    let list: Vec<u64> = []
+    for i in 0..batch.len() { if known[i] == OPEN && h.parent_count(batch[i].to_u64()) > 1 { if q.merges == .Together { known[i] = HIT } else { list.push(i) } } }
+    if list.len() == 0 { return }
+    // Every file there ever was is in the lists of the commits. When the index knows them all and the text is in none, it is in no merge.
+    let blank = !f.case.counts.any && !f.converts && !f.whole() && f.pending.len() == 0 && std.bytes.find_byte(h.done.d, 0, h.done.size(), 0) == h.done.size()
+    let few = std.num.min(workers, list.len())
+    if f.lookers.len() == 0 {
+        let case = Finder.new(q, place, Records.new(), std.u64.MAX, st.sizes, "", false)?.case
+        case.options.attrs = .Some(Attributes.open(place.dir, place.repo, place.config, q.textconv)?)
+        f.lookers.push(Looker.new(case, f.converts, st.sizes))
+    }
+    while f.lookers.len() < few { let more = f.lookers[0].like(st.sizes); f.lookers.push(move more) }
+    let next = std.sync.Atomic.new(0u64)
+    std.tasks.par_for_chunks_mut(mut f.lookers[0..few], 1) { _, mut one =>
+        while true {
+            let k = next.fetch_add(1, .Relaxed)
+            if k >= list.len() || st.halt.load(.Relaxed) { break }
+            one[0].merges.push((list[k], one[0].settle_merge(st, limits, h.trees_of(batch[list[k]].to_u64()), blank)))
+        }
+    }
+    for k in 0..few { for x in f.lookers[k].merges { known[x.0] = x.1 }; f.lookers[k].merges.clear() }
+    for i in list { if known[i] == OPEN { fail Handoff { why: HALTED } } }
+}
+
+/// The tree of a commit and those of all its parents.
+pub fn History.trees_of(h: History, c: u64) -> Vec<u8> {
+    let out: Vec<u8> = h.trees.oid(c).to_vec()
+    for n in 0..h.parent_count(c) { out.push_bytes(h.trees.oid(nth(h.parents_of(c), n).to_u64())) }
+    out
+}

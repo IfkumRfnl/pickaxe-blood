@@ -54,6 +54,12 @@ PREFIXES = [b"", b"/", b"/abs/", b"x/", b"old ", b"a", b"\xc3\xbc/", b"q\"", b"\
 BLANKS = [b"-w", b"--ignore-all-space", b"-b", b"--ignore-space-change", b"--ignore-space-at-eol", b"--ignore-cr-at-eol"]
 
 
+def merges(rng):
+    """How merges are looked at."""
+    x = rng.choice([b"off", b"none", b"on", b"m", b"separate", b"1", b"first-parent", b"c", b"combined", b"cc", b"dense-combined"])
+    return rng.choice([[b"-m"], [b"-m"], [b"-c"], [b"--cc"], [b"--dd"], [b"--no-diff-merges"], [b"--diff-merges=" + x], [b"--diff-merges=" + x], [b"--diff-merges", x]])
+
+
 def ignored(rng):
     """Lines that do not count."""
     x = rng.choice([b"^[[:space:]]*$", b"a", b"e", b"^$", b"^[{}]", b"[0-9]", b"}$", b"^\t", b"foo|bar", b".", b"^-", b"\\br", b"\r$", b"x*", b"("] + [b"\xc3\xbc"] * (rng.random() < 0.2))
@@ -81,18 +87,19 @@ MANNERS = [
     (0.05, lambda rng: [b"--binary"]), (0.09, lambda rng: [b"-R"]), (0.04, lambda rng: [rng.choice([b"--relative", b"--relative=src", b"--relative=src", b"--relative=src/", b"--relative=s", b"--relative=lib", b"--relative=f", b"--relative=", b"--no-relative"])]),
     (0.03, lambda rng: [rng.choice([b"--submodule", b"--submodule=short", b"--submodule=log", b"--submodule=diff"])]), (0.02, lambda rng: [rng.choice([b"--color-moved=no", b"--color-moved", b"--color-moved=zebra"])]),
     (0.02, lambda rng: [b"--ext-diff"]), (0.04, lambda rng: [b"--exit-code"]), (0.005, lambda rng: [b"--no-exit-code"]), (0.02, lambda rng: [rng.choice([b"--quiet", b"-q"])]),
+    (0.09, lambda rng: merges(rng)), (0.02, lambda rng: merges(rng)),
 ]
 
 # What git may go on doing itself. The way there has to be clean: nothing printed before, and the rest of the answer the same.
 # Two blanks lie between two arguments.
 STAYS = [b"--word-diff", b"--word-diff=porcelain", b"--color-words", b"--check",
          b"--diff-filter=A", b"--diff-filter=d", b"--diff-filter=M", b"--diff-filter=R", b"--diff-filter=T", b"--author=Bob", b"--grep=e", b"--invert-grep", b"--color=always", b"--color-moved-ws=no", b"--textconv", b"-B", b"-C", b"-C  -C", b"-D",
-         b"-m", b"-c", b"--cc", b"--dd", b"--diff-merges=first-parent", b"--remerge-diff", b"--anchored=foo", b"--line-prefix=> ", b"--ws-error-highlight=all",
-         b"--ignore-submodules", b"--patch-with-stat  --patch-with-raw", b"--graph", b"--log-size", b"-O.order", b"--rotate-to=b", b"--skip-to=b", b"--ita-visible-in-index", b"--no-diff-merges"]
+         b"--remerge-diff", b"--diff-merges=remerge", b"--combined-all-paths  --cc", b"--anchored=foo", b"--line-prefix=> ", b"--ws-error-highlight=all",
+         b"--ignore-submodules", b"--patch-with-stat  --patch-with-raw", b"--graph", b"--log-size", b"-O.order", b"--rotate-to=b", b"--skip-to=b", b"--ita-visible-in-index"]
 WRONG = [b"-Ux", b"-U", b"-U-1", b"--unified=", b"--unified", b"--stat=x", b"--stat=-1", b"--stat-width=x", b"--abbrev=x", b"-Mx", b"-M%", b"--diff-algorithm=nope", b"--diff-algorithm", b"--inter-hunk-context=-1",
          b"--inter-hunk-context", b"--name-only  --name-status", b"--name-only  -s", b"--no-patch=x", b"--numstat=1", b"--raw=x", b"--src-prefix", b"--no-stat", b"--no-raw", b"--no-numstat", b"--no-unified", b"--no-minimal",
          b"--no-histogram", b"--no-full-index", b"--stat-count", b"--patc", b"--sho", b"--summ", b"--compact", b"--no-pre", b"--full-in", b"-pu", b"-ps", b"-up",
-         b"--dirstat=x", b"--dirstat=lines,,3", b"-X3x", b"--dirstat=", b"--dirstat=-1", b"--submodule=x", b"--color-moved=x", b"--output-indicator-new=", b"--output-indicator-new=ab", b"--output-indicator-old", b"-I", b"--no-binary", b"--no-dirstat"]
+         b"--dirstat=x", b"--dirstat=lines,,3", b"-X3x", b"--dirstat=", b"--dirstat=-1", b"--submodule=x", b"--color-moved=x", b"--output-indicator-new=", b"--output-indicator-new=ab", b"--output-indicator-old", b"-I", b"--no-binary", b"--no-dirstat", b"--diff-merges=x", b"--diff-merges="]
 
 FORMATS = [(16, []), (12, [b"--oneline"]), (6, [b"--format=%H"]), (6, [b"--format="]), (3, [b"--pretty=format:"]), (2, [b"--pretty=tformat:"]), (4, [b"--pretty=format:%h"]), (4, [b"--format=%h %s"]),
            (2, [b"--pretty=format:%h%n"]), (2, [b"--format=%n"]), (2, [b"--format=%B"]), (2, [b"--pretty=format:%B"]), (2, [b"--pretty=format:%s%n%b"]), (1, [b"--format=%b"]), (1, [b"--pretty=format:%b"]),

@@ -104,6 +104,27 @@ pub fn Press.paint(mut p: Press, st: Store, mut sheets: Vec<Sheet>, mut r: Reade
     out
 }
 
+/// Paints merges that are compared with several parents: each with its place in a window, and its trees, see `Painter.paint_merge`.
+pub fn Press.paint_merges(mut p: Press, st: Store, list: [(u64, Vec<u8>)], limits: PathSpec) -> Vec<(u64, Painted)> needs { std.sys.Fs, std.tasks.Tasks } {
+    let workers = std.num.min(std.tasks.Tasks.width(), list.len())
+    let budget = st.sizes.share(workers)
+    while p.easels.len() < workers { let more = p.easels[0].painter.like(); p.easels.push(Easel { painter: move more, reader: Reader.new(budget), done: [], sheets: [] }) }
+    if p.easels[0].reader.budget == 0 { p.easels[0].reader = Reader.new(budget) }
+    let next = std.sync.Atomic.new(0u64)
+    std.tasks.par_for_chunks_mut(mut p.easels[0..workers], 1) { _, mut one =>
+        while true {
+            let k = next.fetch_add(1, .Relaxed)
+            if k >= list.len() || st.halt.load(.Relaxed) { break }
+            let got = one[0].painter.paint_merge(mut one[0].reader, st, limits, list[k].1)
+            one[0].done.push((k, list[k].0, move got))
+        }
+    }
+    let out: Vec<(u64, Painted)> = []
+    for x in list { let nobody = Painted.new(); nobody.why = HALTED; out.push((x.0, move nobody)) }
+    for k in 0..workers { for x in move std.mem.take(mut p.easels[k].done) { let (at, place, got) = move x; out[at] = (place, move got) } }
+    out
+}
+
 /// Paints a commit from its files as the trees list them.
 pub fn Painter.paint_whole(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) -> Painted needs { std.sys.Fs } {
     if (try p.pair_up(mut r, st, mut s)) is .Err(e) { let out = Painted.new(); out.why = e.why.clone(); return out }

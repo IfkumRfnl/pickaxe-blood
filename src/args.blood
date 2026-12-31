@@ -37,6 +37,10 @@ pub struct Query {
     abbrev: Option<u64> = .None
     /// What is shown of the files of a hit.
     shape: Shape
+    /// How merges are looked at.
+    merges: Merges = .Skipped
+    /// Under path limits git does not leave out side branches that changed nothing in the end.
+    whole: bool = false
     /// What else to show or to filter by, for git to do on the commits we found, all printing included. Empty most of the time.
     git_does: str
     /// One of these options can make git leave out some of the hits.
@@ -110,6 +114,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     let negated = false
     let by_message = false
     let (about_messages, about_patches) = ("", "")
+    let merges = MergeWords {}
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
@@ -185,7 +190,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
                 i += 1
                 if i >= args.len() || args[i].starts_with("-") { fail Handoff { why: "$a needs a value" } }
                 one = "$a=${args[i]}"
-            } else if a == "-I" || a == "--ignore-matching-lines" || a.starts_with("--output-indicator-") && !a.contains("=") {
+            } else if a == "--diff-merges" || a == "-I" || a == "--ignore-matching-lines" || a.starts_with("--output-indicator-") && !a.contains("=") {
                 i += 1
                 if i >= args.len() || args[i].starts_with("-") { fail Handoff { why: "$a needs a value" } }
                 one = if a == "-I" { "-I${args[i]}" } else { "$a=${args[i]}" }
@@ -202,7 +207,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
                 if one == "--full-diff" { q.full_diff = true }
                 if one.starts_with("-M") || one.starts_with("--find-renames") { q.renames = .Some(true) }
                 if !only_shows(one) { drops = true }
-                let ours = q.shape.option(one)
+                let ours = q.shape.option(one) || merges.option(one)
                 // A git that shows some of the commits has no say in the exit code.
                 if one == "--exit-code" || one == "--no-exit-code" { choosing = true }
                 if !ours && one != "--full-diff" && !git_can_finish(one) { fail Handoff { why: "the option $a is not done here" } }
@@ -217,11 +222,16 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     if q.look == .None { fail Handoff { why: "there is no -S or -G" } }
     q.shape.colours = style.colours.clone()
     q.shape.nul = style.nul
+    q.merges = merges.settle(q.walk.first_parent)
+    q.walk.merges = q.merges != .Skipped
+    if merges.implies && !q.shape.shows() && !q.shape.silent && !q.shape.more.quiet { q.shape.patch = true }
     q.shape.settle()?
+    q.whole = merges.whole
+    if q.merges == .Together && (q.walk.first_parent || q.shape.more.turned || q.shape.hunks.skips_matching) { fail Handoff { why: "a combined diff with other options" } }
     if by_message && !about_messages.is_empty() { drops = true; if q.git_does.is_empty() { q.git_does = about_messages } }
     if q.shape.patch && !about_patches.is_empty() { drops = true; if q.git_does.is_empty() { q.git_does = about_patches } }
     // Then the last commit that git looks at decides, and with these options whatever it has seen before that.
-    if q.shape.more.says && (!q.git_does.is_empty() || q.shape.goes_by_content()) { fail Handoff { why: "--exit-code together with an option that may drop hits" } }
+    if q.shape.more.says && (q.merges.is_wide() || !q.git_does.is_empty() || q.shape.goes_by_content()) { fail Handoff { why: "--exit-code together with an option that may drop hits" } }
     q.git_colours = q.git_does.is_empty() && q.shape.patch && q.shape.moved && style.colours.are_on()
     // Whatever git is to print, it looks at the files of each commit once more by its own rules.
     q.git_drops = drops && !q.git_does.is_empty()
@@ -231,8 +241,8 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     q
 }
 
-/// Whether the files of the hits are shown here.
-pub fn Query.paints(q: Query) -> bool { q.git_does.is_empty() && !q.git_colours && q.shape.shows() }
+/// Whether the files of the hits are shown here, or have to be known to show a merge for the right parents.
+pub fn Query.paints(q: Query) -> bool { q.git_does.is_empty() && !q.git_colours && (q.shape.shows() || q.merges == .Each) }
 
 /// Whether so many certain hits are all that git needs to print what is asked for.
 pub fn Query.has_enough(q: Query, sure: u64) -> bool { q.max_count >= 0 && !q.reverse && !q.git_drops && sure >= q.max_count.to_u64() }

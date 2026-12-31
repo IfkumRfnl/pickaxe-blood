@@ -157,16 +157,17 @@ priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs 
         l.passed += 1
         if l.passed <= skip { continue }
         // Merges have no diff of their own, except with --first-parent.
-        if l.options.first_parent || l.commits.parent_count(c.to_u64()) < 2 { l.queue.push(c); l.places.push((l.used - 1).to_u32()) }
+        if l.options.merges || l.commits.parent_count(c.to_u64()) < 2 { l.queue.push(c); l.places.push((l.used - 1).to_u32()) }
     }
     if l.first >= 0 && l.passed >= std.num.max(skip, 0) + l.first { l.ended = true }
 }
 
-/// The tree of a commit and that of its first parent, if it has one, 20 bytes each.
+/// The tree of a commit and that of its first parent, if it has one, 20 bytes each; or those of all parents of a merge.
 priv fn trees_of(s: LazyCommits, c: u32) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(40)
     out.push_bytes(s.tree(c.to_u64()))
-    if s.parent_count(c.to_u64()) > 0 { out.push_bytes(s.tree(s.parent(c.to_u64(), 0).to_u64())) }
+    let parents = s.parent_count(c.to_u64())
+    for n in 0..(if s.every_parent { parents } else { std.num.min(parents, 1) }) { out.push_bytes(s.tree(s.parent(c.to_u64(), n).to_u64())) }
     out
 }
 
@@ -491,6 +492,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     finder.case.options.attrs = (try Attributes.open(place.dir, place.repo, place.config, q.textconv)).ok()
     let walk = Walk.start(commits, tips, read, o)
     commits.begin(walk, o)
+    commits.every_parent = q.merges.is_wide()
     // Whoever wants a few hits does not want to compare the whole way.
     commits.surveyed = true
     let looker = Looker.new(finder.case, finder.converts, st.sizes)
@@ -689,7 +691,7 @@ priv fn Newest.deliver(
             if l.front.state[i] == MISS { continue }
             let trees = trees_of(l.commits, l.queue[i])
             let all = TreeDiffs.new()
-            diff_trees(mut l.looker.judge.reader, st, mut l.looker.walker, if trees.len() > 20 { .Some(trees[20..40]) } else { .None }, trees[0..20], question.scope, mut all)?
+            for k in 0..std.num.max(trees.len() / 20 - 1, 1) { diff_trees(mut l.looker.judge.reader, st, mut l.looker.walker, if trees.len() > 20 { .Some(trees[k * 20 + 20..k * 20 + 40]) } else { .None }, trees[0..20], question.scope, mut all)? }
             l.looker.judge.reader.tidy()
         }
         finder.mind_rules(st, l.commits.files, place.repo)?

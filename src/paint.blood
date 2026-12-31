@@ -21,10 +21,15 @@ pub struct Painted {
     patch: std.bytes.Bytes
     /// For `--dirstat`.
     folders: Folders
+    /// Of a merge that is compared with several parents: which one this is about, from 1 on, and the same for the parents after it. Or a
+    /// merge that is shown although it has nothing to show.
+    parent: u64
+    others: Vec<Painted>
+    bare: bool
 }
 
 pub fn Painted.new() -> Painted {
-    Painted { why: "", files: 0, raw: std.bytes.Bytes.new(), numbers: std.bytes.Bytes.new(), stats: Stats.new(), summary: std.bytes.Bytes.new(), patch: std.bytes.Bytes.new(), folders: Folders.new() }
+    Painted { why: "", files: 0, raw: std.bytes.Bytes.new(), numbers: std.bytes.Bytes.new(), stats: Stats.new(), summary: std.bytes.Bytes.new(), patch: std.bytes.Bytes.new(), folders: Folders.new(), parent: 0, others: [], bare: false }
 }
 
 /// Takes over what comes behind it.
@@ -110,7 +115,7 @@ pub fn Painter.like(p: Painter) -> Painter {
 }
 
 /// How the files at a path are treated, and the driver that its attribute names.
-priv fn Painter.about(mut p: Painter, path: [u8], mode: u32) -> About needs { std.sys.Fs } fails { NeedsGit } {
+pub fn Painter.about(mut p: Painter, path: [u8], mode: u32) -> About needs { std.sys.Fs } fails { NeedsGit } {
     if !is_regular(mode) { return About { kind: AS_AUTO, stored: AS_AUTO, driver: "default" } }
     let .Some(a) = std.mem.replace(mut p.attrs, .None) else { fail NeedsGit { why: "the attributes are not known" } }
     let found = a.about(path) catch { Handoff { why } => fail NeedsGit { why } }
@@ -218,7 +223,7 @@ priv fn Painter.has_match(mut p: Painter, re: Regex, d: [u8], ends: bool) -> Reg
 }
 
 /// Whether two versions make a hit. `true` in `compared`: `hunker` has the lines that differ, as the patch wants them.
-priv fn Painter.is_hit(mut p: Painter, a: [u8], b: [u8], mut compared: bool) -> bool fails { NeedsGit } {
+pub fn Painter.is_hit(mut p: Painter, a: [u8], b: [u8], mut compared: bool) -> bool fails { NeedsGit } {
     let unsure = NeedsGit { why: "a line that depends on the locale" }
     let probe = std.mem.replace(mut p.probe, .WholeText { needle: Needle.new(b"x", false) })
     let answer: Result<bool, NeedsGit> = try {

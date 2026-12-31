@@ -19,7 +19,7 @@ priv fn printed(options: Vec<str>, raws: Vec<str>, diff: bool, refs: [RefLabel],
             for raw in raws {
                 let c = Commit {
                     oid, raw, parents: parent[0..if diff { 40 } else { 20 }], oid_short: 7, tree_short: 8,
-                    parent_shorts: [9u8, 10][0..if diff { 2 } else { 1 }], refs, mark: '>',
+                    parent_shorts: [9u8, 10][0..if diff { 2 } else { 1 }], refs, mark: '>', from: [], from_short: 0, joined: false,
                 }
                 p.commit(f, c, people, diff, false, mut out)?
                 if diff { out.push_str("FILE\n") }
@@ -208,7 +208,7 @@ priv fn without_allocating(mut p: Printer, f: Format, c: Commit, people: Mailmap
 
 test "no commit allocates once the buffers have grown" {
     let oid: [u8; 20] = [1; 20]
-    let c = Commit { oid, raw: RAW, parents: oid, oid_short: 7, tree_short: 7, parent_shorts: [7u8], refs: [], mark: '>' }
+    let c = Commit { oid, raw: RAW, parents: oid, oid_short: 7, tree_short: 7, parent_shorts: [7u8], refs: [], mark: '>', from: [], from_short: 0, joined: false }
     for o in ["--pretty=fuller", "--format=%h %an %ad %+s %ar%n%b", "--format=%<(20,trunc)%s%w(20)%n%b"] {
         let s = Style.new(PrettyConfig {})?
         let _ = s.option(o)?

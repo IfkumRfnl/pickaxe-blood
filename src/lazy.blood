@@ -41,6 +41,8 @@ pub struct LazyCommits {
     st: view Store
     limits: view PathSpec
     first_parent: bool
+    /// Merges are compared with all their parents.
+    every_parent: bool
     layers: Vec<GraphLayer>
     /// How many commits are in the graph, and which number each has got, plus one. A walk that ends soon
     /// is only ever in a few places, so this comes in pages of `PAGE`, made when they are needed.
@@ -123,7 +125,7 @@ pub fn LazyCommits.new(st: view Store, limits: view PathSpec, first_parent: bool
         if g.filter_kind() is .Some(kind) { filter = PathFilter.new(limits, kind) }
     }
     let s = LazyCommits {
-        st, limits, first_parent, layers: move layers, total, place: Vec.filled(total / PAGE + 1, []), others: Oids.new(), trees: [], other_place: [],
+        st, limits, first_parent, every_parent: false, layers: move layers, total, place: Vec.filled(total / PAGE + 1, []), others: Oids.new(), trees: [], other_place: [],
         from: [], dates: [], parent_at: [], parent_n: [], parents: [], state: [], later: Map.new(), filter,
         reader: Reader.new(st.sizes.reader(4_000_000)), scouts: [], ahead: 1, reach: st.sizes.ahead, rounds: 0, steps: 0, compared: 0, passed: 0, top: 0, seen_ahead: 0, leaps: Map.new(), trodden: [], most, too_many: false,
         surveyed: false, stages: false, gone: 0, horizon: std.i64.MAX, marks: [], every: 0, sample: [], packs: [], ready: false, helpers: 0, helped: 0, errands: 0, oldest: -1, changed: Map.new(), files: History.new(),

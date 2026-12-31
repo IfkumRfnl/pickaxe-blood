@@ -182,6 +182,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
     } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" }, Handoff { why } => fail Handoff { why } }
     let shape = Shape.new(config)?
     shape.more.here = repo.prefix.clone()
+    if std.sys.Env.var("GIT_EXTERNAL_DIFF") is .Some(_) { shape.more.programs = true }
     let q = Query.parse(args[i..], mut style, move shape)?
     if config.get("core.fsyncobjectfiles") is .Some(_) {
         let english = DateLocale.Messages.is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), "", env_or_empty("LANG"), env_or_empty("LANGUAGE"))
