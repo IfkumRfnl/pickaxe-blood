@@ -238,6 +238,37 @@ static void gen_crowd(struct buf *f)
 		}
 }
 
+/* Other blanks here and there: more of them, fewer, some where there were none, and carriage returns that come and go. */
+static void change_blanks(struct buf *f)
+{
+	static const char blanks[] = " \t \r \f ";
+	struct buf out = { 0 };
+	uint32_t often = 1 + rnd(rnd(2) ? 3 : 40);
+	size_t at = 0;
+	while (at < f->n) {
+		char *nl = memchr(f->p + at, '\n', f->n - at);
+		size_t end = nl ? (size_t)(nl - f->p) : f->n, i;
+		uint32_t what = rnd(often) ? 9 : rnd(9), place = end > at ? rnd(end - at + 1) : 0;
+		for (i = at; i < end; i++) {
+			char c = f->p[i];
+			if (what == 0 && (c == ' ' || c == '\t')) put(&out, " \t", 1 + rnd(2));
+			else if (what == 1 && (c == ' ' || c == '\t') && !rnd(2)) continue;
+			else if (what == 2 && (c == ' ' || c == '\t')) put(&out, &blanks[rnd(8)], 1);
+			else if (what == 3 && i - at == place) { put(&out, &blanks[rnd(8)], 1); put(&out, &c, 1); }
+			else if (what == 4 && c == '\r') continue;
+			else put(&out, &c, 1);
+		}
+		if (what == 5) put(&out, "\r", 1);
+		if (what == 6) put(&out, &blanks[rnd(6)], 1 + rnd(3));
+		if (what == 7) put(&out, "\r\r", 2);
+		if (what == 8 && out.n && (out.p[out.n - 1] == ' ' || out.p[out.n - 1] == '\t')) out.n--;
+		if (nl) put(&out, "\n", 1);
+		at = end + 1;
+	}
+	free(f->p);
+	*f = out;
+}
+
 static void gen(long count, int shape)
 {
 	static const uint32_t alphabets[] = { 1, 2, 3, 5, 12, 40, 1000, 1000000 };
@@ -318,6 +349,7 @@ static void gen(long count, int shape)
 		if (styles > 6 && !rnd(12)) /* no newline at the end of either */
 			for (i = 0; i < 2; i++)
 				if (f[i].n && f[i].p[f[i].n - 1] == '\n') f[i].n--;
+		if (styles > 6 && shape < 3 && rnd(2)) change_blanks(&f[rnd(2)]);
 		if (!rnd(200)) f[rnd(2)].n = 0;
 		put_options();
 		head[0] = f[0].n;

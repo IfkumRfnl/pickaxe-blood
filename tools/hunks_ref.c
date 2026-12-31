@@ -9,13 +9,17 @@
  *                                             the hunks
  *   hunks_ref time CASES ROUNDS               xdi_diff_outf with git's fn_out_consume, printing to /dev/null
  *
- * A case: algorithm (0 Myers, 1 minimal, 2 patience, 3 histogram), context, context between hunks, flags (1 indent
- * heuristic, 2 suppress blank empty), the two lengths, and the two files.
+ * A case: algorithm (0 Myers, 1 minimal, 2 patience, 3 histogram), context, context between hunks, flags, the two lengths,
+ * and the two files. Flags: 1 indent heuristic, 2 suppress blank empty, 4 --ignore-cr-at-eol, 8 --ignore-space-at-eol, 16 -b,
+ * 32 -w, 64 --ignore-blank-lines, 128 -W, and from 256 on which of the `patterns` stand behind -I, one more than its number.
  */
 #include "diff.c"
 #include <time.h>
 
 #include "pairs.h"
+
+/* The same as in hunks_fuzz.blood. */
+static const char *const patterns[] = { "^[[:space:]]*$", "a", "}", "^    line", "[02468]$", "^$", "x|\\r" };
 
 static int slow; /* files so large that --minimal would take git minutes */
 
@@ -28,6 +32,11 @@ static void put_options(void)
 	o[1] = contexts[rnd(8)];
 	o[2] = rnd(3) ? 0 : rnd(21);
 	o[3] = !!rnd(4) | (!rnd(5) << 1);
+	if (!rnd(3)) o[3] |= 4 << rnd(4);
+	if (!rnd(12)) o[3] |= 4 << rnd(4);
+	if (!rnd(5)) o[3] |= 64;
+	if (!rnd(4)) o[3] |= 128;
+	if (!rnd(6)) o[3] |= 256 * (1 + rnd(ARRAY_SIZE(patterns)));
 	fwrite(o, 4, 4, stdout);
 }
 
@@ -63,6 +72,24 @@ static void flush(uint32_t *o, char *a, char *b, int format, char **text, size_t
 	opt.xdl_opts = algorithms[o[0]] | (o[3] & 1 ? XDF_INDENT_HEURISTIC : 0);
 	opt.context = o[1];
 	opt.interhunkcontext = o[2];
+	if (o[3] & 4) opt.xdl_opts |= XDF_IGNORE_CR_AT_EOL;
+	if (o[3] & 8) opt.xdl_opts |= XDF_IGNORE_WHITESPACE_AT_EOL;
+	if (o[3] & 16) opt.xdl_opts |= XDF_IGNORE_WHITESPACE_CHANGE;
+	if (o[3] & 32) opt.xdl_opts |= XDF_IGNORE_WHITESPACE;
+	if (o[3] & 64) opt.xdl_opts |= XDF_IGNORE_BLANK_LINES;
+	opt.flags.funccontext = !!(o[3] & 128);
+	if (o[3] >> 8) {
+		static regex_t made[ARRAY_SIZE(patterns)];
+		static int is_made[ARRAY_SIZE(patterns)];
+		int k = (o[3] >> 8) - 1;
+		if (!is_made[k]++ && regcomp(&made[k], patterns[k], REG_EXTENDED | REG_NEWLINE))
+			die("a pattern is wrong");
+		ALLOC_ARRAY(opt.ignore_regex, 1);
+		opt.ignore_regex[0] = xmalloc(sizeof(regex_t));
+		*opt.ignore_regex[0] = made[k];
+		opt.ignore_regex_nr = opt.ignore_regex_alloc = 1;
+		opt.no_free = 1;
+	}
 	opt.output_format = format;
 	opt.use_color = 0;
 	opt.flags.text = 1;

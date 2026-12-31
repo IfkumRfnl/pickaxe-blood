@@ -1,8 +1,11 @@
 /// Prints the hunks of the cases `tools/hunks_ref.c` wrote, the way that program does.
 namespace pickaxe_fuzz.hunks
 
+/// The same as in hunks_ref.c.
+priv const PATTERNS: [str; 7] = ["^[[:space:]]*$", "a", "}", "^    line", "[02468]$", "^$", "x|\\r"]
+
 /// `hunks VERSION CASES [ROUNDS]`: with ROUNDS, times the cases instead, over and over.
-pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, pickaxe.NeedsGit } {
+pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError, pickaxe.NeedsGit, pickaxe.RegexError } {
     let args = std.os.args()
     let version = (std.num.parse_u64(args[0]) ?? 0).to_u32()
     let d = std.sys.Fs.read(args[1])?
@@ -26,6 +29,10 @@ pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.I
                 between: std.bytes.load_u32_le(d, at + 8).to_u64()
                 indent: flags & 1 != 0
                 blank_empty: flags & 2 != 0
+                blanks: if flags & 32 != 0 { .All } else if flags & 16 != 0 { .Amount } else if flags & 8 != 0 { .AtEnd } else if flags & 4 != 0 { .LastReturn } else { .Nothing }
+                skips_empty: flags & 64 != 0
+                functions: flags & 128 != 0
+                skips_matching: flags >> 8 != 0
                 version
             }
             let from = at + 24
@@ -44,14 +51,18 @@ pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.I
             }
             // Buffers that have grown for other pairs hide where there is too little room.
             if at % 2 == 0 { h = pickaxe.Hunker.new() }
-            h.compare(d[from..mid], d[mid..end], o)?
-            h.gone_lines(d[from..mid], mut gone)
-            h.come_lines(d[mid..end], mut come)
-            assert h.gone() == gone.len() && h.come() == come.len()
+            if o.skips_matching { h.set_patterns([pickaxe.Regex.compile(PATTERNS[(flags >> 8).to_u64() - 1], false, false)?]) }
+            h.compare(d[from..mid], d[mid..end], o.to_count())?
+            if o.blanks == .Nothing && !o.skips() {
+                h.gone_lines(d[from..mid], mut gone)
+                h.come_lines(d[mid..end], mut come)
+                assert h.gone() == gone.len() && h.come() == come.len()
+            }
             let head = out.len()
             out.push_u32_le(h.gone().to_u32())
             out.push_u32_le(h.come().to_u32())
             out.push_u32_le(0)
+            if o.cuts_twice() { h.compare(d[from..mid], d[mid..end], o)? }
             h.print(d[from..mid], d[mid..end], o, mut heads, 0, mut out)?
             out.put_u32_le(head + 8, (out.len() - head - 12).to_u32())
             if out.len() > 1_000_000 {
