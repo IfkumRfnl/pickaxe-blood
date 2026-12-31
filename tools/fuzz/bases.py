@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The merge bases for `A...B`, and which commits are read on the way to them, beside git's own code: tangled histories with odd dates and
-commit-graphs of all kinds, for each version of git.
+"""Which commits a command line names, with what flags and under what names, and which ones have been read by then, beside git's own code; and
+the same for the merge bases of `A...B` alone. Tangled histories with odd dates and commit-graphs of all kinds, for each version of git.
 
     bases.py WORK TREE... [--seconds N] [--seed N]
 
@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections import Counter
 
 import walks
 from common import new_scratch
@@ -39,7 +40,47 @@ def build(work, trees):
     return ours, out
 
 
+def alike(want, got):
+    """The answers to one command line. Where a walk begins at a single commit nobody has to know what was read on the way to it."""
+    if want == got:
+        return True
+    a, b = want.split(" : "), got.split(" : ")
+    return a[:-1] == b[:-1] and len(b[-1].split()) == 1 == len(b[1].split()) if len(a) == len(b) == 3 else False
+
+
+def lines_alike(rng, repo, top, path + "-lines", env, ours, theirs, seed, tally):
+    lines, wrong = [], 0
+    while len(lines) < 250:
+        args = [a.decode("latin-1") for a in walks.question(rng, len(repo.commits)).args]
+        if not any(ord(c) > 126 for a in args for c in a):
+            lines.append("\t".join(a for a in args if a not in ("-G.", "--source", "--decorate", "-m", "--oneline")))
+    with open(path, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    for v, program in theirs.items():
+        want = subprocess.run([program, "log"], input=("\n".join(lines) + "\n").encode(), cwd=top, env=env, capture_output=True).stdout.decode().splitlines()
+        run = subprocess.run([ours, top, str(v), path, "log"], env=env, capture_output=True)
+        got = run.stdout.decode().splitlines()
+        if len(want) != len(lines) or len(got) != len(lines):
+            print("BROKEN", seed, v, len(want), len(got), run.stderr[-300:], flush=True)
+            wrong += 1
+            continue
+        for line, x, y in zip(lines, want, got):
+            tally["lines"] += 1
+            if y.startswith("handed over"):
+                tally["handed"] += 1
+                if x != "failed":
+                    tally["why", y[13:]] += 1
+            elif not alike(x, y):
+                wrong += 1
+                names = {c.decode(): "t%d" % i for i, c in enumerate(repo.commits)}
+                short = lambda s: " ".join(names.get(w, w) for w in s.split())
+                print("DIFFERENT seed %d git %d %r %s\n  git  %s\n  ours %s" % (seed, v, line, repo.features, short(x), short(y)), flush=True)
+                break
+    return wrong
+
+
 def main():
+    tally = Counter()
     args = sys.argv[1:]
     more = {"--seconds": "50", "--seed": "0"}
     for name in more:
@@ -68,6 +109,7 @@ def main():
             with open(path, "w") as f:
                 f.write(text)
             env = {"PATH": os.environ["PATH"], "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null"}
+            wrong += lines_alike(rng, repo, top, path + "-lines", env, ours, theirs, seed, tally)
             for v, program in theirs.items():
                 want = subprocess.run([program], input=text.encode(), cwd=top, env=env, capture_output=True).stdout.decode().splitlines()
                 got = subprocess.run([ours, top, str(v), path], env=env, capture_output=True)
@@ -92,6 +134,7 @@ def main():
             seed += 1
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
+    print("%(lines)d command lines, %(handed)d handed over" % tally, [(k[1], n) for k, n in tally.most_common(12) if isinstance(k, tuple)])
     print("%d pairs in %d repositories, %d with several bases, %d handed over, %d wrong; next seed %d" % (pairs, repos, several, handed, wrong, seed))
     return 1 if wrong else 0
 
