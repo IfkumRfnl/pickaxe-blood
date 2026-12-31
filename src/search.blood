@@ -192,7 +192,7 @@ pub struct Question {
 }
 
 /// Makes the filter for messages ready.
-pub fn Question.listen(mut x: Question, q: Query, style: Style, place: Place, st: Store, mut r: Reader) needs { std.sys.Fs, std.sys.Env } fails { Handoff } {
+pub fn Question.listen(mut x: Question, q: Query, style: Style, place: Place, st: Store, mut r: Reader) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Handoff } {
     if q.wish.is_empty() { return }
     if q.wish.patterns.any({ p => p.0 == .Message }) && style.shows_notes() && x.refs.lookup("refs/notes/commits")? is .Some(_) { fail Handoff { why: "git searches the notes as well" } }
     let people: Option<Mailmap> = .None
@@ -200,7 +200,9 @@ pub fn Question.listen(mut x: Question, q: Query, style: Style, place: Place, st
         refuse_odd_mailmap(q, place, x.refs)?
         people = .Some(load_mailmap(place, st, x.refs, mut r)?)
     }
-    x.sieve = .Some(Sieve.new(q.wish, place, move people, st.sizes)?)
+    let s = Sieve.new(q.wish, place, move people, st.sizes)?
+    s.let_git_read()?
+    x.sieve = .Some(move s)
 }
 
 /// Whether this is about a stretch of the history that has an end: something is excluded, or all before some day.

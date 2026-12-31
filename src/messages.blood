@@ -46,7 +46,16 @@ pub fn Wish.option(mut w: Wish, a: str) -> bool {
 /// Whether it leaves any commit out. How a pattern is read means nothing without one.
 pub fn Wish.is_empty(w: Wish) -> bool { w.patterns.len() == 0 }
 
-priv struct Sought { field: Field, re: Regex }
+/// `folds`: a text without operators whose case does not matter.
+priv struct Sought { field: Field, re: Regex, folds: bool }
+
+/// Whether a line matches. Many a git looks for plain texts with the library of Perl, to which the sign for kelvin is a `k` and the long s
+/// an `s` when the case does not matter. Others do not, and nobody can see which.
+priv fn Sought.is_in(p: Sought, mut x: RegexScratch, line: [u8]) -> RegexVerdict {
+    let v = p.re.matches(mut x, line)
+    if v != .No || !p.folds { return v }
+    if std.bytes.find(line, 0, line.len(), b"\xe2\x84\xaa") < line.len() || std.bytes.find(line, 0, line.len(), b"\xc5\xbf") < line.len() { .Unsure } else { .No }
+}
 
 /// The filter, ready for use. Threads can share it, and each brings a `SieveScratch`.
 pub struct Sieve {
@@ -112,7 +121,7 @@ pub fn Sieve.new(w: Wish, place: Place, move people: Option<Mailmap>, sizes: Siz
     if move people is .Some(m) { s.maps = !m.is_empty(); s.people = move m }
     for p in w.patterns {
         match try seek(std.bytes.of_str(p.1), syntax, w.fold, sizes) {
-            .Ok(re) => s.sought.push(Sought { field: p.0, re: move re }),
+            .Ok(re) => s.sought.push(Sought { field: p.0, re: move re, folds: w.fold && (syntax == .Fixed || !std.bytes.of_str(p.1).any({ c => is_special(c) })) }),
             .Err(_) => { s.foreign = true },
         }
     }
@@ -191,7 +200,7 @@ priv fn Sieve.reads(s: Sieve, mut x: SieveScratch, text: [u8]) -> RegexVerdict {
             let line = text[at..end]
             for i in 0..n {
                 if s.sought[i].field != .Message || x.found[i] == .Yes { continue }
-                x.found[i] = either(x.found[i], s.sought[i].re.matches(mut x.regex[i], line))
+                x.found[i] = either(x.found[i], s.sought[i].is_in(mut x.regex[i], line))
                 // Then nothing else matters any more.
                 if s.inverted && x.found[i] == .Yes { return .No }
             }
@@ -203,7 +212,7 @@ priv fn Sieve.reads(s: Sieve, mut x: SieveScratch, text: [u8]) -> RegexVerdict {
                 let to = end
                 while to > from + 1 && text[to - 1] != '>' { to -= 1 }
                 if to <= from + 1 { to = end }
-                for i in 0..n { if s.sought[i].field == field { x.found[i] = either(x.found[i], s.sought[i].re.matches(mut x.regex[i], text[from..to])) } }
+                for i in 0..n { if s.sought[i].field == field { x.found[i] = either(x.found[i], s.sought[i].is_in(mut x.regex[i], text[from..to])) } }
             }
         }
         at = end + 1
@@ -347,6 +356,9 @@ pub fn Ear.clear_doubts(mut e: Ear, list: [u32], ids: [u8]) needs { std.sys.Proc
     e.work += 1_000_000 + list.len() * MESSAGE
     for i in 0..list.len() { e.note(list[i], if answers[i] { COUNTS } else { LEFT_OUT }) }
 }
+
+/// A pattern that only git can read may be none, and git says so before it looks at any commit.
+pub fn Sieve.let_git_read(s: Sieve) needs { std.sys.Process } fails { Handoff } { if s.foreign { let _ = s.ask([])? } }
 
 /// Asks git about these commits, 20 bytes each; answers for each whether it counts.
 pub fn Sieve.ask(s: Sieve, ids: [u8]) -> Vec<bool> needs { std.sys.Process } fails { Handoff } {

@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Which commits `--author`, `--committer`, `--grep` and `--diff-filter` ask for, together with limits, orders and paths.
+
+    messages.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N]
+
+git reads the message before it compares anything, so a filter decides which commits count for -n, --skip and --reverse, which of them
+can fail, and which have too many files for renames. The messages have lines that look like headers, bytes that are no text, other
+encodings, a NUL, no body or no end; the people have odd names, two addresses or none; a mailmap gives some of them other ones. The files
+come, go and move as in settling.py. Each question is asked in every way that the program has. Saved differences: compare.py replay.
+"""
+import os
+import random
+import sys
+
+import gen_repo
+import settling
+import walks
+from common import base_env, new_scratch, pick
+from compare import options, run_seeds, summary
+from gen_query import Query
+from graphs import write_graph
+
+PEOPLE = [b"Ann Bee <ann@example.com>", b"Ann Bee <ann@example.com>", b"ann bee <ANN@example.com>", b"Bob <bob@example.com>", b"Bob <bob@example.org>", b"J\xc3\xbcrgen M\xc3\xbcller <jm@example.org>",
+          b"J\xfcrgen <jl@example.org>", b"<none@example.com>", b"Kim Sis <k@s.si>", b"\xe2\x84\xaaim <kelvin@example.com>", b"Two  Blanks  <two@example.com>", b"Dot.Name <dot.name@ex-ample.com>",
+          b"No Mail <>", b"\xc4\xb0sa <isa@example.com>", b"Bot[bot] <1+bot[bot]@users.example.com>", b"A > B <c>d@example.com>", b"author x <author@example.com>"]
+ODD = [b"nobody", b"X <x@example.com", b"X x@example.com>", b"<a@example.com> <b@example.com>", b""]
+WORDS = [b"fix", b"Fix", b"FIX", b"fixes", b"the", b"foo", b"bug", b"bug(ui)", b"feat:", b"#12", b"a.b", b"a*b", b"[x]", b"M\xc3\xbcll", b"M\xfcll", b"\xe2\x84\xaaim", b"\xc5\xbfix", b"\\d", b"x+y", b"\xff\xfe", b"WIP", b"$5", b"^top", b"\t"]
+LINES = [b"author Ann Bee <ann@example.com>", b"committer Bob <bob@example.com> 1 +0000", b"Signed-off-by: Ann Bee <ann@example.com>", b"", b"", b"    fix", b"encoding latin1", b"gpgsig x", b"reflog fix"]
+MAPS = [b"Anna Bee <anna@example.com> <ann@example.com>", b"<robert@example.com> <bob@example.com>", b"Robert <bob@example.org>", b"Kim <kim@example.com> Kim Sis <k@s.si>", b"Two Blanks <two@example.com>", b"X Y <dot.name@ex-ample.com>",
+        b"M <m@example.org> J\xc3\xbcrgen M\xc3\xbcller <jm@example.org>", b"# nothing", b"Nobody", b"Ann Bee <ann@example.com>", b"<ann@example.com> <none@example.com>"]
+START = 1700000000
+
+
+def message(rng):
+    if rng.random() < 0.05:
+        return rng.choice([b"", b"\n", b"\n\n", b"x", b"fix"])
+    lines = [b" ".join(rng.choice(WORDS) for _ in range(rng.randint(1, 6)))]
+    for _ in range(rng.choice([0, 0, 1, 2, 5])):
+        lines.append(rng.choice(LINES) if rng.random() < 0.6 else b" ".join(rng.choice(WORDS) for _ in range(rng.randint(1, 4))))
+    if rng.random() < 0.15:
+        rng.shuffle(lines)
+    out = b"\n".join(lines) + rng.choice([b"\n"] * 8 + [b"", b"\r\n", b"\n\n"])
+    if rng.random() < 0.02:
+        at = rng.randrange(len(out) + 1)
+        out = out[:at] + b"\0" + out[at:]
+    return out
+
+
+def head(rng, parents, tree, when):
+    who = lambda: rng.choice(ODD if rng.random() < 0.02 else PEOPLE) + rng.choice([b" %d +0000"] * 20 + [b" %d +0200", b"", b" %d", b"  %d +0000"]).replace(b"%d", b"%d" % when)
+    out = b"tree " + tree.encode() + b"\n" + b"".join(b"parent " + p.encode() + b"\n" for p in parents)
+    out += b"author " + who() + b"\n" + b"committer " + who() + b"\n"
+    if rng.random() < 0.06:
+        out += b"encoding " + rng.choice([b"UTF-8", b"utf8", b"ISO-8859-1", b"latin1", b"cp1252", b"nonsense", b"UTF-16", b"EUC-JP"]) + b"\n"
+    if rng.random() < 0.03:
+        out += rng.choice([b"author Bob <bob@example.com> 1 +0000\n", b"gpgsig -----BEGIN\n fix\n author Ann Bee <ann@example.com>\n -----END\n", b"mergetag object x\n tagger Ann Bee <ann@example.com>\n\x20\n fix\n"])
+    return out
+
+
+def build(rng, root, git, loose=False):
+    s = gen_repo.Store("sha1")
+    maker, count = settling.Maker(rng, s), rng.choice([rng.randrange(4, 40), rng.randrange(40, 120)])
+    states, commits, when = [], [], START
+    for i in range(count):
+        parents = [] if i == 0 else [i - 1] + ([rng.randrange(i - 1)] if i > 2 and rng.random() < 0.1 else [])
+        files = maker.step(states[parents[0]] if parents else {})
+        states.append(files)
+        when += rng.choice([1, 1, 1, 1, 0, -3, 60])
+        tree = s.tree({p: (m, s.put(b"blob", settling.content(m, x))) for p, (m, x) in files.items()})
+        raw = head(rng, [commits[q] for q in parents], tree, when)
+        raw += rng.choice([b""] + [b"\n"] * 60) + message(rng)
+        commits.append(s.put(b"commit", raw))
+    work = os.path.join(root, "r")
+    top = os.path.join(work, ".git")
+    for d in ("objects/info", "objects/pack", "refs/heads"):
+        os.makedirs(os.path.join(top, d))
+    config = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n" + rng.choice(["", "", "", "[diff]\n\trenameLimit = %d\n" % rng.choice([1, 2, 3]), "[diff]\n\trenames = false\n"])
+    config += rng.choice([""] * 6 + ["[grep]\n\tpatternType = %s\n" % rng.choice(["basic", "extended", "fixed", "default", "perl"]), "[grep]\n\textendedRegexp = true\n", "[grep]\n\tpatternType = default\n\textendedRegexp = true\n", "[log]\n\tmailmap = false\n"])
+    if rng.random() < 0.1:
+        config += "[diff \"up\"]\n\ttextconv = tr a-z A-Z <\n"
+    if rng.random() < 0.05:   # notes are searched as well when they are shown
+        blob = s.put(b"blob", rng.choice([b"fix\n", b"nothing\n"]))
+        note = s.put(b"commit", b"tree " + s.tree({rng.choice(commits).encode() if isinstance(commits[0], str) else rng.choice(commits): (gen_repo.FILE, blob)}).encode() + b"\nauthor N <n@example.com> 1 +0000\ncommitter N <n@example.com> 1 +0000\n\nNotes\n")
+        os.makedirs(os.path.join(top, "refs/notes"))
+        with open(os.path.join(top, "refs/notes/commits"), "w") as f:
+            f.write(note + "\n")
+    for name, text in (("HEAD", "ref: refs/heads/t%d\n" % (count - 1)), ("config", config),
+                       ("packed-refs", "# pack-refs with: peeled fully-peeled sorted \n" + "".join(sorted(("%s refs/heads/t%d\n" % (c, i) for i, c in enumerate(commits)), key=lambda x: x[41:-1])))):
+        with open(os.path.join(top, name), "w") as f:
+            f.write(text)
+    if rng.random() < 0.5:
+        with open(os.path.join(work, ".mailmap"), "wb") as f:
+            f.write(b"\n".join(rng.sample(MAPS, rng.randint(1, 6))) + rng.choice([b"\n", b""]))
+    if rng.random() < 0.2:
+        with open(os.path.join(work, ".gitattributes"), "wb") as f:
+            f.write(b"\n".join(rng.sample(settling.RULES, 2)) + b"\n")
+    if not loose and rng.random() < 0.8:
+        s.write_pack(os.path.join(top, "objects"), list(s.objects), rng, rng.choice(["none", "ofs", "ref", "mix"]), odd_rev=0.2)
+    else:
+        s.write_loose(os.path.join(top, "objects"), list(s.objects))
+    repo = gen_repo.Repo()
+    repo.root, repo.cwd, repo.commits = root, "r", [c.encode() for c in commits]
+    repo.env = {"LC_ALL": rng.choice(["C", "C.UTF-8", "en_US.UTF-8", "tr_TR.UTF-8", "ja_JP.SJIS"] if rng.random() < 0.3 else ["C", "C.UTF-8", "en_US.UTF-8"])}
+    kind = rng.choice(["none", "none", "", "bloom"])
+    repo.features = ["messages", "graph " + (kind or "plain")]
+    if kind != "none":
+        repo.features += write_graph(git, base_env(git), work, top, rng, commits, kind)
+    return repo
+
+
+def pattern(rng, people):
+    if people:
+        who = rng.choice(PEOPLE)
+        some = [who, who.split(b" <")[0], who.rpartition(b"<")[2].rstrip(b">"), who[:4], b"^" + who[:3], b"example.com>$", b"@example", b"bot[bot]", b"[Bb]ob", b"^Ann.*org", b"Anna", b"Robert", b"Two Blanks", b"^$", b"", b"\\(Ann\\|Bob\\)", b"(Ann|Bob)", b"nobody at all", b">$", b"^<", b"ANN", b"kim", b"isa"]
+    else:
+        w = rng.choice(WORDS)
+        some = [w, w, w, w[:2], b"^" + w, w + b"$", b"^fix", b"fix.*the", b"fix\\|bug", b"fix|bug", b"fi\\+x", b"fi+x", b"\\bfix\\b", b"\\<fix", b"^$", b"", b"bug(ui)", b"a.b", b"a\\*b", b"[[:upper:]]IX", b"Ann Bee", b"^author", b"fix{1,2}", b"fix\\{1,2\\}", b"*x", b"\\(fix", b"(fix", b"[", b"x\ny", b"\\d", b".", b"M.ll", b"M..ll", b"anna@example.com"]
+    return rng.choice(some)
+
+
+def question(rng, n):
+    a = [rng.choice([b"-Sfoo", b"-Sfoo", b"-Gfoo", b"-G.", b"-G.", b"-Gfoo$", b"-Sbar", b"-G}"])]
+    for _ in range(pick(rng, [(8, 1), (4, 2), (1, 3)]) if rng.random() < 0.93 else 0):
+        kind = rng.choice([b"--author", b"--author", b"--committer", b"--grep", b"--grep", b"--grep"])
+        value = pattern(rng, kind != b"--grep")
+        a += [kind, value] if rng.random() < 0.2 else [kind + b"=" + value]
+    for chance, more in ((0.25, [b"-i"]), (0.2, [rng.choice([b"-E", b"-F", b"-P", b"--basic-regexp", b"--extended-regexp", b"--fixed-strings"])]), (0.15, [b"--invert-grep"]), (0.15, [b"--all-match"]), (0.08, [rng.choice([b"--no-mailmap", b"--mailmap"])]),
+                         (0.3, [b"--diff-filter=" + rng.choice([b"A", b"D", b"M", b"R", b"T", b"d", b"a", b"AM", b"AD", b"mr", b"Aa", b"A*", b"C", b"m"])]),
+                         (0.7, [b"-n%d" % rng.choice([1, 1, 2, 3, 5, 9, 60])]), (0.15, [b"--skip=%d" % rng.randrange(6)]), (0.15, [b"--reverse"]), (0.05, [b"--first-parent"]), (0.04, [b"--no-merges"]), (0.04, [b"--merges", b"--first-parent"]),
+                         (0.05, [b"--pickaxe-all"]), (0.05, [b"--no-renames"]), (0.04, [b"--word-diff"]), (0.03, [b"--color=always"]), (0.03, [b"--since=@%d" % (START + rng.randrange(60))])):
+        if rng.random() < chance:
+            a += more
+    a += rng.choice([[b"--format=%h %an %cn"], [b"--format=%h %aN %cE"], [b"--oneline"], [], [b"--format=%H", b"--name-status"], [b"--oneline", b"-p"], [b"--stat"], [b"--format="], [b"--format=", b"--name-only"], [b"--raw"]])
+    rng.shuffle(a)
+    # A value that stands alone has to stay behind its option.
+    if any(x in (b"--author", b"--committer", b"--grep") for x in a):
+        return question(rng, n)
+    a += rng.choice([[], [], [], [b"t%d" % rng.randrange(n)], [b"--all"], [b"t%d..HEAD" % rng.randrange(n)], [b"HEAD", b"^t%d" % rng.randrange(n)]])
+    if rng.random() < 0.25:
+        a += [b"--"] + rng.choice([[b"a"], [b"d", b"a/b"], [b"*.c"], [b":!a"], [b"n0", b"n1", b"a"], [b"*.x", b"*.t"]])
+    return Query([x for x in a if b"\0" not in x])
+
+
+def main():
+    sys.argv.insert(1, "walks")
+    if "--seed" in sys.argv:
+        at = sys.argv.index("--seed")
+        sys.argv[at:at + 2] = ["--seeds", "%s:1000000000000" % sys.argv[at + 1]]
+    o = options(__doc__, ("walks",))
+    if "--queries" not in sys.argv:
+        o.queries = 40
+    o.time = o.time or 60
+    walks.build, walks.question = build, question
+    o.job = walks.walk_seed
+    o.scratch = new_scratch("messages-")
+    try:
+        return summary(o, run_seeds(o))
+    finally:
+        import shutil
+        shutil.rmtree(o.scratch, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
