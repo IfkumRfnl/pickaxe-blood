@@ -455,10 +455,14 @@ pub fn Refs.refuse_second_head(rs: Refs) needs { std.sys.Fs } fails { Handoff } 
 pub fn Refs.follow_head(mut rs: Refs) needs { std.sys.Fs } fails { Handoff } { if rs.tip is .None { let t = rs.resolve("HEAD")?; rs.tip = .Some(t) } }
 
 /// Every ref, in git's order, symbolic ones resolved. Refs that lead nowhere are left out.
-pub fn Refs.all(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
+pub fn Refs.all(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } { rs.under("refs/")? }
+
+/// The same for those whose names begin like that. Where there are thousands of others, nobody looks at them.
+pub fn Refs.under(rs: Refs, start: str) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
+    let folder = if start.starts_with("refs/heads/") { "refs/heads" } else if start.starts_with("refs/tags/") { "refs/tags" } else if start.starts_with("refs/remotes/") { "refs/remotes" } else { "" }
     let loose: Vec<Ref> = []
-    list_loose(rs.common_dir, "refs", mut loose)?
-    if rs.git_dir != rs.common_dir {
+    list_loose(rs.common_dir, if folder.is_empty() { "refs" } else { folder }, mut loose)?
+    if folder.is_empty() && rs.git_dir != rs.common_dir {
         loose.retain { r => !is_per_worktree(r.name) }
         list_loose(rs.git_dir, "refs", mut loose)?
     }
@@ -466,7 +470,14 @@ pub fn Refs.all(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
     let p: [u8] = if rs.long { whole } else { rs.packed }
     if p.len() > 0 && p[p.len() - 1] != '\n' { fail Handoff { why: "packed-refs is damaged" } }
     let at: u64 = 0
-    while at < p.len() {
+    let end = p.len()
+    // They stand in a row there, if git says that they are in order.
+    if !folder.is_empty() && says_sorted(p) {
+        at = first_from(p, start)
+        end = at
+        while end < p.len() && (p[end] == '^' || starts_with_at(p, end + 41, start)) { end = std.bytes.find_byte(p, end, p.len(), '\n') + 1 }
+    }
+    while at < end {
         let e = std.bytes.find_byte(p, at, p.len(), '\n')
         if p[at] != '#' && p[at] != '^' {
             if e < at + 42 { fail Handoff { why: "packed-refs is damaged" } }
@@ -489,6 +500,7 @@ pub fn Refs.all(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
         // It does so even when it leads nowhere.
         if r.name == last { continue }
         last = r.name.clone()
+        if !last.starts_with(start) { continue }
         let oid = r.oid
         if !r.target.is_empty() {
             let .Some(o) = rs.resolve(r.name)? else { continue }
@@ -499,7 +511,7 @@ pub fn Refs.all(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
     out
 }
 
-/// The heads of the other linked worktrees, and of the main one when this is a linked one.
+/// The heads of the other linked worktrees, and of the main one when this is a linked one, by the names that git has for them.
 pub fn Refs.other_heads(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Handoff } {
     let out: Vec<Ref> = []
     let entries = try { std.sys.Fs.list("${rs.common_dir}/worktrees")? } catch { std.sys.IoError { .. } => return out }
@@ -514,7 +526,7 @@ pub fn Refs.other_heads(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Hando
         let mine = if i == 0 { rs.git_dir == rs.common_dir } else { rs.git_dir.ends_with("/worktrees/${names[i - 1]}") }
         if mine { continue }
         one.git_dir = dirs[i].clone()
-        if one.resolve("HEAD")? is .Some(oid) { out.push(Ref { name: "HEAD", oid, target: "" }) }
+        if one.resolve("HEAD")? is .Some(oid) { out.push(Ref { name: if i == 0 { "main-worktree/HEAD" } else { "worktrees/${names[i - 1]}/HEAD" }, oid, target: "" }) }
     }
     out
 }

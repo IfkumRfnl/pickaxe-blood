@@ -21,6 +21,7 @@ pub struct GraphLayer {
     /// are in the table of those too large for that.
     offsets: u64
     large: u64
+    large_at: u64
     /// Where the filters end, one number per commit, and where they are; 0 when there are none.
     filter_ends: u64
     filters: u64
@@ -54,7 +55,7 @@ pub fn GraphLayer.open(data: [u8], first: u64, layers: u64) -> GraphLayer fails 
     let bad = GRAPH_DAMAGED
     let n = data.len()
     if n < 8 + 12 + 1024 + 20 || !starts_with_at(data, 0, b"CGPH") || data[4] != 1 || data[5] != 1 || data[7].to_u64() != layers { fail Handoff { why: bad } }
-    let g = GraphLayer { data, count: 0, first, fan: 0, ids: 0, commits: 0, edges: 0, edges_end: 0, offsets: 0, large: 0, filter_ends: 0, filters: 0, filters_end: 0, bases: 0, bases_end: 0 }
+    let g = GraphLayer { data, count: 0, first, fan: 0, ids: 0, commits: 0, edges: 0, edges_end: 0, offsets: 0, large: 0, large_at: 0, filter_ends: 0, filters: 0, filters_end: 0, bases: 0, bases_end: 0 }
     let chunks = data[6].to_u64()
     if n < 8 + (chunks + 1) * 12 + 20 { fail Handoff { why: bad } }
     let ids_end: u64 = 0
@@ -78,7 +79,7 @@ pub fn GraphLayer.open(data: [u8], first: u64, layers: u64) -> GraphLayer fails 
         if starts_with_at(data, at, b"EDGE") { g.edges = from; g.edges_end = to }
         if starts_with_at(data, at, b"BASE") { g.bases = from; g.bases_end = to }
         if starts_with_at(data, at, b"GDA2") { g.offsets = from; offsets_end = to }
-        if starts_with_at(data, at, b"GDO2") { g.large = (to - from) / 8 }
+        if starts_with_at(data, at, b"GDO2") { g.large = (to - from) / 8; g.large_at = from }
         if starts_with_at(data, at, b"BIDX") { g.filter_ends = from; ends_end = to }
         if starts_with_at(data, at, b"BDAT") { g.filters = from; g.filters_end = to }
     }
@@ -130,6 +131,17 @@ pub fn GraphLayer.date(g: GraphLayer, i: u64) -> i64 {
 /// How many commits lie one behind the other from this one to the first of all, on the longest way. Old versions of git have written 0.
 @inline
 pub fn GraphLayer.level(g: GraphLayer, i: u64) -> u64 { std.bytes.load_u32_be(g.data, g.commits + i * 36 + 28).to_u64() >> 2 }
+
+/// The number that git compares commits by: none has a smaller one than any of its parents. That is its level or, with `dated`, a date.
+/// `UNNUMBERED` where there is none.
+pub fn GraphLayer.generation(g: GraphLayer, i: u64, dated: bool) -> u64 {
+    let n = g.level(i)
+    if dated {
+        let v = std.bytes.load_u32_be(g.data, g.offsets + i * 4)
+        n = g.date(i).to_u64().wrapping_add(if v < 0x8000_0000 { v.to_u64() } else { std.bytes.load_u64_be(g.data, g.large_at + (v & 0x7FFF_FFFF).to_u64() * 8) })
+    }
+    if n == 0 { UNNUMBERED } else { n }
+}
 
 /// Whether a commit has more than one parent.
 pub fn GraphLayer.is_merge(g: GraphLayer, i: u64) -> bool { std.bytes.load_u32_be(g.data, g.commits + i * 36 + 24) != GRAPH_NO_PARENT }

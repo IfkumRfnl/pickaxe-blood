@@ -6,9 +6,27 @@ pub enum Look { None, Text, Lines }
 
 /// One thing on the command line that names commits.
 @derive(Copy, Eq)
-pub enum RevKind { Name, All, Branches, Tags, Remotes }
+pub enum RevKind { Name, All, Branches, Tags, Remotes, Glob }
 
-pub struct RevArg { kind: RevKind, text: str, negated: bool }
+/// `text`: the name, or for refs a pattern for their full names if there is one. `except`: patterns for those that `--exclude` leaves out.
+pub struct RevArg { kind: RevKind, text: str, negated: bool, except: Vec<str> }
+
+/// Whether `--exclude` leaves out a ref with this name, as git calls it here: a branch by its short name for `--branches`, but not for `--all`.
+pub fn RevArg.is_left_out(a: RevArg, name: str) -> bool { a.except.any { x => wild_match(x, name, false, false) } }
+
+/// How every name begins that fits a pattern.
+pub fn plain_start(pattern: str) -> str {
+    let n: u64 = 0
+    while n < pattern.len() && !is_glob_byte(pattern.byte(n)) { n += 1 }
+    pattern[0..n].clone()
+}
+
+/// The pattern that git makes of the one in `--glob` or `--branches`: without a wildcard it means all that is in that folder.
+pub fn ref_pattern(start: str, text: str) -> str {
+    let full = if start == "refs/" && text.starts_with("refs/") { text.clone() } else { "$start$text" }
+    if text.contains("*") || text.contains("?") || text.contains("[") { return full }
+    if full.ends_with("/") { "$full*" } else { "$full/*" }
+}
 
 pub struct Query {
     /// -S or -G, and its text.
@@ -31,6 +49,10 @@ pub struct Query {
     max_count: i64 = -1
     skip: i64 = 0
     reverse: bool = false
+    /// `--cherry-pick`, `--cherry-mark` or `--cherry`: they do something where both sides of `A...B` have commits.
+    cherry: bool = false
+    /// `--ignore-missing`: a name that leads nowhere is no path either.
+    ignores_missing: bool = false
     /// `--no-renames` or `-M`, once given.
     renames: Option<bool> = .None
     /// `--abbrev=N`, once given; 0 stands for the full length.
@@ -114,6 +136,8 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     let drops = false
     let negated = false
     let merges = MergeWords {}
+    let except: Vec<str> = []
+    let (picks, marks) = (false, false)
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
@@ -123,7 +147,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
             break
         }
         if !a.starts_with("-") || a == "-" {
-            q.revs.push(RevArg { kind: .Name, text: a.clone(), negated })
+            q.revs.push(RevArg { kind: .Name, text: a.clone(), negated, except: [] })
             i += 1
             continue
         }
@@ -150,11 +174,22 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
         else if a == "--no-textconv" { choosing = false; q.textconv = false }
         else if a == "--textconv" { choosing = false; q.textconv = true }
         else if a == "-r" { choosing = false }
-        else if a == "--all" { q.revs.push(RevArg { kind: .All, text: "", negated }) }
-        else if a == "--branches" { q.revs.push(RevArg { kind: .Branches, text: "", negated }) }
-        else if a == "--tags" { q.revs.push(RevArg { kind: .Tags, text: "", negated }) }
-        else if a == "--remotes" { q.revs.push(RevArg { kind: .Remotes, text: "", negated }) }
+        else if a == "--all" { q.revs.push(RevArg { kind: .All, text: "", negated, except: std.mem.take(mut except) }) }
+        else if a == "--branches" { q.revs.push(RevArg { kind: .Branches, text: "", negated, except: std.mem.take(mut except) }) }
+        else if a == "--tags" { q.revs.push(RevArg { kind: .Tags, text: "", negated, except: std.mem.take(mut except) }) }
+        else if a == "--remotes" { q.revs.push(RevArg { kind: .Remotes, text: "", negated, except: std.mem.take(mut except) }) }
+        else if long_value(args, mut i, "--glob")? is .Some(v) { q.revs.push(RevArg { kind: .Glob, text: ref_pattern("refs/", v), negated, except: std.mem.take(mut except) }) }
+        else if a.starts_with("--branches=") { q.revs.push(RevArg { kind: .Branches, text: ref_pattern("refs/heads/", a[11..].clone()), negated, except: std.mem.take(mut except) }) }
+        else if a.starts_with("--tags=") { q.revs.push(RevArg { kind: .Tags, text: ref_pattern("refs/tags/", a[7..].clone()), negated, except: std.mem.take(mut except) }) }
+        else if a.starts_with("--remotes=") { q.revs.push(RevArg { kind: .Remotes, text: ref_pattern("refs/remotes/", a[10..].clone()), negated, except: std.mem.take(mut except) }) }
+        else if long_value(args, mut i, "--exclude")? is .Some(v) { except.push(v) }
         else if a == "--not" { negated = !negated }
+        else if a == "--left-only" { q.walk.left_only = true }
+        else if a == "--right-only" { q.walk.right_only = true }
+        else if a == "--cherry-pick" { picks = true }
+        else if a == "--cherry-mark" { choosing = false; marks = true }
+        else if a == "--cherry" { choosing = false; marks = true; q.walk.right_only = true; q.walk.max_parents = 1 }
+        else if a == "--ignore-missing" { q.ignores_missing = true }
         else if a == "--reverse" { q.reverse = !q.reverse }
         else if a == "--no-merges" { q.walk.max_parents = 1 }
         else if a == "--merges" { q.walk.min_parents = 2 }
@@ -212,6 +247,10 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
         i += 1
     }
     if q.look == .None { fail Handoff { why: "there is no -S or -G" } }
+    if q.walk.left_only && q.walk.right_only || picks && marks { fail Handoff { why: "two options about sides that git does not take together" } }
+    q.cherry = picks || marks
+    style.pluses = marks
+    q.walk.sources = style.asks_source()
     q.shape.colours = style.colours.clone()
     q.shape.nul = style.nul
     q.merges = merges.settle(q.walk.first_parent)

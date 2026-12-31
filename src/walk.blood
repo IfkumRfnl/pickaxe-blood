@@ -13,9 +13,9 @@ pub const LEFT: u8 = 64
 
 const SLOP: u64 = 5
 
-/// A commit named on the command line, with `UNINTERESTING`, `BOTTOM` and `LEFT` as they apply.
+/// A commit named on the command line, with `UNINTERESTING`, `BOTTOM` and `LEFT` as they apply. `source`: the number of its name.
 @derive(Copy)
-pub struct Tip { commit: u32, flags: u8 }
+pub struct Tip { commit: u32, flags: u8, source: u32 = NONE }
 
 @derive(Copy)
 pub struct WalkOptions {
@@ -28,6 +28,13 @@ pub struct WalkOptions {
     max_parents: u64 = std.u64.MAX
     /// Merges are looked at as well, see `src/merges.blood`.
     merges: bool = false
+    /// The whole list is made before anything is shown, even if nothing is excluded: some options need that.
+    limited: bool = false
+    /// `--left-only` and `--right-only`, which do nothing without such a list.
+    left_only: bool = false
+    right_only: bool = false
+    /// `--source` or `%S`: somebody wants to know from which name each commit was reached.
+    sources: bool = false
 }
 
 /// What a walk asks about commits, which it knows by number. How they are found and compared is
@@ -82,6 +89,10 @@ pub struct Walk {
     first_parent: bool
     /// Something is excluded: then git makes the whole list before it shows anything.
     limited: bool
+    /// Some commits were named as the left side of `A...B`.
+    sided: bool
+    /// The number of the name from which each commit was reached first, or nothing when nobody asks.
+    sources: Vec<u32>
     /// The commits that were named to be excluded.
     bottoms: Vec<u32>
     /// The commits whose files it asked about, together with those of their parents.
@@ -151,7 +162,14 @@ pub fn Walk.relevant(w: Walk, c: u64) -> bool { (w.flags[c] & (UNINTERESTING | B
 
 /// Makes room for commits that got their number since the last step.
 @inline
-pub fn Walk.make_room(mut w: Walk, n: u64) { while w.flags.len() < n { w.flags.push(0); w.only.push(NONE) } }
+pub fn Walk.make_room(mut w: Walk, n: u64) {
+    if w.sources.len() > 0 { while w.sources.len() < n { w.sources.push(NONE) } }
+    while w.flags.len() < n { w.flags.push(0); w.only.push(NONE) }
+}
+
+/// What is reached from `c` has the same name, unless it has one.
+@inline
+priv fn Walk.pass_name(mut w: Walk, c: u64, p: u64) { if w.sources.len() > 0 { if w.sources[p] == NONE { w.sources[p] = w.sources[c] } } }
 
 /// The parents as they stand after simplification.
 @inline
@@ -228,6 +246,7 @@ priv fn Walk.process<S: Commits>(mut w: Walk, s: S, c: u64) {
     for n in 0..w.parent_count(s, c) {
         let p = w.parent(s, c, n)
         w.set(p, left | PARSED)
+        w.pass_name(c, p)
         if !w.has(p, SEEN) {
             w.set(p, SEEN)
             w.put(s, p.to_u32())
@@ -267,6 +286,7 @@ priv fn Walk.limit<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
 /// `get_commit_action`, for what can be told without the message.
 priv fn Walk.wanted<S: Commits>(w: Walk, s: S, o: WalkOptions, c: u64) -> bool {
     if w.has(c, UNINTERESTING) { return false }
+    if w.limited && (if w.has(c, LEFT) { o.right_only } else { o.left_only }) { return false }
     if o.min_age != -1 && s.date(c) > o.min_age { return false }
     let n = w.parent_count(s, c)
     if n < o.min_parents || n > o.max_parents { return false }
@@ -278,11 +298,12 @@ priv fn Walk.wanted<S: Commits>(w: Walk, s: S, o: WalkOptions, c: u64) -> bool {
 pub fn Walk.start<S: Commits>(s: S, tips: [Tip], read: [u32], o: WalkOptions) -> Walk {
     let n = s.size()
     let w = Walk {
-        flags: Vec.filled(n, 0), only: Vec.filled(n, NONE), first_parent: o.first_parent, limited: false, bottoms: [], asked: [], heap: [], counter: 0, lowest: std.i64.MAX,
+        flags: Vec.filled(n, 0), only: Vec.filled(n, NONE), first_parent: o.first_parent, limited: o.limited, sided: tips.any({ t => (t.flags & LEFT) != 0 }), sources: if o.sources { Vec.filled(n, NONE) } else { [] }, bottoms: [], asked: [], heap: [], counter: 0, lowest: std.i64.MAX,
         out: [], list: [], slop: SLOP, date: std.i64.MAX, cached: NONE,
     }
     for c in read { w.set(c.to_u64(), PARSED) }
     for t in tips { w.set(t.commit.to_u64(), t.flags | PARSED) }
+    if o.sources { for t in tips { if w.sources[t.commit.to_u64()] == NONE { w.sources[t.commit.to_u64()] = t.source } } }
     let start: Vec<u32> = []
     for t in tips {
         let c = t.commit.to_u64()
@@ -309,6 +330,7 @@ pub fn Walk.is_single(w: Walk) -> bool { w.heap.len() == 1 && !w.limited }
 /// Goes on at this ancestor of the one that is waiting.
 pub fn Walk.leap<S: Commits>(mut w: Walk, s: S, c: u32) {
     let left = w.flags[w.heap[0].2.to_u64()] & LEFT
+    w.pass_name(w.heap[0].2.to_u64(), c.to_u64())
     w.set(c.to_u64(), SEEN | PARSED | left)
     w.heap[0] = (s.date(c.to_u64()), w.heap[0].1, c)
 }
@@ -329,6 +351,10 @@ pub fn Walk.step<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
     if w.wanted(s, o, c.to_u64()) { w.out.push(c) }
     true
 }
+
+/// Whether it knows more about how a commit was reached than nothing: on which side of `A...B`, or from which name.
+@inline
+pub fn Walk.knows_ways(w: Walk) -> bool { w.sided || w.sources.len() > 0 }
 
 /// The commits git would look at, in git's order. `sums` is empty without path limits, see
 /// `AllCommits.sums`.
@@ -393,22 +419,4 @@ pub fn path_sums(h: History, visited: [u32], edge: [(u32, u64)], inside: [u8]) -
         sums[c] = (if from == NONE { 0 } else { sums[from.to_u64()] }) + pair_sum(h, c, inside, mut known)
     }
     sums
-}
-
-/// The merge bases of two commits: common ancestors that no other common ancestor descends from.
-pub fn merge_bases(h: History, a: u32, b: u32) -> Vec<u32> {
-    let mark: Vec<u8> = Vec.filled(h.len(), 0)
-    mark[a.to_u64()] |= 1
-    mark[b.to_u64()] |= 2
-    let out: Vec<u32> = []
-    let c = std.num.max(a.to_u64(), b.to_u64()) + 1
-    while c > 0 {
-        c -= 1
-        if mark[c] == 0 { continue }
-        if mark[c] == 3 { out.push(c.to_u32()) }
-        let down: u8 = if mark[c] >= 3 { 7 } else { mark[c] }
-        let ps = h.parents_of(c)
-        for n in 0..ps.len() / 4 { mark[nth(ps, n).to_u64()] |= down }
-    }
-    out
 }

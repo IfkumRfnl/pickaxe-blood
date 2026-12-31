@@ -1,0 +1,132 @@
+/// What a command line may name: where two sides part, reflogs, patterns for refs. `tools/fuzz/bases.py` and `tools/fuzz/names.py` compare
+/// it with git.
+namespace pickaxe
+
+/// A commit-graph as git writes it: for each commit its parents, two at most, and its date. Number 3 has an id of 20 bytes 3.
+priv fn graph_of(history: [(Vec<u32>, i64)]) -> Vec<u8> {
+    let n = history.len()
+    let d: Vec<u8> = b"CGPH".to_vec()
+    d.push_bytes([1u8, 1, 4, 0])
+    let at: u64 = 8 + 5 * 12
+    for (name, size) in [("OIDF", 1024u64), ("OIDL", n * 20), ("CDAT", n * 36), ("GDA2", n * 4), ("\0\0\0\0", 0)] {
+        d.push_bytes(name)
+        d.push_u64_be(at)
+        at += size
+    }
+    for first in 0u64..256 { d.push_u32_be(std.num.min(first + 1, n).to_u32()) }
+    for i in 0..n { for _ in 0u64..20 { d.push(i.to_u8()) } }
+    // How far down a commit is, and its date, or one later than that of its parents.
+    let levels: Vec<u32> = []
+    let dates: Vec<i64> = []
+    for (parents, date) in history {
+        let level: u32 = 0
+        let late = date
+        for p in parents { level = std.num.max(level, levels[p.to_u64()]); late = std.num.max(late, dates[p.to_u64()] + 1) }
+        levels.push(level + 1)
+        dates.push(late)
+        for _ in 0u64..20 { d.push(9) }
+        d.push_u32_be(if parents.len() > 0 { parents[0] } else { GRAPH_NO_PARENT })
+        d.push_u32_be(if parents.len() > 1 { parents[1] } else { GRAPH_NO_PARENT })
+        d.push_u32_be((level + 1) << 2)
+        d.push_u32_be(date.to_u32())
+    }
+    for i in 0..n { d.push_u32_be((dates[i] - history[i].1).to_u32()) }
+    for _ in 0u64..20 { d.push(0) }
+    d
+}
+
+/// The merge bases of two commits, and all that are read to find them, as one text.
+priv fn parted(graph: [u8], a: u8, b: u8, version: u64, dated: bool) -> str needs { std.sys.Fs } fails { Handoff } {
+    let layers = open_graph([graph])?
+    let x = Named.new()
+    x.add([a; 20], LEFT)
+    x.add([b; 20], 0)
+    x.sides.push((0, 1))
+    let signals = std.sync.Shared.new(Signals.new())
+    let done = try x.part(Store.new([], [], Sizes.usual(), signals), layers, version, dated)
+    std.sync.Shared.release(move signals)
+    done?
+    let read = [x.passed[i * 20] for i in 0..x.passed.len() / 20]
+    read.sort()
+    let found = [x.ids[i * 20] for i in 0..x.flags.len() if x.flags[i] == UNINTERESTING | BOTTOM]
+    "$found of $read"
+}
+
+test "A...B: which commits are read depends on git's version and on the numbers in the commit-graph" {
+    provide { std.sys.MemFs } {
+        // Dates that run backwards. The answers are those of git's own code.
+        let g = graph_of([([], 1), ([0], 43), ([1], 59), ([2, 0], 29), ([3, 0], 30), ([4], 36), ([5, 3], 16)])
+        for v in [2_046u64, 2_055] { assert parted(g, 5, 6, v, false)? == "[5] of [0, 1, 2, 3, 4, 5, 6]" }
+        assert parted(g, 5, 6, 2_098, false)? == "[5] of [3, 4, 5, 6]"
+        assert parted(g, 5, 6, 2_046, true)? == "[5] of [0, 3, 4, 5, 6]"
+        assert parted(g, 5, 6, 2_054, true)? == "[5] of [0, 3, 4, 5, 6]"
+        assert parted(g, 5, 6, 2_055, true)? == "[5] of [0, 2, 3, 4, 5, 6]"
+        assert parted(g, 5, 6, 2_056, true)? == "[5] of [3, 4, 5, 6]"
+        assert parted(g, 5, 5, 2_098, true)? == "[5] of [5]"
+    }
+}
+
+test "A...B: sides that cross have two merge bases, the newest first" {
+    provide { std.sys.MemFs } {
+        let g = graph_of([([], 10), ([0], 20), ([0], 30), ([1, 2], 40), ([2, 1], 50)])
+        for v in [2_046u64, 2_055, 2_098] { for dated in [false, true] { assert parted(g, 3, 4, v, dated)?.starts_with("[2, 1] of") } }
+        // The parents of both are the same commit, so nobody can say which of two with the same number and date git's sort puts first.
+        let same = graph_of([([], 10), ([], 10), ([0], 20), ([1], 20), ([2, 3], 40), ([3, 2], 50)])
+        assert (try parted(same, 4, 5, 2_098, true)) is .Err(_)
+    }
+}
+
+test "--cherry-pick: nothing to compare as long as all commits are on one side" {
+    let x = Named.new()
+    x.add([1; 20], UNINTERESTING | BOTTOM)
+    x.add([1; 20], LEFT)
+    x.add([2; 20], 0)
+    assert x.is_one_sided()
+    x.add([3; 20], LEFT)
+    assert !x.is_one_sided()
+}
+
+test "--glob: what git makes of a pattern, and how the names begin that fit" {
+    assert ref_pattern("refs/", "heads") == "refs/heads/*" && ref_pattern("refs/", "heads/") == "refs/heads/*"
+    assert ref_pattern("refs/", "refs/tags/v*") == "refs/tags/v*" && ref_pattern("refs/", "") == "refs/*"
+    assert ref_pattern("refs/heads/", "refs/x") == "refs/heads/refs/x/*" && ref_pattern("refs/heads/", "[a-c]") == "refs/heads/[a-c]"
+    assert plain_start("refs/heads/a\\*") == "refs/heads/a" && plain_start("refs/heads/*") == "refs/heads/"
+    let short = RevArg { kind: .Branches, text: "", negated: false, except: ["x*"] }
+    // A star goes over slashes, and the pattern is for the name as `--branches` has it.
+    assert short.is_left_out("x/y/z") && !short.is_left_out("refs/heads/x")
+}
+
+priv fn line(from: u8, to: u8) -> Moved { Moved { from: [from; 20], to: [to; 20], message: "" } }
+
+priv fn said(message: str) -> Moved { Moved { from: [1; 20], to: [2; 20], message: message.clone() } }
+
+test "@{2}: a line of the reflog has to go on where the one before it ended" {
+    let log = [line(3, 4), line(2, 3), line(1, 2)]
+    let now: [u8; 20] = [4; 20]
+    assert steps_back(log, 0, now)?[0] == 4 && steps_back(log, 1, now)?[0] == 3 && steps_back(log, 2, now)?[0] == 2
+    // One more than there are lines: what the oldest says about before.
+    assert steps_back(log, 3, now)?[0] == 1
+    assert (try steps_back(log, 4, now)) is .Err(_)
+    // The branch was made there, or somebody has moved it without a word, or taken a line out.
+    assert (try steps_back([line(0, 4)], 1, now)) is .Err(_)
+    assert (try steps_back(log, 0, [5; 20])) is .Err(_)
+    assert (try steps_back([line(3, 4), line(1, 2)], 1, now)) is .Err(_)
+}
+
+test "@{-1}: the branch that was left, whatever else happened" {
+    let log = [said("commit: checkout: moving from x to y"), said("checkout: moving from topic to main"), said("reset: moving to HEAD~1"), said("checkout: moving from to do to topic")]
+    assert left_before(log, 1)? == "topic"
+    // Git looks for the first ` to `.
+    assert left_before(log, 2)? == "to do"
+    assert (try left_before(log, 3)) is .Err(_)
+}
+
+test "@{u}: what a refspec makes of a branch" {
+    assert mapped("+refs/heads/*:refs/remotes/origin/*", "refs/heads/a/b")? == .Some("refs/remotes/origin/a/b")
+    assert mapped("refs/heads/v*x:refs/remotes/o/*/y", "refs/heads/v1x")? == .Some("refs/remotes/o/1/y")
+    assert mapped("refs/heads/v*x:refs/remotes/o/*", "refs/heads/vx")? == .Some("refs/remotes/o/")
+    assert mapped("refs/heads/main:refs/remotes/o/m", "refs/heads/main")? == .Some("refs/remotes/o/m")
+    assert mapped("refs/heads/main:refs/remotes/o/m", "refs/heads/mai")? is .None
+    // Those that leave out, and those of old, are for git.
+    for odd in ["^refs/heads/x", "main:main", "refs/heads/*:refs/remotes/o/x", "refs/heads/*"] { assert (try mapped(odd, "refs/heads/main")) is .Err(_) }
+}

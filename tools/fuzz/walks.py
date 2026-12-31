@@ -4,10 +4,12 @@
     walks.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N]
 
 `-G.` finds every commit that changes a line, so nothing that the walk gets wrong stays hidden. Each question is asked
-three times, with PICKAXE_WAY=direct, =index and =newest (--set PICKAXE_WAY=... pins it). --prints: with -p, --stat and the like. Saved differences: compare.py replay.
+three times, with PICKAXE_WAY=direct, =index and =newest (--set PICKAXE_WAY=... pins it). --prints: with -p, --stat and the like. --ranges: nearly all of them
+about `A...B`, `A^!` and patterns for refs, together with whatever else ends a walk. Saved differences: compare.py replay.
 """
 import os
 import random
+import re
 import shutil
 import sys
 import time
@@ -27,6 +29,8 @@ GRAPHS = ["none", "none", "none", "none", "none", "", "bloom", "bloom", "bloom",
 START = 1700000000
 WAYS = ["direct", "index", "newest"]    # wide.py asks in others
 MIDDLE = 0.1    # how often a search is to change its way while it goes on
+RANGES = 0.45   # how often a question is about `A...B` and its like
+PARENTS = []    # of the commits in the last repository, so that few names lead nowhere
 
 
 def build(rng, root, git):
@@ -43,6 +47,7 @@ def build(rng, root, git):
     # Few values, so that sides agree often and merges are simplified.
     blobs = {(p, v): s.put(b"blob", p + b" %d\n" % v) for p in paths for v in range(3)}
     states, commits, latest = [], [], 0
+    PARENTS.clear()
     for i in range(count):
         k = 0 if i == 0 or rng.random() < 0.04 else rng.choice([1, 1, 1, 2, 2, 3])
         parents = []
@@ -50,6 +55,7 @@ def build(rng, root, git):
             q = i - 1 if long and not parents else rng.randrange(i) if dates == "old branches" and rng.random() < 0.3 else rng.choice([i - 1, max(0, i - rng.randrange(1, 12)), rng.randrange(i)])
             if q not in parents:
                 parents.append(q)
+        PARENTS.append(parents)
         files = dict(rng.choice([states[q] for q in parents])) if parents else {}
         for p in rng.sample(paths, rng.choice([0, 1, 1, 2])):
             if rng.random() < 0.15:
@@ -76,7 +82,16 @@ def build(rng, root, git):
     top = os.path.join(root, "r")
     for d in ("objects/info", "objects/pack", "refs/heads"):
         os.makedirs(os.path.join(top, d))
-    refs = sorted(("%s refs/heads/t%d\n" % (c, i) for i, c in enumerate(commits)), key=lambda x: x[41:-1])
+    refs = ["%s refs/heads/t%d\n" % (c, i) for i, c in enumerate(commits)]
+    # Few tags and remote branches, for the patterns: some of them tags of tags, and one of a file.
+    for i in rng.sample(range(count), min(count, rng.choice([0, 0, 3, 9]))):
+        at = commits[i]
+        for _ in range(rng.choice([0, 1, 1, 2])):
+            at = s.put(b"tag", b"object " + at.encode() + (b"\ntype commit" if at == commits[i] else b"\ntype tag") + b"\ntag v%d\ntagger T <t@example.com> %d +0000\n\nx\n" % (i, START + i))
+        refs.append("%s %s\n" % (at, rng.choice(["refs/tags/v%d", "refs/tags/v%d", "refs/tags/deep/v%d", "refs/remotes/origin/r%d", "refs/remotes/up/r%d", "refs/other/o%d"]) % i))
+    if len(refs) > count and rng.random() < 0.3:
+        refs.append("%s refs/tags/file\n" % blobs[paths[0], 0])
+    refs.sort(key=lambda x: x[41:-1].encode())
     for name, text in (("HEAD", "ref: refs/heads/t%d\n" % (count - 1)), ("config", "[core]\n\trepositoryformatversion = 0\n\tbare = true\n"),
                        ("packed-refs", "# pack-refs with: peeled fully-peeled sorted \n" + "".join(refs))):
         with open(os.path.join(top, name), "w") as f:
@@ -84,7 +99,7 @@ def build(rng, root, git):
     objects, storage = list(s.objects), rng.choice(["one pack", "one pack", "packs", "packs and loose", "loose"])
     delta = rng.choice(["none", "none", "ofs", "ref", "mix"])
     if rng.random() < 0.6:   # as git writes them: the commits first and the newest of them in front, then trees, then files
-        kinds = {b"commit": 0, b"tree": 1, b"blob": 2}
+        kinds = {b"commit": 0, b"tag": 0.5, b"tree": 1, b"blob": 2}
         objects = sorted(reversed(objects), key=lambda x: kinds[s.objects[x][0]])
         if storage != "one pack" and rng.random() < 0.5:   # packs with nothing but commits, and with none
             storage = "commits apart"
@@ -122,10 +137,52 @@ def steps(rng, n):
     return out
 
 
+def leads(name):
+    """Whether there is a commit behind `t12^2~5`; true when nobody knows."""
+    m = re.match(r"t(\d+)", name)
+    if not m or int(m[1]) >= len(PARENTS):
+        return True
+    at = int(m[1])
+    for op, k in re.findall(r"([~^])(\d*)", re.sub(r"\^\{\w*\}", "", name[m.end():])):
+        for _ in range(int(k or 1) if op == "~" else 1):
+            n = 1 if op == "~" else int(k or 1)
+            if n > len(PARENTS[at]):
+                return False
+            at = PARENTS[at][n - 1] if n else at
+    return True
+
+
+PATTERNS = ["t1*", "t[0-4]*", "t?", "*", "*", "t*[13579]", "t12", "", "t[!1-3]*", "v*", "deep", "deep/", "origin", "origin/*", "*/r*", "[a-u]*", "file", "nothing", "t\\1*", "**"]
+
+
+def many(rng):
+    """Options that name many commits at once: --glob=heads/t1*, --exclude=v1* --tags."""
+    p = lambda: rng.choice(PATTERNS)
+    out = []
+    for _ in range(rng.choice([0, 0, 0, 1, 1, 2])):
+        out.append("--exclude=" + rng.choice(["", "", "refs/heads/", "refs/tags/", "refs/remotes/", "refs/"]) + p() if rng.random() < 0.9 else rng.choice(["--exclude=HEAD", "--exclude=*", "--exclude=*HEAD"]))
+    return out + rng.choice([["--glob=" + rng.choice(["heads/", "refs/heads/", "tags/", "refs/tags/", "remotes/", "", "refs/", "other/"]) + p()], ["--glob", "refs/heads/" + p()], ["--branches=" + p()], ["--branches=" + p()], ["--tags=" + p()],
+                             ["--remotes=" + p()], ["--all"], ["--branches"], ["--tags"], ["--remotes"]])
+
+
+SIDES = [[], [], [], [], ["--format=%h %m"], ["--left-right"], ["--left-right", "--oneline"], ["--left-only"], ["--right-only"], ["--left-only", "--left-right"], ["--cherry-pick"], ["--cherry-mark"], ["--cherry"], ["--cherry-pick", "--right-only", "--format=%m%h"],
+         ["--source"], ["--source", "--oneline"], ["--format=%h %S"], ["--format=%S %m", "--oneline", "--decorate"], ["--source", "--left-right"]]
+
+
 def question(rng, n):
     back = 0.3 if rng.random() < 0.5 else 0
-    ref = lambda: ("t%d" % rng.choice([n - 1, rng.randrange(n), max(0, n - 1 - rng.randrange(8))]) if rng.random() < 0.98 else "HEAD") + (steps(rng, n) if rng.random() < back else "")
+    tail = lambda: "" if rng.random() < 0.93 else rng.choice(["^{commit}", "^{}", "^0", "^{object}", "^{commit}~1", "^{}^2"])
+    draw = lambda: ("t%d" % rng.choice([n - 1, rng.randrange(n), max(0, n - 1 - rng.randrange(8))]) if rng.random() < 0.98 else "HEAD") + (steps(rng, n) if rng.random() < back else "") + tail()
+
+
+    def ref(end=""):
+        names = [draw() for _ in range(6)]
+        return next((x for x in names if leads(x + end)), names[0]) if rng.random() < 0.97 else names[0]
     since = lambda: rng.choice([START + rng.randrange(n), START + rng.randrange(n), START - 5000 + rng.randrange(40), START + rng.randrange(n) * 100000, 1])
+
+    def around():
+        what = rng.choice(["^!", "^!", "^!", "^@", "^@", "^-", "^-1", "^-2", "^-3"])
+        return rng.choice(["", "", "", "^"]) + ref("^" + what[2:] if what[1] == "-" else "") + what
     revs = rng.choice([[ref()], [ref()], [ref(), "--not", ref()], [ref(), "^" + ref()], [ref() + ".." + ref()], [ref() + ".." + ref()], [ref(), ref(), "--not", ref(), ref()], ["--all"],
                        ["--all"], ["--all", "--not", ref()], [ref() + ("..." if rng.random() < 0.4 else "..") + ref()], [ref(), "--since=%d" % since()], [ref(), "--until=%d" % since()], ["--all", "--since=%d" % since()],
                        [ref() + ".." + ref(), "--since=%d" % since()], [ref(), ref(), ref()]])
@@ -133,11 +190,23 @@ def question(rng, n):
         # Everything that ends a walk early, together: it decides which parents of an old merge are read at all.
         revs = [ref() for _ in range(rng.randrange(1, 4))] + ["--not"] + [ref() for _ in range(rng.randrange(1, 3))] + ["--not", "--since=%d" % since()]
     more = []
+    if rng.random() < RANGES:
+        # Where two sides part git reads ahead of its walk, and that shows where dates run backwards: alone, and with all that ends a walk.
+        some = [lambda: [ref() + "..." + ref()]] * 6 + [lambda: ["..." + ref()], lambda: [ref() + "..."], lambda: [around()], lambda: [around()], lambda: many(rng)]
+        revs = rng.choice(some)()
+        for _ in range(rng.choice([0, 0, 1, 1, 2, 3])):
+            extra = rng.choice([lambda: ["^" + ref()], lambda: ["^" + ref()], lambda: [ref()], lambda: ["--since=%d" % since()], lambda: ["--since=%d" % since()], lambda: ["--until=%d" % since()], lambda: ["--not"], lambda: [ref() + ".." + ref()], rng.choice(some)])()
+            revs = revs + extra if rng.random() < 0.7 else extra + revs
+        more += rng.choice(SIDES)
+    elif rng.random() < 0.15:
+        revs = many(rng) + rng.choice([[], [], ["--not", ref()], ["--not"] + many(rng), many(rng), ["--since=%d" % since()], ["^" + ref()], [ref()]])
     for _ in range(rng.choice([0, 0, 1, 1, 2])):
-        more += rng.choice([["--reverse"], ["--first-parent"], ["--first-parent"], ["--no-merges"], ["-n%d" % rng.randrange(1, 9)], ["--skip=%d" % rng.randrange(9)]]) if rng.random() < 0.97 else ["-m"]
+        more += rng.choice([["--reverse"], ["--first-parent"], ["--first-parent"], ["--no-merges"], ["-n%d" % rng.randrange(1, 9)], ["--skip=%d" % rng.randrange(9)], ["--merges", "-m"]][:6 if rng.random() < 0.9 else 7]) if rng.random() < 0.97 else ["-m"]
     if rng.random() < 0.25:   # the oldest hits of the newest N: with a small N only those are looked at
-        more = ["--reverse", "-n%d" % rng.choice([1, 2, 3, 5, 9, 30, 200, 5000])] + rng.choice([[], [], ["--skip=%d" % rng.choice([1, 3, 20, 300])], ["--first-parent"], ["--no-merges"], ["--merges", "-m"], ["--no-merges", "--first-parent", "--skip=2"]])
-        rng.shuffle(more)
+        more = [x for x in more if "=%" in x or "cherry" in x or "left" in x or "right" in x]
+        last = ["--reverse", "-n%d" % rng.choice([1, 2, 3, 5, 9, 30, 200, 5000])] + rng.choice([[], [], ["--skip=%d" % rng.choice([1, 3, 20, 300])], ["--first-parent"], ["--no-merges"], ["--merges", "-m"], ["--no-merges", "--first-parent", "--skip=2"]])
+        rng.shuffle(last)
+        more += last
     # Without a number of hits only a small part of the history is looked at newest first.
     if "--reverse" not in more and rng.random() < 0.5:
         more.append("-n%d" % rng.choice([1, 2, 3, 5, 9, 200]))
@@ -197,7 +266,11 @@ def walk_seed(o, seed, deadline):
 
 
 def main():
+    global RANGES
     sys.argv.insert(1, "walks")
+    if "--ranges" in sys.argv:
+        sys.argv.remove("--ranges")
+        RANGES = 0.95
     if "--seed" in sys.argv:   # the first of the seeds
         at = sys.argv.index("--seed")
         sys.argv[at:at + 2] = ["--seeds", "%s:1000000000000" % sys.argv[at + 1]]

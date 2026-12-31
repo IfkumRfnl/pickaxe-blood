@@ -54,6 +54,25 @@ pub struct Style {
     priv colours: Colours
     /// What a filter finds in the messages, see `Finds`.
     priv finds: Option<Finds>
+    /// Whether a commit has a mark in front: `<` or `>` for its side of `A...B`, or else `+`.
+    priv sides: bool
+    priv pluses: bool
+    /// `--source`
+    priv source: bool
+}
+
+/// Whether git keeps in mind from which name it has reached a commit. A `%S` in the last user format is enough, even when a named
+/// format is in use by now, and then that one shows it, too.
+pub fn Style.asks_source(s: Style) -> bool {
+    let i: u64 = 0
+    while !s.source && i + 1 < s.user.len() {
+        if s.user[i] != '%' { i += 1; continue }
+        i += 1
+        if s.user[i] == '%' { i += 1; continue }
+        if s.user[i] == '+' || s.user[i] == '-' || s.user[i] == ' ' { i += 1 }
+        if i < s.user.len() && s.user[i] == 'S' { return true }
+    }
+    s.source
 }
 
 pub fn Style.new(config: PrettyConfig) -> Style fails { Unsupported } {
@@ -61,7 +80,7 @@ pub fn Style.new(config: PrettyConfig) -> Style fails { Unsupported } {
         kind: .Medium, user: [], terminator: false, pretty_given: false,
         abbrev_commit: config.abbrev_commit, abbrev_given: false, tabs: .None, tabs_default: 8,
         date: DateMode.normal(), date_given: false, refs: .Off, refs_given: false,
-        notes: .None, usual_notes: true, nul: false, mailmap: config.mailmap, own_formats: config.own_formats, colours: config.colours.clone(), finds: .None,
+        notes: .None, usual_notes: true, nul: false, mailmap: config.mailmap, own_formats: config.own_formats, colours: config.colours.clone(), finds: .None, sides: false, pluses: false, source: false,
     }
     if config.pretty is .Some(v) { s.pretty(v)? }
     if config.date is .Some(v) { s.date = s.date_mode(v)? }
@@ -116,6 +135,8 @@ pub fn Style.option(mut s: Style, arg: [u8]) -> bool fails { Unsupported } {
     if arg == b"-z" { s.nul = true; return true }
     // Of these there is more to say, see `Shape.take_words`.
     if arg.starts_with("--word-diff") || arg.starts_with("--color-words") { if asks_for_colours(lossy(arg)) { s.colours.when = .Always }; return false }
+    if arg == b"--left-right" { s.sides = true; return true }
+    if arg == b"--source" { s.source = true; return true }
     for other in PRETTY_REFUSED {
         if arg.starts_with(other) { fail Unsupported { what: other.clone() } }
     }
@@ -140,9 +161,9 @@ priv fn Style.date_mode(s: Style, value: [u8]) -> DateMode fails { Unsupported }
 }
 
 /// Options that change what a commit header looks like in ways not ported.
-priv const PRETTY_REFUSED: [str; 15] = [
+priv const PRETTY_REFUSED: [str; 14] = [
     "--notes", "--show-notes", "--show-signature", "--log-size",
-    "--source", "--graph", "--parents", "--children", "--left-right", "--cherry", "--boundary",
+    "--graph", "--parents", "--children", "--left-right", "--cherry", "--boundary",
     "--show-linear-break", "--walk-reflogs", "--color", "--encode-email-headers",
 ]
 
@@ -213,6 +234,7 @@ priv enum PrettyWhat {
     Parents
     ShortParents
     Mark
+    Source
     Refs
     Author
     Committer
@@ -319,6 +341,10 @@ pub struct Format {
     /// A user format with nothing in it prints no line ends either.
     priv blank: bool
     priv finds: Option<Finds>
+    /// See `Style`, and `sources`: the name from which a commit was reached stands behind its id.
+    priv sides: bool
+    priv pluses: bool
+    priv sources: bool
 }
 
 /// What this format needs to know of each commit.
@@ -361,22 +387,13 @@ pub fn Format.compile(s: Style) -> Format fails { Unsupported } {
         refs: s.refs, notes: false, has_notes: false, mailmap: false,
         wants: Wants { raw: false, oid_short: false, tree_short: false, parent_shorts: false, parents: false, refs: false },
         ops: [], pads: [], wraps: [], ref_texts: [], trailers: [], trailer_rules: TrailerRules.usual(), pool: std.bytes.Bytes.new(), colours: s.colours.clone(), coloured: s.colours.are_on(), auto: false,
-        header: false, message: false, body: false, blank: false, finds: if s.shows_finds() { s.finds.clone() } else { .None },
+        header: false, message: false, body: false, blank: false, finds: if s.shows_finds() { s.finds.clone() } else { .None }, sides: s.sides, pluses: s.pluses, sources: s.asks_source(),
     }
     if s.date.needs_zone() && !(std.os.target() is .Linux | .MacOs) { fail Unsupported { what: "local dates on this system" } }
-    // git looks for `%N` and `%S` in the last user format, even when a named one is in use by now.
+    // git looks for `%N` in the last user format, even when a named one is in use by now.
     let asked = pretty_asks_for_notes(s.user)
     f.has_notes = s.notes ?? (!s.pretty_given || asked)
     f.notes = f.has_notes && s.usual_notes && (asked || !(f.kind is .User))
-    let scan: u64 = 0
-    while scan + 1 < s.user.len() {
-        if s.user[scan] != '%' { scan += 1; continue }
-        let at = scan + 1
-        if s.user[at] == '+' || s.user[at] == '-' || s.user[at] == ' ' { at += 1 }
-        if at < s.user.len() && s.user[at] == 'S' { fail Unsupported { what: "%S" } }
-        // A second % may start a placeholder of its own, which is checked too, to be safe.
-        scan += 1
-    }
     let open = f.keep(" (")
     let close = f.keep(")")
     let comma = f.keep(", ")
@@ -406,7 +423,7 @@ pub fn Format.compile(s: Style) -> Format fails { Unsupported } {
                 .Encoding | .RawBody => { f.wants.raw = true; f.header = true }
                 .Subject | .Slug | .Trailers => { f.wants.raw = true; f.header = true; f.message = true }
                 .Body => { f.wants.raw = true; f.header = true; f.message = true; f.body = true }
-                .Nothing | .Text | .Oid | .Mark | .Wrap | .Reset => {}
+                .Nothing | .Text | .Oid | .Mark | .Source | .Wrap | .Reset => {}
             }
         }
         // Refs are loaded only for a format that prints them, and then whatever --decorate says.
@@ -591,7 +608,7 @@ priv fn Format.one(mut f: Format, mut pad: PrettyPad, s: [u8], i: u64) -> Pretty
         'm' => return pretty_step(1, .Mark),
         'd' => return PrettyOne { used: 1, op: PrettyOp { what: .Refs, from: 0 } },
         'D' => return PrettyOne { used: 1, op: PrettyOp { what: .Refs, from: 1 } },
-        'S' => { fail Unsupported { what: "%S" } }
+        'S' => return pretty_step(1, .Source),
         // Where git has notes to show this is left to it, see `Format.shows_notes`.
         'N' => return pretty_nothing(if f.has_notes { 1 } else { 0 }),
         'G' => { fail Unsupported { what: "signatures" } }
@@ -944,6 +961,8 @@ pub struct Commit {
     pub from_short: u64
     /// A merge that is compared with all parents together. git puts an empty line behind it, whatever the format.
     pub joined: bool
+    /// The name from which it was reached, for `%S` and `--source`.
+    pub source: [u8] = []
 }
 
 /// What a commit header needs to know of the ones before it. One per output.
@@ -1017,6 +1036,7 @@ priv fn Printer.named(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut
     let oneline = f.kind is .Oneline
     if f.coloured { out.push_str(f.colours.commit) }
     if !oneline { out.push_str("commit ") }
+    if f.sides || f.pluses { out.push_byte(if f.sides { c.mark } else { '+' }); out.push_byte(' ') }
     pretty_push_oid(mut out, c.oid, if f.abbrev_commit { c.oid_short } else { 0 })
     if c.from.len() > 0 {
         out.push_str(" (from ")
@@ -1024,6 +1044,7 @@ priv fn Printer.named(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut
         out.push_byte(')')
     }
     if f.coloured { out.push_str(RESET) }
+    if f.sources { out.push_byte('\t'); out.push_bytes(c.source) }
     if !(f.refs is .Off) { pretty_push_refs(mut out, f, c, 0, f.coloured) }
     out.push_byte(if oneline { ' ' } else { '\n' })
 
@@ -1427,6 +1448,7 @@ priv fn pretty_push_field(
         .Parents => pretty_push_parents(mut out, c, false, false)?,
         .ShortParents => pretty_push_parents(mut out, c, true, false)?,
         .Mark => out.push_byte(c.mark),
+        .Source => out.push_bytes(c.source),
         .Refs => pretty_push_refs(mut out, f, c, op.from, op.auto),
         .Author => return pretty_push_person(mut out, f, parts.author, people, op.part, now)?,
         .Committer => return pretty_push_person(mut out, f, parts.committer, people, op.part, now)?,

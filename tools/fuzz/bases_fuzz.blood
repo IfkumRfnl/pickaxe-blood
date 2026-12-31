@@ -1,0 +1,97 @@
+/// Prints what `tools/bases_ref.c` prints: for pairs of commits the merge bases and all commits that were read to find them, or for command
+/// lines the commits to start from and all that were read by then.
+namespace pickaxe_fuzz.bases
+
+/// `bases REPOSITORY VERSION FILE [log]`: the version of git as 2098 for 2.98, and a file with two ids in each line, or with arguments and tabs
+/// between them.
+pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { pickaxe.Handoff, pickaxe.Unusual, std.sys.IoError } {
+    let args = std.os.args()
+    let (dir, version, pairs) = (args[0].clone(), std.num.parse_u64(args[1]) ?? 0, std.sys.Fs.read_text(args[2]) ?? "")
+    answer(dir, version, pairs, args.len() > 3)?
+}
+
+priv fn hex(id: [u8]) -> str { let b = std.bytes.Bytes.new(); pickaxe.push_hex(mut b, id, 40); b.to_str() ?? "" }
+
+/// The ids in this list, each once, sorted.
+priv fn sorted(ids: [u8]) -> str {
+    let all = [hex(ids[i * 20..i * 20 + 20]) for i in 0..ids.len() / 20]
+    all.sort()
+    let out = std.bytes.Bytes.new()
+    for i in 0..all.len() { if i == 0 || all[i] != all[i - 1] { out.push_byte(' '); out.push_str(all[i]) } }
+    out.to_str() ?? ""
+}
+
+/// The line for one command line.
+priv fn begin(line: str, place: pickaxe.Place, st: pickaxe.Store) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { pickaxe.Handoff } {
+    let args: Vec<str> = ["-Sx", "--source"]
+    for a in line.split("\t") { if !a.is_empty() { args.push(a.clone()) } }
+    let style = try { pickaxe.Style.new(pickaxe.PrettyConfig {})? } catch { pickaxe.Unsupported { what } => fail pickaxe.Handoff { why: what } }
+    let q = pickaxe.Query.parse(args, mut style, pickaxe.Shape.new(place.config)?)?
+    let r = pickaxe.Reader.new(1_000_000)
+    let x = pickaxe.Question.read(mut q, place, st, mut r)?
+    let out = std.bytes.Bytes.new()
+    let each: Vec<str> = []
+    let flags: Map<str, u8> = Map.new()
+    for i in 0..x.tip_flags.len() {
+        let id = hex(x.tip_ids[i * 20..i * 20 + 20])
+        out.push_str("${x.names[i]} $id ")
+        flags.insert(id.clone(), (flags.lookup(id) ?? 0) | x.tip_flags[i])
+    }
+    for id in flags.keys_view() {
+        let f = flags.lookup(id) ?? 0
+        each.push("$id ${if (f & pickaxe.UNINTERESTING) != 0 { "u" } else { "" }}${if (f & pickaxe.BOTTOM) != 0 { "b" } else { "" }}${if (f & pickaxe.LEFT) != 0 { "l" } else { "" }} ")
+    }
+    each.sort()
+    out.push_byte(':')
+    for e in each { out.push_byte(' '); out.push_str(e) }
+    out.push_byte(':')
+    let read: Vec<u8> = x.passed.clone()
+    read.push_bytes(x.tip_ids)
+    out.push_str(sorted(read))
+    out.to_str() ?? ""
+}
+
+priv fn answer(dir: str, version: u64, pairs: str, whole: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { pickaxe.Handoff, pickaxe.Unusual, std.sys.IoError } {
+    let repo = pickaxe.Repo.find(dir)?
+    let config = pickaxe.Config.parse(pickaxe.read_settings(pickaxe.Sources.find(dir, repo, "")?)?.listing)
+    config.version = version
+    let dirs = pickaxe.object_dirs(repo)?
+    let place = pickaxe.Place { dir: dir.clone(), repo: move repo, config: move config, now: 1_800_000_000 }
+    let maps = Vec.new_linear<std.ReadMap>()
+    let names: Vec<str> = []
+    let from: Vec<u64> = []
+    let signals = std.sync.Shared.new(pickaxe.Signals.new())
+    let said: Result<std.bytes.Bytes, pickaxe.Handoff> = try {
+        pickaxe.open_packs(mut dirs, mut maps, mut names, mut from)?
+        let packs: Vec<pickaxe.PackView> = []
+        for k in 0..names.len() { packs.push(pickaxe.PackView.open(maps[k * 2].view_of(), maps[k * 2 + 1].view_of())?) }
+        let st = pickaxe.Store.new(move packs, dirs, pickaxe.Sizes.usual(), signals)
+        let files: Vec<Vec<u8>> = []
+        if place.config.flag("core.commitgraph", true)? { for name in pickaxe.graph_files(st.places) { files.push(std.sys.Fs.read(name) ?? []) } }
+        let graph = pickaxe.open_graph([f.view_of() for f in files])?
+        let dated = (place.config.get("commitgraph.generationversion") ?? "2") == "2"
+        let out = std.bytes.Bytes.new()
+        for line in pairs.lines() {
+            if whole {
+                match try begin(line, place, st) { .Err(e) => out.push_str("handed over: ${e.why}\n"), .Ok(said) => { out.push_str(said); out.push_byte('\n') } }
+                continue
+            }
+            let x = pickaxe.Named.new()
+            for id in line.split(" ") { let raw: Vec<u8> = []; let _ = pickaxe.push_unhex_oid(id, 0, mut raw); x.add(raw, 0) }
+            x.sides.push((0, 1))
+            match try x.part(st, graph, version, dated) {
+                .Err(e) => out.push_str("handed over: ${e.why}\n"),
+                .Ok(_) => {
+                    for i in 0..x.flags.len() - 2 { out.push_str(hex(x.ids[i * 20..i * 20 + 20])); out.push_byte(' ') }
+                    out.push_byte(':')
+                    out.push_str(sorted(x.passed))
+                    out.push_byte('\n')
+                },
+            }
+        }
+        .Ok(move out)
+    } catch { e => .Err(e) }
+    Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
+    std.sync.Shared.release(move signals)
+    std.sys.Stdio.write_out((move said)?)?
+}
