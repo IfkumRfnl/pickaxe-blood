@@ -1,0 +1,282 @@
+/// `%(trailers)`: the lines like `Signed-off-by: A <a@example.com>` at the end of a message. A port of the parts of git's trailer.c
+/// that read and print them, and of the options of the placeholder in its pretty.c.
+///
+/// The last paragraph is a block of trailers if it has nothing else, or if git itself made one of them and at most three other lines
+/// come on each. The first paragraph never is one. Comments and what follows a line for scissors do not count, as in a message that is
+/// being written, and neither do the names of files behind `Conflicts:`.
+namespace pickaxe
+
+/// `trailer.NAME.key`, or `.None` for a name that has other settings.
+struct TrailerName { name: Vec<u8>, key: Option<Vec<u8>> }
+
+/// What the settings say about trailers.
+pub struct TrailerRules {
+    priv separators: Vec<u8>
+    priv comment: Vec<u8>
+    priv names: Vec<TrailerName>
+    /// `https://...` is none, since git 2.56.
+    priv spares_links: bool
+}
+
+pub fn TrailerRules.usual() -> TrailerRules { TrailerRules { separators: b":", comment: b"#", names: [], spares_links: true } }
+
+/// Fails where git has something to say about them, or compares letters in another way.
+pub fn TrailerRules.read(c: Config, asked: [TrailerOptions]) -> TrailerRules needs { std.sys.Env } fails { Handoff } {
+    let r = TrailerRules.usual()
+    r.spares_links = c.version >= 2_056
+    let seen: Vec<str> = []
+    for i in 0..c.keys.len() {
+        let k = c.keys[i]
+        let v = c.values[i]
+        if k == "core.commentchar" || k == "core.commentstring" {
+            if lower_text(v) == "auto" { fail Handoff { why: "git chooses the letter for comments" } }
+            r.comment = std.bytes.of_str(v)
+        }
+        if !k.starts_with("trailer.") { continue }
+        let rest: str = k[8..]
+        let dot = std.bytes.rfind_byte(rest, '.') ?? rest.len()
+        let what: str = if dot < rest.len() { rest[dot + 1..].clone() } else { rest.clone() }
+        let low = lower_text(v)
+        if (what == "where" && !["after", "before", "end", "start"].any({ x => x == low })) || (what == "ifexists" && !["addifdifferent", "addifdifferentneighbor", "add", "replace", "donothing"].any({ x => x == low }))
+            || (what == "ifmissing" && !["donothing", "add"].any({ x => x == low })) { fail Handoff { why: "git has something to say about $k" } }
+        if dot == rest.len() { if what == "separators" { r.separators = std.bytes.of_str(v) }; continue }
+        if !["key", "command", "cmd", "where", "ifexists", "ifmissing"].any({ x => x == what }) { continue }
+        let name = std.bytes.of_str(rest[0..dot])
+        // The case of a name does not count, and git warns about a second key.
+        let at = r.names.find_index({ n => pretty_same_lower(n.name, name) }) ?? r.names.len()
+        if at == r.names.len() { r.names.push(TrailerName { name: name.clone(), key: .None }) }
+        if what == "key" || what == "command" || what == "cmd" {
+            let mark = "$at.$what"
+            if seen.contains(mark) { fail Handoff { why: "git has something to say about $k" } }
+            seen.push(mark)
+        }
+        if what == "key" { r.names[at].key = .Some(std.bytes.of_str(v)) }
+    }
+    let locale = locale_name()
+    if (r.names.len() > 0 || asked.any({ o => o.keys.len() > 0 })) && !locale.is_empty() && parts_i(locale) { fail Handoff { why: "i and I are two letters" } }
+    r
+}
+
+/// The options of one placeholder.
+pub struct TrailerOptions {
+    only: bool = false
+    unfold: bool = false
+    key_only: bool = false
+    value_only: bool = false
+    /// `key=`, each without a colon at its end.
+    keys: Vec<Vec<u8>>
+    filtered: bool = false
+    separator: Option<Vec<u8>> = .None
+    between: Option<Vec<u8>> = .None
+}
+
+/// A placeholder that has been read, and its length; 0 when it is none.
+pub struct TrailerItem { options: TrailerOptions, used: u64 }
+
+/// `name` or `name=value` in front of a comma or the bracket: git's `match_placeholder_arg_value`. `at` moves behind it.
+priv fn trailer_word(s: [u8], mut at: u64, name: str) -> Option<Option<(u64, u64)>> {
+    if !s[at..].starts_with(name) { return .None }
+    let p = at + name.len()
+    let value: Option<(u64, u64)> = .None
+    if pretty_at(s, p) == '=' {
+        let from = p + 1
+        p = from
+        while p < s.len() && s[p] != ',' && s[p] != ')' { p += 1 }
+        value = .Some((from, p))
+    }
+    if pretty_at(s, p) != ',' && pretty_at(s, p) != ')' { return .None }
+    at = if s[p] == ',' { p + 1 } else { p }
+    .Some(value)
+}
+
+/// The same for a yes or no, which `value` becomes. git goes on behind a value that is neither, but has not read it then.
+priv fn trailer_flag(s: [u8], mut at: u64, name: str, mut value: bool) -> bool fails { Unsupported } {
+    let .Some(found) = trailer_word(s, mut at, name) else { return false }
+    let .Some((from, to)) = found else { value = true; return true }
+    let v = s[from..to]
+    if v.len() == 0 || ["false", "no", "off"].any({ x => pretty_same_lower(v, x) }) { value = false; return true }
+    if ["true", "yes", "on"].any({ x => pretty_same_lower(v, x) }) { value = true; return true }
+    // git reads numbers as well. Those that it reads in a way of their own are left to it.
+    if v.len() < 8 && v.all({ c => c >= '0' && c <= '9' }) && (v[0] != '0' || v.len() == 1) { value = v[0] != '0'; return true }
+    if v.any({ c => c >= '0' && c <= '9' }) { fail Unsupported { what: "an unusual number" } }
+    false
+}
+
+/// Reads `(trailers)` or `(trailers:key=a,only)` at the beginning of `s`.
+pub fn TrailerItem.read(s: [u8]) -> TrailerItem fails { Unsupported } {
+    let none = TrailerItem { options: TrailerOptions { keys: [] }, used: 0 }
+    let o = TrailerOptions { keys: [] }
+    let at: u64 = 9
+    if pretty_at(s, at) == ':' {
+        at += 1
+        while pretty_at(s, at) != ')' {
+            if trailer_word(s, mut at, "key") is .Some(found) {
+                let .Some((from, to)) = found else { return none }
+                if to > from && s[to - 1] == ':' { to -= 1 }
+                o.keys.push(s[from..to].to_vec())
+                o.filtered = true
+                o.only = true
+                continue
+            }
+            if trailer_word(s, mut at, "separator") is .Some(found) { o.separator = .Some(trailer_text(s, found)); continue }
+            if trailer_word(s, mut at, "key_value_separator") is .Some(found) { o.between = .Some(trailer_text(s, found)); continue }
+            if trailer_flag(s, mut at, "only", mut o.only)? || trailer_flag(s, mut at, "unfold", mut o.unfold)? || trailer_flag(s, mut at, "keyonly", mut o.key_only)? || trailer_flag(s, mut at, "valueonly", mut o.value_only)? { continue }
+            return none
+        }
+    }
+    if pretty_at(s, at) != ')' { return none }
+    TrailerItem { options: move o, used: at + 1 }
+}
+
+priv fn trailer_text(s: [u8], found: Option<(u64, u64)>) -> Vec<u8> { if found is .Some((from, to)) { pretty_expand(s[from..to]).into_vec() } else { [] } }
+
+/// Where the line that `at` is in ends, its line break included.
+priv fn trailer_line_end(d: [u8], at: u64) -> u64 { pretty_min(std.bytes.find_byte(d, at, d.len(), '\n') + 1, d.len()) }
+
+/// The start of the last line of `d[..len]`, whose line break counts as part of it; `.None` for an empty text.
+priv fn trailer_last_line(d: [u8], len: u64) -> Option<u64> {
+    if len == 0 { return .None }
+    if len == 1 { return .Some(0) }
+    .Some(if std.bytes.rfind_byte(d[0..len - 1], '\n') is .Some(at) { at + 1 } else { 0 })
+}
+
+priv fn trailer_is_blank(d: [u8], at: u64) -> bool { !d[at..trailer_line_end(d, at)].any({ c => !pretty_space(c) }) }
+
+priv fn is_letter_or_digit(c: u8) -> bool { c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
+/// Where the message ends: git's `ignored_log_message_bytes`, oddities included.
+priv fn TrailerRules.end(r: TrailerRules, d: [u8]) -> u64 {
+    let cut: Vec<u8> = b"\n"
+    cut.push_bytes(r.comment)
+    cut.push_bytes(b" ------------------------ >8 ------------------------\n")
+    let cutoff = if starts_with_at(d, 0, cut[1..]) { 0 } else { pretty_min(std.bytes.find(d, 0, d.len(), cut) + 1, d.len()) }
+    let from: u64 = 0
+    let conflicts = false
+    let at: u64 = 0
+    while at < cutoff {
+        if starts_with_at(d[0..cutoff], at, r.comment) || d[at] == '\n' { if from == 0 { from = at } }
+        else if starts_with_at(d, at, b"Conflicts:\n") { conflicts = true; if from == 0 { from = at } }
+        else if !(conflicts && d[at] == '\t') && from != 0 { from = 0; conflicts = false }
+        at = trailer_line_end(d, at)
+    }
+    if from != 0 { from } else { cutoff }
+}
+
+/// git's `find_separator`: how long the word in front of a separator is, blanks behind it included; `.None` for another line.
+priv fn TrailerRules.separator(r: TrailerRules, d: [u8], from: u64) -> Option<u64> {
+    let blank = false
+    for i in from..d.len() {
+        let c = d[i]
+        if pretty_among(r.separators, c) { return if r.spares_links && !blank && starts_with_at(d, i, b"://") { .None } else { .Some(i - from) } }
+        if !blank && (is_letter_or_digit(c) || c == '-') { continue }
+        if i > from && (c == ' ' || c == '\t') { blank = true; continue }
+        break
+    }
+    .None
+}
+
+/// The settings for a name, or for the beginning of one.
+priv fn TrailerRules.named(r: TrailerRules, word: [u8]) -> u64 {
+    for i in 0..r.names.len() {
+        if pretty_starts_lower(r.names[i].name, word) { return i }
+        if r.names[i].key is .Some(k) { if pretty_starts_lower(k, word) { return i } }
+    }
+    r.names.len()
+}
+
+/// Where the block begins in a text that is over at `d.len()`, or that length: git's `find_trailer_block_start`.
+priv fn TrailerRules.start(r: TrailerRules, d: [u8]) -> u64 {
+    let title: u64 = 0
+    while title < d.len() {
+        if !starts_with_at(d, title, r.comment) && trailer_is_blank(d, title) { break }
+        title = trailer_line_end(d, title)
+    }
+    let only_spaces = true
+    // One that git made, or that the settings know.
+    let certain = false
+    let (trailers, others, indented): (u64, u64, u64) = (0, 0, 0)
+    let len = d.len()
+    while trailer_last_line(d, len) is .Some(at) {
+        if at < title { break }
+        len = at
+        if starts_with_at(d, at, r.comment) { others += indented; indented = 0; continue }
+        if trailer_is_blank(d, at) {
+            if only_spaces { continue }
+            others += indented
+            return if certain && trailers * 3 >= others || trailers > 0 && others == 0 { trailer_line_end(d, at) } else { d.len() }
+        }
+        only_spaces = false
+        if starts_with_at(d, at, b"Signed-off-by: ") || starts_with_at(d, at, b"(cherry picked from commit ") { trailers += 1; indented = 0; certain = true; continue }
+        let word = r.separator(d, at) ?? 0
+        if word > 0 && !pretty_space(d[at]) {
+            trailers += 1
+            indented = 0
+            if !certain { certain = r.named(d[at..at + word]) < r.names.len() }
+        } else if pretty_space(d[at]) { indented += 1 }
+        else { others += 1 + indented; indented = 0 }
+    }
+    d.len()
+}
+
+/// The text without blanks at both ends.
+priv fn trimmed(d: [u8]) -> [u8] from { d } {
+    let from: u64 = 0
+    while from < d.len() && pretty_space(d[from]) { from += 1 }
+    d[from..pretty_line_end(d, from, d.len())]
+}
+
+/// Appends the trailers of a message, which begins with its first line that is not blank. `floor` is where in `out` the text begins that
+/// git has made of this commit: behind a line that is no trailer it takes away all blanks, and may go further back than this field.
+pub fn TrailerRules.push(r: TrailerRules, o: TrailerOptions, message: [u8], floor: u64, mut out: std.bytes.Bytes) {
+    let d = message[0..r.end(message)]
+    let at = r.start(d)
+    if !o.only && !o.unfold && !o.filtered && !o.key_only && !o.value_only && o.separator is .None && o.between is .None { out.push_bytes(d[at..]); return }
+    let begin = out.len()
+    let unfolded = std.bytes.Bytes.new()
+    while at < d.len() {
+        let line = at
+        at = trailer_line_end(d, at)
+        let word = r.separator(d, line) ?? 0
+        // Lines that begin with a blank go on with the one before.
+        if word > 0 { while at < d.len() && pretty_space(d[at]) { at = trailer_line_end(d, at) } }
+        if starts_with_at(d, line, r.comment) { continue }
+        if word == 0 {
+            if o.only { continue }
+            if o.separator is .Some(s) { if out.len() != begin { out.push_bytes(s) } }
+            out.push_bytes(d[line..if d[at - 1] == '\n' { at - 1 } else { at }])
+            if o.separator is .Some(_) { pretty_trim(mut out, floor) } else { out.push_byte('\n') }
+            continue
+        }
+        let name = trimmed(d[line..line + word])
+        let value = trimmed(d[line + word + 1..at])
+        let known = name.len()
+        while known > 0 && !is_letter_or_digit(name[known - 1]) { known -= 1 }
+        let k = r.named(name[0..known])
+        if k < r.names.len() { if r.names[k].key is .Some(key) { name = key } }
+        if o.filtered && !o.keys.any({ x => pretty_same_lower(x, name) }) { continue }
+        if o.separator is .Some(s) { if out.len() != begin { out.push_bytes(s) } }
+        if !o.value_only { out.push_bytes(name) }
+        if !o.key_only && !o.value_only {
+            if o.between is .Some(s) { out.push_bytes(s) } else {
+                let last = trimmed(name)
+                if last.len() > 0 && !pretty_among(r.separators, last[last.len() - 1]) { out.push_byte(r.separators[0]); out.push_byte(' ') }
+            }
+        }
+        if !o.key_only {
+            if o.unfold { unfold(mut unfolded, value); out.push_bytes(trimmed(unfolded)) } else { out.push_bytes(value) }
+        }
+        if o.separator is .None { out.push_byte('\n') }
+    }
+}
+
+/// Makes one line of several: a line break and the blanks behind it become one blank.
+priv fn unfold(mut out: std.bytes.Bytes, d: [u8]) {
+    out.clear()
+    let i: u64 = 0
+    while i < d.len() {
+        let c = d[i]
+        i += 1
+        if c == '\n' { while i < d.len() && pretty_space(d[i]) { i += 1 }; c = ' ' }
+        out.push_byte(c)
+    }
+}

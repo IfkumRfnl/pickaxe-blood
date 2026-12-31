@@ -1,0 +1,90 @@
+/// `%(trailers)`. tools/fuzz/trailers.py compares many more messages with git itself.
+namespace pickaxe
+
+/// What a placeholder makes of a message, or `none` when it is none. `settings`: `key\nvalue` each.
+priv fn trailers(placeholder: str, message: str, settings: [str]) -> str {
+    let text = ""
+    for s in settings { text.push("local\0$s\0") }
+    let c = Config.parse(text)
+    c.version = 2_098
+    let out = std.bytes.Bytes.new()
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()) } {
+        try {
+            let item = TrailerItem.read(placeholder)?
+            if item.used == 0 { return "none" }
+            let used = item.used
+            let asked = [item.options]
+            assert used == placeholder.len()
+            let rules = TrailerRules.read(c, asked)?
+            rules.push(asked[0], message, 0, mut out)
+        } catch {
+            Unsupported { what } => return "git: $what",
+            Handoff { why } => return "git: $why",
+        }
+    }
+    lossy(out)
+}
+
+test "trailers: the options" {
+    let m = "s\n\nFix: 1\nSee: a\n  b\nfix:2\n"
+    assert trailers("(trailers)", m, []) == "Fix: 1\nSee: a\n  b\nfix:2\n"
+    assert trailers("(trailers:unfold)", m, []) == "Fix: 1\nSee: a b\nfix: 2\n"
+    assert trailers("(trailers:key=FIX:)", m, []) == "Fix: 1\nfix: 2\n"
+    assert trailers("(trailers:key=fix,valueonly,separator=%x2C )", m, []) == "1, 2"
+    assert trailers("(trailers:keyonly)", m, []) == "Fix\nSee\nfix\n"
+    assert trailers("(trailers:key=see,key=nothing,unfold,key_value_separator==%n)", m, []) == "See=\na b\n"
+    assert trailers("(trailers:key)", m, []) == "none"
+    assert trailers("(trailers:nothing)", m, []) == "none"
+    // A value that is neither yes nor no is passed over, if the next word is one of those that come later in git's list.
+    assert trailers("(trailers:only=x,keyonly)", m, []) == "Fix\nSee\nfix\n"
+    assert trailers("(trailers:keyonly=x,only)", m, []) == "none"
+}
+
+test "trailers: which paragraph is a block" {
+    // The first one never is.
+    assert trailers("(trailers)", "Fix: 1\n", []) == ""
+    assert trailers("(trailers)", "s\n\nFix: 1\nno trailer\n", []) == ""
+    // With one that git makes, one line of four is enough, and lines that are none are shown.
+    assert trailers("(trailers)", "s\n\nSigned-off-by: A\na\nb\nc\n", []) == "Signed-off-by: A\na\nb\nc\n"
+    assert trailers("(trailers)", "s\n\nSigned-off-by: A\na\nb\nc\nd\n", []) == ""
+    assert trailers("(trailers:only)", "s\n\nSigned-off-by: A\na\nb\nc\n", []) == "Signed-off-by: A\n"
+    // Only the last one counts, whatever blanks come behind it.
+    assert trailers("(trailers)", "s\n\nFix: 1\n\nbody\n\n \n", []) == ""
+    assert trailers("(trailers)", "s\n\nFix: 1\n\n \n", []) == "Fix: 1\n\n \n"
+    // An address is none.
+    assert trailers("(trailers)", "s\n\nhttps://example.com\n", []) == ""
+}
+
+test "trailers: comments, scissors and conflicts" {
+    assert trailers("(trailers)", "s\n\nFix: 1\n# c\n\n# d\n", []) == "Fix: 1\n"
+    assert trailers("(trailers)", "s\n\nFix: 1\n; c\n", ["core.commentchar\n;"]) == "Fix: 1\n"
+    assert trailers("(trailers)", "s\n\nFix: 1\n\nConflicts:\n\ta.c\n", []) == "Fix: 1\n"
+    let cut = "# ------------------------ >8 ------------------------"
+    assert trailers("(trailers)", "s\n\nFix: 1\n$cut\n\nbody\n", []) == "Fix: 1\n"
+    // Something more on that line, and it is a comment like any other.
+    assert trailers("(trailers)", "s\n\nFix: 1\n${cut}x\n\nbody\n", []) == ""
+}
+
+test "trailers: settings" {
+    assert trailers("(trailers:only)", "s\n\nBug #4\nSee=x\nFix: 1\n", ["trailer.separators\n=#"]) == ""
+    assert trailers("(trailers:only)", "s\n\nBug #4\nSee=x\n", ["trailer.separators\n=#"]) == "Bug= 4\nSee= x\n"
+    // The first letters of a name are enough, and its key takes its place.
+    assert trailers("(trailers:only)", "s\n\nfi: 4\na\n", ["trailer.fix.key\nFix #"]) == "Fix #: 4\n"
+    assert trailers("(trailers:only)", "s\n\nfi: 4\na\n", ["trailer.fix.key\nFix #", "trailer.separators\n:#"]) == "Fix #4\n"
+    for s in ["trailer.where\nnowhere", "core.commentchar\nauto"] { assert trailers("(trailers)", "s\n\nFix: 1\n", [s.clone()]).starts_with("git: ") }
+    assert trailers("(trailers)", "s\n\nFix: 1\n", ["trailer.a.key\nx", "trailer.A.key\ny"]).starts_with("git: ")
+}
+
+test "%N where there are no notes" {
+    let show = "--format=format:[%N]"
+    assert printed([show.clone()], [RAW], false, [], "") == "[]"
+    assert printed(["--no-notes", show.clone()], [RAW], false, [], "") == "[%N]"
+    assert printed(["--no-notes", "--notes", show.clone()], [RAW], false, [], "") == "[]"
+    // This one keeps git from asking for notes.
+    assert printed([show.clone(), "--standard-notes"], [RAW], false, [], "") == "[%N]"
+    for x in [("--notes", true), ("--standard-notes", false), ("--no-standard-notes", false), ("--no-notes", false)] {
+        let s = Style.new(PrettyConfig {})?
+        assert s.option(x.0)?
+        assert Format.compile(s)?.shows_notes() == x.1
+    }
+}

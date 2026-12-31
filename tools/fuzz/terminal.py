@@ -316,7 +316,7 @@ def long_question(rng, printing):
     args = [rng.choice(["-Salpha", "-Sword", "-Gstone.*vein", "-Sgamma 9", "-Sno such text", "-Gbeta$", "-Sdelta alpha", "-Gvein [0-9]*9$"])]
     args += rng.choice([["-p"], ["-p"], ["--stat"], [], ["--oneline"]] if printing else [[], ["--oneline"], ["-p"]])
     if rng.random() < 0.3: args.append("-n%d" % rng.choice([1, 2, 5, 30]))
-    if rng.random() < 0.15: args.append(rng.choice(["--graph", "--word-diff", "--author=Thor", "--reverse", "--format=%C(auto)%h %d%n%b", "--color-moved", "--dirstat", "--all"]))
+    if rng.random() < 0.15: args.append(rng.choice(["--graph", "--word-diff", "--color-words", "--word-diff=porcelain", "--author=Thor", "--reverse", "--format=%C(auto)%h %d%n%b", "--color-moved", "--dirstat", "--all"]))
     if rng.random() < 0.06: args.append(rng.choice(["no-such-revision", "--no-such-option", "-n", "main..nowhere"]))
     if rng.random() < 0.2: args += ["--", rng.choice(["sub/f1.txt", "sub", "sub/f2.txt"])]
     return args

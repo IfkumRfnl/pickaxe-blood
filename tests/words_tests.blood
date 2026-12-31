@@ -1,0 +1,120 @@
+/// Changed words. What is expected here was printed by git 2.98, and for older ones by 2.46. tools/fuzz/words.py compares much more.
+namespace pickaxe
+
+/// The hunks of a pair with these options. `driver` is what `.gitattributes` names, and `own` a setting for it.
+priv fn marked_in(a: [u8], b: [u8], options: [str], driver: str, own: str, locale: HeadLocale, version: u64) -> str {
+    let c = Config.parse(std.bytes.of_str(if own.is_empty() { "" } else { "local\0diff.$driver.wordregex\n$own\0" }))
+    c.version = version
+    let out = std.bytes.Bytes.new()
+    try {
+        let s = Shape.new(c)?
+        let style = Style.new(PrettyConfig {})?
+        for o in options { if !style.option(o)? { assert s.option(o) } }
+        let w = Words.new(c, s, locale)?
+        w.old = driver.clone()
+        w.new = driver.clone()
+        let rule = w.rule(0)?
+        let h = Hunker.new()
+        let plain = std.bytes.Bytes.new()
+        h.compare(a, b, s.hunks)?
+        h.print(a, b, s.hunks, mut hunks_heads(), 0, mut plain)?
+        w.push(plain, rule, style.colours, style.colours.are_on(), mut out)?
+    } catch {
+        NeedsGit { why } | Handoff { why } => return "git: $why",
+        Unsupported { what } => return "git: $what",
+    }
+    lossy(out)
+}
+
+priv fn marked(a: [u8], b: [u8], options: [str]) -> str { marked_in(a, b, options, "default", "", .Utf8, 2_098) }
+
+test "words: the four ways to mark them" {
+    let a = b"a b c\n"
+    let b = b"a x c\n"
+    assert marked(a, b, ["--word-diff"]) == "@@ -1 +1 @@\na [-b-]{+x+} c\n"
+    assert marked(a, b, ["--word-diff=porcelain"]) == "@@ -1 +1 @@\n a \n-b\n+x\n  c\n~\n"
+    assert marked(a, b, ["--color-words"]) == "\x1b[36m@@ -1 +1 @@\x1b[m\na \x1b[31mb\x1b[m\x1b[32mx\x1b[m c\n"
+    assert marked(a, b, ["--word-diff=color", "--no-color"]) == "@@ -1 +1 @@\na bx c\n"
+}
+
+test "words: a later option takes back what an earlier one said, but not its colours" {
+    let shape = Shape.new(Config.parse(b""))?
+    for x in [("--word-diff", WordMarks.Plain), ("--color-words=a", .Colour), ("--word-diff", .Colour), ("--word-diff-regex=b", .Colour), ("--word-diff=porcelain", .Porcelain), ("--word-diff=none", .None), ("--word-diff-regex=c", .Plain)] {
+        assert shape.option(x.0)
+        assert shape.words == x.1
+    }
+    assert shape.word is .Some(_)
+    // It is about any word again.
+    assert shape.option("--color-words") && shape.word is .None
+    for a in ["--word-diff=", "--word-diff=Color", "--word-diff-regex", "--color-wordsx"] { assert !shape.option(a) }
+}
+
+test "words: lines are one text" {
+    // Only blanks differ, and the new file has the say about those.
+    assert marked(b"a b\nc d\n", b"a\nb c   d\n", ["--word-diff"]) == "@@ -1,2 +1,2 @@\na\nb c   d\n"
+    assert marked(b"one\ntwo\nthree\n", b"one\nthree\n", ["--word-diff=porcelain"]) == "@@ -1,3 +1,2 @@\n one\n~\n-two\n~\n three\n~\n"
+    // Nothing is said about a last line without a line break.
+    assert marked(b"x a\nb\n", b"x", ["--word-diff"]) == "@@ -1,2 +1 @@\nx[-a-]\n[-b-]\n"
+    assert marked(b"a b", b"a b\n", ["--word-diff"]) == "@@ -1 +1 @@\na b\n"
+    assert marked(b"a a b a\n", b"a b a a\n", ["--word-diff"]) == "@@ -1 +1 @@\na[-a-] b a {+a+}\n"
+}
+
+test "words: files that are new or gone" {
+    assert marked(b"a b\n", b"", ["--word-diff"]) == "@@ -1 +0,0 @@\n[-a b-]\n"
+    assert marked(b"", b"  a b \n", ["--word-diff"]) == "@@ -0,0 +1 @@\n  {+a b+} \n"
+}
+
+test "words: a NUL ends the line that it is in" {
+    assert marked(b"a c\0x d\n e\n", b"a b\0x d\n f\n", ["--word-diff"]) == "@@ -1,2 +1,2 @@\na [-c{+b d\n [-e-]{+f+}\n"
+    assert marked(b"a\0b c d\nx\n", b"a\0b d d\nx\n", ["--word-diff"]) == "@@ -1,2 +1,2 @@\na[-c-]{+d+} d\nx\n"
+}
+
+test "words: each search begins anew behind the word before" {
+    assert marked(b"foo(bar)\n", b"foo(baz)\n", ["--word-diff-regex=[a-z]+"]) == "@@ -1 +1 @@\nfoo([-bar-]{+baz+})\n"
+    assert marked(b"foo(bar)\n", b"foo(baz)\n", ["--word-diff-regex=^.."]) == "@@ -1 +1 @@\nfoo(ba[-r)-]{+z)+}\n"
+    assert marked(b"a b\n", b"a c\n", ["--word-diff-regex=[[:space:]]b|a"]) == "@@ -1 +1 @@\na[- b-] c\n"
+}
+
+test "words: carriage returns and empty lines beside them" {
+    assert marked(b"a\r\nb\r\nc\n", b"a\r\nx\r\nc\n", ["--word-diff=color"]) == "\x1b[36m@@ -1,3 +1,3 @@\x1b[m\na\x1b[m\r\n\x1b[31mb\x1b[m\x1b[32mx\x1b[m\r\nc\x1b[m\n"
+    let w = Words.new(Config.parse(b""), Shape { words: .Porcelain, version: 2_098, ..Shape.new(Config.parse(b""))? }, .Utf8)?
+    // As `diff.suppressBlankEmpty` leaves them.
+    let hunks = b"@@ -1,2 +1,2 @@\n\n-b\n+c\n"
+    let out = std.bytes.Bytes.new()
+    w.push(hunks, WORD_BLANKS, Colours {}, false, mut out)?
+    assert lossy(out) == "@@ -1,2 +1,2 @@\n \n~\n-b\n+c\n~\n"
+    w.version = 2_046
+    out.clear()
+    w.push(hunks, WORD_BLANKS, Colours {}, false, mut out)?
+    assert lossy(out) == "@@ -1,2 +1,2 @@\n\n~\n-b\n+c\n~\n"
+}
+
+test "words: languages, and settings for them" {
+    let a = b"ab.cd(x)\n"
+    let b = b"ab.ce(x)\n"
+    assert marked_in(a, b, ["--word-diff"], "cpp", "", .Utf8, 2_098) == "@@ -1 +1 @@\nab.[-cd-]{+ce+}(x)\n"
+    // For a language that git knows the setting counts where one byte is one character, and nowhere else.
+    assert marked_in(a, b, ["--word-diff"], "cpp", ".", .Bytes, 2_098) == "@@ -1 +1 @@\nab.c[-d-]{+e+}(x)\n"
+    assert marked_in(a, b, ["--word-diff"], "cpp", ".", .Utf8, 2_098) == "@@ -1 +1 @@\nab.[-cd-]{+ce+}(x)\n"
+    assert marked_in(a, b, ["--word-diff"], "cpp", ".", .Either, 2_098).starts_with("git: ")
+    assert marked_in(a, b, ["--word-diff"], "mine", ".", .Either, 2_098) == "@@ -1 +1 @@\nab.c[-d-]{+e+}(x)\n"
+    assert marked_in(a, b, ["--word-diff"], "nobody", "", .Utf8, 2_098) == "@@ -1 +1 @@\n[-ab.cd(x)-]{+ab.ce(x)+}\n"
+    // An option counts for all of them.
+    assert marked_in(a, b, ["--word-diff-regex=[a-z.]+"], "cpp", "", .Utf8, 2_098) == "@@ -1 +1 @@\n[-ab.cd-]{+ab.ce+}(x)\n"
+    assert marked_in(a, b, ["--word-diff"], "cpp", "", .Utf8, 2_099).starts_with("git: ")
+}
+
+test "words: characters of several bytes" {
+    let a = std.bytes.of_str("\u{fc} \u{f6}\n")
+    let b = std.bytes.of_str("\u{f6} \u{f6}\n")
+    let one = ["--word-diff-regex=[^[:space:]]"]
+    assert marked_in(a, b, one, "", "", .Utf8, 2_098) == "@@ -1 +1 @@\n[-\u{fc}-]{+\u{f6}+} \u{f6}\n"
+    assert marked_in(a, b, one, "", "", .Bytes, 2_098) == "@@ -1 +1 @@\n\u{fffd}[-\u{fffd}-]{+\u{fffd}+} \u{f6}\n"
+    assert marked_in(a, b, one, "", "", .Either, 2_098).starts_with("git: ")
+    // git's own patterns come to the same, however it sees them.
+    for l in [HeadLocale.Utf8, .Bytes, .Either, .Windows] { assert marked_in(std.bytes.of_str("x\u{fc}y\n"), std.bytes.of_str("x\u{f6}y\n"), ["--word-diff"], "python", "", l, 2_098) == "@@ -1 +1 @@\nx[-\u{fc}-]{+\u{f6}+}y\n" }
+}
+
+test "words: a pattern that git stops at is left to it" {
+    for p in ["(", "[a", "(a)\\1"] { assert marked(b"a\n", b"b\n", ["--word-diff-regex=$p"]).starts_with("git: ") }
+}

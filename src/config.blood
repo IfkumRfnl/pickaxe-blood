@@ -333,7 +333,7 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
         let v = c.values[i]
         c.refuse_odd(i)?
         // This is the driver of all files that have none.
-        if k.starts_with("diff.default.") && !k.ends_with("funcname") { fail Handoff { why: "$k is set" } }
+        if k.starts_with("diff.default.") && !k.ends_with("funcname") && !k.ends_with(".wordregex") { fail Handoff { why: "$k is set" } }
         if (k == "i18n.logoutputencoding" || k == "i18n.commitencoding") && !is_utf8_name(v) { fail Handoff { why: "$k is not UTF-8" } }
         if k == "log.diffmerges" || k == "diff.orderfile" || k == "log.excludedecoration" || k == "log.initialdecorationset" {
             fail Handoff { why: "$k is set" }
@@ -444,7 +444,7 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         else if k == "diff.colormovedws" { ok = v == "no" || v == "ignore-space-change" || v == "ignore-space-at-eol" || v == "ignore-all-space" || v == "allow-indentation-change" }
         else if k == "diff.renames" { ok = w == "copies" || w == "copy"; if !ok { let _ = read_flag(k, v)?; ok = true } }
         else if k == "diff.srcprefix" || k == "diff.dstprefix" { ok = !v.starts_with("/") }
-        else { ok = k == "diff.relative" || k == "diff.tool" || k == "diff.guitool" || k == "diff.external" }
+        else { ok = k == "diff.wordregex" || k == "diff.relative" || k == "diff.tool" || k == "diff.guitool" || k == "diff.external" }
     } else if k.starts_with("log.") {
         for name in ["abbrevcommit", "showroot", "showsignature", "mailmap"] { if k == "log.$name" { let _ = read_flag(k, v)? } }
         ok = k == "log.date" || k == "log.decorate" || k == "log.abbrevcommit" || k == "log.showroot" || k == "log.showsignature" || k == "log.follow" || k == "log.mailmap"

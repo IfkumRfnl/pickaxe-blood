@@ -2,7 +2,7 @@
 namespace pickaxe
 
 /// The line with `<` and `>` around what these options find in it, or `git` when that has to say.
-priv fn marked(options: [str], line: [u8], field: Field) -> str {
+priv fn in_colour(options: [str], line: [u8], field: Field) -> str {
     let w = Wish.new()
     for a in options { if a == "-i" { w.fold = true } else { assert w.option(a) } }
     let .Some(f) = w.finds() else { return "git" }
@@ -14,21 +14,21 @@ priv fn marked(options: [str], line: [u8], field: Field) -> str {
 }
 
 test "colours: the first text from the left, and the longest that begins there" {
-    assert marked(["--grep=fix"], b"fix the prefix", .Message) == "<fix> the pre<fix>"
-    assert marked(["--grep=fi", "--grep=fix", "--grep=x t"], b"a fix the", .Message) == "a <fix> the"
-    assert marked(["--grep=aa"], b"aaaaa", .Message) == "<aa><aa>a" && marked(["--grep=nothing"], b"fix", .Message) == "fix"
+    assert in_colour(["--grep=fix"], b"fix the prefix", .Message) == "<fix> the pre<fix>"
+    assert in_colour(["--grep=fi", "--grep=fix", "--grep=x t"], b"a fix the", .Message) == "a <fix> the"
+    assert in_colour(["--grep=aa"], b"aaaaa", .Message) == "<aa><aa>a" && in_colour(["--grep=nothing"], b"fix", .Message) == "fix"
     // Each pattern is for its own field.
-    assert marked(["--author=Ann", "--grep=fix"], b"Ann fix", .Message) == "Ann <fix>"
-    assert marked(["--author=Ann", "--committer=fix"], b"Ann fix", .Author) == "<Ann> fix" && marked(["--author=Ann"], b"Ann", .Committer) == "Ann"
+    assert in_colour(["--author=Ann", "--grep=fix"], b"Ann fix", .Message) == "Ann <fix>"
+    assert in_colour(["--author=Ann", "--committer=fix"], b"Ann fix", .Author) == "<Ann> fix" && in_colour(["--author=Ann"], b"Ann", .Committer) == "Ann"
 }
 
 test "colours: an empty text ends the search, unless a longer one begins there" {
-    assert marked(["--grep=", "--grep=fix"], b"a fix", .Message) == "a fix" && marked(["--grep=", "--grep=fix"], b"fix fix", .Message) == "<fix> fix"
+    assert in_colour(["--grep=", "--grep=fix"], b"a fix", .Message) == "a fix" && in_colour(["--grep=", "--grep=fix"], b"fix fix", .Message) == "<fix> fix"
 }
 
 test "colours: without regard to the case, and what only git can tell" {
-    assert marked(["--grep=FiX", "-i"], b"FIX fix", .Message) == "<FIX> <fix>" && marked(["--grep=fix", "-i"], "\u{e9} Fix", .Message) == "\u{e9} <Fix>"
-    assert marked(["--grep=fix", "-i"], "\u{17f} fix", .Message) == "git" && marked(["--grep=fix"], "\u{17f} fix", .Message) == "\u{17f} <fix>"
-    assert marked(["--grep=fix"], b"\xff fix", .Message) == "git" && marked(["--grep=f.x"], b"fix", .Message) == "git"
-    assert marked(["--grep=f.x", "-F"], b"fix f.x", .Message) == "fix <f.x>" && marked(["--grep=a\nb"], b"fix", .Message) == "git"
+    assert in_colour(["--grep=FiX", "-i"], b"FIX fix", .Message) == "<FIX> <fix>" && in_colour(["--grep=fix", "-i"], "\u{e9} Fix", .Message) == "\u{e9} <Fix>"
+    assert in_colour(["--grep=fix", "-i"], "\u{17f} fix", .Message) == "git" && in_colour(["--grep=fix"], "\u{17f} fix", .Message) == "\u{17f} <fix>"
+    assert in_colour(["--grep=fix"], b"\xff fix", .Message) == "git" && in_colour(["--grep=f.x"], b"fix", .Message) == "git"
+    assert in_colour(["--grep=f.x", "-F"], b"fix f.x", .Message) == "fix <f.x>" && in_colour(["--grep=a\nb"], b"fix", .Message) == "git"
 }

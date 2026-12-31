@@ -24,6 +24,7 @@ import struct
 import sys
 import zlib
 
+import bodies
 import prints
 from common import base_env, find_git, pick, side_job
 from graphs import NEVER, write_graph
@@ -74,6 +75,7 @@ CONFIG = [  # settings that change what `git log` prints; the program has to hon
     "i18n.logOutputEncoding=ISO-8859-1", "i18n.logOutputEncoding=UTF-8", "i18n.commitEncoding=ISO-8859-1",
     "notes.displayRef=refs/notes/*", "core.notesRef=refs/notes/other", "grep.patternType=perl", "grep.patternType=fixed",
     "grep.patternType=extended", "grep.extendedRegexp=true", "transfer.hideRefs=refs/snapshots", "alias.log=status", "diff.nonsense=maybe",
+    "diff.wordRegex=[a-z]+|[^[:space:]]", "trailer.separators==:#", "trailer.sign.key=Signed-off-by", "trailer.fix.key=Fix #", "core.commentChar=;",
 ]
 BROKEN_CONFIG = ["diff.renames=nonsense", "log.date=nonsense", "core.abbrev=1", "diff.context=-1"]   # git refuses to start
 ATTRIBUTES = [b"* -diff", b"*.c -diff", b"*.txt binary", b"*.bin diff", b"* diff", b"*.c diff=cpp", b"*.py diff=python",
@@ -83,6 +85,7 @@ ATTRIBUTE_DRIVERS = """[diff "tc"]
 \ttextconv = tr a-z A-Z <
 [diff "fn"]
 \txfuncname = "^(int .*)$"
+\twordRegex = "[a-z]+|[^[:space:]]"
 [diff "bin"]
 \tbinary = true
 """
@@ -706,6 +709,8 @@ class Builder:
             subject += rng.choice([b"\n\n", b"\n\n", b"\n\n", b"\n", b"\n\n\n"]) + body
             if rng.random() < 0.4:
                 subject += b"\n\nSigned-off-by: A U Thor <author@example.com>\nReviewed-by: Bob <bob@example.com>"
+        if rng.random() < 0.04:
+            return bodies.message(rng)
         if rng.random() < self.odd:
             subject = rng.choice([b"", b"\n\n" + subject, b"  " + subject + b"  \t", subject.replace(b"\n", b"\r\n"),
                                   subject + b"\0hidden", b"\n", subject + b"\n\n\n\n", b"x" * 300, subject + b"\n \n\t\nfoo",

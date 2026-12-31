@@ -480,7 +480,7 @@ test "-n: a hit is only enough when git will not leave it out" {
     assert !stops_at_one(["--reverse"])? && !stops_at_one(["--reverse", "--author=A"])?
     // git only shows what it is given here. Where it looks at the letters again, it may drop a hit.
     assert stops_at_one(["-W", "--stat"])? && stops_at_one(["-W", "-p"])? && stops_at_one(["-p", "--word-diff", "--grep=x"])?
-    assert !stops_at_one(["--diff-filter=A", "-p", "-W"])? && !stops_at_one(["--diff-filter", "A", "-p", "--word-diff"])?
+    assert !stops_at_one(["--diff-filter=A", "-p", "-W"])? && stops_at_one(["--diff-filter", "A", "-p", "--word-diff"])?
 }
 
 /// What is looked for with these options, and whether anything else was found in them.

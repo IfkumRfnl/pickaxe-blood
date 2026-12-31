@@ -175,10 +175,10 @@ test "odd commits" {
 }
 
 test "refused" {
-    for f in ["%G?", "%N", "%S", "%(trailers)", "%(describe)", "%C(always,nonsense)", "%<(5)%w(3)", "email", "nonsense", "%<(5)%<(6)%s", "%<|(-5)%s"] {
+    for f in ["%G?", "%S", "%(trailers:only=08)", "%(describe)", "%C(always,nonsense)", "%<(5)%w(3)", "email", "nonsense", "%<(5)%<(6)%s", "%<|(-5)%s"] {
         assert printed(["--format=$f"], [RAW], false, [], "").starts_with("unsupported: ")
     }
-    for o in ["--notes", "--graph", "--show-signature", "--date=%Y", "--color-words", "--color=sometimes"] {
+    for o in ["--notes=x", "--graph", "--show-signature", "--date=%Y", "--color-moved", "--color=sometimes"] {
         assert printed([o.clone()], [RAW], false, [], "").starts_with("unsupported: ")
     }
 }

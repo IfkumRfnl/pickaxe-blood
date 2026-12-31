@@ -76,11 +76,11 @@ priv fn long_value(args: [str], mut i: u64, name: str) -> Option<str> fails { Ha
 /// these to the few commits that the search has found.
 priv fn git_can_finish(a: str) -> bool {
     if only_shows(a) { return true }
-    for exact in ["--no-prefix", "--full-index", "--binary", "--word-diff", "--minimal", "--patience", "--histogram",
+    for exact in ["--no-prefix", "--full-index", "--binary", "--minimal", "--patience", "--histogram",
         "--pickaxe-all", "--function-context", "-W", "--no-ext-diff", "--full-diff", "--find-renames", "--no-indent-heuristic", "--indent-heuristic"] {
         if a == exact { return true }
     }
-    for start in ["--stat=", "--diff-filter=", "--unified=", "--word-diff=", "--diff-algorithm=", "--dirstat",
+    for start in ["--stat=", "--diff-filter=", "--unified=", "--diff-algorithm=", "--dirstat",
         "--find-renames=", "--stat-width=", "--stat-name-width=", "--stat-count="] {
         if a.starts_with(start) { return true }
     }
@@ -93,17 +93,17 @@ priv fn git_can_finish(a: str) -> bool {
 }
 
 /// Those that say what a patch looks like and nothing of anything else.
-priv fn is_about_patches(a: str) -> bool { a == "-W" || a == "--function-context" || a == "--word-diff" }
+priv fn is_about_patches(a: str) -> bool { a == "-W" || a == "--function-context" }
 
 /// Those of them that only say what is shown of a hit. All others may make git drop some: `-M` and `-U` change which files are pairs and which
 /// lines of theirs differ, and a `*` in `--diff-filter` lets one file decide about all.
 priv fn only_shows(a: str) -> bool {
     for exact in ["-p", "-u", "--patch", "--stat", "--shortstat", "--numstat", "--summary", "--compact-summary", "--name-only", "--name-status", "--raw", "--patch-with-stat", "--patch-with-raw", "-s", "--no-patch",
-        "--binary", "--word-diff", "-W", "--function-context", "--no-prefix", "--default-prefix", "--full-index", "--no-full-index", "--minimal", "--patience", "--histogram", "--indent-heuristic", "--no-indent-heuristic", "--no-ext-diff"] {
+        "--binary", "-W", "--function-context", "--no-prefix", "--default-prefix", "--full-index", "--no-full-index", "--minimal", "--patience", "--histogram", "--indent-heuristic", "--no-indent-heuristic", "--no-ext-diff"] {
         if a == exact { return true }
     }
-    for start in ["--word-diff=", "--dirstat", "--stat=", "--stat-", "--diff-algorithm=", "--src-prefix=", "--dst-prefix=", "--ws-error-highlight=", "--inter-hunk-context="] { if a.starts_with(start) { return true } }
-    false
+    for start in ["--dirstat", "--stat=", "--stat-", "--diff-algorithm=", "--src-prefix=", "--dst-prefix=", "--ws-error-highlight=", "--inter-hunk-context="] { if a.starts_with(start) { return true } }
+    is_about_words(a)
 }
 
 /// Reads the arguments that follow `git log`. Everything not known here for certain is a `Handoff`.
@@ -184,7 +184,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
             choosing = false
             // `--date` and the filters may have their value in the next argument.
             let one = a.clone()
-            if a == "--date" || a == "--author" || a == "--committer" || a == "--grep" || a == "--diff-filter" {
+            if a == "--date" || a == "--author" || a == "--committer" || a == "--grep" || a == "--diff-filter" || a == "--word-diff-regex" {
                 i += 1
                 if i >= args.len() || args[i].starts_with("-") { fail Handoff { why: "$a needs a value" } }
                 one = "$a=${args[i]}"
@@ -223,7 +223,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
         if style.finds is .None && q.git_does.is_empty() { q.git_does = q.wish.args[0].clone() }
     }
     if q.shape.patch && !about_patches.is_empty() && q.git_does.is_empty() { q.git_does = about_patches }
-    q.git_colours = q.git_does.is_empty() && q.shape.patch && q.shape.moved && style.colours.are_on()
+    q.git_colours = q.git_does.is_empty() && q.shape.patch && q.shape.moved && q.shape.words == .None && style.colours.are_on()
     // Whatever git is to print, it looks at the files of each commit once more by its own rules.
     q.by_letter = !drops && q.shape.picks() && !q.git_does.is_empty()
     q.git_drops = (drops || q.by_letter) && !q.git_does.is_empty()
