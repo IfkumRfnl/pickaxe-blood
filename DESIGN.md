@@ -194,7 +194,7 @@ Names are turned into commits here, in `src/revs.blood`: branches, tags, short i
 
 What comes next is decided by dates alone, or by levels, or by the corrected dates of the commit-graph, depending on the version, the graph and `commitGraph.generationVersion`. Of several common commits those are dropped that are ancestors of others, for which git has two ways, with and without a graph. One case cannot be told: two commits with the same number and the same date, where the order is up to the sort of the C library. That goes to git.
 
-**`--branches`, `--tags`, `--remotes` and `--glob`** read only the refs whose names begin like the pattern. In a clone with 12,000 remote branches that takes 0.8 ms for `--branches` and not 10, as they stand in a row in `packed-refs`. A `packed-refs` of more than 100 KB is not read at all for a single name: it is mapped, and the name is looked up in it, as it is in order. In that clone, whose file has 1 MB, that saves @@REFS@@ ms of every search. And with `--all` or `--branches` the commits at the ends of a thousand branches and more are read on all cores where no commit-graph knows them, @@ENDS@@.
+**`--branches`, `--tags`, `--remotes` and `--glob`** read only the refs whose names begin like the pattern. In a clone with 12,000 remote branches that takes 0.8 ms for `--branches` and not 10, as they stand in a row in `packed-refs`. A `packed-refs` of more than 100 KB is not read at all for a single name: it is mapped, and the name is looked up in it, as it is in order. In that clone, whose file has 1 MB, that saves 0.7 ms of every search, and one for the newest hit takes 1.8 in all. And with `--all` or `--branches` the commits at the ends of 256 branches and more are read on all cores where no commit-graph knows them: 26 ms for 9,000 of them instead of 68.
 
 What an `--exclude` counts for and when it is forgotten is as in git: for the next of these options, and for `--branches` by the short name.
 
@@ -431,6 +431,8 @@ A look in vain costs a few milliseconds with an index, and more only when it was
 
 **Under paths with `-n` the look is followed by the index,** if there is one. The same rule says how long the look may go on, with prices of its own: what the index costs there is mostly its tables and its walk along the whole history. The direct way used to come in between where there are few files, and to turn back once it had spent as much as the index costs. It often did: of 1,077 random searches in few files, half of the files drawn by how often they change, and most words from their own history, 611 found fewer hits than they wanted, and those took 1.59 times as long as the index alone. All of them together took 1.28 times as long. Only where the graph has filters for paths is the direct way the shorter one, 0.80 of the index, and there it still comes first.
 
+**`--full-diff`** walks by the paths and searches all files of the commits that it meets. The look does that as well, but not for commits that it cannot settle itself, as the search that would have to do it knows only the files under the paths. `-Serror -n3 --full-diff -- Library/Homebrew/formula.rb` took 446 ms as the first search and git 49, now 27.
+
 **Under paths with few files the direct way goes on where the look ends** in all other searches, with the same walk and the same commits, so a look in vain loses nothing there. With a commit-graph the direct way is as quick to the next hit as the look and quicker on a long way, as it compares trees on all cores in one go, so the look leaves to it after 2 to 4 MB with `-n`, and after next to nothing for a rare text. Without a graph nothing gets to hits at a middling distance as soon as the look does, and it goes on for up to 12 MB, or 48 MB while the last hit is expected soon. With an index it never spends more than the index would cost. Without `-n` it ends with the fifth hit: whoever pipes into `head -5` is content then, and for all others the direct way is quicker. With a graph it does not begin at all for a single file in a history of less than 16,000 commits, as the direct way is through before it has found the first few, and with more than a hundred branches it ends after 3 MB if it has met nothing, as their ends have to be compared one after the other before it gets anywhere, which the direct way does on all cores. Each hit prolongs it. To find the first five hits soon costs whoever wants them all about 9% on average. The direct way goes in stages, too:
 
 - It compares the next 450 commits, or 150 without a graph, then as many as it has passed so far, and so on. Of thousands of branches it takes no more at a time than commits: with 3,000 snapshots all their ends would be in the first stage, 40 ms before anything is printed. A hit that is 2,000 commits away costs at most the comparison of 4,000. Before, the whole history was read as soon as the walk had come a little way, which is right for a search that wants all hits and wrong for `-n2`: in a clone without a commit-graph `-Sused -n2 -- read-cache.c` took 256 ms, as long as the whole history, and git 190. Now it takes 88.
@@ -484,6 +486,8 @@ Single rows are slower. In five of the ten repositories the worst was a `-n1` th
 
 Ten random rows in each cell, on the machine of the benchmark. In rust, beside other work, it was 2.6 → 0.47 for five commits, 2.5 → 0.24 for thirty and 0.22 → 0.25 for two hundred.
 
+**Without an index** the other way has to list the whole history first where there is no commit-graph, and then compares the stretch as the look does. So a stretch is looked through to its end there as well, as long as that costs less than an eighth of the listing: about 1,370 commits in Homebrew, 114 in express. Longer ones are left to the search that writes an index, as the next one will be glad of it. As the first search `-Serror HEAD~5..` in Homebrew took 170 ms where git takes 39, and takes 20 now; `--since=yesterday` 173, 96 and 24; three days of December in git's repository 244, 79 and 29.
+
 **Under a path** a stretch is short if its folders are compared for 3.3 MB, which takes some milliseconds. That is tried where all hits are wanted, and then the same rule holds, with the price of an index under path limits, whose walk along the whole history alone takes 15 ms in git's repository. `-Serror HEAD~5.. -- Library` in Homebrew takes 17 ms with it and 48 without, where git takes 32, and a word that never occurs since last month in `builtin` 11 and 28, where git takes 14. A long stretch pays up to a tenth for the attempt.
 
 **What it has found out is kept.** When the look gives up, the search that goes on takes over which commits are hits and which are none, and begins behind them. Only one that writes an index looks at all of them again, as that should not have holes. How far apart the hits were says how many commits come first there: with one of three hits after 100 commits, the next 150.
@@ -505,9 +509,19 @@ Ten random rows in each cell, on the machine of the benchmark. In rust, beside o
 
 **In a terminal** git marks what the filter has found. For plain texts that is done here (`src/finds.blood`): the first place from the left, and the longest text where two begin together. For patterns with operators git prints the hits, which it is given.
 
-Three hits of `-Serror` in the TypeScript project, whose history has a commit with 9,709 files, git 2.98 on the machine of the benchmark, before and now:
+`-Serror` in the TypeScript project, whose history has a commit with 9,709 files, on the machine of the benchmark, until the last byte, with an index. Before, that commit was met on the way through years of hits that git then dropped, and the whole search went to git after a second of work:
 
-FILTER_TABLE
+| Search | git 2.98 | `8995852` | Now |
+|---|---|---|---|
+| `-n3` | 29 ms | 14 ms | 14 ms |
+| `-n3 --author=NAME` | 47 ms | 1,393 ms | 21 ms |
+| `-n3 --author=NAME --since=3.months` | 49 ms | 1,388 ms | 23 ms |
+| `-n3 --grep=fix` | 16 ms | 1,451 ms | 10 ms |
+| `-n3 -i --grep=FIX` | 18 ms | 1,471 ms | 10 ms |
+| `-n3 --invert-grep --grep=fix` | 268 ms | 1,724 ms | 51 ms |
+| `-n3 --diff-filter=M` | 27 ms | 1,416 ms | 13 ms |
+| `-n3 --diff-filter=A` | 976 ms | 2,339 ms | 31 ms |
+| `--author=NAME HEAD~200..` | 298 ms | 322 ms | 54 ms |
 
 **Git decides about the arguments first.** What stays with git can mostly be seen from the arguments alone. They are read once without any settings, before the repository is looked for, so such a search costs the start of this program and nothing else. To put git in our place (`exec`) would save a millisecond of waiting on Linux and macOS. The standard library has it as an unsafe service only, and Windows has nothing like it, so a git that takes over remains a child.
 
@@ -780,14 +794,24 @@ Repositories as people have them, `node bench/usual.mjs`. `cloned` is git's own,
 
 Outside of these tables it wins more, see below.
 
+### Every form that people type
+
+`node bench/forms.mjs REPO --program pickaxe` times 190 forms of the question against git: options, ranges, formats, paths and pairs of them, with a common, a medium and a rare word, few hits and all, until the first byte and the last one, both programs in turns, and the outputs compared. It prints only those in which git is ahead, by a tenth and a millisecond. Five repositories, with the finished index and as the first search of all:
+
+SWEEP_TABLE
+
+On a Windows laptop git was ahead of `8995852` in about half of ninety such forms in the TypeScript project, by up to a second.
+
 ### What could still be faster
 
-Found in a sweep over fifty usual combinations of options, too late for this version. The times are from the machine of the benchmark with nothing else running, the third of three runs, for the word `error`. Those of `next-later` are not: they are from a machine with other work on it. That branch `next-later` has all but the last, which was not tried, and is not to be used as it is: it takes a search text that ends in `mailmap` for an option, and an `A...B` together with `^X` or `--since` can differ from git's where dates run backwards, as git has read commits on the way to the merge bases.
+What the sweep still shows, and what else is known:
 
-- **`-n` with an option that makes git drop hits** (`--author`, `--grep`, `--diff-filter`). All hits are searched before git has its say. `-Serror --author=a -n3` in Homebrew takes git 35 ms, and this program 456 with an index and 1,200 without one; in git's repository 108, 318 and 1,747. With `--grep=fix` it is 57 against 487, and 57 against 249. In the TypeScript project the search ends up with git after all, as one commit in its history has too many files to look for renames: 34 ms against 803. git reads the message of a commit before it compares anything, and it can do that for us as well: given a few hundred commits at a time it says which of them count, and only those are compared. Of what it can only judge itself it can choose among the first hits, and then among twice as many. `next-later` takes 36 and 24 ms for the first of these.
-- **`--reverse` over a stretch,** as in `--reverse main..topic`: for five commits git takes 6 ms in its own repository, 24 in Homebrew and 9 in the TypeScript project, and this program 192, 106 and 487. The first look leaves it alone, as nothing can be printed before the last hit is known. But it could go to the end of the stretch all the same, 6 ms in `next-later` for the first.
-- **`HEAD~30..` in a small repository without a commit-graph:** 58 ms on an Intel Mac, where `488478a` asks the index and takes 41.
-- **Three rows on an M2,** measured there and not looked into. `-Shttps -p -- Library | head -5` in Homebrew, with an index of two segments: git 21 ms, `488478a` 10, this version 25. The five hits are out, and `head` has gone, but nobody asks for the reader between the steps of the index that come after. A folder in a small repository without a commit-graph: 13 before, 24 now, as the first look goes on for longer and finds nothing. And `-Sif -n5 -- bin/brew`, 24 and 35, where either way alone takes 21.
+- **What git answers alone:** `-g`, `-L`, `--children`, `--boundary`, `--ancestry-path`, `--simplify-by-decoration`, `--simplify-merges` and `--show-signature`. That can be told from the arguments, so it costs the start of a second program, 1 to 3 ms on Linux and 5 to 10 on Windows. A revision that does not exist takes as much, as the repository has to be asked first.
+- **`--grep` with `-P`** is a question for git, commit by commit, if it was built with the library of Perl. Three hits in git's repository take 100 ms, git alone 75.
+- **A question with nothing to find in it,** as `--since=yesterday` after a quiet day: both programs are through as soon as they have started, and this one needs a millisecond more for that.
+- **The first line, in a few forms.** git prints while it walks. This program is through long before it, but where the first hit is among the newest two or three commits, or where a filter for messages or `--reverse` lets the first commit wait, git's first line may be out 1 to 5 ms sooner in a small repository. The largest gap is with `-n3 -F --grep='fix('` in Homebrew, 180 ms against 270, where the last line comes after 590 and 340.
+- **`| head -20` with a common word** takes 2 to 7 ms longer than in `8995852` where there is an index, as this version looks at the newest commits first. The first line is out after half the time.
+- **A folder in a small repository without a commit-graph:** both programs read the same few trees one after the other there, and git is up to 3 ms ahead.
 
 ### Printing patches
 
@@ -1247,9 +1271,9 @@ Each new part got a generator of its own that asks for hardly anything else: `me
 
 **git's own scripts** ran twice. 38 of them, as before, with a `git` that hands `git log` to this program: none fails because of it. But few of their calls have a `-S`. So `upstream.py suite --shadow` runs any script with git alone, and whenever it calls `git log` both programs are asked the same with `-G.`, `-Se`, `-Sthree` and `--pickaxe-all` added, in that repository and at that moment. What the scripts set up is worth more than what they ask: 171 scripts gave 18,272 comparisons, and the only differences are a damaged multi-pack-index, at which git stops and which this program never reads.
 
-**Three readers** saw only the code and git's sources, each for the parts of others, and found 19 faults with an example for each: commits behind an annotated tag, which git reads later than others; a side of `A...B` that is learnt after a commit was shown; `--sparse --skip`, where commits count that change nothing; `git log -Sx --diff-filter=D*`; a `packed-refs` with a name twice, or out of order; a worktree whose folder is gone. All are mended or left to git, and are cases in `setups.py`. Generators that had passed 300,000 comparisons before that were given the same material, and found eleven more of the kind.
+**Three readers** saw only the code and git's sources, each for the parts of others, and found 19 faults with an example for each: commits behind an annotated tag, which git reads later than others; a side of `A...B` that is learnt after a commit was shown; `--sparse --skip`, where commits count that change nothing; `git log -Sx --diff-filter=D*`; a `packed-refs` with a name twice, or out of order; a worktree whose folder is gone. All are mended or left to git, and are cases in `setups.py`. Generators that had passed 300,000 comparisons before that were given the same material, and found twelve more of the kind.
 
-**28 mistakes were planted,** one at a time, in the filters, the walks, the letters, the batches and the settings behind `-c`. 17 were found by the first questions, most of them within half a minute. For seven the questions had to become sharper first, and three of those are now found by another fuzzer than the one that was meant to. One needs a history made by hand, which `setups.py` has. One is none: the look goes on for longer than it has to, and prints the same. @@PLANTED@@
+**29 mistakes were planted,** one at a time, in the filters, the walks, the letters, the batches, the first look and the settings behind `-c`. The first questions found 15, most of them within half a minute. For seven the questions had to become sharper first. Two can only be met in real repositories, where `few.py` asks for a few hits, and two need a repository made by hand, which `setups.py` has. Two more were real, in a change of the last hour: with `--full-diff` the first look handed on the files under the paths instead of all, and `limits.py --full-diff`, written for that change, had a wrong answer within its first minute. One is none: the look goes on for longer than it has to, and prints the same. @@PLANTED@@
 
 **Any two options have to meet.** Each option used to be drawn with a chance of its own, a small one for a rare option. Two rare ones then come together once in 10,000 questions, and together with `-n` hardly ever. That hid two wrong answers until the last day, and both were of the same kind: a hit was counted for `-n` that `--diff-filter` dropped afterwards, once beside a file that a program converts, and once with `diff.colorMoved`, where git prints the hits. `pairs.py` draws from sixteen kinds of options and settings, each kind as often as any other and each option in it as well. It finds both within a minute, and `converters.py` draws settings of the repository on the command line now.
 

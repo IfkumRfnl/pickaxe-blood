@@ -56,6 +56,7 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
         // git takes minutes per search in rust and with all the snapshots. One round of it is enough, and is kept for the runs after that.
       ], rounds: [5, repo.name === "express" ? 5 : repo.name === "git" ? 3 : 1], keep: (repo.snapshots || repo.name === "rust") && path.join(data, `git-${repo.name}.json`) },
       { name: "newest five, ", searches: pick(["newest", "newest, -G"]), rounds: [15, repo.snapshots ? 5 : 15], modes: [{ workload: "no index", env: { ...bare, PICKAXE_NO_INDEX: "1" } }, { workload: "with index", env: withIndex }] },
+      { ...paths("a part of it", pick(["stretch", "month", "author", "message"])), rounds: [15, repo.snapshots ? 3 : 15] },
       paths("one file", pick(["file"])),
       paths("small folder", pick(["small"])),
       ...(repo.snapshots ? [paths("one file, main line", pick(["file, main line"])), paths("small folder, main line", pick(["small, main line"]))] : []),
@@ -83,6 +84,7 @@ benchPrograms({
     "first: the index does not exist, and building and saving it counts. later: it does",
     "one file, small folder: without any index, and with the one that a search of the whole history has left",
     "newest five: the common word with -n5, once with -S and once with -G",
+    "a part of it: the common word in the newest 200 commits, in the last 30 days, and its newest five hits by one author and with a word in the message",
     "a workload of several searches is their geometric mean",
     "in rust and with all 3,000 snapshots git ran each search of the whole history once, in the first of the three runs",
   ],

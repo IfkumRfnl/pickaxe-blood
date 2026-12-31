@@ -167,6 +167,10 @@ const WORD = "[A-Za-z_][A-Za-z0-9_]{7,39}";
  * file      and within the source file that the newest 1,000 commits changed most often, of those that hold it
  * small     and within the folder of 10 to 100 files whose source files they changed most often
  * newest    the newest five hits of the common word, with -S and with -G
+ * stretch   the common word in the newest 200 commits of the main line and what they brought in
+ * month     and in the 30 days before the newest commit
+ * author    the newest five hits by whoever has the most of the newest 1,000 commits
+ * message   the newest five hits whose message has the word "fix"
  *
  * The repository with snapshots has the texts and paths of the one it is made from. There, all searches
  * are over all refs, and the last two also over the main line alone.
@@ -216,6 +220,14 @@ export function searches(repo, dir, data) {
     writeFileSync(file, JSON.stringify({ common, rare, absent: "zq_no_such_word", recent, folder: most(folders), file: most(count(changed.file)), small: most(count(changed.small)) }, null, 2) + "\n");
   }
   const t = JSON.parse(readFileSync(file, "utf8"));
+  if (!t.author) {
+    const names = git(dir, ["log", "--max-count=1000", "--format=%an", "refs/heads/bench"]).toString().trim().split("\n");
+    const count = new Map();
+    for (const name of names) count.set(name, (count.get(name) ?? 0) + 1);
+    t.author = [...count].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))[0][0];
+    t.month = new Date((Number(git(dir, ["log", "-1", "--format=%ct", "refs/heads/bench"])) - 30 * 86400) * 1000).toISOString().slice(0, 10);
+    writeFileSync(file, JSON.stringify(t, null, 2) + "\n");
+  }
   const show = ["--format=%h %ad %s", "--date=short"];
   const half = t.rare.length >> 1;
   return {
@@ -229,6 +241,10 @@ export function searches(repo, dir, data) {
     small: ["log", `-S${t.common}`, ...show, "--", t.small],
     newest: ["log", `-S${t.common}`, "-n5", ...show],
     "newest, -G": ["log", `-G${t.common}`, "-n5", ...show],
+    stretch: ["log", `-S${t.common}`, ...show, "HEAD~200.."],
+    month: ["log", `-S${t.common}`, ...show, `--since=${t.month}`],
+    author: ["log", `-S${t.common}`, "-n5", `--author=${t.author}`, ...show],
+    message: ["log", `-S${t.common}`, "-n5", "--grep=fix", ...show],
   };
 }
 

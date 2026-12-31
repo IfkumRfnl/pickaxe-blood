@@ -1,7 +1,8 @@
 // Draws assets/bench-{dark,light}.svg from results.json, in the way of bloodbath's tools/art/chart.mjs.
-// That one says "one thread" and has room for one kind of search; this one has four groups: the first
-// search, the later ones, those that end after the newest five hits, and those of one file or folder. In the
-// first three the speedups are far apart, so their bars are logarithmic, and say so. The last is linear.
+// That one says "one thread" and has room for one kind of search; this one has five groups: the first
+// search, the later ones, those that end after the newest five hits, those of a part of the history, and those of
+// one file or folder. In the first four the speedups are far apart, so their bars are logarithmic, and say so. The
+// last is linear.
 //
 //   node bench/chart.mjs PATH_TO_BLOODBATH
 import { readFileSync, writeFileSync } from "node:fs";
@@ -20,19 +21,20 @@ const panels = [
   ["later", "Every search after that", "the same searches with the index in place"],
 ].map(([mode, name, detail]) => ({ name, detail, rows: report.workloads.filter((w) => w.name.endsWith(`, ${mode}`) && w.name.split(", ").length === 2) }));
 const longest = Math.max(...panels.flatMap((panel) => panel.rows).map((w) => w.speedup));
-// The newest hits, and one file and one small folder: a bar without an index and one with it.
+// The newest hits, a part of the history, and one file and one small folder: a bar without an index and one with it.
 const pairs = [...new Set(report.workloads.filter((w) => /, (no|with) index$/.test(w.name)).map((w) => w.name.replace(/, (no|with) index$/, "")))].map((name) => {
   const [without, given] = ["no index", "with index"].map((mode) => report.workloads.find((w) => w.name === `${name}, ${mode}`));
   const search = Object.values(given.searches)[0];
-  return { name, without, given, path: search.split(" -- ")[1], all: search.includes("--all"), repo: name.split(",")[0] };
+  return { name, without, given, path: / newest five$| a part of it$/.test(name) ? undefined : search.split(" -- ")[1], all: search.includes("--all"), repo: name.split(",")[0] };
 });
-const [newest, scopes] = [pairs.filter((s) => / newest five$/.test(s.name)), pairs.filter((s) => !/ newest five$/.test(s.name))];
-const [nearest, widest] = [newest, scopes].map((group) => Math.max(...group.flatMap((s) => [s.without.speedup, s.given.speedup])));
+const [newest, parts, scopes] = [pairs.filter((s) => / newest five$/.test(s.name)), pairs.filter((s) => / a part of it$/.test(s.name)), pairs.filter((s) => s.path)];
+const [nearest, largest, widest] = [newest, parts, scopes].map((group) => Math.max(...group.flatMap((s) => [s.without.speedup, s.given.speedup])));
 const scopeHeight = 76;
 const length = (x) => (Math.log(x) / Math.log(longest)) * (barEnd - barX);
 const panelHeight = headHeight + panels[0].rows.length * rowHeight + 26;
 const newestTop = 16 + panels.length * panelHeight;
-const scopesTop = newestTop + headHeight + newest.length * scopeHeight + 26;
+const partsTop = newestTop + headHeight + newest.length * scopeHeight + 26;
+const scopesTop = partsTop + headHeight + parts.length * scopeHeight + 26;
 const H = scopesTop + headHeight + scopes.length * scopeHeight + 26 + 68;
 const time = (ns) => {
   const s = ns / 1e9;
@@ -89,11 +91,12 @@ for (const theme of ["dark", "light"]) {
     });
   };
   group(newestTop, "The newest five hits", "-n5, which stops as soon as it has them", newest, (x) => Math.log(x) / Math.log(nearest));
+  group(partsTop, "A part of the history", "the last 200 commits, the last month, one author, --grep", parts, (x) => Math.log(x) / Math.log(largest));
   group(scopesTop, "One file, one small folder", "without any index, and with a large one beside it", scopes, (x) => x / widest);
   body += text(left, H - 56, `Whole programs, all ${report.machine.cores} cores of an ${report.machine.cpu.replace(/\(R\)|\(TM\)/g, "")}. 1x is ${report.contenders[1].version.replace("version ", "")}.`, { size: 14, fill: c.muted });
-  body += text(left, H - 36, "Geometric means over six searches in the first two groups and over two in the third, on logarithmic scales.", { size: 14, fill: c.muted });
+  body += text(left, H - 36, "Geometric means over six searches in the first two groups, two in the third and four in the fourth, on logarithmic scales.", { size: 14, fill: c.muted });
   body += text(left, H - 16, "The last group is one search each, on a linear scale.", { size: 14, fill: c.muted });
   const span = (list) => `${factor(Math.min(...list.flatMap((s) => [s.without.speedup, s.given.speedup])))} to ${factor(Math.max(...list.flatMap((s) => [s.without.speedup, s.given.speedup])))}`;
-  const words = panels.map((panel) => `${panel.name.toLowerCase()} ${panel.rows.map((w) => `${labels[w.name.replace(", later", ", first")].name} ${factor(w.speedup)}`).join(", ")}`).join("; ") + `; the newest five hits ${span(newest)}; one file or small folder ${span(scopes)}`;
+  const words = panels.map((panel) => `${panel.name.toLowerCase()} ${panel.rows.map((w) => `${labels[w.name.replace(", later", ", first")].name} ${factor(w.speedup)}`).join(", ")}`).join("; ") + `; the newest five hits ${span(newest)}; a part of the history ${span(parts)}; one file or small folder ${span(scopes)}`;
   writeFileSync(path.join(here, "../assets", `bench-${theme}.svg`), svg(W, H, `pickaxe benchmark: ${words}`, body));
 }
