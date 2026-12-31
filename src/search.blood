@@ -650,6 +650,7 @@ priv fn Finder.go(
     let limit = st.sizes.limit
     // How much of the index there is to read for each commit, when that is done batch by batch.
     let each: u64 = 0
+    let long = false
     if index.have.blobs > 0 && !f.whole() {
         let todo = index.ask(f.case.probe.texts())?
         let large: u64 = 0
@@ -669,6 +670,7 @@ priv fn Finder.go(
             index.rest(mut h, mut f.case.records, workers)?
             f.pending = move todo
             each = much / std.num.max(commits.len(), 1)
+            long = much >= st.sizes.part
             watch.lap("asking the index")
         } else {
             let found = index.search(h, f.case.records, st, f.case.probe, move todo, workers)?
@@ -685,11 +687,13 @@ priv fn Finder.go(
     if q.max_count >= 0 && !q.reverse && f.pending.len() == 0 { size = std.num.min(size, std.num.clamp(q.max_count.to_u64(), 4, 1_000_000) * 4) }
     if each > 0 { size = std.num.clamp(st.sizes.part / 3 / each, std.num.min(size, 16), size) }
     let first = size
+    // Whoever reads with `| head` wants the first few at once, and they are often among the very first commits.
+    let early = if long && q.max_count < 0 && !q.reverse { std.num.max(size / 8, std.num.min(size, 16)) } else { 0 }
     while at < commits.len() {
-        let batch = commits[at..std.num.min(at + size, commits.len())]
+        let batch = commits[at..std.num.min(at + (if at == 0 && early > 0 { early } else { size }), commits.len())]
         at += batch.len()
         f.last = at == commits.len() && limits.is_empty()
-        size *= 4
+        if at != early { size *= 4 }
         // When the last hit that is wanted seems far away, or all are wanted, the rest of the index is read in one go.
         if f.pending.len() > 0 && at > first * 4 && !(q.max_count >= 0 && at / (f.sure + 1) < commits.len() / 2 / std.num.max(q.max_count.to_u64(), 1)) { size = commits.len() }
         st.is_heard()?
