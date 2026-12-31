@@ -47,6 +47,8 @@ pub struct Query {
     show_args: Vec<str>
     /// A `--` was given.
     dashdash: bool = false
+    /// `--graph`
+    drawing: DrawingAsked = DrawingAsked {}
 }
 
 priv fn whole_number(s: str) -> i64 fails { Handoff } {
@@ -152,6 +154,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
         else if a == "--remotes" { q.revs.push(RevArg { kind: .Remotes, text: "", negated }) }
         else if a == "--not" { negated = !negated }
         else if a == "--reverse" { q.reverse = !q.reverse }
+        else if q.order_option(a, mut style)? {}
         else if a == "--no-merges" { q.walk.max_parents = 1 }
         else if a == "--merges" { q.walk.min_parents = 2 }
         else if a == "--first-parent" { choosing = false; q.walk.first_parent = true }

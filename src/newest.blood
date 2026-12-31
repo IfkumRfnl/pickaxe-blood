@@ -149,15 +149,17 @@ priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs 
     let .Ok(c) = try l.commits.next(mut l.walk, l.options) else { l.broken = true; return }
     if c != NONE { if (try l.commits.prepare(mut l.walk, l.options, c.to_u64(), crew)) is .Err(_) { l.broken = true; return } }
     if !l.walk.step(l.commits, l.options) { l.ended = true }
+    if l.walk.is_unsure() { l.broken = true; return }
     while l.used < l.walk.out.len() {
         // Going backwards, `-n` counts the commits that are looked at.
         if l.first >= 0 && l.passed >= std.num.max(skip, 0) + l.first { l.ended = true; return }
         let c = l.walk.out[l.used]
+        let parents = l.commits.parents_shown(l.walk, l.used)
         l.used += 1
         l.passed += 1
         if l.passed <= skip { continue }
         // Merges have no diff of their own, except with --first-parent.
-        if l.options.first_parent || l.commits.parent_count(c.to_u64()) < 2 { l.queue.push(c); l.places.push((l.used - 1).to_u32()) }
+        if l.options.first_parent || parents < 2 { l.queue.push(c); l.places.push((l.used - 1).to_u32()) }
     }
     if l.first >= 0 && l.passed >= std.num.max(skip, 0) + l.first { l.ended = true }
 }
@@ -166,7 +168,8 @@ priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs 
 priv fn trees_of(s: LazyCommits, c: u32) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(40)
     out.push_bytes(s.tree(c.to_u64()))
-    if s.parent_count(c.to_u64()) > 0 { out.push_bytes(s.tree(s.parent(c.to_u64(), 0).to_u64())) }
+    let p = s.first_shown(c)
+    if p != NONE { out.push_bytes(s.tree(p.to_u64())) }
     out
 }
 
@@ -478,7 +481,7 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
 priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut store: IndexFiles, graph: [GraphLayer], goes_on: bool, mut r: Reader, mut sink: Sink, mut known: Known, mut shows: Shows) -> Looked
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let watch = Stopwatch.start()
-    let o = question.walk
+    let o = question.walk.over(graph)
     let commits = LazyCommits.new(st, question.limits, o.first_parent, graph.to_vec(), std.u64.MAX, 1)
     let (tips, read) = commits.take_tips(question)?
     if q.max_count == 0 { return .Done { code: 0 } }
@@ -675,6 +678,14 @@ priv fn Newest.is_through(l: Newest) -> bool { l.front.at == l.queue.len() && (l
 /// How many hits there are for certain.
 priv fn Newest.found(_l: Newest, f: Finder, shower: Option<Shower>) -> u64 { if shower is .Some(s) { s.shown.to_u64() } else { f.sure } }
 
+/// Goes on with the walk until it is two commits past the last one that is settled, as a graph needs them. False if that does not work.
+priv fn Newest.looks_beyond(mut l: Newest, skip: i64) -> bool needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } {
+    if l.front.at == l.told { return true }
+    while l.places[l.front.at - 1].to_u64() + 2 >= l.walk.out.len() && !l.ended && !l.broken { l.walk_on(skip, .None) }
+    l.fill(0, 0, skip, .None)
+    !l.broken
+}
+
 /// Prints the hits that stand in front, or collects them for git to show, and leaves those that are not
 /// certain to the finder. True once there are enough.
 priv fn Newest.deliver(
@@ -692,6 +703,7 @@ priv fn Newest.deliver(
         }
         finder.mind_rules(st, l.commits.files, place.repo)?
     }
+    if q.walk.draws && !l.looks_beyond(q.skip) { l.stuck = true; return false }
     let list: Vec<u32> = []
     let at: Vec<u64> = []
     let hard = false
@@ -712,9 +724,11 @@ priv fn Newest.deliver(
     if list.len() == 0 { return false }
     if q.reverse { list.reverse(); at.reverse() }
     if q.git_does.is_empty() && shower is .None { shower = .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?) }
+    if q.walk.draws { if std.mem.replace(mut shower, .None) is .Some(s) { s.trail.follow(l.walk, list); shower = .Some(move s) } }
     let batch = [i.to_u32() for i in 0..list.len()]
     let over = false
     if hard {
+        if q.walk.kin { l.commits.compare_heirs(list)? }
         l.commits.compare_all(list)?
         l.commits.show_only(list, true)?
         let index = Index.none("", st.sizes)
