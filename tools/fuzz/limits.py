@@ -22,6 +22,7 @@ p.add_argument("--window", type=int, default=0)
 p.add_argument("--follow", action="store_true", help="every question is about one file that is followed, with one way or two, as there are no others")
 p.add_argument("--few-hits", action="store_true", help="nearly every question has -n, and more ways are tried in which the first look may go")
 p.add_argument("--branches", action="store_true", help="in a copy with a hundred branches off old commits, which are two thirds of its commit-graph")
+p.add_argument("--full-diff", action="store_true", help="every question has it: the walk goes by the paths, and the search by all files")
 p.add_argument("--prints", action="store_true", help="most questions print patches, --stat and the like, in all their forms")
 o = p.parse_args()
 if o.follow and o.ways == p.get_default("ways"):
@@ -129,8 +130,10 @@ def question():
                             [b"--since=%d" % rng.choice(dates)], [b"--until=%d" % rng.choice(dates)], [b"--no-renames"], [b"-C"], [b"-C40%", b"--name-status"], [b"--stat"], [b"--full-diff"], [b"-i"], [b"--pickaxe-regex"]])
     if o.few_hits and b"--reverse" not in more and rng.random() < 0.9:
         more = [x for x in more if not x.startswith(b"-n")] + [b"-n%d" % rng.choice([1, 1, 2, 3, 5, 5, 10, 20, 60])]
-        if rng.random() < 0.5:
+        if rng.random() < 0.5 and not o.full_diff:
             paths = []
+    if o.full_diff and b"--follow" not in more:
+        more.append(b"--full-diff")
     word = rng.choice([b"the", b"if", b"return", b"int", b"TODO", b"self", b"static", b"x", b"error", b"=", b"zq_no_such_word", b"2011", b"function", b"struct"])
     look = [rng.choice([b"-S", b"-S", b"-G"]) + word]
     if look[0].startswith(b"-G") and b"--pickaxe-regex" in more:
