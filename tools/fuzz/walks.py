@@ -165,7 +165,8 @@ def many(rng):
                              ["--remotes=" + p()], ["--all"], ["--branches"], ["--tags"], ["--remotes"]])
 
 
-SIDES = [[], [], [], [], ["--format=%h %m"], ["--left-right"], ["--left-right", "--oneline"], ["--left-only"], ["--right-only"], ["--left-only", "--left-right"], ["--cherry-pick"], ["--cherry-mark"], ["--cherry"], ["--cherry-pick", "--right-only", "--format=%m%h"]]
+SIDES = [[], [], [], [], ["--format=%h %m"], ["--left-right"], ["--left-right", "--oneline"], ["--left-only"], ["--right-only"], ["--left-only", "--left-right"], ["--cherry-pick"], ["--cherry-mark"], ["--cherry"], ["--cherry-pick", "--right-only", "--format=%m%h"],
+         ["--source"], ["--source", "--oneline"], ["--format=%h %S"], ["--format=%S %m", "--oneline", "--decorate"], ["--source", "--left-right"]]
 
 
 def question(rng, n):

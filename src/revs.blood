@@ -198,7 +198,9 @@ pub fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, settings: Config, 
         let one = resolve_commit(mut r, st, refs, settings, graph, if a.is_empty() { "HEAD" } else { a }, mut x.passed)?
         let two = resolve_commit(mut r, st, refs, settings, graph, if b.is_empty() { "HEAD" } else { b }, mut x.passed)?
         if both { x.sides.push((x.flags.len(), x.flags.len() + 1)) }
+        x.call(if a.is_empty() { "HEAD" } else { a })
         x.add(one, if both { flags | LEFT } else { against })
+        x.call(if b.is_empty() { "HEAD" } else { b })
         x.add(two, flags)
         return text.clone()
     }
@@ -209,6 +211,7 @@ pub fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, settings: Config, 
     let end = std.num.min(std.num.min(name.find("^@") ?? name.len(), name.find("^!") ?? name.len()), name.find("^-") ?? name.len())
     let base: str = name[0..end].clone()
     let oid = resolve_commit(mut r, st, refs, settings, graph, base, mut x.passed)?
+    x.call(base)
     if end < name.len() {
         let what = name.byte(end + 1)
         let digits: str = name[end + 2..].clone()

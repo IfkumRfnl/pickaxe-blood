@@ -269,11 +269,17 @@ pub struct Named {
     passed: Vec<u8>
     /// What there is to know about some of the last ones, as `Scout.note` writes it down, so that nobody has to unpack them again.
     notes: Vec<u8>
+    /// How git calls each of them, if somebody wants to know, and the name for those that are added next.
+    names: Vec<str>
+    keeps_names: bool
+    name: str
 }
 
-pub fn Named.new() -> Named { Named { ids: [], flags: [], sides: [], passed: [], notes: [] } }
+pub fn Named.new() -> Named { Named { ids: [], flags: [], sides: [], passed: [], notes: [], names: [], keeps_names: false, name: "" } }
 
-pub fn Named.add(mut x: Named, id: [u8], flags: u8) { x.ids.push_bytes(id); x.flags.push(flags) }
+pub fn Named.add(mut x: Named, id: [u8], flags: u8) { x.ids.push_bytes(id); x.flags.push(flags); if x.keeps_names { x.names.push(x.name.clone()) } }
+
+pub fn Named.call(mut x: Named, name: str) { if x.keeps_names { x.name = name.clone() } }
 
 /// Whether all commits that these lead to are for certain on the same side of `A...B`: then no two of them can have the same change on both.
 pub fn Named.is_one_sided(x: Named) -> bool {
@@ -296,12 +302,19 @@ pub fn Named.part(mut x: Named, st: Store, graph: [GraphLayer], version: u64, da
     let f = Fork.new(LazyCommits.new(st, all, false, graph.to_vec(), std.u64.MAX, 1), Descent.of(version), dated)
     let ids = std.mem.take(mut x.ids)
     let flags = std.mem.take(mut x.flags)
+    let names = std.mem.take(mut x.names)
     for i in 0..flags.len() {
         for two in x.sides {
             if two.0 != i { continue }
             let (a, b) = (f.s.name(ids, two.0 * 20), f.s.name(ids, two.1 * 20))
-            for c in f.bases(a, b)? { x.add(f.s.id(c.to_u64()), flags[two.1] ^ (UNINTERESTING | BOTTOM)) }
+            for c in f.bases(a, b)? {
+                let hex = std.bytes.Bytes.new()
+                push_hex(mut hex, f.s.id(c.to_u64()), 40)
+                x.call(lossy(hex))
+                x.add(f.s.id(c.to_u64()), flags[two.1] ^ (UNINTERESTING | BOTTOM))
+            }
         }
+        if x.keeps_names { x.call(names[i]) }
         x.add(ids[i * 20..i * 20 + 20], flags[i])
     }
     x.sides.clear()

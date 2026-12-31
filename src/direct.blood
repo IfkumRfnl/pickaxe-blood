@@ -197,9 +197,9 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
         let graph = open_graph(files)?
         // Names beyond ASCII are not asked for in the filters here, but git does it, and has something to say about damaged ones.
         if question.limits.is_beyond_ascii() { for g in graph { if !g.filters_are_sound() { fail Handoff { why: FILTERS_DAMAGED } } } }
-        // The first look does not say on which side of `A...B` a commit is.
-        let sided = question.tip_flags.any({ f => (f & LEFT) != 0 }) && q.asks_the_way(place)
-        let looked = if again || sided { Looked.Nothing } else { look_first(q, question, style, place, st, names, from, mut store, graph, possible, mut r, mut sink, mut known, mut shows)? }
+        // The first look does not say how a commit was reached.
+        let ways = question.names.len() > 0 || (question.tip_flags.any({ f => (f & LEFT) != 0 }) && q.asks_the_way(place))
+        let looked = if again || ways { Looked.Nothing } else { look_first(q, question, style, place, st, names, from, mut store, graph, possible, mut r, mut sink, mut known, mut shows)? }
         let answer: Option<u8> = .None
         if looked is .Done { code } { answer = .Some(code) } else {
             for g in graph {
@@ -233,7 +233,7 @@ pub fn LazyCommits.take_tips(mut commits: LazyCommits, question: Question) -> (V
         let c = commits.name(question.tip_ids, i * 20)
         commits.read(c.to_u64())?
         if (question.tip_flags[i] & UNINTERESTING) == 0 { commits.top = std.num.max(commits.top, commits.level(c.to_u64())) }
-        tips.push(Tip { commit: c, flags: question.tip_flags[i] })
+        tips.push(Tip { commit: c, flags: question.tip_flags[i], source: i.to_u32() })
     }
     for i in 0..question.passed.len() / 20 {
         let c = commits.name(question.passed, i * 20)
@@ -450,7 +450,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             watch.lap("large files")
         }
         if budget is .Some(b) { if bytes > 0 && commits.files.blobs.len() > b.bytes / bytes { return .None } }
-        if walk.sided { take_sides(mut shower, walk.sides(list)) }
+        if walk.knows_ways() { tell_ways(mut shower, walk, list, question.names) }
         let batch = [i.to_u32() for i in 0..list.len()]
         if finder.show_some(mut commits.files, mut index, st, q, place, question.limits, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)? { break }
     }
