@@ -502,7 +502,11 @@ pub fn Query.order_option(mut q: Query, a: str, mut style: Style) -> bool fails 
     if a == "--dense" { q.walk.sparse = false; return true }
     if a == "--parents" { q.walk.kin = true; style.kin = true; return true }
     if a == "--graph" { q.drawing.on = true; q.drawing.asked_last = false; return true }
-    if a == "--no-graph" { q.drawing.on = false; return true }
+    if a == "--no-graph" {
+        // git throws the graph away and asks it for its lines all the same.
+        if q.drawing.on { fail Handoff { why: "--no-graph after --graph" } }
+        return true
+    }
     if a == "--graph-indent" || a == "--no-graph-indent" {
         q.drawing.flat = a == "--no-graph-indent"
         q.drawing.asked = true
