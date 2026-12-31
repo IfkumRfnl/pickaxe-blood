@@ -112,6 +112,8 @@ struct Newest {
     /// How much there is in each hit, and its files as they are shown.
     hefts: Vec<u64>
     shown: Vec<Option<Painted>>
+    /// The files of hits that were too much to be painted at once.
+    sheets: Vec<Option<Sheet>>
     tickets: u64
     out: u64
     window: u64
@@ -250,6 +252,7 @@ priv fn Newest.note(mut l: Newest, mut n: Note, sizes: Sizes) {
         // Only what one core should not do alone is heavy, not what there was no room for.
         if n.got == HEAVY && l.tried[n.at].room < sizes.heavy { l.tried[n.at].back = true; return }
         if n.painted is .Some(_) { l.keep(n.at, std.mem.replace(mut n.painted, .None)) }
+        l.keep_sheet(n.at, std.mem.replace(mut n.sheet, .None))
         l.settled(n.at, n.got)
         l.weigh(n.at, n.heft)
         return
@@ -283,6 +286,12 @@ priv fn Newest.weigh(mut l: Newest, i: u64, heft: u64) {
 priv fn Newest.keep(mut l: Newest, i: u64, move p: Option<Painted>) {
     while l.shown.len() <= i { l.shown.push(.None) }
     l.shown[i] = move p
+}
+
+priv fn Newest.keep_sheet(mut l: Newest, i: u64, move s: Option<Sheet>) {
+    if s is .None { return }
+    while l.sheets.len() <= i { l.sheets.push(.None) }
+    l.sheets[i] = move s
 }
 
 priv fn Newest.settled(mut l: Newest, i: u64, got: u8) {
@@ -326,11 +335,14 @@ priv fn Newest.paint_apart(mut l: Newest, crew: Crew, st: Store, limits: PathSpe
     let at = l.front.at
     let trees = trees_of(l.commits, l.queue[at])
     let before = l.looker.judge.reader.work
-    // Its list may be of another commit by now.
+    // Whoever settled it has made its list already. Pairing the files that moved may have been most of the work.
+    let made: Option<Sheet> = if at < l.sheets.len() { std.mem.replace(mut l.sheets[at], .None) } else { .None }
+    // Otherwise the list at hand may be of another commit by now.
     l.looker.opened = true
     let sheets: Vec<Sheet> = []
     let weight: u64 = 0
-    match try l.looker.sheet(st, limits, trees) {
+    let list: Result<Sheet, Handoff> = if move made is .Some(s) { .Ok(move s) } else { try l.looker.sheet(st, limits, trees) }
+    match move list {
         .Ok(s) => {
             let sum: u64 = 0
             let from: u64 = 0
@@ -568,7 +580,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let l = Newest {
         commits: move commits, walk: move walk, options: o, queue: [], places: [], ranks: [], walked: false, cut_short: false, chunk: if question.limits.is_empty() { 8 } else { 1 }, refusal: .None, passed: 0, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
         front: Front { state: [], at: 0, hits: 0 }, told: 0, waiting: 0, hits: [], looker: move looker,
-        sent: 0, tried: [], hefts: [], shown: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0,
+        sent: 0, tried: [], hefts: [], shown: [], sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0,
     }
     let shower: Option<Shower> = .None
     // Without a limit the reader may still want no more than a few: `| head`.
@@ -758,6 +770,7 @@ priv fn Newest.begin(mut l: Newest, st: Store, limits: PathSpec, stake: Stake, a
         if got == OPEN || (got == HEAVY && room < st.sizes.heavy) { break }
         // When more hits are wanted, the others can look for them while a large one is painted.
         if got == HIT { let p = l.looker.paint(st, limits, trees, if need > 1 { st.sizes.canvas / 2 } else { st.sizes.look }); if p is .Some(x) { if l.looker.picks && x.is_blank() { p = .None; got = MISS } }; l.keep(l.front.at, move p) }
+        l.keep_sheet(l.front.at, std.mem.replace(mut l.looker.kept, .None))
         l.settled(l.front.at, got)
         if got == HIT && l.looker.weighs { l.weigh(l.front.at, l.looker.heft(st)) }
         if l.front.state[l.front.at] == HEAVY || l.front.state[l.front.at] == UNSEEN { break }

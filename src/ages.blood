@@ -131,8 +131,9 @@ priv fn ages_number(d: [u8], at: u64) -> (i64, u64) fails { Unclear } {
     let n: i64 = 0
     while ages_is_digit(ages_byte(d, i)) {
         n = n * 10 + (d[i] - '0').to_i64()
-        // Dates in seconds go that far. No other number is as large, and git would cut off what does not fit into 32 bits.
-        if n > 999_999_999_999 { fail Unclear { why: "a very large number" } }
+        // Dates in seconds go that far. No other number is as large, and git would cut off what does not fit into 32 bits, on Windows here
+        // already.
+        if n > (if std.os.target() is .Windows { 4_294_967_295 } else { 999_999_999_999 }) { fail Unclear { why: "a very large number" } }
         i += 1
     }
     (if back { -n } else { n }, i)

@@ -62,6 +62,8 @@ pub struct Looker {
     /// Paints the files of a hit when they are shown here. What that has unpacked does not count as looking.
     painter: Option<Painter>
     painting: u64
+    /// The files of the last hit that was too much to be painted at once, with those that moved in pairs, which may have taken long.
+    kept: Option<Sheet>
     /// A hit of which nothing is shown is none: `--diff-filter`.
     picks: bool
     /// `diffs` no longer has the whole list of the commit at hand.
@@ -92,7 +94,7 @@ pub fn Looker.new(case: Case, converts: bool, sizes: Sizes) -> Looker {
     judge.reader.budget = sizes.reader(24_000_000)
     Looker {
         h: History.new(), case: move own, judge: move judge, walker: TreeWalker.new(), diffs: TreeDiffs.new(), lines: LineDiff.new(sizes.window), block: Block { text: [], entries: [] }, scratch,
-        counted: [], converts, changed: [], came: [], went: [], folders: [], folded: false, empty: Oids.new(), passed: 0, order: [], late: [], pairing: false, early: false, few: [], values: [], ready: false, plain: true, parted: 0, weighs: false, painter: .None, painting: 0, picks: false, opened: false, merges: [],
+        counted: [], converts, changed: [], came: [], went: [], folders: [], folded: false, empty: Oids.new(), passed: 0, order: [], late: [], pairing: false, early: false, few: [], values: [], ready: false, plain: true, parted: 0, weighs: false, painter: .None, painting: 0, kept: .None, picks: false, opened: false, merges: [],
     }
 }
 
@@ -556,8 +558,9 @@ pub fn Looker.sheet(mut w: Looker, st: Store, limits: PathSpec, trees: [u8]) -> 
     s
 }
 
-/// Paints the hit that was just settled, unless there is more in it than `room`.
+/// Paints the hit that was just settled, unless there is more in it than `room`. Then its files are `kept`.
 pub fn Looker.paint(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], room: u64) -> Option<Painted> needs { std.sys.Fs } {
+    w.kept = .None
     if w.painter is .None { return .None }
     let before = w.judge.reader.work
     if trees.len() > 40 {
@@ -574,7 +577,7 @@ pub fn Looker.paint(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], roo
             let .Some(p) = std.mem.replace(mut w.painter, .None) else { return .None }
             let sum: u64 = 0
             for x in s.rows { sum += 64 + weight_of(mut w.judge.reader, st, p.shape, p.options.lines, x); if sum > room { break } }
-            if sum <= room { out = .Some(p.paint(mut w.judge.reader, st, s, 0, s.rows.len())) }
+            if sum <= room { out = .Some(p.paint(mut w.judge.reader, st, s, 0, s.rows.len())) } else { w.kept = .Some(move s) }
             w.painter = .Some(move p)
         },
         .Err(e) => { let x = Painted.new(); x.why = e.why.clone(); out = .Some(move x) },
