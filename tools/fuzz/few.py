@@ -71,7 +71,7 @@ WAYS=[{},{},{},{"PICKAXE_BATCH":"1"},{"PICKAXE_BATCH":"5","PICKAXE_GLANCE":"1","
       {"PICKAXE_WAY":"newest"},{"PICKAXE_WAY":"newest","PICKAXE_LOOK":"1","PICKAXE_HEAVY":"20000"},
       {"PICKAXE_WAY":"newest","PICKAXE_LOOK":"1","PICKAXE_HEAVY":"20000","PICKAXE_PATIENCE":"1","BLOOD_THREADS":"9"}]
 # Where a batch ends before something large that no hit is to wait for, and which files the index has no text of.
-def large(): return {k:v for k,v in {"PICKAXE_MOVED":rng.choice([None,"1","3","10"]),"PICKAXE_SHEET":rng.choice([None,"1","3","10"]),"PICKAXE_SOON":rng.choice([None,"1"]),"PICKAXE_PART":rng.choice([None,"1","100000"]),"PICKAXE_HEAVY":rng.choice([None,None,"3000","30000"])}.items() if v}
+def large(): return {k:v for k,v in {"PICKAXE_MOVED":rng.choice([None,"1","3","10"]),"PICKAXE_BULK":rng.choice([None,"1","1","100000"]),"PICKAXE_SHEET":rng.choice([None,"1","3","10"]),"PICKAXE_SOON":rng.choice([None,"1"]),"PICKAXE_PART":rng.choice([None,"1","100000"]),"PICKAXE_HEAVY":rng.choice([None,None,"3000","30000"])}.items() if v}
 def asked():   # a part of them in a pager, with its settings
     a,e=q(),middle(rng) if rng.random()<.35 else rng.choice(WAYS); e={**large(),**e} if rng.random()<.5 else e; more,items=pager.some(rng)
     if more or items: k=a.index("--") if "--" in a else len(a); a[k:k]=[os.fsdecode(x) for g in pager.options(rng) for x in g]

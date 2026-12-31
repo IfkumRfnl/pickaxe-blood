@@ -100,8 +100,9 @@ SETTINGS = {
     # And how much the index may cost until the first hits are there, for no more to be looked at than that.
     "PICKAXE_VAST": _some("1", usual=1),
     "PICKAXE_SOON": _some("1", usual=1),
-    # No hit waits for a commit in which so many files came and went, or for one that is shown with more than so many.
+    # No hit waits for a commit in which so many files came and went, with so many bytes in them, or for one that is shown with more than so many.
     "PICKAXE_MOVED": _some("1", "2", "5", usual=1),
+    "PICKAXE_BULK": [(1, None), (3, "1"), (1, "300"), (1, "5000")],
     "PICKAXE_SHEET": _some("1", "2", "5", usual=1),
     "PICKAXE_SHOWN": _some("1", "700000"),
     # What a reader keeps, buffers that are given back, cells for a regular expression, bytes printed at once.

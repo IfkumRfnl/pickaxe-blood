@@ -155,7 +155,7 @@ priv fn Shows.share(mut s: Shows, group: u64) -> bool needs { std.sys.Process, s
 }
 
 /// Prints what the gits have to say, and answers the exit code.
-pub fn Shows.finish(mut s: Shows, mut sink: Sink) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { Handoff } {
+pub fn Shows.finish(mut s: Shows, mut sink: Sink) -> u8 needs { std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { Handoff } {
     let said: Vec<GitSaid> = []
     let count = s.gits.len() - s.idle
     for k in 0..count {

@@ -119,6 +119,8 @@ pub struct Sink {
     out: std.bytes.Bytes
     started: bool
     closed: bool
+    /// A file is being written that a signal would leave behind, and to print for nobody ends in one. So somebody asks before.
+    wary: bool = false
     /// How much of what comes next has been printed already, see `start_over`.
     known: u64
     /// How much has been printed, and a hash of it, to go on from there if git has to take over.
@@ -153,10 +155,11 @@ pub fn add_to_sum(sum: u64, d: [u8]) -> u64 {
     s
 }
 
-pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio } {
+pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio, std.sys.Poll } {
     let skip = std.num.min(s.known, s.out.len())
     s.known -= skip
     if s.out.len() == skip || s.closed { s.out.clear(); return }
+    if s.wary && reader_is_gone() { s.closed = true; s.out.clear(); return }
     s.started = true
     s.sent += s.out.len() - skip
     s.sum = add_to_sum(s.sum, s.out.view_of()[skip..])
@@ -394,6 +397,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         if q.max_count < 0 && known.hits >= ENDLESS / 4 { st.is_still_heard()? } else { st.is_heard()? }
         let .Some(x) = Index.load(store.dir, st.sizes, store.names, files, workers) else { fail Handoff { why: INDEX_DAMAGED } }
         loaded = move x
+        sweep(store.dir, st.sizes.age)
         watch.lap("index")
         st.is_heard()?
         if !question.limits.is_empty() {
@@ -533,7 +537,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
 }
 
 /// The end of a search: whatever git is to print. `any` is one of the commits that were looked at.
-pub fn finish(q: Query, style: Style, place: Place, st: Store, h: History, any: u32, move hits: Vec<u32>, mut shows: Shows, mut sink: Sink) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
+pub fn finish(q: Query, style: Style, place: Place, st: Store, h: History, any: u32, move hits: Vec<u32>, mut shows: Shows, mut sink: Sink) -> u8 needs { std.sys.Poll, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     if hits.len() == 0 && !q.git_does.is_empty() {
         // Nothing to show, but git should still get to complain about its options.
         hits.push(any)
@@ -749,13 +753,27 @@ priv fn Finder.go(
             let end = std.num.min(from + step, batch.len())
             // The lists of files are there only once somebody has asked for them, which nobody does where a rare text has no hits.
             let listed = index.whole || index.segments.len() == 0
-            let part = batch[from..(if shower is .Some(s) { if listed && cuts > 0 && s.shown < ENDLESS.to_i64() && !q.reverse { f.stops_before(h, batch, from, end, st.sizes.moved) } else { end } } else { end })]
+            let part = batch[from..(if shower is .Some(s) { if listed && cuts > 0 && s.shown < ENDLESS.to_i64() && !q.reverse { f.stops_before(h, st, mut r, batch, from, end) } else { end } } else { end })]
             if part.len() < end - from { cuts -= 1 }
             from += part.len()
             if part.len() == step { step *= 4 }
-            st.is_heard()?
-            over = f.show_some(mut h, mut index, st, q, place, limits, part, workers, mut shower, mut r, mut sink, mut hits, mut watch)?
+            let shown = try {
+                st.is_heard()?
+                f.show_some(mut h, mut index, st, q, place, limits, part, workers, mut shower, mut r, mut sink, mut hits, mut watch)?
+            }
+            match shown {
+                .Ok(enough) => over = enough,
+                // Nobody reads any more, but what has been unpacked until now can still go into the index.
+                .Err(e) => { if e.why == HALTED && f.writer.made && f.keep == f.case.records.fresh.len() { sink.closed = true; over = true } else { fail e } },
+            }
             f.reach.clear()
+        }
+        if sink.closed && f.writer.made {
+            // It is worth more than the little that is left to do, where the next search finds most commits in there. An index with a few of
+            // them would only be in the way of the first look.
+            let there = at
+            for c in commits[at..] { if h.done.byte(c.to_u64()) != 0 { there += 1 } }
+            if there * 2 < commits.len() { f.writer.drop_file() }
         }
         if over { break }
         // `| head -5` has got what it wants, but it takes a moment to go, and the next batch is a long one.
@@ -788,9 +806,10 @@ priv fn Finder.stops_before_unkept(f: Finder, h: History, commits: [u32], from: 
 }
 
 /// How far to go in one go from here, so that no hit has to wait for a commit behind it that takes long to judge: one with many files that
-/// came and went, and so may have moved.
-priv fn Finder.stops_before(f: Finder, h: History, batch: [u32], from: u64, end: u64, many: u64) -> u64 {
+/// came and went, and so may have moved, and a lot in them. Many small ones are compared in no time.
+priv fn Finder.stops_before(f: Finder, h: History, st: Store, mut r: Reader, batch: [u32], from: u64, end: u64) -> u64 needs { std.sys.Fs } {
     if !f.case.options.renames { return end }
+    let many = st.sizes.moved
     let pairs: Vec<u8> = []
     for i in from + 1..end {
         let c = batch[i].to_u64()
@@ -799,7 +818,15 @@ priv fn Finder.stops_before(f: Finder, h: History, batch: [u32], from: u64, end:
         h.expand(c, mut pairs)
         let (came, went) = (0u64, 0u64)
         for k in 0..pairs.len() / 12 { if nth(pairs, k * 3 + 1) == 0 { came += 1 } else if nth(pairs, k * 3 + 2) == 0 { went += 1 } }
-        if came > 0 && went > 0 && came + went >= many { return i }
+        if came == 0 || went == 0 || came + went < many { continue }
+        let bytes: u64 = 0
+        for k in 0..pairs.len() / 12 {
+            let (old, new) = (nth(pairs, k * 3 + 1), nth(pairs, k * 3 + 2))
+            if (old != 0 && new != 0) || ((old | new) >> BLOB_BITS) == MODE_GITLINK { continue }
+            // One that is missing counts for nothing. The search may well end before it.
+            bytes += try { r.size_of(st, h.blobs.id(((old | new) & BLOB_MASK).to_u64()))? } catch { Handoff { .. } => 0 }
+            if bytes >= st.sizes.bulk { return i }
+        }
     }
     end
 }
@@ -911,6 +938,7 @@ pub fn Finder.show_some(
         return q.has_enough(f.sure)
     }
     let none: Vec<Option<Painted>> = []
+    sink.wary = f.writer.made
     let done = show_batch(mut shower, q, place, st, h, found, Facts { limits, case: .Some(f.case), known: .Some(f.known), keeps: false }, mut none, mut r, mut sink)?
     sink.flush()
     if f.crowded.len() > 0 {
@@ -1121,7 +1149,7 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
 }
 
 /// Searches those of the pending blocks that these commits need, and makes the records that are new.
-priv fn Finder.read_on(mut f: Finder, mut h: History, index: Index, st: Store, commits: [u32], first: u64, workers: u64) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+priv fn Finder.read_on(mut f: Finder, mut h: History, index: Index, st: Store, commits: [u32], first: u64, workers: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     // The versions that these commits have under the limits, and all that those build on.
     let wanted: Vec<u32> = []
     let now: Vec<(u32, BlockRef)> = []
@@ -1468,7 +1496,7 @@ pub fn plain_modules(text: [u8]) -> bool {
 /// Lets git print the commits we found, with the options we do not have. To show a patch takes git longer
 /// than all that was done to find it, so several of them share the hits, if it is known what git puts between
 /// two commits.
-priv fn git_shows(q: Query, style: Style, place: Place, h: History, hits: [u32], mut sink: Sink) -> u8 needs { std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Handoff } {
+priv fn git_shows(q: Query, style: Style, place: Place, h: History, hits: [u32], mut sink: Sink) -> u8 needs { std.sys.Poll, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { Handoff } {
     let args = show_args(q)
     // Where git picks some of the hits only one can count them.
     let all = q.max_count < 0 || q.reverse || hits.len().to_i64() <= q.max_count
@@ -1493,7 +1521,7 @@ pub fn show_args(q: Query) -> Vec<str> {
 }
 
 /// Prints what several gits have said about the commits in `lines`.
-pub fn join_shown(dir: str, args: [str], vars: Option<Vec<str>>, lines: [u8], format: Option<Format>, move said: Vec<GitSaid>, mut sink: Sink) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { Handoff } {
+pub fn join_shown(dir: str, args: [str], vars: Option<Vec<str>>, lines: [u8], format: Option<Format>, move said: Vec<GitSaid>, mut sink: Sink) -> u8 needs { std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { Handoff } {
     // One that shows nothing may have left out all of its commits, or shown them with an empty format.
     if said.len() > 1 && said.any({ s => s.out.is_empty() }) { said = [run_and_read(dir, args, lines, vars)?] }
     if said.any({ s => !s.ok || !s.quiet }) { fail Handoff { why: "git log did not take the commits" } }
@@ -1881,7 +1909,7 @@ priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, c
 
 /// Prints commits. `painted` has the files of each, or nothing when they are not shown.
 priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History, hits: [u32], painted: [Painted], mut r: Reader, mut sink: Sink) -> bool
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll } fails { Handoff } {
     let want = s.format.wants()
     let parents: Vec<u8> = []
     let shorts: Vec<u8> = []

@@ -121,9 +121,9 @@ pub fn Block.unpack(mut k: Block, text: u64, blobs: u64) -> bool {
 }
 
 /// Lets `work` write from many threads.
-pub fn Writer.during<R>(mut w: Writer, work: Desk -> Result<R, Handoff> from { work }) -> R needs { std.sys.Fs } fails { Handoff } {
+pub fn Writer.during<R>(mut w: Writer, work: Desk -> Result<R, Handoff> from { work }) -> R needs { std.sys.Fs, std.sys.Clock } fails { Handoff } {
     let fd: Option<std.os.Fd> = if w.is_on() {
-        if !w.made { std.sys.Fs.make_dir_all(w.dir) ?? () }
+        if !w.made { std.sys.Fs.make_dir_all(w.dir) ?? (); sweep(w.dir, w.sizes.age) }
         match (try std.sys.Fs.open(w.path, if w.made { .WriteOnly } else { .CreateNew })) {
             .Ok(f) => { w.made = true; .Some(move f) },
             .Err(_) => { w.failed = true; .None },

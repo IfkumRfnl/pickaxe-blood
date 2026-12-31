@@ -83,8 +83,10 @@ pub struct Sizes {
     /// so for a common text, unless the index costs less than `soon` until the first hits are there.
     vast: u64
     soon: u64
-    /// No hit waits for a commit behind it in which so many files came and went, or for one that is shown with more than so many.
+    /// No hit waits for a commit behind it in which so many files came and went, with so many bytes in them, or for one that is shown with
+    /// more than so many.
     moved: u64
+    bulk: u64
     sheet: u64
     /// How much there has to be in some hits for git to show them on its own, while others are shown by another one.
     shown: u64
@@ -111,7 +113,7 @@ pub fn Sizes.usual() -> Sizes {
         group: 96, window: 16_384, near: 2048, far: 512, crowd: 500,
         first: 256, first_later: 8192, many: 10_000, single: 64, every: 512, alone: 500_000,
         ahead: 1024, rounds: 200, steps: 3000, stage: 150, pause: 256, samples: 512, long: 16_000, few: 512, row: 1000,
-        look: 1_500_000, glance: 300_000, heavy: 8_000_000, bet: 4_000_000, patience: 2_000_000, vast: 1_000_000_000, soon: 5_000_000, moved: 40, sheet: 100,
+        look: 1_500_000, glance: 300_000, heavy: 8_000_000, bet: 4_000_000, patience: 2_000_000, vast: 1_000_000_000, soon: 5_000_000, moved: 40, bulk: 10_000_000, sheet: 100,
         // To start a process takes much longer on Windows.
         shown: if std.os.target() is .Windows { 8_000_000 } else { 1_500_000 },
         canvas: 1_000_000, memory: 0, spare: 8_000_000, refs: 100_000, ends: 1_024, cells: 1 << 18, print: 32_768,
@@ -136,7 +138,7 @@ pub fn Sizes.read() -> Sizes needs { std.sys.Env } {
         first: setting("PICKAXE_BATCH", u.first), first_later: setting("PICKAXE_BATCH", u.first_later), many: setting("PICKAXE_MANY", u.many),
         single: setting("PICKAXE_SINGLE", u.single), every: setting("PICKAXE_EVERY", u.every), alone: setting("PICKAXE_ALONE", u.alone),
         ahead: setting("PICKAXE_AHEAD", u.ahead), rounds: setting("PICKAXE_ROUNDS", u.rounds), steps: setting("PICKAXE_STEPS", u.steps), stage: setting("PICKAXE_STAGE", u.stage), pause: setting("PICKAXE_PAUSE", u.pause), samples: setting("PICKAXE_SAMPLES", u.samples), long: setting("PICKAXE_LONG", u.long), few: setting("PICKAXE_FEW", u.few), row: setting("PICKAXE_ROW", u.row),
-        look: setting("PICKAXE_LOOK", u.look), glance: setting("PICKAXE_GLANCE", u.glance), heavy: setting("PICKAXE_HEAVY", u.heavy), bet: setting("PICKAXE_BET", u.bet), patience: setting("PICKAXE_PATIENCE", u.patience), shown: setting("PICKAXE_SHOWN", u.shown), vast: setting("PICKAXE_VAST", u.vast), soon: setting("PICKAXE_SOON", u.soon), moved: setting("PICKAXE_MOVED", u.moved), sheet: setting("PICKAXE_SHEET", u.sheet),
+        look: setting("PICKAXE_LOOK", u.look), glance: setting("PICKAXE_GLANCE", u.glance), heavy: setting("PICKAXE_HEAVY", u.heavy), bet: setting("PICKAXE_BET", u.bet), patience: setting("PICKAXE_PATIENCE", u.patience), shown: setting("PICKAXE_SHOWN", u.shown), vast: setting("PICKAXE_VAST", u.vast), soon: setting("PICKAXE_SOON", u.soon), moved: setting("PICKAXE_MOVED", u.moved), bulk: setting("PICKAXE_BULK", u.bulk), sheet: setting("PICKAXE_SHEET", u.sheet),
         canvas: setting("PICKAXE_CANVAS", u.canvas), memory: setting("PICKAXE_MEMORY", u.memory), spare: setting("PICKAXE_SPARE", u.spare), refs: setting("PICKAXE_REFS", u.refs), ends: setting("PICKAXE_ENDS", u.ends), cells: setting("PICKAXE_CELLS", u.cells), print: setting("PICKAXE_PRINT", u.print),
     }
     // The one that is meant for users.

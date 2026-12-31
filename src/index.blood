@@ -799,6 +799,17 @@ priv fn write_index(dir: str, z: Sizes, names: Vec<str>, file: str) needs { std.
     }
 }
 
+/// Removes files that somebody began to write and never ended: Ctrl-C, or a reader that went away in the middle of a long text, ends the program
+/// at once. One that nobody has written to for a tenth of `age` is such a file. If it is not, because its writer waits for a pager, that search
+/// goes on without it and leaves no index.
+pub fn sweep(dir: str, age: u64) needs { std.sys.Fs, std.sys.Clock } {
+    for e in std.sys.Fs.list(dir) ?? [] {
+        if !e.name.ends_with(".part") { continue }
+        let old = try { std.sys.Clock.wall().ns - std.sys.Fs.stat_os(std.path.OsPath.from_str("$dir/${e.name}"))?.modified.ns } catch { std.sys.IoError { .. } => 0 }
+        if old > std.num.max(age.to_i64() * 100_000_000, 1_000_000_000) { std.sys.Fs.remove("$dir/${e.name}") ?? () }
+    }
+}
+
 /// Removes the indexes that were not added to for the longest time until the rest fits.
 pub fn trim_home(home: str, mine: str, limit: u64) needs { std.sys.Fs } {
     let entries = try { std.sys.Fs.list(home)? } catch { std.sys.IoError { .. } => return }

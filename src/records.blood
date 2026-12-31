@@ -292,7 +292,7 @@ priv fn Block.hand_over(mut k: Block, probe: Probe, mut done: BlockDone, desk: D
 /// writer if there is to be an index.
 pub fn build_records(
     h: History, st: Store, plan: Plan, bases: Table, workers: u64, probe: Probe, mut writer: Writer,
-) -> Vec<BlockDone> needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+) -> Vec<BlockDone> needs { std.sys.Clock, std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let next = std.sync.Atomic.new(0u64)
     let groups = plan.ends.len()
     let budget = st.sizes.share(workers)

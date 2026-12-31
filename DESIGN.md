@@ -429,13 +429,15 @@ Two things about it came from a private repository on a Windows laptop with 1,31
 
 **No hit waits for what stands behind it.** Commits are judged in batches, and one commit among them can take longer than all others together. git prints a hit before it looks at the next commit, so it was ahead there however fast the rest was. Five things of this kind were found in private repositories on a laptop, all in the same way: a small hit near the top, and something large right behind it.
 
-- *Many files that came and went* have to be paired, and those that changed on the way compared with each other: 67 ms in one commit. A part of a batch ends in front of such a commit, 40 files and more, as long as fewer than twenty hits are out.
+- *Many files that came and went* have to be paired, and those that changed on the way compared with each other: 67 ms in one commit. A part of a batch ends in front of such a commit, 40 files and more with 10 MB in them, as long as fewer than twenty hits are out. Homebrew has 135 commits with 100 files that moved and more, and they are compared in no time.
 - *A file whose text the index does not keep,* 8 MB and more, is unpacked and searched once more. A folder that got another name had two of them, 102 and 53 MB, behind the fifth of five hits. The batch ends in front of it: 214 to 6.5 ms, git 734.
 - *A hit that is shown with more than 100 files* waits for a window of its own when hits are painted by all cores.
 - *The size of a file that moved* is in the headers of the pack. It used to be unpacked for that.
 - *A small hit that brings a very large file along.* The small file settles the commit, but to print it the large one has to be searched. Where there is an index that costs less than that, it is asked, as it knows that the text is not in the large file: 159 to 7.7 ms, git 633.
 
 Each early end has its price, as the long commits wait for each other then instead of sharing the cores. So there are at most eight in a search with `-n`, where the rest may never be needed, and two in one without. With no limit at all a history of 12,000 commits that each move files took 1.1 s for a rare text, and takes 25 ms with it.
+
+**What was done for a reader that left is kept.** `| head -5` over all branches had its lines after a second, and the program had unpacked half a gigabyte for the index by then. It threw that away, and the next search began anew. Or worse: whoever prints for nobody is ended by a signal, which safe Blood cannot catch, and the file stayed behind, 533 MB each time. Now somebody asks whether anybody reads before each print, as long as such a file is being written. If nobody does, and most of the history is in the index by now, what is there gets its tables and its name, and the next search takes 36 ms instead of 444. An index with a small part of the history would be in the way of the first look, so that is still thrown away. A signal can come all the same, from Ctrl-C or in the middle of a long text, so files that nobody has written to for a minute are removed by the next search.
 
 Without an index the packs take the place of the records. Where there is no commit-graph either, the other way has to list the whole history before it prints anything, 170 ms in Homebrew, so there the look goes on for up to 20 MB.
 
