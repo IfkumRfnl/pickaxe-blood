@@ -677,7 +677,7 @@ pub fn Finder.show_some(
     mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut hits: Vec<u32>, mut watch: Stopwatch,
 ) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let known = [f.known.of(h.commits.id(c.to_u64())) for c in batch]
-    if q.merges.is_wide() { f.settle_merges(h, st, q, place, limits, batch, mut known, workers)? }
+    if q.merges.is_wide() { index.rest(mut h, mut f.case.records, workers)?; f.settle_merges(h, st, q, place, limits, batch, mut known, workers)? }
     let some: Vec<u32> = []
     for i in 0..batch.len() { if known[i] == OPEN { some.push(batch[i]) } }
     f.doubtful.clear()

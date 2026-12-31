@@ -70,6 +70,15 @@ pub fn Painter.paint_merge(mut p: Painter, mut r: Reader, st: Store, limits: Pat
                 let two = trees[0..20].to_vec()
                 two.push_bytes(trees[k * 20..k * 20 + 20])
                 let s = sheet_of_trees(mut r, st, two, limits) catch { Handoff { why } => fail NeedsGit { why } }
+                if p.shape.all {
+                    // All files are shown, but only against a parent that has a hit among them.
+                    let twin = s.clone()
+                    p.shape.all = false
+                    let some = p.paint_whole(mut r, st, mut twin)
+                    p.shape.all = true
+                    if !some.why.is_empty() { fail NeedsGit { why: some.why.clone() } }
+                    if some.files == 0 { continue }
+                }
                 let got = p.paint_whole(mut r, st, mut s)
                 if !got.why.is_empty() { fail NeedsGit { why: got.why.clone() } }
                 if got.files == 0 { continue }
