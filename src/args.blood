@@ -259,6 +259,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     style.pluses = marks
     q.walk.sources = style.asks_source()
     q.walk.backwards = q.reverse
+    q.walk.skips = q.skip > 0
     if q.drawing.on && style.has_marks() { fail Handoff { why: "a graph with other marks" } }
     q.shape.colours = style.colours.clone()
     q.shape.nul = style.nul

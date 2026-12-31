@@ -51,6 +51,8 @@ pub struct WalkOptions {
     draws: bool = false
     /// `--reverse`: nothing is shown before the walk is over.
     backwards: bool = false
+    /// `--skip`: the first few are passed over.
+    skips: bool = false
 }
 
 /// What a walk asks about commits, which it knows by number. How they are found and compared is
@@ -358,6 +360,7 @@ pub fn Walk.show<S: Commits>(mut w: Walk, s: S, o: WalkOptions, c: u32) {
 pub fn Walk.give(mut w: Walk, c: u32) {
     w.out.push(c)
     if w.shown.len() > 0 { w.shown[c.to_u64()] = true }
+    if w.down.on { w.down.given[c.to_u64()] = true }
 }
 
 /// Once the list is made, some merges are found to change nothing: the parents that they differ from are excluded by now.

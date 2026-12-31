@@ -116,13 +116,15 @@ pub struct Descent {
     /// one such commit at a time.
     unread: Vec<u32>
     unsure: bool
+    /// What has been shown by now. Where generation numbers contradict the parents, a commit can be ready twice, and git shows it once.
+    given: Vec<bool>
 }
 
 pub fn Descent.new(on: bool, order: Sorting) -> Descent {
-    Descent { on, explore: [], counting: [], turns: 0, state: [], degree: [], ready: Ready.new(order), tips: [], begun: false, lowest: NO_RANK, digs: false, counts: NONE, next: NONE, nth: 0, sure: false, unread: [], unsure: false }
+    Descent { on, explore: [], counting: [], turns: 0, state: [], degree: [], ready: Ready.new(order), tips: [], begun: false, lowest: NO_RANK, digs: false, counts: NONE, next: NONE, nth: 0, sure: false, unread: [], unsure: false, given: [] }
 }
 
-pub fn Descent.make_room(mut d: Descent, n: u64) { while d.state.len() < n { d.state.push(0); d.degree.push(0) } }
+pub fn Descent.make_room(mut d: Descent, n: u64) { while d.state.len() < n { d.state.push(0); d.degree.push(0); d.given.push(false) } }
 
 /// What a commit is sorted by for the queues. What git has not read yet it takes for one that is not in the graph.
 priv fn Walk.due<S: Commits>(mut w: Walk, s: S, c: u64) -> Due {
@@ -228,6 +230,8 @@ pub fn Walk.go_down<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
                 continue
             }
             w.down.next = NONE
+            // One that was only skipped git does show then.
+            if w.down.given[c] { if o.skips { w.down.unsure = true }; continue }
             w.show(s, o, c.to_u32())
             if w.kin.turn != NONE { return true }
             continue
