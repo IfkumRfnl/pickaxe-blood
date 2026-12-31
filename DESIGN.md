@@ -816,6 +816,8 @@ What the sweep still shows, and what else is known:
 - **The first line, in a few forms.** git prints while it walks. This program is through long before it, but where the first hit is among the newest two or three commits, or where a filter for messages or `--reverse` lets the first commit wait, git's first line may be out 1 to 5 ms sooner in a small repository. The largest gap is with `-n3 -F --grep='fix('` in Homebrew, 180 ms against 270, where the last line comes after 590 and 340.
 - **`| head -20` with a common word** takes 2 to 7 ms longer than in `8995852` where there is an index, as this version looks at the newest commits first. The first line is out after half the time.
 - **A folder in a small repository without a commit-graph:** both programs read the same few trees one after the other there, and git is up to 3 ms ahead.
+- **The first hit waits for the batch after it.** In a private repository `-Slink -p` has its first line after 82 ms and git after 24. The hit is the second commit, and a small one, but the changed files of the next batch are listed before anything is printed, and a huge commit among them takes 67 ms. What is painted could go out first.
+- **`--stat` and `-p` of a huge commit under a path** that takes only a few of its files: 118 ms where the way over the index prints the same in one. The files that moved are paired for the whole commit there, and the few under the path would do.
 
 ### Printing patches
 
