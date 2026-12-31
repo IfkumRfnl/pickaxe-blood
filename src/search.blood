@@ -422,6 +422,8 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let looked: Vec<u32> = []
     let flags: Vec<u8> = []
     let sources: Vec<u32> = []
+    let inside: Vec<u8> = []
+    let covers = (0u64, 0u64, 0u64)
     if limits.is_empty() {
         let (list, w) = walk_commits(h, tips, read, walk, [], ranks, authors)
         trail.take_all(h, w, list, [])?
@@ -449,7 +451,9 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
             edge.sort()
             st.is_heard()?
             let edges = h.edge_sums(st, edge, limits)?
-            let sums = path_sums(h, passes, edges, covered(h, limits)?)
+            inside = covered(h, limits)?
+            covers = history_of_paths(h)
+            let sums = path_sums(h, passes, edges, inside)
             st.is_heard()?
             let (list, w) = walk_commits(h, tips, read, walk, sums, ranks, authors)
             let more = false
@@ -504,6 +508,8 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     std.mem.swap(mut finder.case.converted, mut known.converted)
     finder.known = move known
     finder.sieve = move sieve
+    // Mostly the files that are searched are those that the walk went by.
+    if !q.full_diff && scope.within.is_empty() { finder.case.options.inside = move inside; finder.covers = covers }
     limits = move scope
     let hits: Vec<u32> = []
     let searched = try finder.go(mut h, mut index, st, q, place, limits, commits, workers, mut shower, mut r, mut sink, mut hits, mut watch)
@@ -589,6 +595,9 @@ struct Finder {
     asked: Vec<bool>
     /// The commits for which blocks are read together with those of the next batch.
     reach: Vec<u32>
+    /// All batches are of the same history, and how much of it there was when `JudgeOptions.inside` was made: paths, files and lists.
+    steady: bool
+    covers: (u64, u64, u64)
     /// Everything that is left is in this batch, so there is nothing to pick.
     last: bool
     /// How many changed files make a long list, see `History.need_pairs`.
@@ -638,12 +647,24 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
-        whole_records: Records.new(), keep: 0, pending: [], asked: [], reach: [], last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, lookers: [],
+        whole_records: Records.new(), keep: 0, pending: [], asked: [], reach: [], steady: false, covers: (0, 0, 0), last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, lookers: [],
         writer: Writer.new(dir, if keeps { part_file(dir) } else { "" }, sizes),
     }
 }
 
 pub fn Finder.whole(f: Finder) -> bool { f.case.probe is .WholeText | .WholeMatches }
+
+/// Finds out which paths are under the limits, unless that is known. It takes as long as a small batch where there are 100,000 of them.
+priv fn Finder.cover(mut f: Finder, h: History, limits: PathSpec) fails { Handoff } {
+    let all = history_of_paths(h)
+    if f.steady && f.covers.0 == all.0 && f.covers.1 == all.1 && f.covers.2 == all.2 && f.case.options.inside.len() == all.0 { return }
+    f.case.options.inside = covered(h, limits)?
+    f.covers = all
+}
+
+/// What can change which paths are under some limits: new paths, and files or commits that make a submodule of one.
+@inline
+priv fn history_of_paths(h: History) -> (u64, u64, u64) { (h.paths.len(), h.blobs.len(), h.pairs.size()) }
 
 /// Searches the commits in batches and shows the hits, or collects them in `hits` when git is to show them.
 priv fn Finder.go(
@@ -651,6 +672,7 @@ priv fn Finder.go(
     mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut hits: Vec<u32>, mut watch: Stopwatch,
 ) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let limit = st.sizes.limit
+    f.steady = true
     // How much of the index there is to read for each commit, when that is done batch by batch.
     let each: u64 = 0
     let long = false
@@ -662,7 +684,7 @@ priv fn Finder.go(
         // Often most of what is large cannot change this answer, and it takes longest to read.
         let less = large >= st.sizes.worth && (!limits.is_empty() || f.passes_over_binaries())
         if again || less { index.rest(mut h, mut f.case.records, workers)? }
-        if less { f.leave_out(h, place, q, limits, commits, mut todo)? }
+        if less { f.cover(h, limits)?; f.leave_out(h, place, q, limits, commits, mut todo)? }
         let much: u64 = 0
         for b in todo { much += b.1.text.to_u64() }
         // Of a rare text there is little to read for each commit, and to pick its blocks for every batch takes longer than to
@@ -673,7 +695,8 @@ priv fn Finder.go(
             index.rest(mut h, mut f.case.records, workers)?
             f.pending = move todo
             each = much / std.num.max(commits.len(), 1)
-            long = much >= st.sizes.part
+            // In nearly all blocks, and there are many of them.
+            if f.known.weight is .Some(w) { long = much >= st.sizes.part && much >= w.total / 4 * 3 }
             watch.lap("asking the index")
         } else {
             let found = index.search(h, f.case.records, st, f.case.probe, move todo, workers)?
@@ -715,6 +738,8 @@ priv fn Finder.go(
             f.reach.clear()
         }
         if over { break }
+        // `| head -5` has got what it wants, but it takes a moment to go, and the next batch is a long one.
+        if at == early { if shower is .Some(s) { if s.shown.to_u64() >= ENDLESS / 4 { st.is_still_heard()? } } }
         if f.writer.at > limit { f.writer.drop_file() }
     }
     watch.lap("done")
@@ -730,7 +755,7 @@ priv fn Finder.passes_over_binaries(f: Finder) -> bool { f.case.options.lines &&
 priv fn Finder.leave_out(f: Finder, h: History, place: Place, q: Query, limits: PathSpec, commits: [u32], mut todo: Vec<(u32, BlockRef)>) needs { std.sys.Fs, std.sys.Process } fails { Handoff } {
     // Of a commit that the index does not know nobody can say yet which files it has.
     for c in commits { if h.done.byte(c.to_u64()) == 0 { return } }
-    let inside = covered(h, limits)?
+    let inside = f.case.options.inside
     let these = h.with_bases(commits)
     let records = f.case.records
     // Attributes can make a text of any file, so they are looked up wherever a binary one is.
@@ -977,7 +1002,7 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
     h.need_pairs(st, batch, f.near, workers)?
     f.mind_rules(st, h, place.repo)?
     watch.lap("changed files")
-    f.case.options.inside = covered(h, limits)?
+    f.cover(h, limits)?
     let these = h.with_bases(batch)
     if f.whole() {
         let first = f.whole_records.need(h, these, f.case.options.inside, false)

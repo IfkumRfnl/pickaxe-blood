@@ -309,7 +309,7 @@ pub fn build_records(
                 while true {
                     let g = next.fetch_add(1, .Relaxed)
                     if g >= groups { break }
-                    if g % 32 == 0 { st.is_heard()? }
+                    if g % 4 == 0 { st.is_heard()? }
                     let from: u64 = if g == 0 { 0 } else { plan.ends[g - 1].to_u64() }
                     for i in from..plan.ends[g].to_u64() {
                         let blob = plan.order[i]
