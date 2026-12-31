@@ -64,12 +64,8 @@ pub fn Zone.find(now: i64, apple: bool) -> Zone needs { std.sys.Env, std.sys.Fs,
     }
     let z = Zone.named(name, now)
     z.apple = apple
-    if z.source is .File {
-        // The clocks of Greenland change before the day begins, which macOS does not understand.
-        if apple && z.rule is .Some(r) { if r.begin is .Some(b) && r.end is .Some(e) && (b.at < 0 || e.at < 0) { return Zone.nowhere(now) } }
-        let known = try { z.shift(now)?.seconds == zone_asked(now)? } catch { Unclear { .. } => false }
-        if !known { return Zone.nowhere(now) }
-    }
+    // The clocks of Greenland change before the day begins, which macOS does not understand.
+    if apple && z.rule is .Some(r) { if r.begin is .Some(b) && r.end is .Some(e) && (b.at < 0 || e.at < 0) { return Zone.nowhere(now) } }
     z
 }
 
@@ -256,7 +252,7 @@ priv fn zone_asked(t: i64) -> i64 needs { std.sys.Clock } fails { Unclear } {
 pub fn Zone.shift(z: Zone, t: i64) -> Shift needs { std.sys.Clock } fails { Unclear } {
     zone_check(t)?
     match z.source {
-        .File => z.filed(t),
+        .File => z.checked(t)?,
         .Clock => {
             // The C library of Windows takes this year's rules for every year.
             let here = zone_asked(z.now)?
@@ -265,6 +261,13 @@ pub fn Zone.shift(z: Zone, t: i64) -> Shift needs { std.sys.Clock } fails { Uncl
         }
         .Hidden | .Nowhere => fail Unclear { why: "no local time zone" },
     }
+}
+
+/// By the file. The clock has to agree: `TZ` may not be what it seems, or the C library may see another file.
+priv fn Zone.checked(z: Zone, t: i64) -> Shift needs { std.sys.Clock } fails { Unclear } {
+    let s = z.filed(t)
+    if zone_asked(t)? != s.seconds { fail Unclear { why: "the clock says something else than the file" } }
+    s
 }
 
 priv fn Zone.filed(z: Zone, t: i64) -> Shift {
@@ -310,10 +313,10 @@ pub fn Zone.moment(z: Zone, wall: i64, like: Option<Shift>) -> i64 needs { std.s
         let other = found.len() == 1
         let first: i64 = if other { found[0].0 } else { 0 }
         found.retain { f => f.1.summer == l.summer }
-        if other { return z.moment_beside(wall, first, l.summer)? }
+        if other { let t = z.moment_beside(wall, first, l.summer)?; let _ = z.checked(t)?; return t }
     } }
     if found.len() != 1 { fail Unclear { why: "a time that the clocks show twice or never" } }
-    zone_check(found[0].0)?
+    let _ = z.checked(found[0].0)?
     found[0].0
 }
 

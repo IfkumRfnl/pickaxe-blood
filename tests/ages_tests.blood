@@ -4,24 +4,40 @@ namespace pickaxe
 /// August 30th, 2009, 19:20:00 UTC, as in t0006.
 priv const THEN: i64 = 1_251_660_000
 
-/// Here the clock is asked only by a zone as on Windows. It has a summer too: the second and third quarter of a year of 2026.
-priv layer Quarters: std.sys.Clock {
+/// Machines in some time zones. What their clocks say has to agree with the rules that a test gives.
+priv layer Utc: std.sys.Clock {
     fn now() -> u64 { 0 }
     fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
-    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { let s = t.ns / 1_000_000_000; if s >= 1_775_000_000 && s < 1_790_000_000 { 7200 } else { 3600 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+priv layer NewYorkWinter: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { -18_000 }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+priv const CENTRAL: str = "CET-1CEST,M3.5.0,M10.5.0/3"
+
+priv layer Central: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { match zone_rule(CENTRAL) { .Some(r) => r.shift(t.ns / 1_000_000_000).seconds, .None => 0 } }
     fn sleep(_d: std.time.Duration) {}
 }
 
 /// The moment, or `?` and why git is asked.
-priv fn read_as(text: str, now: i64, version: u64, move zone: Zone) -> str needs { std.sys.Env, std.sys.Fs } {
-    provide { Quarters } { try { "${Ages.read(text, now, version, .Some(move zone))?}" } catch { Unclear { why } => "? $why" } }
+priv fn read_as(text: str, now: i64, version: u64, move zone: Zone) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    try { "${Ages.read(text, now, version, .Some(move zone))?}" } catch { Unclear { why } => "? $why" }
 }
 
-priv fn read_here(text: str, now: i64, tz: str) -> str needs { std.sys.Env, std.sys.Fs } { read_as(text, now, 2_098, Zone.ruled(tz, now)) }
+priv fn read_here(text: str, now: i64, tz: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Clock } { read_as(text, now, 2_098, Zone.ruled(tz, now)) }
 
 /// In UTC, as a date.
 priv fn dated(text: str, now: i64, version: u64 = 2_098) -> str needs { std.sys.Env, std.sys.Fs } {
-    let said = read_as(text, now, version, Zone.ruled("UTC0", now))
+    let said = provide { Utc } { read_as(text, now, version, Zone.ruled("UTC0", now)) }
     let t = std.num.parse_i64(said) ?? -1
     if t < 0 { return said }
     let out = std.bytes.Bytes.new()
@@ -67,9 +83,9 @@ test "dates with a time" {
 }
 
 test "a text that says nothing is now" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host } { provide { NewYorkWinter } {
         for text in ["", "nonsense", "this morning", "tomorrow", "Tuesday", "week"] { assert read_here(text, THEN, "EST5") == "$THEN" }
-    }
+    } }
 }
 
 test "a month and a time without a day" {
@@ -108,48 +124,56 @@ test "noon in the morning, before and after git 2.55" {
 test "without a time of day it is the time by the clock of now" {
     // July 1st, 2026, and now is December 30th: 9:46:40 in the zone's winter is 10:46:40 in its summer.
     let now: i64 = 1_798_620_400
-    let zone = "CET-1CEST,M3.5.0,M10.5.0/3"
-    provide { std.sys.Host } {
-        assert read_here("2026-07-01", now, zone) == "1782895600"
-        assert read_here("2026-07-01 12:00", now, zone) == "1782900000"
-        assert read_here("yesterday", now, zone) == "${now - 86_400}"
+    provide { std.sys.Host } { provide { Central } {
+        assert read_here("2026-07-01", now, CENTRAL) == "1782895600"
+        assert read_here("2026-07-01 12:00", now, CENTRAL) == "1782900000"
+        assert read_here("yesterday", now, CENTRAL) == "${now - 86_400}"
         // The clocks go from two to three on March 29th, and from three to two on October 25th.
-        assert read_here("2026-03-29 02:30:00", now, zone) == "? a time that the clocks show twice or never"
-        assert read_here("2026-10-25 02:30:00", now, zone) == "? a time that the clocks show twice or never"
-        assert read_here("2026-10-25 03:00:00", now, zone) == "1792893600"
+        assert read_here("2026-03-29 02:30:00", now, CENTRAL) == "? a time that the clocks show twice or never"
+        assert read_here("2026-10-25 02:30:00", now, CENTRAL) == "? a time that the clocks show twice or never"
+        assert read_here("2026-10-25 03:00:00", now, CENTRAL) == "1792893600"
         // But a moment stays that moment.
-        assert read_here("1 hour ago", 1_792_893_600, zone) == "1792890000"
-        assert read_here("2 hours ago", 1_792_893_600, zone) == "1792886400"
-    }
+        assert read_here("1 hour ago", 1_792_893_600, CENTRAL) == "1792890000"
+        assert read_here("2 hours ago", 1_792_893_600, CENTRAL) == "1792886400"
+    } }
 }
 
 test "what is asked from git" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host } { provide { Utc } {
         for text in ["99999999999999", "5000000000 seconds", "100 years ago", "1000 months ago", "3000.weeks.ago", "20000101000000", "gestern früh"] { assert read_here(text, THEN, "UTC0").starts_with("?") }
         assert read_here("2 hours ago", THEN, "Mars/Phobos") == "? no local time zone"
         assert read_here("@2000", THEN, "Mars/Phobos") == "? no local time zone"
         assert read_here("@1200000000", THEN, "Mars/Phobos") == "1200000000"
-    }
+    } }
 }
 
 test "Windows" {
     // December 1st, 2026, 12:00:00 UTC.
     let now: i64 = 1_796_126_400
-    provide { std.sys.Host } {
+    provide { std.sys.Host } { provide { Central } {
         // With a zone that nobody knows, whatever needs none.
         for (text, want) in [("2.weeks", "${now - 1_209_600}"), ("yesterday", "${now - 86_400}"), ("2026-07-01T12:00:00Z", "1782907200"), ("noon", "? no local time zone"), ("2026-07-01", "? no local time zone"), ("1 month ago", "? no local time zone")] {
             assert read_as(text, now, 2_098, Zone { source: .Hidden, now }) == want
         }
         // With one hour more in summer. A day without a time has that of now, 13:00, by the clock of now.
         for (text, want) in [("2026-07-01", "1782907200"), ("2026-07-01 12:00", "1782900000"), ("noon", "${now - 3600}"), ("400.days.ago", "${now - 34_560_000}"),
-            ("2025-07-01", "1751371200"), ("2025-07-01 12:00", "? the time zone of another year"), ("2026-03-31 23:33", "? a time near a change of the clocks")] {
+            ("2025-07-01", "1751371200"), ("2025-07-01 12:00", "? the time zone of another year"), ("2026-03-29 12:00", "? a time near a change of the clocks")] {
             assert read_as(text, now, 2_098, Zone { source: .Clock, now }) == want
         }
-    }
+    } }
+}
+
+test "the clock says something else" {
+    // The rules are those of Berlin, the machine is in London, and has the same time as long as nobody looks at the summer.
+    let now: i64 = 1_798_620_400
+    provide { std.sys.Host } { provide { Utc } {
+        assert read_here("yesterday", now, CENTRAL) == "? the clock says something else than the file"
+        assert read_here("2026-07-01 12:00", now, "GMT0BST,M3.5.0/1,M10.5.0") == "? the clock says something else than the file"
+    } }
 }
 
 test "rules of time zones" {
-    let berlin = zone_rule("CET-1CEST,M3.5.0,M10.5.0/3")
+    let berlin = zone_rule(CENTRAL)
     assert berlin is .Some(r) && r.usual == 3600 && r.summer == 7200 && r.shift(1_774_745_999) == (Shift { seconds: 3600, summer: false }) && r.shift(1_774_746_000) == (Shift { seconds: 7200, summer: true })
     // South of the equator, and half an hour.
     let island = zone_rule("<+1030>-10:30<+11>-11,M10.1.0,M4.1.0")

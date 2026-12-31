@@ -145,7 +145,21 @@ Starting a process takes a millisecond on Linux and tens of them on Windows, so 
 - **Whether git trusts the repository** (`safe.directory`) is asked once per repository and remembered, see the differences below. At the same time git's list of settings is compared with ours. If they ever differ, that git is asked every time from then on.
 - **Files that a program converts** (`diff.*.textconv`) used to cost a run of git per search. Git for Windows has such a program for PDF and Word files, so this was the ordinary case there: 0.4 seconds each time. Now git is asked for the text of each version once, in one go, and it is kept beside the index (`src/converted.blood`) under all that it depends on: the id and the name of the file, the program, and the rules for how git writes a file to the disk, as that is what the program gets to read (`core.autocrlf`, `core.eol`, filters, which may be told the whole name, and the attributes for line ends, ids and encodings), and `cachetextconv`, with which git keeps such texts itself. Whether a file is converted is asked once per path, each kept text is searched once, and only the commits that have such a file are looked at again. What is printed of these comes from the same texts, see below.
 
-A date limit such as `--since` still asks git, and so does printing with options that are git's (see below).
+Printing with options that are git's still starts one (see below).
+
+### Dates, as people write them
+
+`--since`, `--until`, `--after` and `--before` used to run `git rev-parse` in every such search, only to make a number of `2.weeks`: 2 to 3 ms on Linux and 15 to 50 on Windows, for a form that everybody uses. `src/ages.blood` is a port of git's `approxidate`, which takes any text at all and never says that it did not understand. So there is nothing to go by but its code, and the order in which it looks for things is kept, the odd results too: `Nov 2008 12:00` is October 30th, and `tomorrow` is now.
+
+Most of the work is in the time zone (`src/zone.blood`). `mktime` wants to know whether a time of day was read from a clock in summer or in winter, and `--since=2026-07-01`, asked in December, means the time by the winter's clock. `std` tells the offset of a moment and not that, so the file of the zone is read here (`TZ`, `/etc/localtime`), with the rule at its end for the years to come, and each answer is checked with what `std` says about that moment. The C libraries differ:
+
+- **glibc** looks for the nearest time with the wanted kind of clock, week by week in both directions, and takes the offset it had.
+- **macOS** takes the last shift of each kind that the file has. Where that is another answer than glibc's, git is asked.
+- **Windows** has no such file, and its C library applies this year's rule to every year. A time read from the clock of now goes back by the offset of now, so `2026-12-01`, `noon` and `1 month ago` need no more than that. A date with a time and no zone is done here for this year only. If `TZ` is set, only what needs no zone at all is.
+
+Two rules depend on git's version: `today` is a word since 2.55, and `noon yesterday`, asked in the morning, was the noon before that until then. A git that was built between 2.54 and 2.55 calls itself 2.54, so where the two disagree for that one, it is asked.
+
+Git is also asked, as before, for texts beyond ASCII, numbers that do not fit into its own (`5000000000 seconds`), anything before 1970 or after 2099, times that the clocks show twice or never, the 61st second of a minute, a zone with leap seconds or one that cannot be read, a day whose clocks were not set as now within seven years of it, and with `GIT_TEST_DATE_NOW`.
 
 ## Why it is still correct
 

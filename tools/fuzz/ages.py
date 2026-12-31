@@ -116,8 +116,20 @@ class Maker:
         if k < 0.97: return self.ago()
         return self.usual()
 
+    def scattered(self):
+        """The parts of one date, in any order."""
+        r, d = self.rng, self.date()
+        year = r.choice(["%d" % d.year, "%02d" % (d.year % 100), "%02d" % (d.year % 100), "0%d" % r.randrange(10)])
+        parts = [r.choice(["%d" % d.day, "%02d" % d.day]), r.choice([MONTHS[d.month - 1][:3], MONTHS[d.month - 1], "%02d" % d.month, "%d" % d.month]), year, r.choice([self.clock(), "%02d:%02d:%02d" % (d.hour, d.minute, d.second)])]
+        if r.random() < 0.5: parts.append(self.zone().strip())
+        if r.random() < 0.3: parts.append(DAYS[d.weekday()][:3])
+        r.shuffle(parts)
+        return r.choice([" ", " ", " ", ", ", ",", "T", "."]).join(parts)
+
     def text(self):
         r, k = self.rng, self.rng.random()
+        if k < 0.06:
+            return self.scattered()
         if k < 0.35:
             return self.usual()
         if k < 0.45:
@@ -235,6 +247,9 @@ def main():
             for (now, text), w, g, u in zip(cases, want, got, usual):
                 count += 1
                 if u: plain["asked" if g[0] == "?" else "known"] += 1
+                if g == "? the clock says something else than the file":
+                    wrong += 1
+                    if wrong <= 40: print("OUR ZONE FILE seed %d, TZ=%r, now %d, %r: %s" % (seed, name, now, text, g))
                 if g[0] == "?":
                     whys[g[2:]] += 1
                     # Of what git says there, this is only passed on when it is a date that a commit can have.
