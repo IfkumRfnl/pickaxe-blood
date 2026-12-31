@@ -80,4 +80,6 @@ if STRETCH or UNDER:
     for where in (repo,PLAIN): subprocess.run([PK,"log","-Szq_no_such_word"],cwd=where,env={**os.environ,"PICKAXE_CACHE_DIR":T,"PICKAXE_WAY":"index"},capture_output=True)
 todo=[asked() for _ in range(6000)]
 with ThreadPoolExecutor(3) as ex: list(ex.map(one,todo))
-print(dict(C)); shutil.rmtree(T,ignore_errors=True); sys.exit(1 if C["DIFFERENT"] else 0)
+print(dict(C)); shutil.rmtree(T,ignore_errors=True)
+if not C["same"]: print("NOTHING was compared: the program answered none of this itself. Which git comes first on the PATH?")
+sys.exit(1 if C["DIFFERENT"] or not C["same"] else 0)

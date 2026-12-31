@@ -87,8 +87,8 @@ CC=shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")
 if CC: subprocess.run([CC,"-o",os.path.join(T,"bin/git"),os.path.join(T,"git.c")],check=True)
 def one(x):
     R,a,ways,watch,number,seen=x; out=[]
-    # The temporary file, and the process that a shell says has crashed: Apple's sed does on some texts.
-    name=lambda b: re.sub(rb"(line \d+:) +\d+ ",rb"\1 PROCESS ",re.sub(rb"[^\s']*git-blob-\w+",b"TEMP",b))
+    # The temporary file, or the one in the working tree where git finds it there, and the process that a shell says has crashed: Apple's sed does on some texts.
+    name=lambda b: re.sub(rb"(cannot read )(\S*/)?",rb"\1",re.sub(rb"(line \d+:) +\d+ ",rb"\1 PROCESS ",re.sub(rb"[^\s']*git-blob-\w+",b"TEMP",b)))
     front,seen=prints.as_options(seen)
     ask=lambda prog,**more: subprocess.run([prog,"-C",R,*front,"log",*a],capture_output=True,env={**ENV,**seen,**more},timeout=120)
     # What the program hands to git is compared as well, but it does not count: there git is compared with git.
@@ -142,4 +142,5 @@ while left>0 and C["DIFFERENT"]<20:
 print(dict(sorted(C.items())))
 if C["DIFFERENT"]: print("the repositories are kept in",T)
 else: shutil.rmtree(T,ignore_errors=True)
-sys.exit(1 if C["DIFFERENT"] else 0)
+if not C["same"]: print("NOTHING was compared: the program answered none of this itself. Which git comes first on the PATH?")
+sys.exit(1 if C["DIFFERENT"] or not C["same"] else 0)

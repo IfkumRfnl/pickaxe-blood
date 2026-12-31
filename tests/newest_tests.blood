@@ -253,21 +253,30 @@ test "counts: what is read bit by bit adds up to the same" {
 }
 
 test "stake: the look for a few hits goes on while what is missing costs less than the index" {
+    let z = Sizes.usual()
     let common = Weight { some: 400_000_000, total: 410_000_000, tables: 20_000_000, commits: 55_000, gaps: 0, part: 99 }
     let half = common
     half.part = 50
     let rare = Weight { some: 4_000_000, total: 410_000_000, tables: 20_000_000, commits: 55_000, gaps: 0, part: 1 }
     let price = common.price_of_all(55_000, false)
-    let s = Stake.first_few(common, 100)
-    // One of three takes less than the index, and the second one more: with two at hand all may take twice as long.
-    assert s.now(0, 3) > price / 3 && s.now(0, 3) < price / 2
+    let s = Stake.first_few(common, false, z)
+    // One of three takes less than the index, and with two at hand all of them may take nearly twice as long.
+    assert s.now(0, 3) > price / 5 && s.now(0, 3) < price / 2
     assert s.now(2, 3) > price / 10 * 19 && s.now(2, 3) <= price * 2
     for found in 0u64..9 { assert s.now(found + 1, 10) >= s.now(found, 10) && s.now(found, 10) <= price * 2 }
     assert s.now(4, 4) <= price * 2
-    // The rarer it is the sooner the index has its turn, and of a rare text all that is wanted.
-    assert Stake.first_few(half, 100).now(0, 1) < s.now(0, 1) && Stake.first_few(half, 100).now(0, 10) == 0
-    assert Stake.first_few(rare, 100).now(0, 1) == 0
-    assert s.at_least(7).now(0, 3) == s.now(0, 3) && Stake.first_few(rare, 100).at_least(7).now(0, 1) == 7
+    // The rarer it is the sooner the index has its turn, and for a rare text all but at once.
+    assert Stake.first_few(half, false, z).now(0, 1) < s.now(0, 1) && Stake.first_few(half, false, z).now(0, 10) < price / 20
+    assert Stake.first_few(rare, false, z).now(0, 1) < price / 400
+    // Whoever wants more hits is worth less of a look for the first one.
+    assert Stake.first_few(half, false, z).now(0, 9) < Stake.first_few(half, false, z).now(0, 4)
+    // To compare lines takes the index longer, and few files take it less than many.
+    assert Stake.first_few(common, true, z).now(0, 3) > s.now(0, 3)
+    assert Stake.first_few_under(common, true, z).now(1, 3) < Stake.first_few_under(common, false, z).now(1, 3)
+    // In a large repository the first hit of a common text is no further away than in a small one.
+    let large = Weight { some: 2_300_000_000, total: 2_350_000_000, tables: 90_000_000, commits: 330_000, gaps: 0, part: 97 }
+    assert Stake.first_few(large, false, z).now(0, 20) > 3_000_000
+    assert s.at_least(7).now(0, 3) == s.now(0, 3) && s.at_least(price * 3).now(0, 3) == price * 3
     let none = Weight { some: 0, total: 0, tables: 0, commits: 0, gaps: 0, part: 1 }
-    let _ = Stake.first_few(none, 100).now(0, std.u64.MAX / 2)
+    let _ = Stake.first_few(none, false, z).now(0, std.u64.MAX / 2)
 }

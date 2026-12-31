@@ -616,7 +616,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         stake = if narrow { Stake.narrow(l.work(), graph.len() == 0, weight, st.packed(), st.sizes) } else { Stake.ask(st, weight, endless, wanted, !question.limits.is_empty() || (endless && question.sieve is .Some(_)), graph.len() == 0, !store.home.is_empty()) }
         // How much more the rest is likely to cost can be told from the hits so far, unless a filter for messages leaves some of them out.
         // In a few files the direct way is the quickest of all where the graph has filters for paths, and otherwise mostly the index is.
-        if !endless && question.sieve is .None && !(narrow && l.commits.filter is .Some(_)) { if weight is .Some(w) { stake = if question.limits.is_empty() { Stake.first_few(w, st.sizes.price * (if q.look == .Lines { 2 } else { 1 })) } else { Stake.first_few_under(w, narrow, st.sizes.price) } } }
+        if !endless && question.sieve is .None && !(narrow && l.commits.filter is .Some(_)) { if weight is .Some(w) { stake = if question.limits.is_empty() { Stake.first_few(w, q.look == .Lines, st.sizes) } else { Stake.first_few_under(w, narrow, st.sizes) } } }
         // The index has the first hits of a common text after some tens of milliseconds, and a glance may have one after two or three.
         if endless && !stretch && question.sieve is .None && question.limits.is_empty() && !store.home.is_empty() && (st.packed() < st.sizes.vast || stake.base == 0) {
             stake = Stake { base: 0, most: 0, gap: 0 }
@@ -656,7 +656,9 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         }
         watch.lap(if narrow { "a look at the limits" } else { "asking the filter" })
         // Where even the first commits take long to list, a rare text is better left to the index.
-        if l.stuck || stake.now(0, wanted) == 0 || (question.tip_flags.len() > 100 && !narrow && stake.now(0, wanted) < st.sizes.look) { l.stuck = true; break }
+        // The first few may have been all that it is worth. Then nobody has to be woken.
+        let spent = stake.price > 0 && l.waiting == 0 && stake.now(l.found(finder, shower), wanted) <= l.work()
+        if l.stuck || spent || stake.now(0, wanted) == 0 || (question.tip_flags.len() > 100 && !narrow && stake.now(0, wanted) < st.sizes.look) { l.stuck = true; break }
     }
     if over || (!l.stuck && l.is_through()) { return if l.end(over, q, question, style, place, st, names, from, finder, shower, mut shows, mut r, mut sink, mut watch)? is .Some(code) { .Done { code } } else { .Nothing } }
     // With an index the other way takes over soon. All hits of -G take it several times as long as those of -S, so there
