@@ -18,6 +18,7 @@ difference narrow.py leaves one commit, one file and few lines, and keeps them i
 import argparse
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -28,7 +29,7 @@ import prints
 from common import Settings, base_env, find_git, new_scratch, pick, side_job
 from compare import Tally, run_seeds
 from gen_repo import EXEC, FILE, LINK, SUBMODULE
-from languages import BROKEN_RULES, LINES, OWN_RULES
+from languages import BROKEN_RULES, BROKEN_WORDS, LINES, OWN_RULES, OWN_WORDS
 
 START = 1700000000
 BLANKS = [b"", b"", b" ", b"\t", b"  ", b"    ", b"\t\t", b" \t", b"        "]
@@ -191,7 +192,7 @@ class Pairs:
             a = rng.randrange(n + 1)
             k = min(n - a, pick(rng, [(5, 1), (3, 2), (3, rng.randint(3, 8)), (1, rng.randint(9, 40)), (0.5 if many else 0, rng.randint(40, 2000))]))
             what = pick(rng, [(6, "insert"), (6, "delete"), (6, "replace"), (6, "double"), (3, "double elsewhere"), (4, "move"), (3, "swap"), (2.5, "indent"), (3, "blank line"), (4, "spaced"), (2, "end"), (0.7, "cr"),
-                              (0.7, "all"), (0.7, "shuffle"), (0.4, "empty"), (0.5, "nul"), (0.7, "new"), (0.5, "tail blanks"), (1, "block of another"), (0.4, "reverse"),
+                              (0.7, "all"), (0.7, "shuffle"), (0.4, "empty"), (0.5, "nul"), (0.7, "new"), (0.5, "tail blanks"), (1, "block of another"), (0.4, "reverse"), (7, "within"), (1.5, "flow"),
                               (0.4, "many blanks"), (0.3, "far right"), (0.5, "double a lot")])
             if what == "insert":
                 lines[a:a] = self.lines(self.like(f), rng.choice([1, 1, 2, 3, 7]))
@@ -201,6 +202,13 @@ class Pairs:
                 lines[a:a + k] = self.lines(self.like(f), rng.choice([k, k, k + 1, 1]))
             elif what == "double":   # what was added can lie at several places
                 lines[a + k:a + k] = lines[a:a + k] * rng.choice([1, 1, 1, 2, 3])
+            elif what == "within":
+                for i in rng.sample(range(a, min(n, a + 12)), min(n - a, 12, rng.choice([1, 1, 2, 3, 8]))):
+                    lines[i] = self.within(lines[i])
+            elif what == "flow":   # the same words in lines of another length
+                text = b" ".join(lines[a:a + k + 2]).split(b" ")
+                per = rng.randint(1, 9)
+                lines[a:a + k + 2] = [b" ".join(text[i:i + per]) for i in range(0, len(text), per)]
             elif what == "double a lot":   # git tries a hundred places for a group and no more
                 k = rng.randint(85, 130)
                 lines[a:a] = (lines[a:a + k] or [b"x"]) * rng.choice([1, 2])
@@ -254,6 +262,31 @@ class Pairs:
             elif what == "reverse":
                 lines[a:a + 20] = lines[a:a + 20][::-1]
         return f.but(lines=lines, ended=ended)
+
+    def within(self, line):
+        """The same line with a word or a blank changed, moved, doubled or gone."""
+        rng = self.rng
+        parts = [x for x in re.split(rb"(\s+|\w+)", line) if x]
+        for _ in range(rng.choice([1, 1, 2, 3])):
+            a = rng.randrange(len(parts) + 1)
+            what = rng.randrange(7)
+            if what == 0:
+                parts[a:a] = [rng.choice(TOKENS + [b" ", b"\t", b"  ", b" \r"] + ODD_LETTERS[:5])]
+            elif what == 1:
+                del parts[a:a + rng.choice([1, 1, 2])]
+            elif what == 2:
+                parts[a:a + 1] = [rng.choice(TOKENS)]
+            elif what == 3:
+                parts[a:a] = parts[a:a + rng.choice([1, 2, 4])]
+            elif what == 4 and parts:
+                b = rng.randrange(len(parts))
+                parts[b], parts[-1] = parts[-1], parts[b]
+            elif what == 5 and a < len(parts) and parts[a]:   # one letter of a word
+                k = rng.randrange(len(parts[a]))
+                parts[a] = parts[a][:k] + rng.choice([b"", b"x", b"a", b" "]) + parts[a][k + 1:]
+            else:
+                parts = [x if x.strip() else rng.choice([b" ", b"  ", b"\t"]) for x in parts]
+        return b"".join(parts).replace(b"\n", b"")
 
     def torn(self, lines):
         """Hundreds of changes with some 20 lines between them that are the same: from 256 on git's search takes the first way that
@@ -473,6 +506,8 @@ def attributes(rng, languages=True):
         out.insert(rng.randrange(len(out) + 1), what)
     if rng.random() < 0.5:
         for driver in ("own", "own2", rng.choice(list(LINES))):
+            if rng.random() < 0.35:
+                extra.append(("diff.%s.wordRegex" % driver, rng.choice(OWN_WORDS if rng.random() < 0.98 else BROKEN_WORDS)))
             kind = rng.random()
             if kind < 0.6:
                 extra.append(("diff.%s.%s" % (driver, rng.choice(["xfuncname", "xfuncname", "funcname"])), rng.choice(OWN_RULES if rng.random() < 0.97 else BROKEN_RULES)))

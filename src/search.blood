@@ -1413,6 +1413,7 @@ pub fn Shower.new(
     q: Query, style: Style, place: Place, st: Store, names: [str], from: [u64], refs: Refs, move flags: Vec<u8>, mut r: Reader,
 ) -> Shower needs { std.sys.Fs, std.sys.Env } fails { Handoff } {
     let f = try { Format.compile(style)? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }
+    f.read_trailers(place.config)?
     if f.shows_notes() && refs.lookup("refs/notes/commits")? is .Some(_) { fail Handoff { why: "there are notes to show" } }
     if !f.locale().is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), env_or_empty("LC_TIME"), env_or_empty("LANG"), env_or_empty("LANGUAGE")) {
         fail Handoff { why: "dates depend on the language" }

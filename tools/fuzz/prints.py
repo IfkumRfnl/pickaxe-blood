@@ -6,6 +6,7 @@ import os
 
 import pager
 from common import pick, quote_all
+from languages import BROKEN_WORDS, OWN_WORDS
 
 # -- options ----------------------------------------------------------------------------------------------------
 
@@ -40,6 +41,16 @@ def just(option):
     return lambda rng: [option]
 
 
+def words(rng):
+    """--word-diff and its relatives, one or two of them: a later one can take back what an earlier one said."""
+    rule = lambda: rng.choice(OWN_WORDS if rng.random() < 0.985 else BROKEN_WORDS).encode()
+    out = []
+    for _ in range(pick(rng, [(7, 1), (3, 2), (0.5, 3)])):
+        out += pick(rng, [(4, lambda: [b"--word-diff"]), (3, lambda: [b"--word-diff=plain"]), (4, lambda: [b"--word-diff=color"]), (5, lambda: [b"--word-diff=porcelain"]), (0.5, lambda: [b"--word-diff=none"]), (4, lambda: [b"--color-words"]),
+                          (4, lambda: [b"--color-words=" + rule()]), (5, lambda: [b"--word-diff-regex=" + rule()]), (0.7, lambda: [b"--word-diff-regex", rule() or b"."]), (0.1, lambda: [rng.choice([b"--word-diff=", b"--word-diff=Color", b"--word-diff-regex", b"--color-word", b"--no-word-diff"])])])()
+    return out
+
+
 FORMS = [(26, patch), (13, stat), (5, just(b"--numstat")), (4, just(b"--shortstat")), (4, just(b"--summary")), (4, just(b"--compact-summary")), (3, just(b"--name-only")),
          (3, just(b"--name-status")), (6, just(b"--raw")), (2, just(b"--patch-with-stat")), (2, just(b"--patch-with-raw"))]
 PREFIXES = [b"", b"/", b"/abs/", b"x/", b"old ", b"a", b"\xc3\xbc/", b"q\"", b"\t", b"very/long/prefix/of/a/folder/"]
@@ -57,12 +68,13 @@ MANNERS = [
     (0.09, lambda rng: [b"--no-renames"]), (0.08, lambda rng: [b"--pickaxe-all"]), (0.08, lambda rng: [rng.choice([b"-a", b"--text"])]),
     (0.06, lambda rng: [b"-z"]), (0.01, lambda rng: [b"-l%d" % rng.choice([0, 1, 2, 5])]), (0.01, lambda rng: [b"--no-rename-empty"]),
     (0.02, lambda rng: [b"--no-textconv"]), (0.01, lambda rng: [b"--no-ext-diff"]), (0.01, lambda rng: [b"--no-color"]), (0.02, lambda rng: [b"--full-diff"]),
+    (float(os.environ.get("FUZZ_WORDS", 0.12)), words),
     (0.01, lambda rng: [b"-r"]), (0.01, lambda rng: [b"--root"]), (0.01, lambda rng: [b"--no-color-moved"]),
 ]
 
 # What git may go on doing itself. The way there has to be clean: nothing printed before, and the rest of the answer the same.
 # Two blanks lie between two arguments.
-STAYS = [b"--word-diff", b"--word-diff=porcelain", b"--color-words", b"-W", b"--function-context", b"--binary", b"--dirstat", b"--dirstat=lines,0", b"--cumulative", b"--check", b"-R",
+STAYS = [b"-W", b"--function-context", b"--binary", b"--dirstat", b"--dirstat=lines,0", b"--cumulative", b"--check", b"-R",
          b"--diff-filter=A", b"--diff-filter=d", b"--diff-filter=M", b"--diff-filter=R", b"--diff-filter=T", b"--author=Bob", b"--grep=e", b"--invert-grep", b"--color=always", b"--color-moved", b"-w", b"-b",
          b"--ignore-blank-lines", b"--ignore-cr-at-eol", b"--ignore-space-at-eol", b"-I^a", b"--submodule=log", b"--submodule=diff", b"--submodule=short", b"--ext-diff", b"--textconv", b"-B", b"-C", b"-C  -C", b"-D",
          b"-m", b"-c", b"--cc", b"--dd", b"--diff-merges=first-parent", b"--remerge-diff", b"--anchored=foo", b"--output-indicator-new=>", b"--line-prefix=> ", b"--relative", b"--ws-error-highlight=all",
@@ -115,7 +127,7 @@ SETTINGS = [
     (1, "diff.wsErrorHighlight", ["all", "none", "old,new"]), (2, "diff.suppressBlankEmpty", ["true", "false"]), (1, "diff.ignoreSubmodules", ["all", "none", "dirty", "untracked"]),
     (4, "diff.indentHeuristic", ["false", "false", "true"]), (2, "diff.statNameWidth", ["1", "5", "10", "20", "50", "200"]), (2, "diff.statGraphWidth", ["1", "3", "10", "25", "300"]),
     (1, "diff.colorMoved", ["zebra", "no", "plain", "default"]), (1, "diff.orderFile", [".order", "/nowhere/order"]), (0.7, "diff.external", ["/bin/true", "echo", "false"]),
-    (0.5, "diff.trustExitCode", ["true"]), (0.5, "diff.dirstat", ["lines,5"]), (0.3, "diff.wordRegex", ["[a-z]+"]), (0.3, "diff.color", ["never"]), (0.5, "diff.autoRefreshIndex", ["false"]),
+    (0.5, "diff.trustExitCode", ["true"]), (0.5, "diff.dirstat", ["lines,5"]), (1.5, "diff.wordRegex", OWN_WORDS), (0.3, "diff.color", ["never"]), (0.5, "diff.autoRefreshIndex", ["false"]),
     (3, "core.quotePath", ["false", "false", "true"]), (3, "core.abbrev", ["4", "5", "7", "12", "39", "40", "no", "auto"]), (2, "core.bigFileThreshold", ["1", "50", "300", "2000", "10k", "1m"]),
     (1.5, "core.whitespace", ["blank-at-eol,tab-in-indent", "-trailing-space", "cr-at-eol,tabwidth=4", "trail", "space", "cr", "-cr", "tab", "-t", "blank-at", "indent", "tabwidth=3", "-tabwidth=3", "tabw", "tabwidth=010", ",", "", "a", " trail , space", "trail;space"]),
     (1, "color.diff.old", ["red", "bold red", "#ff0000", "#f00", "255", "300", "-1", "normal", "reset", "nobold ul", "no-bold", "brightred", "default", "red blue green", "red blue", ""]), (0.4, "color.diff.meta", ["bold", "x"]),

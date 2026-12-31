@@ -439,4 +439,9 @@ LINES = {name: (end, text.split(b"\n")) for name, (end, text) in LANGUAGES.items
 # Rules that people write themselves, right and wrong.
 OWN_RULES = ["^(int .*)$", "^[a-z]+", "!^x\n^(.*)$", "!=\n!;\n^[ \t]*([a-z].*)$", "^((a)|(b.*))$", ".", "()", "(^| )foo(.*)", "^\\s+(\\w+)", "x*$", "[[:upper:]]+",
              "^(def|class).*\n^#.*$", "(.)(.)(.)", "^.{10,20}", "$", "^(\xc3\xbc.*)$", "a|", "\n^x", "^a\n"]
+# What a word is to somebody. Some take a line break along, some match nothing at all, and with some it matters where a search begins.
+OWN_WORDS = [".", ".", "..", ".*", ".+", "[a-z]+", "[A-Za-z0-9]+", "[^[:space:]]+", "[^[:space:]]", "[[:alnum:]_]+|[^[:space:]]", "[[:alpha:]]+", "[[:punct:]]", "[[:upper:]]?[[:lower:]]*", "\\w+", "\\w+|[^[:space:]]", "\\S+", "\\W+", "\\s+", "",
+             "^", "^.", "^[a-z]+|x", "^ *", "$", "e$", "x*", "a|ab|abc", "(a|ab)(c|bcd|x)*", "(f|fo|foo)(o|bar)?", "[^a]", "[^a]+", "[[:space:]]+", "[[:space:]]+[a-z]", "\n", "a\nb", "a\n+", "\\b.", "\\<.", ".\\>", "\\B.", "\\<[a-z]+\\>", "(.)\\1", "[0-9]+|[a-z]",
+             "\u00fc", "[\u00fc]+", "[^\u00fc]+", "\u00fc|.", "\u00fc?", "[\u0080-\u07ff]", "[a-\u00fc]+", "  *", "\t", "a{2}", ".{3}", "return|x = 1", "foo", "[{}]", "[-+0-9.e]+[fFlL]?", "-?[_a-zA-Z][-_a-zA-Z0-9]*", "[^<>= \t]+", "\\.", "[a-z]*[0-9]*"]
+BROKEN_WORDS = ["(", "[a", "a{2,1}", "*", "[z-a]", "\\"]
 BROKEN_RULES = ["(", "[a", "a{2,1}", "!^x", "", "*a"]

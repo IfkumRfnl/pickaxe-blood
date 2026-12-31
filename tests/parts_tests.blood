@@ -437,7 +437,7 @@ test "-n: a hit is only enough when git will not leave it out" {
         assert !stops_at_one([a.clone(), "--grep=x"])? && !stops_at_one(["--author=A", a.clone()])?
     }
     // And what is about patches says nothing where none is shown.
-    assert stops_at_one(["-W", "--stat"])? && !stops_at_one(["-W", "-p"])? && !stops_at_one(["-p", "--word-diff"])?
+    assert stops_at_one(["-W", "--stat"])? && !stops_at_one(["-W", "-p"])? && stops_at_one(["-p", "--word-diff"])?
     assert !stops_at_one(["--stat", "--author", "A"])?
     assert !stops_at_one(["--diff-filter", "A", "-p"])?
 }

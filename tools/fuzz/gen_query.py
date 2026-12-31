@@ -7,6 +7,7 @@ import random
 import re
 import sys
 
+import messages
 import pager
 import prints
 from common import pick, quote_all
@@ -277,6 +278,8 @@ class Maker:
         if k == "bad":
             return [rng.choice([b"--pretty=nope", b"--format", b"--format=", b"--pretty"])]
         f = pick(rng, FORMATS) if k != "random" else b"".join(rng.choice(FIELDS) for _ in range(rng.randint(1, 7)))
+        if k == "random" and rng.random() < 0.15:
+            return [messages.format(rng).replace(b"\0", b"")]
         if k == "prefix":
             return [rng.choice([b"--format=format:", b"--pretty=format:", b"--pretty=tformat:"]) + f]
         return [pick(rng, [(8, b"--format="), (4, b"--pretty=format:"), (1, b"--pretty=tformat:"), (1, b"--format=format:"), (0.5, b"--pretty=")]) + f]
@@ -341,12 +344,12 @@ class Maker:
               b"--decorate-refs-exclude=main", b"--source")
         maybe(0.02, b"-a", b"--text", b"--binary", b"--textconv", b"--no-textconv", b"--ext-diff", b"--no-ext-diff")
         maybe(0.025, b"-w", b"-b", b"--ignore-space-at-eol", b"--ignore-blank-lines", b"-U0", b"-U1", b"--unified=10", b"-W", b"--patience", b"--histogram",
-              b"--minimal", b"--diff-algorithm=myers", b"--inter-hunk-context=2", b"--indent-heuristic", b"-R", b"-z", b"--word-diff", b"--color-words",
+              b"--minimal", b"--diff-algorithm=myers", b"--inter-hunk-context=2", b"--indent-heuristic", b"-R", b"-z", b"--word-diff", b"--color-words", b"--word-diff=porcelain", b"--color-words=[a-z]+", b"--word-diff-regex=.",
               b"--no-prefix", b"--src-prefix=x/", b"--line-prefix=> ", b"-Ifoo", b"--check", b"--anchored=foo", b"--relative", b"--relative=src",
               b"--output-indicator-new=>", b"--exit-code", b"--skip-to=main.c", b"--rotate-to=main.c", b"--ignore-submodules", b"--submodule=log", b"--full-diff",
               b"--root", b"-t", b"-r", b"--pickaxe-regex", b"--no-pickaxe-all", b"--no-pickaxe-regex", b"--ita-invisible-in-index", b"--max-depth=1")
         maybe(0.02, b"--color=always", b"--color", b"--no-color", b"--graph", b"--log-size", b"--encoding=ISO-8859-1", b"--encoding=UTF-8", b"--encoding=none", b"--notes",
-              b"--no-notes", b"--show-signature", b"--no-mailmap", b"--use-mailmap", b"--expand-tabs=4", b"--no-expand-tabs", b"--relative-date", b"--show-notes=other",
+              b"--no-notes", b"--show-notes", b"--standard-notes", b"--no-standard-notes", b"--show-signature", b"--no-mailmap", b"--use-mailmap", b"--expand-tabs=4", b"--no-expand-tabs", b"--relative-date", b"--show-notes=other",
               b"--no-show-signature", b"--ignore-missing", b"--no-indent-heuristic", b"--end-of-options")
         maybe(0.006, b"--nonsense", b"-q", b"-X", b"--max-count=x", b"--skip=-1", b"-n", b"--since", b"--al", b"--onelin", b"--name", b"-L1,3:main.c", b"--no-all",
               b"--stdin", b"--help-me", b"--count", b"--objects", b"--bisect", b"--format=%h --oneline", b"-Mx", b"--stat=x", b"--diff-filter=q", b"--exclude", b"-", b"--maxcount=3",
@@ -403,6 +406,8 @@ class Maker:
         # Drawn on its own, so that the rest of the question is the same as without it.
         own = random.Random(repr(args))
         variables, items = pager.some(own)
+        if any(b"(trailers" in a for a in args) and own.random() < 0.3:
+            items = items + messages.settings(own)
         if variables or items:
             more = [a for g in pager.options(own) for a in g]
             if any(a.startswith(b"--format=") for a in more):   # the last format counts
