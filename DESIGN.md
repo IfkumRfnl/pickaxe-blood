@@ -166,7 +166,7 @@ Git is also asked, as before, for texts beyond ASCII, numbers that do not fit in
 - **The count of a version is exact.** Kept lines are byte for byte the same on both sides, and a text without a line break lies within one line. The end of a file without a final line break is marked in the record and searched on its own.
 - **A patch is a list.** It is made from four trees, by path, and refused when a tree is not in order. A commit only counts as fully known when the list it builds on is, too.
 - **The filter only rules out.** For every place where a text can be there is one column with all the runs that are asked for. Two runs may share a bit, which costs time and not correctness.
-- **Renames are git's.** `src/rename.blood` follows `diffcore-rename.c`: exact matches, the same basename guesses, the same similarity estimate, the same limits, and the same warning when there are too many files.
+- **Renames are git's.** `src/rename.blood` follows `diffcore-rename.c`: exact matches, the same basename guesses, the same similarity estimate, the same limits, and the same warning when there are too many files. Copies follow it as well, in `src/copies.blood`.
 - **The diff behind `-G` is git's.** `src/xdiff.blood` follows `xdiff/` line by line, heuristics included, because which lines count as changed depends on them.
 - **Regular expressions are glibc's,** including where glibc departs from POSIX. Where the answer depends on something that cannot be known, such as the character table of a locale, the text counts as *unsure*, and git is asked about that commit.
 - **A line beyond ASCII is settled here whatever the locale is called** (`Regex.distrust`, `rx_settle`). A name like `en_US.UTF-8` means UTF-8 if that locale is installed, and else bytes, and nobody can see which without asking the C library. It used to make every such line unsure, and as the benchmark runs with `LC_ALL=C`, nobody noticed that ordinary searches started up to a hundred gits. Now the pattern is compiled for both, and what both say about a line is certain: `a.*b` is the same for one character and for two bytes. The library that git brings along on Windows knows only bytes, so there one reading is enough unless the pattern asks for letters. And in every locale a match among characters of ASCII with another one behind it is a match, and one before it where the pattern asks for words. The first after a character beyond ASCII does not count: in GBK, Big5 and Shift-JIS it may be the second half of that, so in those not even a plain word is certain by itself.
@@ -959,7 +959,28 @@ Left to git: copies together with `-R`, with merges against several parents, or 
 
 Everything that goes to git for a single commit elsewhere sends the whole question to git here, as a git that is asked about one commit does not know which name the file had by then. That goes for files that a program converts, lines that depend on the locale, and whatever only git prints. So do patterns, other walk orders, `-R`, `--relative`, `--exit-code`, and options for merges.
 
-TIMES
+Medians on the cloud machine with 4 cores, git 2.98.0, no index unless it says so. git's own repository has 83,000 commits, t3code 25,000. "Filters" is a commit-graph with changed-path filters.
+
+| | git | here |
+|---|--:|--:|
+| git, `-Sstrbuf_addf` with `diff.renames = copies`, all hits | 17.5 s | 1.86 s, with an index 156 ms |
+| git, `-Sstatic -C -n3` | 138 ms | 31 ms |
+| git, `-Sstatic -C -C -n3` | 755 ms | 226 ms |
+| express, `-Srequire -C`, all hits | 521 ms | 92 ms, with an index 27 ms |
+| express, `-Srequire -C -C`, all hits | 1.55 s | 169 ms, with an index 88 ms |
+| t3code, `-Serror -C -C -n3` | 815 ms | 298 ms |
+| git, `-Sstatic --follow -- builtin/log.c`, all hits | 2.04 s | 0.47 s |
+| the same with filters | 1.30 s | 142 ms |
+| the same with filters, git 2.56.1 | 8.95 s | 1.77 s |
+| the same with filters, `-n1` | 25 ms | 6 ms |
+| git, `--follow -n1` | 33 ms | 27 ms |
+| t3code, `-Sreact --follow -n3 -- package.json` | 413 ms | 126 ms |
+| the same with filters | 171 ms | 26 ms |
+| express, `-Srequire --follow -- lib/router/index.js` | 69 ms | 37 ms |
+| express, `-Srequire --follow -n3 -- lib/utils.js` | 5.7 ms | 6.1 ms |
+| a repository of 410 commits, `--follow -- README.md` | 6.3 ms | 6.6 ms |
+
+The last two are level: without a graph the few commits up to the last hit have to be unpacked here as well, and to wake the other cores for them takes about as long as it saves.
 
 ### Files that a program converts
 

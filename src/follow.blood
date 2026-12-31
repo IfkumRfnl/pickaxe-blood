@@ -383,8 +383,7 @@ priv fn Painter.has_hit(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) 
     p.shape.all = false
     let answer: Result<bool, NeedsGit> = try {
         p.pair_up(mut r, st, mut s)?
-        let hit = false
-        for i in 0..s.rows.len() { if p.is_shown(mut r, st, s, s.rows[i])? { hit = true; break } }
+        let hit = for i in 0..s.rows.len() { if p.is_shown(mut r, st, s, s.rows[i])? { break true } } else { false }
         .Ok(hit)
     } catch { e => .Err(e) }
     p.shape = move shape
