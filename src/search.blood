@@ -1823,10 +1823,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
                 table.clear()
                 try {
                     if q.shape.stat { o.stats.print(q.shape, s.columns, mut table)? }
-                    s.printer.commit(s.format, Commit {
-                        oid, raw: r.data[slot], parents, oid_short: if short == 40 { 0 } else { short }, tree_short: if tree_short == 40 { 0 } else { tree_short },
-                        parent_shorts: shorts, refs: here, mark, from: h.parent_id(k, o.parent - 1), from_short: s.short_of(st, h.parent_id(k, o.parent - 1)), joined: false,
-                    }, s.people, q.shape.shows(), q.shape.stat && q.shape.patch, mut sink.out)?
+                    s.printer.commit(s.format, Commit { from: h.parent_id(k, o.parent - 1), from_short: s.short_of(st, h.parent_id(k, o.parent - 1)), joined: false, ..one }, s.people, q.shape.shows(), q.shape.stat && q.shape.patch, mut sink.out)?
                 } catch { NeedsGit { why } => fail Handoff { why } }
                 o.print(q.shape, table, mut sink.out)
             }
