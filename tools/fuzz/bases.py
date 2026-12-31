@@ -73,8 +73,9 @@ def lines_alike(rng, repo, top, path, env, ours, theirs, seed, tally):
             elif not alike(x, y):
                 wrong += 1
                 names = {c.decode(): "t%d" % i for i, c in enumerate(repo.commits)}
-                short = lambda s: " ".join(names.get(w, w) for w in s.split())
-                print("DIFFERENT seed %d git %d %r %s\n  git  %s\n  ours %s" % (seed, v, line, repo.features, short(x), short(y)), flush=True)
+                a, b = ([names.get(w, w) for w in s.split()] for s in (x, y))
+                at = next((i for i, (k, m) in enumerate(zip(a, b)) if k != m), min(len(a), len(b)))
+                print("DIFFERENT seed %d git %d %r %s, from word %d\n  git  %s\n  ours %s" % (seed, v, line, repo.features, at, " ".join(a[at:at + 40]), " ".join(b[at:at + 40])), flush=True)
                 break
     return wrong
 

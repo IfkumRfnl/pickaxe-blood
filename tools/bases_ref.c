@@ -89,7 +89,7 @@ static void begin(char *line)
 	printf(":");
 	qsort(names, revs.pending.nr, sizeof(*names), by_name);
 	for (int i = 0; i < revs.pending.nr; i++)
-		if (!i || strcmp(names[i], names[i - 1]))
+		if (*names[i] && (!i || strcmp(names[i], names[i - 1])))
 			printf(" %s", names[i]);
 	printf(":");
 	print_read();
