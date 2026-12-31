@@ -118,13 +118,13 @@ test "scale: what the index costs goes by the number of versions that are likely
 test "stretch: a few commits are compared before the index is there, and thousands are not" {
     let brew = Weight { some: 412_000_000, total: 412_000_000, tables: 21_000_000, commits: 55_000, gaps: 0, part: 99 }
     let rare = Weight { some: 4_000_000, ..brew }
-    assert brew.room_for(5, 100) is .Some(_) && brew.room_for(500, 100) is .Some(_) && brew.room_for(2_000, 100) is .None
+    assert brew.room_for(5, false, 100) is .Some(_) && brew.room_for(500, false, 100) is .Some(_) && brew.room_for(2_000, false, 100) is .None
     // The index knows at once that hardly any block holds it.
-    assert rare.room_for(100, 100) is .Some(_) && rare.room_for(500, 100) is .None
+    assert rare.room_for(100, false, 100) is .Some(_) && rare.room_for(500, false, 100) is .None
     // In a small repository it is there at once.
     let express = Weight { some: 19_000_000, total: 19_000_000, tables: 1_000_000, commits: 6_000, gaps: 0, part: 99 }
-    assert express.room_for(20, 100) is .Some(_) && express.room_for(200, 100) is .None
-    assert brew.room_for(500, 1) is .None && brew.room_for(2_000, 10_000) is .Some(_)
+    assert express.room_for(20, false, 100) is .Some(_) && express.room_for(200, false, 100) is .None
+    assert brew.room_for(500, false, 1) is .None && brew.room_for(2_000, false, 10_000) is .Some(_)
 }
 
 test "scale: the direct way goes on while it is the shorter one, or the hits are near" {

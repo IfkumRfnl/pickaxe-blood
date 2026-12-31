@@ -95,13 +95,13 @@ pub fn Weight.price(w: Weight, versions: u64) -> u64 { LEAST + w.tables + w.bloc
 priv fn Weight.blocks(w: Weight, versions: u64) -> u64 { w.some / 16 / 20 * std.num.min(127 - 2 * std.u64.leading_zeros(versions + 1), 20) }
 
 /// The same for all files of so many commits. No path has to be looked up then, but the files lie further apart. A commit changes
-/// about three of them.
-pub fn Weight.price_of_all(w: Weight, commits: u64) -> u64 { LEAST + w.tables / 3 + w.blocks(commits * 3) + w.some / 24 }
+/// about three of them. `limited`: under some paths, where the index first has to walk along the whole history.
+pub fn Weight.price_of_all(w: Weight, commits: u64, limited: bool) -> u64 { std.num.max(LEAST + w.tables / 3 + w.blocks(commits * 3) + w.some / 24, if limited { w.worth() / 2 } else { 0 }) }
 
 /// What may be spent on so many commits to compare all of them, if that is likely to cost less than the index. What they really cost
 /// comes out on the way, and several cores share it.
-pub fn Weight.room_for(w: Weight, commits: u64, percent: u64) -> Option<u64> {
-    let there = w.price_of_all(commits) / 100 * percent
+pub fn Weight.room_for(w: Weight, commits: u64, limited: bool, percent: u64) -> Option<u64> {
+    let there = w.price_of_all(commits, limited) / 100 * percent
     if commits * EACH <= there { .Some(there * 3) } else { .None }
 }
 

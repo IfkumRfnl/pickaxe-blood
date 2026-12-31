@@ -688,7 +688,7 @@ priv fn Finder.go(
     if each > 0 { size = std.num.clamp(st.sizes.part / 3 / each, std.num.min(size, 16), size) }
     let first = size
     // Whoever reads with `| head` wants the first few at once, and they are often among the very first commits.
-    let early = if long && q.max_count < 0 && !q.reverse { std.num.max(size / 8, std.num.min(size, 16)) } else { 0 }
+    let early = if long && q.max_count < 0 && !q.reverse && commits.len() > size * 4 { std.num.max(size / 8, std.num.min(size, 16)) } else { 0 }
     while at < commits.len() {
         let batch = commits[at..std.num.min(at + (if at == 0 && early > 0 { early } else { size }), commits.len())]
         at += batch.len()
