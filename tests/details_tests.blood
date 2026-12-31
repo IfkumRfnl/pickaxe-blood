@@ -1,0 +1,152 @@
+/// The options for details of a patch, `-R`, `--relative`, `--dirstat` and what is said about merges. `tools/fuzz/patches.py` compares
+/// whole searches; what is expected here was printed by git 2.98.
+namespace pickaxe
+
+priv const NAME: str = "src/in/x.c"
+priv const FIRST: str = "a\nb\n  foo \nfoo\n"
+priv const LATER: str = "a\nb\n foo \nfoo\nbar\n"
+
+priv fn detailed(options: [str]) -> str needs { std.sys.Env, std.sys.Process, std.sys.Clock } { painted(options, "", "", NAME, NAME, (FILE, 1), (FILE, 2), ("-", "-"), [FIRST, LATER]) }
+
+test "details: -R shows the new version as the old one" {
+    provide { std.sys.Host } {
+        assert detailed(["-Gfoo", "-p", "-R"]) == "diff --git b/$NAME a/$NAME\nindex <2>..<1> 100644\n--- b/$NAME\n+++ a/$NAME\n@@ -1,5 +1,4 @@\n a\n b\n- foo \n+  foo \n foo\n-bar\n"
+        assert detailed(["-Gfoo", "--numstat", "-b", "-R"]) == "0\t1\t$NAME\n"
+        // What went came, and what came went.
+        assert painted(["-Sfoo", "--name-status", "-R"], "", "", NAME, NAME, (0, 0), (FILE, 1), ("-", "-"), ["foo\n"]) == "D\t$NAME\n"
+        assert painted(["-Sfoo", "--summary", "-R"], "", "", NAME, NAME, (FILE, 1), (0, 0), ("-", "-"), ["foo\n"]) == " create mode 100644 $NAME\n"
+        assert painted(["-Gfoo", "--name-status", "-R"], "", "", NAME, "old.c", (FILE, 1), (FILE, 2), ("-", "-"), ["foo\nb\nc\nd\ne\n", "foo\nb\nc\nd\nfoo\n"]) == "R071\t$NAME\told.c\n"
+    }
+}
+
+test "details: a sheet is only turned once" {
+    let s = Sheet.new()
+    s.add("one", FILE, id_of(1), 0o100755, id_of(2))
+    s.turn()
+    s.turn()
+    assert s.rows[0].old_mode == 0o100755 && s.rows[0].new_mode == FILE && std.bytes.eq(s.rows[0].old, id_of(2)) && std.bytes.eq(s.rows[0].new, id_of(1))
+}
+
+test "details: --relative cuts off as many bytes, and a slash" {
+    provide { std.sys.Host } {
+        assert detailed(["-Gfoo", "--name-only", "--relative=src"]) == "in/x.c\n"
+        assert detailed(["-Gfoo", "--name-only", "--relative=src/"]) == "in/x.c\n"
+        assert detailed(["-Gfoo", "--raw", "--relative=s"]) == ":100644 100644 0101010 0202020 M\trc/in/x.c\n"
+        assert detailed(["-Gfoo", "-p", "-U0", "-w", "--relative=src/in"]) == "diff --git a/x.c b/x.c\nindex <1>..<2> 100644\n--- a/x.c\n+++ b/x.c\n@@ -4,0 +5 @@ foo\n+bar\n"
+        // Folders keep their whole names, and so does what has come.
+        assert painted(["-Sfoo", "--raw", "--dirstat", "--summary", "--relative=src"], "", "", NAME, NAME, (0, 0), (FILE, 1), ("-", "-"), ["foo\n"]) == ":000000 100644 0000000 0101010 A\tin/x.c\n 100.0% src/in/\n create mode 100644 $NAME\n"
+        // The last one counts, and `--no-relative` does not forget the folder.
+        assert detailed(["-Gfoo", "--name-only", "--relative=src", "--no-relative"]) == "$NAME\n"
+        assert detailed(["-Gfoo", "--name-only", "--relative=src", "--no-relative", "--relative"]) == "in/x.c\n"
+    }
+}
+
+test "details: a file is left out when nothing in it counts" {
+    provide { std.sys.Host } {
+        let spaces = ["foo\n", " foo\n"]
+        for how in ["-p", "--stat", "--raw", "--name-only"] {
+            assert painted(["-Gfoo", "-w", how.clone()], "", "", NAME, NAME, (FILE, 1), (FILE, 2), ("-", "-"), spaces) == ""
+            assert painted(["-Gfoo", how.clone()], "", "", NAME, NAME, (FILE, 1), (FILE, 2), ("-", "-"), spaces) != ""
+        }
+        assert detailed(["-Gfoo", "-p", "-Ibar", "-w"]) == ""
+        assert detailed(["-Gfoo", "--stat", "-I^bar"]) == " $NAME | 3 ++-\n 1 file changed, 2 insertions(+), 1 deletion(-)\n"
+        // Another mode is something to say.
+        assert painted(["-Gfoo", "-w", "--name-only"], "", "", NAME, NAME, (FILE, 1), (0o100755, 2), ("-", "-"), spaces) == "$NAME\n"
+    }
+    // Up to 2.50 git listed such a file all the same, and nobody has read what 2.51 does.
+    for x in [(2_050u64, false), (2_052, true), (2_098, true)] {
+        let s = plain_shape()?
+        s.version = x.0
+        assert s.option("--name-only") && s.option("-b")
+        s.settle()?
+        assert s.names_by_content() == x.1
+        assert !s.option("--word-diff-regex")
+    }
+    let s = plain_shape()?
+    s.version = 2_051
+    assert s.option("--raw") && s.option("-Ix")
+    assert (try s.settle()) is .Err(_)
+}
+
+test "details: signs, and what --binary asks for" {
+    provide { std.sys.Host } {
+        let head = "diff --git a/$NAME b/$NAME\nindex <1>..<2> 100644\n--- a/$NAME\n+++ b/$NAME\n"
+        assert detailed(["-Gfoo", "-p", "--output-indicator-new=>", "--output-indicator-context=."]) == "$head@@ -1,4 +1,5 @@\n.a\n.b\n-  foo \n> foo \n.foo\n>bar\n"
+        assert painted(["-Gfoo", "-p", "--output-indicator-old=<"], "", "", NAME, NAME, (FILE, 1), (FILE, 2), ("-", "-"), ["foo", "bar"]) == "$head@@ -1 +1 @@\n<foo\n\\ No newline at end of file\n+bar\n\\ No newline at end of file\n"
+        assert detailed(["-Gfoo", "--binary"]).starts_with(head)
+        assert painted(["-Sfoo", "--binary"], "", "", NAME, NAME, (FILE, 1), (FILE, 2), ("-", "-"), ["foo\0", "bar\0"]) == "git: a binary patch"
+        assert painted(["-Sfoo", "--binary", "-s", "--stat"], "", "", NAME, NAME, (FILE, 1), (FILE, 2), ("-", "-"), ["foo\0", "bar\0"]) == " $NAME | Bin 4 -> 4 bytes\n 1 file changed, 0 insertions(+), 0 deletions(-)\n"
+    }
+    for a in ["--output-indicator-new=", "--output-indicator-new=ab", "--output-indicator-other=x"] { assert forms([a.clone()])? == "left to git" }
+}
+
+/// `--dirstat` for files of which so much has changed.
+priv fn folders(options: [str], files: [(str, u64)]) -> str fails { Handoff } {
+    let s = plain_shape()?
+    for a in options { assert s.option(a) }
+    let f = Folders.new()
+    for x in files { f.add(std.bytes.of_str(x.0), x.1) }
+    let out = std.bytes.Bytes.new()
+    f.print(s.more, mut out)
+    lossy(out)
+}
+
+test "details: --dirstat" {
+    let files = [("a/x", 10u64), ("top", 50), ("a/b/y", 30), ("a/b/z", 5), ("a/c/z", 905)]
+    assert folders(["--dirstat"], files)? == "   3.5% a/b/\n  90.5% a/c/\n"
+    assert folders(["--dirstat=0"], files)? == "   3.5% a/b/\n  90.5% a/c/\n   1.0% a/\n"
+    assert folders(["-X10"], files)? == "  90.5% a/c/\n"
+    // What a folder does not say of itself counts for the one that it is in.
+    assert folders(["-X90.6"], files)? == "  95.0% a/\n"
+    assert folders(["--dirstat=files,10", "--cumulative"], files)? == "  90.5% a/c/\n  95.0% a/\n"
+    // Files that only moved, or that are in no folder.
+    assert folders(["--dirstat"], [("a/x", 0)])? == ""
+    assert folders(["--dirstat"], [("x", 3)])? == ""
+    for a in ["--dirstat=x", "--dirstat=,", "-Xlines,3x", "--dirstat-by-files"] { assert forms([a.clone()])? == "left to git" }
+}
+
+test "details: how much has changed" {
+    let d = Damage.new()
+    assert d.between(b"a\nb\n", true, b"a\nc\n", true) == 4
+    assert d.between(b"a\nb\n", true, b"b\na\n", true) == 0
+    // A line that is there twice, and one of those goes.
+    assert d.between(b"a\na\nb\n", true, b"a\nb\n", true) == 2
+    // The carriage returns of a text count for the size of the old file only.
+    assert d.between(b"a\r\nb\r\n", true, b"a\r\nc\r\n", true) == 6
+    assert d.between(b"a\r\nb\r\n", false, b"a\r\nc\r\n", false) == 6
+    assert d.between(b"a\r\nb\n", true, b"a\r\nb\nc\n", true) == 3
+    assert d.between(b"a\r\nb\n", false, b"a\r\nb\nc\n", false) == 2
+}
+
+/// What is said about merges, and whether a patch is implied and the history left whole.
+priv fn words(options: [str], first_parent: bool) -> (Merges, bool, bool) {
+    let m = MergeWords {}
+    for a in options { assert m.option(a) }
+    (m.settle(first_parent), m.implies, m.whole)
+}
+
+test "details: what is said about merges" {
+    assert words([], false) == (Merges.Skipped, false, false)
+    assert words([], true) == (Merges.First, false, false)
+    assert words(["-m"], false) == (Merges.Each, false, true)
+    assert words(["-m"], true) == (Merges.First, false, true)
+    assert words(["--diff-merges=on"], false) == (Merges.Each, true, true)
+    assert words(["--dd"], false) == (Merges.First, true, true)
+    assert words(["--cc"], false) == (Merges.Together, true, false)
+    // The last one counts, but the history stays whole.
+    assert words(["-m", "--no-diff-merges"], true) == (Merges.Skipped, false, true)
+    for a in ["--remerge-diff", "--diff-merges=remerge", "--diff-merges=x", "--diff-merges"] { let m = MergeWords {}; assert !m.option(a) }
+}
+
+test "details: --exit-code is about the last commit that git compared" {
+    let t = Told {}
+    assert t.exit_code(-1) == 0
+    t.shown = 2
+    t.hit = [1; 20]
+    t.looked = [2; 20]
+    assert t.exit_code(-1) == 0 && t.exit_code(3) == 0
+    // git stops at the hit that makes them enough.
+    assert t.exit_code(2) == 1
+    t.looked = [1; 20]
+    assert t.exit_code(-1) == 1
+}

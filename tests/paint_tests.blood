@@ -73,7 +73,10 @@ test "options for what is shown count in their order" {
     assert forms(["--name-only", "-s"])? == ""
     assert forms(["-U5"])? == "p"
     assert forms(["--patch-with-raw", "--summary"])? == "ryp"
-    for a in ["--word-diff", "-W", "--binary", "--dirstat", "-U-1", "--stat=80,x", "-Mx", "--diff-algorithm=best"] { assert forms([a.clone()])? == "left to git" }
+    assert forms(["-s", "--binary"])? == "p"
+    assert forms(["-p", "-s", "--dirstat"])? == ""
+    assert forms(["-p", "-W", "-w", "--stat"])? == "sp"
+    for a in ["--word-diff", "-U-1", "--stat=80,x", "-Mx", "--diff-algorithm=best"] { assert forms([a.clone()])? == "left to git" }
 }
 
 test "COLUMNS is read as atoi reads it" {
