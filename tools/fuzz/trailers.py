@@ -38,11 +38,12 @@ def build(rng, root, count, with_notes):
     refs = [("refs/heads/main", commits[-1])]
     if with_notes:
         notes = {x.encode(): (gen_repo.FILE, s.put(b"blob", b"a note\n")) for x in rng.sample(commits, 3)}
-        refs.append((rng.choice(["refs/notes/commits", "refs/notes/commits", "refs/notes/x"]), s.put(b"commit", b"tree " + s.tree(notes).encode() + b"\nauthor " + who + b"committer " + who + b"\nnotes\n")))
+        refs.append((rng.choice(["refs/notes/commits"] * 3 + ["refs/notes/x", "refs/notes/x"] + [place + "refs/notes/commits" for place in ("refs/", "refs/heads/", "refs/tags/", "refs/remotes/")]), s.put(b"commit", b"tree " + s.tree(notes).encode() + b"\nauthor " + who + b"committer " + who + b"\nnotes\n")))
     top = os.path.join(root, "r/.git")
     for d in ("objects/info", "objects/pack", "refs/heads", "refs/notes"):
         os.makedirs(os.path.join(top, d))
     for name, content in [("HEAD", "ref: refs/heads/main\n")] + [(n, oid + "\n") for n, oid in refs]:
+        os.makedirs(os.path.dirname(os.path.join(top, name)), exist_ok=True)
         with open(os.path.join(top, name), "w") as f:
             f.write(content)
     s.write_pack(os.path.join(top, "objects"), list(s.objects), rng, "none")

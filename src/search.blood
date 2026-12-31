@@ -222,7 +222,7 @@ pub struct Question {
 /// Makes the filter for messages ready.
 pub fn Question.listen(mut x: Question, q: Query, style: Style, place: Place, st: Store, mut r: Reader) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Handoff } {
     if q.wish.is_empty() { return }
-    if q.wish.patterns.any({ p => p.0 == .Message }) && style.shows_notes() && x.refs.lookup("refs/notes/commits")? is .Some(_) { fail Handoff { why: "git searches the notes as well" } }
+    if q.wish.patterns.any({ p => p.0 == .Message }) && style.shows_notes() { for name in places_of_notes() { if x.refs.lookup(name)? is .Some(_) { fail Handoff { why: "git searches the notes as well" } } } }
     let people: Option<Mailmap> = .None
     if q.wish.names_people() && style.maps_people() {
         refuse_odd_mailmap(q, place, x.refs)?
@@ -1534,7 +1534,7 @@ pub fn Shower.new(
     let f = try { Format.compile(style)? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }
     f.read_trailers(place.config)?
     if q.walk.draws && f.pads.any({ p => p.column }) { fail Handoff { why: "a format counts columns beside a graph" } }
-    if f.shows_notes() && refs.lookup("refs/notes/commits")? is .Some(_) { fail Handoff { why: "there are notes to show" } }
+    for name in f.notes_refs() { if refs.lookup(name)? is .Some(_) { fail Handoff { why: "there are notes to show" } } }
     if !f.locale().is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), env_or_empty("LC_TIME"), env_or_empty("LANG"), env_or_empty("LANGUAGE")) {
         fail Handoff { why: "dates depend on the language" }
     }

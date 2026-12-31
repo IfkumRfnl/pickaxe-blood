@@ -326,6 +326,8 @@ pub struct Format {
     priv notes: bool
     /// `%N` is a placeholder, and not only when there are notes.
     priv has_notes: bool
+    /// Somebody asked for notes, with an option or a `%N`.
+    priv wants_notes: bool
     priv mailmap: bool
     priv wants: Wants
     priv ops: Vec<PrettyOp>
@@ -364,6 +366,23 @@ pub fn Format.uses_mailmap(f: Format) -> bool { f.mailmap }
 /// `notes.displayRef`, `GIT_NOTES_REF` or `GIT_NOTES_DISPLAY_REF` name, exists.
 pub fn Format.shows_notes(f: Format) -> bool { f.notes }
 
+/// The same names as git looks for when it is given the first of them: a branch can have a name like a ref for notes. Without a word
+/// about notes only that one is looked for.
+pub fn Format.notes_refs(f: Format) -> Vec<str> {
+    if !f.notes { return [] }
+    let names = places_of_notes()
+    if !f.wants_notes { names.truncate(1) }
+    names
+}
+
+/// All refs that git may take for the one with the notes, the usual one first.
+pub fn places_of_notes() -> Vec<str> {
+    let names: Vec<str> = ["refs/notes/commits"]
+    for place in ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"] { names.push("${place}refs/notes/commits") }
+    names.push("refs/remotes/refs/notes/commits/HEAD")
+    names
+}
+
 /// Takes in what the settings say about trailers, if the format has any.
 pub fn Format.read_trailers(mut f: Format, c: Config) needs { std.sys.Env } fails { Handoff } {
     if f.trailers.len() > 0 { f.trailer_rules = TrailerRules.read(c, f.trailers)? }
@@ -391,7 +410,7 @@ pub fn Format.compile(s: Style) -> Format fails { Unsupported } {
         kind: s.kind, terminator: s.terminator, end: if s.nul { 0 } else { '\n' },
         abbrev_commit: s.abbrev_commit, tabs: s.tabs ?? s.tabs_default,
         date: DateMode { kind: s.date.kind, local: s.date.local, format: s.date.format.clone() },
-        refs: s.refs, notes: false, has_notes: false, mailmap: false,
+        refs: s.refs, notes: false, has_notes: false, wants_notes: false, mailmap: false,
         wants: Wants { raw: false, oid_short: false, tree_short: false, parent_shorts: false, parents: false, refs: false },
         ops: [], pads: [], wraps: [], ref_texts: [], trailers: [], trailer_rules: TrailerRules.usual(), pool: std.bytes.Bytes.new(), colours: s.colours.clone(), coloured: s.colours.are_on(), auto: false,
         header: false, message: false, body: false, blank: false, finds: if s.shows_finds() { s.finds.clone() } else { .None }, sides: s.sides, pluses: s.pluses, sources: s.asks_source(), kin: s.kin,
@@ -401,6 +420,7 @@ pub fn Format.compile(s: Style) -> Format fails { Unsupported } {
     let asked = pretty_asks_for_notes(s.user)
     f.has_notes = s.notes ?? (!s.pretty_given || asked)
     f.notes = f.has_notes && s.usual_notes && (asked || !(f.kind is .User))
+    f.wants_notes = asked || s.notes is .Some(_)
     let open = f.keep(" (")
     let close = f.keep(")")
     let comma = f.keep(", ")
