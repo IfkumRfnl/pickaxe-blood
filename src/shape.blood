@@ -43,6 +43,8 @@ pub struct Shape {
     /// `--diff-filter`: a bit for each letter of `LETTERS` that is asked for, and that is not wanted. 0 and 0: no filter.
     wanted: u32 = 0
     unwanted: u32 = 0
+    /// There is something else in it that only git can judge.
+    starred: bool = false
     /// `-M90%`: how alike two files have to be, out of 60000; 0 for the usual half.
     alike: u64 = 0
     /// `diff.renames`, `-M`, `-C` and `--no-renames`. `harder`: any file of the parent may have been copied.
@@ -196,12 +198,12 @@ pub fn Shape.option(mut s: Shape, a: str) -> bool {
     if a == "--pickaxe-all" { s.all = true; return true }
     if a == "--no-ext-diff" { return true }
     if a.starts_with("--diff-filter=") {
-        // With a `*` one file decides about all, and what is none of these is a mistake.
+        // With a `*` one file decides about all, and what is none of these is a mistake. Then git judges by all of them together.
         for i in 14..a.len() {
             let c = a.byte(i)
             let small = c >= 'a' && c <= 'z'
             let bit = letter_bit(if small { c - 32 } else { c })
-            if bit == 0 { return false }
+            if bit == 0 { s.starred = true; return false }
             if small { s.unwanted |= bit } else { s.wanted |= bit }
         }
         return a.len() > 14
@@ -264,8 +266,9 @@ pub fn Shape.settle(mut s: Shape) fails { Handoff } {
     s.settle_details()?
     if s.names && s.states || s.silent && (s.names || s.states) { fail Handoff { why: "options for names that exclude each other" } }
     if s.harder { s.pairing = .Copies }
-    // Small letters alone ask for all others. When nothing is left git has no filter.
-    if s.unwanted != 0 { s.wanted = (if s.wanted == 0 { (1u32 << LETTERS.len().to_u32()) - 1 } else { s.wanted }) & ~s.unwanted; s.unwanted = 0 }
+    // Small letters alone ask for all others, and there are more kinds than these. When nothing is left git has no filter.
+    if s.unwanted != 0 { s.wanted = (if s.wanted == 0 { (2u32 << LETTERS.len().to_u32()) - 1 } else { s.wanted }) & ~s.unwanted; s.unwanted = 0 }
+    if s.starred { s.wanted = 0 }
     if !s.names && !s.states { return }
     let states = s.states
     s.show_nothing()

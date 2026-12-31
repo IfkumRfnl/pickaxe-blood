@@ -76,7 +76,7 @@ def query():
     if rng.random()<.9: a+=rng.choice(FORMS).split()
     if rng.random()<.45: a+=rng.choice(MORE).split()
     if rng.random()<.1: a+=[os.fsdecode(x) for x in prints.some(rng,True)]
-    if rng.random()<.07: a.append(rng.choice(["--diff-filter=A","--diff-filter=M","--grep=c1","-W","--word-diff"]))
+    if rng.random()<.1: a.append(rng.choice(["--diff-filter=A","--diff-filter=M","--diff-filter=d","--diff-filter=D","--grep=c1","-W","--word-diff"]))
     # Without a path there is no direct way.
     return a+rng.choice(([] if o.way=="direct" else [[],[],[],[],[]])+[["--","sub"],["--","*.doc"],["--","*.pdf","m.name"],["--","x.doc","a.txt"]])
 os.makedirs(os.path.join(T,"bin"))

@@ -146,7 +146,7 @@ priv fn variable(name: str) -> Option<str> needs { std.sys.Env } fails { Unusual
 }
 
 /// git's reading of a variable that says yes or no.
-priv fn switched_on(name: str) -> bool needs { std.sys.Env } fails { Unusual } {
+pub fn switched_on(name: str) -> bool needs { std.sys.Env } fails { Unusual } {
     let .Some(v) = variable(name)? else { return false }
     let w = lower_text(v)
     if w == "true" || w == "yes" || w == "on" || w == "1" { return true }
@@ -453,7 +453,7 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         if k == "log.decorate" && !v.is_empty() && v != "0" && v != "1" { let c = v.byte(0); ok = !((c >= '0' && c <= '9') || c == '-' || c == '+' || is_space(c)) }
     } else if k.starts_with("core.") {
         for name in ["filemode", "bare", "symlinks", "ignorecase", "quotepath", "logallrefupdates", "trustctime", "precomposeunicode", "protecthfs", "protectntfs",
-            "longpaths", "fscache", "ignorestat", "usenanosec", "preloadindex", "commitgraph", "multipackindex", "warnambiguousrefs", "sparsecheckout", "sparsecheckoutcone", "usereplacerefs"] {
+            "longpaths", "fscache", "ignorestat", "usenanosec", "preloadindex", "commitgraph", "multipackindex", "warnambiguousrefs", "sparsecheckout", "sparsecheckoutcone", "usereplacerefs", "fsyncobjectfiles", "prefersymlinkrefs"] {
             if k == "core.$name" && !(name == "logallrefupdates" && w == "always") { let _ = read_flag(k, v)? }
         }
         if k == "core.autocrlf" && w != "input" { let _ = read_flag(k, v)? }

@@ -109,8 +109,8 @@ priv fn seek(text: [u8], syntax: Syntax, fold: bool, sizes: Sizes) -> Regex need
     regex_for_locale(if literal { as_pattern(text) } else { text.to_vec() }, fold, basic, literal, sizes)?
 }
 
-/// `people`: the mailmap, unless there is none or it does not count.
-pub fn Sieve.new(w: Wish, place: Place, move people: Option<Mailmap>, sizes: Sizes) -> Sieve needs { std.sys.Env } fails { Handoff } {
+/// `people`: the mailmap, unless there is none or it does not count. `maps`: whether git would go by it.
+pub fn Sieve.new(w: Wish, place: Place, move people: Option<Mailmap>, maps: bool, sizes: Sizes) -> Sieve needs { std.sys.Env } fails { Handoff } {
     let syntax = w.syntax
     if syntax == .Usual {
         let named = place.config.get("grep.patterntype") ?? "default"
@@ -119,6 +119,7 @@ pub fn Sieve.new(w: Wish, place: Place, move people: Option<Mailmap>, sizes: Siz
     }
     let s = Sieve { sought: [], inverted: w.inverted, all: w.all, people: Mailmap.new(), maps: false, stops: place.config.version < 2_051, foreign: false, args: w.args.clone(), dir: place.dir.clone(), vars: place.vars.clone() }
     if w.fold { s.args.push("-i") }
+    s.args.push(if maps { "--mailmap" } else { "--no-mailmap" })
     if move people is .Some(m) { s.maps = !m.is_empty(); s.people = move m }
     for p in w.patterns {
         match try seek(std.bytes.of_str(p.1), syntax, w.fold, sizes) {

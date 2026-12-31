@@ -339,7 +339,7 @@ priv fn LazyCommits.fill(mut s: LazyCommits, c: u64, date: i64, raw: [u8]) {
 }
 
 /// Takes a look at some commits from all over the packs.
-priv fn LazyCommits.set_marks(mut s: LazyCommits) needs { std.sys.Fs } {
+priv fn LazyCommits.set_marks(mut s: LazyCommits) {
     let count: u64 = 0
     for p in s.st.packs { count += p.count }
     let every = count / s.st.sizes.samples + 1

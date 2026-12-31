@@ -237,7 +237,7 @@ pub fn Question.listen(mut x: Question, q: Query, style: Style, place: Place, st
         refuse_odd_mailmap(q, place, x.refs)?
         people = .Some(load_mailmap(place, st, x.refs, mut r)?)
     }
-    let s = Sieve.new(q.wish, place, move people, st.sizes)?
+    let s = Sieve.new(q.wish, place, move people, style.maps_people(), st.sizes)?
     s.let_git_read()?
     x.sieve = .Some(move s)
 }
@@ -313,7 +313,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
                 if st.locate(ref.oid) == 0 { let _ = r.load_oid(st, ref.oid)?; r.tidy() }
                 continue
             }
-            if peel_to_commit(mut r, st, ref.oid)? is .Some(c) { if named.keeps_names { named.call(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() }) }; named.add(c, flags) }
+            if peel_to_commit(mut r, st, ref.oid)? is .Some(c) { if named.keeps_names { named.call(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() }) }; named.add(c, if std.bytes.eq(c, ref.oid) { flags } else { flags | BEHIND_TAG }) }
             r.tidy()
         }
         if a.kind == .All {
@@ -360,6 +360,8 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     let walk = q.walk
     if q.ages.len() > 0 { read_ages(mut walk, q.ages, place)? }
     q.paths = move paths
+    // When git reads the commit behind a tag only matters where something is excluded.
+    if !named.flags.any({ f => (f & UNINTERESTING) != 0 }) { for i in 0..named.flags.len() { named.flags[i] &= ~BEHIND_TAG } }
     if named.sides.len() > 0 { named.part(st, graph, place.config.version, (place.config.get("commitgraph.generationversion") ?? "2") == "2")? }
     walk.limited = q.cherry || (place.config.version >= 2_050 && (walk.left_only || walk.right_only))
     if q.cherry && !named.is_one_sided() { fail Handoff { why: "both sides may have the same change" } }
@@ -414,7 +416,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     }
     let read: Vec<u32> = []
     for i in 0..passed.len() / 20 { let c = h.commits.find(passed, i * 20); if c != NONE { read.push(c) } }
-    let (ranks, authors) = h.numbers_for(mut walk, st, place.config, !limits.is_empty() && (walk.max_age != -1 || tips.any({ t => (t.flags & UNINTERESTING) != 0 })), workers)?
+    let (ranks, authors) = h.numbers_for(mut walk, st, place.config, workers)?
     let trail = Trail.new(DrawingStyle.of(q, place.config)?)
     let looked: Vec<u32> = []
     let flags: Vec<u8> = []
@@ -662,7 +664,7 @@ priv fn Finder.go(
         // Of a rare text there is little to read for each commit, and to pick its blocks for every batch takes longer than to
         // read them all. When all hits of a common one are wanted, somebody may read them as they come, and go away.
         let common = much / std.num.max(commits.len(), 1) >= 1024
-        if common && much >= (if q.max_count < 0 && !q.reverse { st.sizes.part / 6 } else { st.sizes.part }) {
+        if common && much >= (if !q.reverse { st.sizes.part / 6 } else { st.sizes.part }) {
             // A common text: its newest hits are found long before all of that is read, so each batch reads what it needs.
             index.rest(mut h, mut f.case.records, workers)?
             f.pending = move todo
@@ -791,7 +793,14 @@ pub fn Finder.show_some(
         while n < found.len() && found[n] != f.doubtful[0] { n += 1 }
         if shower is .Some(s) { if s.shown + n.to_i64() >= q.max_count { found.truncate(n); f.doubtful.clear() } }
     }
-    if f.doubtful.len() > 0 && q.git_does.is_empty() { found = git_filters(q, place, h, found, f.doubtful, mut trouble)?; watch.lap("asking git") }
+    if f.doubtful.len() > 0 && q.git_does.is_empty() {
+        let needed: u64 = 0
+        found = git_filters(q, place, h, found, f.doubtful, mut trouble, mut needed)?
+        // git only speaks of commits that it gets to.
+        if needed > 0 && q.max_count >= 0 { fail Handoff { why: "too many files in a commit that may lie behind the last hit" } }
+        f.needed = both_limits(f.needed, needed)
+        watch.lap("asking git")
+    }
     if shower is .None {
         for c in found { hits.push(c) }
         return q.has_enough(f.sure)
@@ -1388,8 +1397,8 @@ pub fn join_shown(dir: str, args: [str], vars: Option<Vec<str>>, lines: [u8], fo
 }
 
 /// Lets git decide about the doubtful ones of these hits, which come in the same order. If it stops
-/// at one of them with an error, that goes to `trouble`, and the answer has the hits before.
-priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [u32], mut trouble: str) -> Vec<u32> needs { std.sys.Process } fails { Handoff } {
+/// at one of them with an error, that goes to `trouble`, and the answer has the hits before. `needed`: what it says of too many files.
+priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [u32], mut trouble: str, mut needed: u64) -> Vec<u32> needs { std.sys.Process } fails { Handoff } {
     // Under path limits a merge may be shown with a single parent, and compared with that. For git it would be a merge here.
     if q.walk.kin && q.paths.len() > 0 { fail Handoff { why: "git has to judge commits that have other parents here" } }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
@@ -1408,6 +1417,7 @@ priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [
     while from < end {
         let out = run_and_read(place.dir, args, hex_lines(h, doubtful[from..to]))?
         if out.ok && out.quiet {
+            needed = both_limits(needed, out.needed)
             // With -z there is a NUL behind each.
             for line in lossy(out.out).replace("\0", "\n").lines() {
                 let raw: Vec<u8> = []
@@ -1737,8 +1747,8 @@ priv fn Shower.show_coloured(mut s: Shower, q: Query, place: Place, st: Store, h
 
 /// Whether git shows anything of a commit under `--diff-filter`.
 priv fn Shower.is_picked(_s: Shower, q: Query, place: Place, h: History, c: u32) -> bool needs { std.sys.Process } fails { Handoff } {
-    let trouble = ""
-    let kept = git_filters(q, place, h, [c], [c], mut trouble)?
+    let (trouble, needed) = ("", 0u64)
+    let kept = git_filters(q, place, h, [c], [c], mut trouble, mut needed)?
     if !trouble.is_empty() { fail Handoff { why: "a converter fails" } }
     kept.len() > 0
 }

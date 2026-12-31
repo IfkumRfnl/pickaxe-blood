@@ -73,6 +73,9 @@ pub fn peel_to_commit(mut r: Reader, st: Store, oid: [u8]) -> Option<Vec<u8>> ne
         let d: [u8] = r.data[slot]
         said = if starts_with_at(d, 47, b"\ntype commit\n") { KIND_COMMIT } else if starts_with_at(d, 47, b"\ntype tag\n") { KIND_TAG }
             else if starts_with_at(d, 47, b"\ntype tree\n") { KIND_TREE } else if starts_with_at(d, 47, b"\ntype blob\n") { KIND_BLOB } else { fail Handoff { why: "a tag is damaged" } }
+        // Its own name comes next, or git does not take it for a tag.
+        let line = std.bytes.find_byte(d, 48, d.len(), '\n') + 1
+        if !starts_with_at(d, line, b"tag ") || std.bytes.find_byte(d, line, d.len(), '\n') == d.len() { fail Handoff { why: "a tag is damaged" } }
         at = move next
     }
     fail Handoff { why: "a tag has no end" }
@@ -101,8 +104,10 @@ const PLACES: [str; 6] = ["", "refs/", "refs/tags/", "refs/heads/", "refs/remote
 
 /// The commit that `name` stands for. Only what is certain is answered: a name that git would warn
 /// about, look for in the reflog or fail on is a `Handoff`. `passed` gets the commits on the way there:
-/// git has read them, and that shows in histories with odd dates. `graph`: the commit-graph, or nothing.
-pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, settings: Config, graph: [GraphLayer], name: str, mut passed: Vec<u8>) -> Vec<u8> needs { std.sys.Fs } fails { Handoff } {
+/// git has read them, and that shows in histories with odd dates. `graph`: the commit-graph, or nothing. `behind`: gets `BEHIND_TAG` if
+/// the name is that of a tag, and 0 if not.
+pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, settings: Config, graph: [GraphLayer], name: str, mut passed: Vec<u8>, mut behind: u8) -> Vec<u8> needs { std.sys.Fs } fails { Handoff } {
+    behind = 0
     let cut = name.len()
     for i in 0..name.len() { if name.byte(i) == '^' || name.byte(i) == '~' { cut = i; break } }
     let base: str = name[0..cut].clone()
@@ -155,6 +160,7 @@ pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, settings: Config, gr
     let links: Vec<u8> = []
     while true {
         let .Some(c) = peel_to_commit(mut r, st, oid)? else { fail Handoff { why: "$name is not a commit" } }
+        if cut == name.len() && !std.bytes.eq(c, oid) { behind = BEHIND_TAG }
         oid = move c
         if i >= name.len() { break }
         let op = name.byte(i)
@@ -195,13 +201,16 @@ pub fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, settings: Config, 
         let both = dots + 2 < text.len() && text.byte(dots + 2) == '.'
         let a: str = text[0..dots].clone()
         let b: str = text[(if both { dots + 3 } else { dots + 2 })..].clone()
-        let one = resolve_commit(mut r, st, refs, settings, graph, if a.is_empty() { "HEAD" } else { a }, mut x.passed)?
-        let two = resolve_commit(mut r, st, refs, settings, graph, if b.is_empty() { "HEAD" } else { b }, mut x.passed)?
+        let (behind, behind_two) = (0u8, 0u8)
+        let one = resolve_commit(mut r, st, refs, settings, graph, if a.is_empty() { "HEAD" } else { a }, mut x.passed, mut behind)?
+        let two = resolve_commit(mut r, st, refs, settings, graph, if b.is_empty() { "HEAD" } else { b }, mut x.passed, mut behind_two)?
+        // To find what both have in common git has read them.
+        if both { behind = 0; behind_two = 0 }
         if both { x.sides.push((x.flags.len(), x.flags.len() + 1)) }
         x.call(if a.is_empty() { "HEAD" } else { a })
-        x.add(one, if both { flags | LEFT } else { against })
+        x.add(one, if both { flags | LEFT } else { against | behind })
         x.call(if b.is_empty() { "HEAD" } else { b })
-        x.add(two, flags)
+        x.add(two, flags | behind_two)
         return text.clone()
     }
     let not = text.starts_with("^")
@@ -210,9 +219,11 @@ pub fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, settings: Config, 
     // What stands behind the name: the parents alone, or it without them, or without one of them.
     let end = std.num.min(std.num.min(name.find("^@") ?? name.len(), name.find("^!") ?? name.len()), name.find("^-") ?? name.len())
     let base: str = name[0..end].clone()
-    let oid = resolve_commit(mut r, st, refs, settings, graph, base, mut x.passed)?
+    let behind: u8 = 0
+    let oid = resolve_commit(mut r, st, refs, settings, graph, base, mut x.passed, mut behind)?
     x.call(base)
     if end < name.len() {
+        behind = 0
         let what = name.byte(end + 1)
         let digits: str = name[end + 2..].clone()
         let only = if what == '-' && !digits.is_empty() { if is_plain_number(digits) { std.num.parse_u64(digits) ?? 0 } else { 0 } } else { 1 }
@@ -226,7 +237,7 @@ pub fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, settings: Config, 
         // Whether there is a file with that name git does not ask then. But it has read the commit itself.
         if what == '@' { x.passed.push_bytes(oid); return "" }
     }
-    x.add(oid, own)
+    x.add(oid, own | behind)
     base
 }
 

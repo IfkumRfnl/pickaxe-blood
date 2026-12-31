@@ -351,9 +351,9 @@ pub fn LazyCommits.list_all(mut s: LazyCommits, mut w: Walk, question: Question,
 /// The options for a walk with this commit-graph.
 pub fn WalkOptions.over(o: WalkOptions, graph: [GraphLayer]) -> WalkOptions { WalkOptions { ranked: o.order != .Dates && !o.limited && has_ranks(graph), ..o } }
 
-/// What an order needs to know of all commits: their numbers in git's commit-graph, if `exact`, and the dates of their authors.
+/// What an order needs to know of all commits: their numbers in git's commit-graph, if it goes by them, and the dates of their authors.
 /// Sets `WalkOptions.ranked`.
-pub fn History.numbers_for(h: History, mut o: WalkOptions, st: Store, c: Config, exact: bool, workers: u64) -> (Vec<u64>, Vec<u64>) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+pub fn History.numbers_for(h: History, mut o: WalkOptions, st: Store, c: Config, workers: u64) -> (Vec<u64>, Vec<u64>) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     let ranks: Vec<u64> = []
     let authors: Vec<u64> = []
     if o.order == .Dates { return (ranks, authors) }
@@ -366,7 +366,7 @@ pub fn History.numbers_for(h: History, mut o: WalkOptions, st: Store, c: Config,
             let layers = found.clone()
             leave_out_dates(mut layers, c)
             o.ranked = !o.limited && has_ranks(layers)
-            if o.ranked && exact {
+            if o.ranked {
                 let dated = layers.all { g => g.offsets != 0 }
                 ranks = Vec.filled(h.len(), NO_RANK)
                 for i in 0..h.len() { for g in layers { if g.count > 0 { let at = g.find(h.commits.id(i), 0); if at != NONE { ranks[i] = g.rank(at.to_u64(), dated) } } } }

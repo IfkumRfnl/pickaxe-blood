@@ -100,7 +100,7 @@ priv fn Walk.sole_parent<S: Commits>(w: Walk, s: S, c: u64) -> Option<u32> {
 
 /// Shows a commit with the parents that have been found.
 priv fn Walk.take_in<S: Commits>(mut w: Walk, s: S, o: WalkOptions, c: u32) {
-    w.out.push(c)
+    w.give(c)
     for p in w.kin.now { w.kin.parents.push(p); w.kin.marks.push(AWAY) }
     w.kin.ends.push(w.kin.parents.len().to_u32())
     w.kin.spot[c.to_u64()] = w.out.len().to_u32()

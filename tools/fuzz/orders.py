@@ -77,6 +77,10 @@ def some(rng, version, limited=True):
         out.append(rng.choice([["--children"], ["--show-linear-break"], ["--boundary"], ["--no-graph"]]))
     if rng.random() < (0.35 if limited else 0.05):
         out.append(choice(rng))
+    if rng.random() < 0.06:
+        out.append(rng.choice([["--source"], ["--format=%h %S"], ["--format=%h %m"], ["--left-right"]]))
+    if limited and rng.random() < 0.03:
+        out.append(["--full-diff"])
     if rng.random() < 0.5:   # in any order: the last one counts
         rng.shuffle(out)
     return out, settings

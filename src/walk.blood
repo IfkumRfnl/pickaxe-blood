@@ -12,10 +12,12 @@ pub const PARSED: u8 = 32
 pub const LEFT: u8 = 64
 /// Differs from its first parent under the path limits.
 const PULLED: u8 = 128
+/// Of a [[Tip]]: the command line names a tag, and git reads the commit behind it only when its turn comes.
+pub const BEHIND_TAG: u8 = 128
 
 const SLOP: u64 = 5
 
-/// A commit named on the command line, with `UNINTERESTING`, `BOTTOM` and `LEFT` as they apply. `source`: the number of its name.
+/// A commit named on the command line, with `UNINTERESTING`, `BOTTOM`, `LEFT` and `BEHIND_TAG` as they apply. `source`: the number of its name.
 @derive(Copy)
 pub struct Tip { commit: u32, flags: u8, source: u32 = NONE }
 
@@ -47,6 +49,8 @@ pub struct WalkOptions {
     /// `--parents`, and `--graph`, which means that as well: see `Kin`.
     kin: bool = false
     draws: bool = false
+    /// `--reverse`: nothing is shown before the walk is over.
+    backwards: bool = false
 }
 
 /// What a walk asks about commits, which it knows by number. How they are found and compared is
@@ -76,8 +80,7 @@ pub struct AllCommits {
     /// Per commit, a sum over the files under the path limits. Two commits agree on all those
     /// files when their sums are equal. Empty without path limits.
     sums: [u64]
-    /// Per commit, or nothing. A commit without a rank takes its place in the history, which does as well unless something is
-    /// excluded under path limits.
+    /// Per commit, for the orders that go by them.
     ranks: [u64]
     authors: [u64]
 }
@@ -99,7 +102,7 @@ impl Commits for AllCommits {
     fn same(s: AllCommits, c: u64, n: u64) -> bool { s.sums[s.parent(c, n).to_u64()] == s.sums[c] }
     @inline
     fn has_nothing(s: AllCommits, c: u64) -> bool { s.sums[c] == 0 }
-    fn rank(s: AllCommits, c: u64) -> u64 { if s.ranks.len() > 0 { s.ranks[c] } else { c + 1 } }
+    fn rank(s: AllCommits, c: u64) -> u64 { if s.ranks.len() > 0 { s.ranks[c] } else { NO_RANK } }
     fn written(s: AllCommits, c: u64) -> u64 { s.authors[c] }
 }
 
@@ -117,6 +120,8 @@ pub struct Walk {
     sided: bool
     /// The number of the name from which each commit was reached first, or nothing when nobody asks.
     sources: Vec<u32>
+    /// Per commit, whether git has shown it by now. What it learns later about the way to it nobody sees. Empty where all is known before.
+    shown: Vec<bool>
     /// For the orders that show no commit before all of its children.
     down: Descent
     /// For the parents as they are drawn and printed.
@@ -199,6 +204,7 @@ pub fn Walk.relevant(w: Walk, c: u64) -> bool { (w.flags[c] & (UNINTERESTING | B
 @inline
 pub fn Walk.make_room(mut w: Walk, n: u64) {
     if w.sources.len() > 0 { while w.sources.len() < n { w.sources.push(NONE) } }
+    if w.shown.len() > 0 { while w.shown.len() < n { w.shown.push(false) } }
     while w.flags.len() < n { w.flags.push(0); w.only.push(NONE) }
     if w.down.on { w.down.make_room(n) }
     if w.kin.on { while w.kin.spot.len() < n { w.kin.spot.push(0) } }
@@ -287,8 +293,7 @@ pub fn Walk.process<S: Commits>(mut w: Walk, s: S, c: u64) {
     let left = w.flags[c] & LEFT
     for n in 0..w.parent_count(s, c) {
         let p = w.parent(s, c, n)
-        w.set(p, left | PARSED)
-        w.pass_name(c, p)
+        if w.shown.len() > 0 && w.shown[p] { w.set(p, PARSED) } else { w.set(p, left | PARSED); w.pass_name(c, p) }
         if !w.has(p, SEEN) {
             w.set(p, SEEN)
             if !w.down.on { w.put(s, p.to_u32()) }
@@ -345,7 +350,14 @@ pub fn Walk.wanted<S: Commits>(w: Walk, s: S, o: WalkOptions, c: u64) -> bool {
 @inline
 pub fn Walk.show<S: Commits>(mut w: Walk, s: S, o: WalkOptions, c: u32) {
     if !w.wanted(s, o, c.to_u64()) { return }
-    if w.kin.on { w.begin_kin(s, o, c) } else { w.out.push(c) }
+    if w.kin.on { w.begin_kin(s, o, c) } else { w.give(c) }
+}
+
+/// Takes a commit in as it is now.
+@inline
+pub fn Walk.give(mut w: Walk, c: u32) {
+    w.out.push(c)
+    if w.shown.len() > 0 { w.shown[c.to_u64()] = true }
 }
 
 /// Once the list is made, some merges are found to change nothing: the parents that they differ from are excluded by now.
@@ -371,17 +383,20 @@ pub fn Walk.start<S: Commits>(s: S, tips: [Tip], read: [u32], o: WalkOptions) ->
     let n = s.size()
     let w = Walk {
         flags: Vec.filled(n, 0), only: Vec.filled(n, NONE), first_parent: o.first_parent, whole: o.whole, sparse: o.sparse, pulls: o.pulls,
-        limited: o.limited || (o.order != .Dates && !o.ranked), sided: tips.any({ t => (t.flags & LEFT) != 0 }), sources: if o.sources { Vec.filled(n, NONE) } else { [] }, down: Descent.new(o.order != .Dates && o.ranked, o.order), kin: Kin.new(o), bottoms: [], asked: [], heap: [], counter: 0, lowest: std.i64.MAX,
+        limited: o.limited || (o.order != .Dates && !o.ranked), sided: tips.any({ t => (t.flags & LEFT) != 0 }), sources: if o.sources { Vec.filled(n, NONE) } else { [] }, shown: [], down: Descent.new(o.order != .Dates && o.ranked, o.order), kin: Kin.new(o), bottoms: [], asked: [], heap: [], counter: 0, lowest: std.i64.MAX,
         out: [], list: [], slop: SLOP, date: std.i64.MAX, cached: NONE,
     }
     if o.order != .Dates || o.kin { w.make_room(n) }
     for c in read { w.set(c.to_u64(), PARSED) }
-    for t in tips { w.set(t.commit.to_u64(), t.flags | PARSED) }
+    for t in tips { if (t.flags & BEHIND_TAG) == 0 { w.set(t.commit.to_u64(), t.flags | PARSED) } }
     if o.sources { for t in tips { if w.sources[t.commit.to_u64()] == NONE { w.sources[t.commit.to_u64()] = t.source } } }
     let start: Vec<u32> = []
     for t in tips {
         let c = t.commit.to_u64()
-        if w.has(c, UNINTERESTING) {
+        // For a tag git goes by what it knows of the tag, and not by what it knows of the commit.
+        let tagged = (t.flags & BEHIND_TAG) != 0
+        if tagged { w.set(c, (t.flags & ~BEHIND_TAG) | PARSED) }
+        if if tagged { (t.flags & UNINTERESTING) != 0 } else { w.has(c, UNINTERESTING) } {
             w.spread(s, c)
             if !w.down.on { w.limited = true }
             w.bottoms.push(t.commit)
@@ -392,6 +407,7 @@ pub fn Walk.start<S: Commits>(s: S, tips: [Tip], read: [u32], o: WalkOptions) ->
     }
     // Both git's sort by date and this queue keep equal dates in the order given.
     for c in start { w.put(s, c) }
+    if w.knows_ways() && !w.limited && !w.down.on && !o.backwards { w.shown = Vec.filled(n, false) }
     if w.down.on { w.begin_down(s, o) }
     w
 }
@@ -399,8 +415,9 @@ pub fn Walk.start<S: Commits>(s: S, tips: [Tip], read: [u32], o: WalkOptions) ->
 /// Whether one commit is waiting and nothing is excluded. Then all that is still to come are its ancestors, so whatever lies between
 /// it and one of them, and is the same as its first parent, can be left out: nobody will come by there again, or ask about it. But where
 /// dates run backwards it may have come by one of them before, and there it ends. Not by one that is older than `lowest`, though.
+/// With `--full-history` a merge leads to all of its parents, and with `--sparse` all of these commits count.
 @inline
-pub fn Walk.is_single(w: Walk) -> bool { w.heap.len() == 1 && !w.limited && !w.down.on && !w.kin.on }
+pub fn Walk.is_single(w: Walk) -> bool { w.heap.len() == 1 && !w.limited && !w.down.on && !w.kin.on && !w.whole && !w.sparse }
 
 /// Goes on at this ancestor of the one that is waiting.
 pub fn Walk.leap<S: Commits>(mut w: Walk, s: S, c: u32) {

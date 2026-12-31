@@ -33,6 +33,7 @@ WAYS = ["direct", "index", "newest"]    # wide.py asks in others
 MIDDLE = 0.1    # how often a search is to change its way while it goes on
 RANGES = 0.45   # how often a question is about `A...B` and its like
 PARENTS = []    # of the commits in the last repository, so that few names lead nowhere
+TAGS = []       # the names of its tags and other refs
 
 
 def build(rng, root, git):
@@ -52,6 +53,7 @@ def build(rng, root, git):
     blobs = {(p, v): s.put(b"blob", p + b" %d%s\n" % (v, b"\xfc" * v if odd else b"")) for p in paths for v in range(3)}
     states, commits, latest = [], [], 0
     PARENTS.clear()
+    TAGS.clear()
     # Mostly lines, or many branches beside each other, or merges with many parents, or histories that have nothing to do with each other.
     shape, lonely = pick(rng, [(6, ([1, 1, 1, 2, 2, 3], 0.04)), (1, ([1, 1, 1, 1, 1, 2], 0.02)), (1, ([1, 2, 2, 3, 4, 5, 7], 0.04)), (1, ([1, 1, 2], 0.3))])
     apart = rng.random() < 0.5   # the author's date is another one
@@ -97,7 +99,9 @@ def build(rng, root, git):
         at = commits[i]
         for _ in range(rng.choice([0, 1, 1, 2])):
             at = s.put(b"tag", b"object " + at.encode() + (b"\ntype commit" if at == commits[i] else b"\ntype tag") + b"\ntag v%d\ntagger T <t@example.com> %d +0000\n\nx\n" % (i, START + i))
-        refs.append("%s %s\n" % (at, rng.choice(["refs/tags/v%d", "refs/tags/v%d", "refs/tags/deep/v%d", "refs/remotes/origin/r%d", "refs/remotes/up/r%d", "refs/other/o%d"]) % i))
+        name = rng.choice(["refs/tags/v%d", "refs/tags/v%d", "refs/tags/deep/v%d", "refs/remotes/origin/r%d", "refs/remotes/up/r%d", "refs/other/o%d"]) % i
+        refs.append("%s %s\n" % (at, name))
+        TAGS.append(re.sub("^refs/(tags|remotes)/", "", name))
     if len(refs) > count and rng.random() < 0.3:
         refs.append("%s refs/tags/file\n" % blobs[paths[0], 0])
     refs.sort(key=lambda x: x[41:-1].encode())
@@ -186,7 +190,8 @@ SIDES = [[], [], [], [], ["--format=%h %m"], ["--left-right"], ["--left-right", 
 def question(rng, n, version=2098, ordered=False, odd=False):
     back = 0.3 if rng.random() < 0.5 else 0
     tail = lambda: "" if rng.random() < 0.93 else rng.choice(["^{commit}", "^{}", "^0", "^{object}", "^{commit}~1", "^{}^2"])
-    draw = lambda: ("t%d" % rng.choice([n - 1, rng.randrange(n), max(0, n - 1 - rng.randrange(8))]) if rng.random() < 0.98 else "HEAD") + (steps(rng, n) if rng.random() < back else "") + tail()
+    # git reads the commit behind a tag later than one that is named itself, and that shows where something is excluded.
+    draw = lambda: rng.choice(TAGS) + rng.choice(["", "", "", "", "", "^0", "^{}", "~1"]) if TAGS and rng.random() < 0.12 else ("t%d" % rng.choice([n - 1, rng.randrange(n), max(0, n - 1 - rng.randrange(8))]) if rng.random() < 0.98 else "HEAD") + (steps(rng, n) if rng.random() < back else "") + tail()
 
 
     def ref(end=""):
@@ -226,7 +231,10 @@ def question(rng, n, version=2098, ordered=False, odd=False):
         more.append("-n%d" % rng.choice([1, 2, 3, 5, 9, 200]))
     limit = ["--"] + rng.choice(LIMITS) if rng.random() < 0.6 else []
     settings = []
-    if ordered or rng.random() < 0.3:
+    alone = bool(limit) and rng.random() < 0.22
+    if alone:   # without any order, which goes by other ways
+        more += orders.choice(rng) + rng.choice([[], [], ["--skip=%d" % rng.randrange(1, 6)], ["--reverse", "-n%d" % rng.randrange(1, 6)], ["--full-diff"], ["--first-parent"]])
+    if ordered or (rng.random() < 0.3 and not alone):
         groups, settings = orders.some(rng, version, bool(limit))
         if ["--graph"] in groups and rng.random() < 0.95:
             more = [a for a in more if a != "--reverse"]

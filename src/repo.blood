@@ -156,6 +156,7 @@ pub fn Repo.find(start: str) -> Repo needs { std.sys.Fs, std.sys.Env } fails { H
     for name in FOREIGN {
         if std.sys.Env.var(name) is .Some(_) { fail Handoff { why: "$name is set" } }
     }
+    let _ = try { switched_on("GIT_NO_LAZY_FETCH")? } catch { Unusual { what } => fail Handoff { why: what } }
     // One that is not UTF-8 looks as if it was not set, and a git that is asked something would not get it either.
     for e in std.sys.Env.vars_bytes() {
         let .Ok(name) = try e.key.to_str() else { continue }
@@ -343,12 +344,39 @@ priv fn Refs.take_packed(mut rs: Refs, fd: view std.os.Fd, most: u64) -> str nee
 
 /// What makes a difference to every question.
 priv fn Refs.look_through(mut rs: Refs, p: [u8]) -> str {
-    // Git stops at a file that was cut short, whatever it is looking for.
-    if p.len() > 0 && p[p.len() - 1] != '\n' { return "packed-refs is damaged" }
+    // Git stops at a file that was cut short, whatever it is looking for. At another odd line it stops when it comes by, so there it answers.
+    // Nobody reads a long one for that.
+    if if rs.long { p.len() > 0 && p[p.len() - 1] != '\n' } else { !is_in_form(p) } { return "packed-refs is damaged" }
     for name in ["refs/HEAD", "refs/tags/HEAD", "refs/heads/HEAD", "refs/remotes/HEAD", "refs/remotes/HEAD/HEAD"] { if find_packed(p, rs.sorted, name) is .Some(_) { rs.second_head = true } }
     let start = " refs/replace/"
     if if rs.sorted { starts_with_at(p, first_from(p, start[1..]) + 40, start) } else { std.bytes.find(p, 0, p.len(), start) < p.len() } { return "the repository has replacement refs" }
     ""
+}
+
+const PACKED_HEAD: [u8] = b"# pack-refs with: "
+
+/// Whether each line is one that git writes: an id and a name, or what a tag leads to behind that of the tag. The first may say how the
+/// file is made.
+priv fn is_in_form(p: [u8]) -> bool {
+    let at: u64 = 0
+    if p.len() > 0 && p[0] == '#' {
+        if !starts_with_at(p, 0, PACKED_HEAD) { return false }
+        at = std.bytes.find_byte(p, 0, p.len(), '\n') + 1
+    }
+    let named = false
+    while at < p.len() {
+        let end = std.bytes.find_byte(p, at, p.len(), '\n')
+        if end == p.len() { return false }
+        if p[at] == '^' {
+            if !named || end != at + 41 { return false }
+            named = false
+        } else {
+            if !starts_with_at(p, at + 40, b" refs/") || end < at + 47 { return false }
+            named = true
+        }
+        at = end + 1
+    }
+    true
 }
 
 /// Whether the first line has the word `sorted`, as every git since 2.16 writes it.
@@ -464,11 +492,10 @@ pub fn Refs.under(rs: Refs, start: str) -> Vec<Ref> needs { std.sys.Fs } fails {
     list_loose(rs.common_dir, if folder.is_empty() { "refs" } else { folder }, mut loose)?
     if folder.is_empty() && rs.git_dir != rs.common_dir {
         loose.retain { r => !is_per_worktree(r.name) }
-        list_loose(rs.git_dir, "refs", mut loose)?
+        for own in ["refs/bisect", "refs/rewritten", "refs/worktree"] { list_loose(rs.git_dir, own, mut loose)? }
     }
     let whole: Vec<u8> = if rs.long { read_if_there("${rs.common_dir}/packed-refs")? ?? [] } else { [] }
     let p: [u8] = if rs.long { whole } else { rs.packed }
-    if p.len() > 0 && p[p.len() - 1] != '\n' { fail Handoff { why: "packed-refs is damaged" } }
     let at: u64 = 0
     let end = p.len()
     // They stand in a row there, if git says that they are in order.
@@ -477,10 +504,14 @@ pub fn Refs.under(rs: Refs, start: str) -> Vec<Ref> needs { std.sys.Fs } fails {
         end = at
         while end < p.len() && (p[end] == '^' || starts_with_at(p, end + 41, start)) { end = std.bytes.find_byte(p, end, p.len(), '\n') + 1 }
     }
+    let packed_from = loose.len()
+    let named = false
     while at < end {
         let e = std.bytes.find_byte(p, at, p.len(), '\n')
-        if p[at] != '#' && p[at] != '^' {
-            if e < at + 42 { fail Handoff { why: "packed-refs is damaged" } }
+        let is_ref = p[at] != '^' && p[at] != '#'
+        if !(if is_ref { e >= at + 47 && starts_with_at(p, at + 40, b" refs/") } else if p[at] == '^' { named && e == at + 41 } else { at == 0 && starts_with_at(p, 0, PACKED_HEAD) }) || e == p.len() { fail Handoff { why: "packed-refs is damaged" } }
+        named = is_ref
+        if is_ref {
             let name = try { std.text.from_utf8_slice(p[at + 41..e])? } catch { _ => fail Handoff { why: "a ref has an odd name" } }
             if !is_ref_name(name) { fail Handoff { why: "a ref has an odd name" } }
             loose.push(parse_ref(name, p[at..at + 40])?)
@@ -495,10 +526,12 @@ pub fn Refs.under(rs: Refs, start: str) -> Vec<Ref> needs { std.sys.Fs } fails {
     }
     let out: Vec<Ref> = []
     let last = ""
+    let before: u64 = 0
     for i in order {
         let r = loose[i]
-        // It does so even when it leads nowhere.
-        if r.name == last { continue }
+        // It does so even when it leads nowhere. What is packed twice counts twice.
+        let one_before = std.mem.replace(mut before, i)
+        if r.name == last { if one_before >= packed_from { fail Handoff { why: "packed-refs is damaged" } }; continue }
         last = r.name.clone()
         if !last.starts_with(start) { continue }
         let oid = r.oid
@@ -519,6 +552,7 @@ pub fn Refs.other_heads(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Hando
     let dirs: Vec<str> = [rs.common_dir.clone()]
     let names = [e.name.clone() for e in entries]
     names.sort()
+    names.retain { n => (try { std.sys.Fs.stat("${rs.common_dir}/worktrees/$n/gitdir")?.len } catch { std.sys.IoError { .. } => 0 }) > 0 }
     for n in names { dirs.push("${rs.common_dir}/worktrees/$n") }
     // Linked worktrees name their git directory in full, so the last parts are enough to tell.
     let one = Refs { git_dir: "", common_dir: rs.common_dir.clone(), packed: rs.packed.clone(), sorted: rs.sorted, long: rs.long, second_head: rs.second_head, head: .None, tip: .None }

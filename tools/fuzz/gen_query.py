@@ -336,7 +336,7 @@ class Maker:
         maybe(0.02, b"-s", b"--no-patch", b"--quiet")
         maybe(0.11 if limited else 0.08, lambda: [rng.choice([b"--since=", b"--since=", b"--after=", b"--until=", b"--before="]) + self.when()])
         maybe(0.02, lambda: [b"--since", self.when()], lambda: [b"--since-as-filter=" + self.when()], lambda: [b"--until", self.when(), b"--after=" + self.when()])
-        maybe(0.04, lambda: [b"--diff-filter=" + rng.choice([b"A", b"D", b"M", b"AM", b"R", b"d", b"C", b"T", b"a", b"AD", b"RC", b"mr", b"*", b"Z", b"X", b""])])
+        maybe(0.04, lambda: [b"--diff-filter=" + rng.choice([b"A", b"D", b"M", b"AM", b"R", b"d", b"C", b"T", b"a", b"AD", b"RC", b"mr", b"*", b"Z", b"X", b"", b"A*M", b"acdmrtuxb"])])
         maybe(0.05, lambda: [b"--author=" + rng.choice([person().split(b" <")[0] or b"x", b"example.com", b"bob", b"A U", b"^A", b"nobody", b"\\(Thor\\|Bob\\)"])])
         maybe(0.01, lambda: [b"--committer=" + person().split(b" <")[0]])
         maybe(0.05, lambda: [b"--grep=" + rng.choice([word(), b"Fix", b"^Add", b"fix", b"foo.*bar", b"WIP\\|Add", b"Signed-off-by"])])

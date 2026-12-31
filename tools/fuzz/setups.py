@@ -39,11 +39,47 @@ AHEAD_BELOW = history([([], -61, "a", "1"), ([0], 18, "a", "0"), ([0], -1, "b", 
 PARENTS_ALONE = history([([], -18, "f0", "0"), ([0], -2, "f1", "0"), ([0], -67, "f2", "0"), ([2, 0], -16, "f4", "0"), ([3, 1], 26, "f6", "0"), ([2], 29, "f12", "0"), ([4, 3], 6, "f13", "0"), ([6, 5], 32, "f16", "0"), ([7, 4], -84, "f17", "0"), ([8, 0], 17, "f24", "0")])
 
 
+# Commits made one by one: `ci NAME SECOND f g PARENT...` with these texts in two files, and `ca NAME SECOND SECOND PARENT...` with the dates of the author and the committer.
+BY_HAND = """git init -q -b main r; cd r
+ci() { local n=$1 d=$2; printf "$3" > f; printf "$4" > g; git add f g; shift 4; local p=; for x; do p="$p -p $x"; done; git tag $n $(GIT_AUTHOR_DATE="17000$d +0000" GIT_COMMITTER_DATE="17000$d +0000" git commit-tree $(git write-tree) $p -m $n); }
+ca() { local n=$1 a=$2 d=$3; shift 3; echo $n > f; git add f; local p=; for x; do p="$p -p $x"; done; git tag $n $(GIT_AUTHOR_DATE="$a +0000" GIT_COMMITTER_DATE="17000$d +0000" git commit-tree $(git write-tree) $p -m $n); }
+"""
+PACKED = "echo foo > a; git add .; c 1; git branch b; git pack-refs --all; x=$(git rev-parse HEAD); echo foo >> a; git add .; c 2; y=$(git rev-parse HEAD); p=.git/packed-refs; "
+
+
 def few(looks, numbers=(1, 2, 3, 9), more=" --oneline"):
     return [look + " -n%d" % n + more for look in looks for n in numbers]
 
 
 CASES = [
+    # What readers with fresh eyes found: the walk.
+    ("all parents of a merge that changes nothing", BY_HAND + "ci A 00000 a 1; ci S 00100 foo 1 A; ci M 00200 a 1 A S; ci T 00300 a 2 M; git commit-graph write --reachable --changed-paths", "r", ["-Sfoo --oneline --full-history T -- f", "-Sfoo --oneline --full-history --sparse T -- f"]),
+    ("commits that count though they change nothing", BY_HAND + "ci A 00000 foo 1; ci B 00100 foo 2 A; ci C 00200 foo 3 B; git commit-graph write --reachable --changed-paths", "r", ["-Sfoo --oneline --sparse --skip=2 C -- f", "-Sfoo --oneline --sparse --reverse -n2 C -- f"]),
+    ("a tag whose commit is read late", BY_HAND + "ci G0 00000 'a\\n' 1; ci G 00100 'b\\n' 1 G0; ci X 00150 'a\\nfoo\\n' 1 G0; ci P 00200 'c\\n' 1 G; ci A 00300 'd\\n' 1 P; ci B 00400 'b\\n' 1 X G; git tag -a -m v1 v1 P", "r",
+        ["-Sfoo --oneline %s -- f" % x for x in ("^A v1 B", "A..v1 B", "^A P B", "'^A' 'v1^{}' B", "^A v1~0 B", "^A --tags", "--not A --not --tags", "'v1^!' B")]),
+    ("a merge that git takes for a commit with one parent", BY_HAND + "ci A 00000 a 1; ci B 00100 b 1 A; ci M 00200 b foo A B", "r", ["-Sfoo --oneline %s --full-diff M -- f" % x for x in ("--sparse", "--show-pulls", "--first-parent --sparse")] + ["-S1 --format=%s --show-pulls --exit-code --reverse M -- f"]),
+    ("the name that a commit is reached from", BY_HAND + "ci X 00000 foo 1; ci b1 00100 foo 1 X; ci b2 00200 foo 1 X; git commit-graph write --reachable", "r", ["-Sfoo --oneline --source %s b2 b1" % x for x in ("--topo-order", "--graph", "", "--topo-order --first-parent")]),
+    ("an order by numbers", BY_HAND + "ca c0 1699999785 00000; ca c1 1699999794 00010; ca c5 1699999844 00050; ca c6 1700000110 00060 c1 c5; ca c7 1699999817 00070 c6 c0; ca c9 1699999952 00090; ca c12 1700000006 00120; ca c13 1700000293 00130 c12 c6 c1; git commit-graph write --reachable", "r",
+        ["-G. --format=%s --author-date-order --first-parent c9 c13 ^c7", "-G. --format=%s --author-date-order c9 c13 ^c7"]),
+    ("sides that part nowhere", BY_HAND + "ci x 00300 foo 1; ci y 00100 'foo\\nfoo' 1 x; ci z 00200 a foo", "r", ["-Sfoo --format=%s%m y...z x", "-Sfoo --left-right --oneline y...z x", "-Sfoo --left-right --oneline --reverse y...z x", "-Sfoo --format=%s%m --graph y...z x"]),
+    # Filters.
+    *[("a doubtful pattern and a mailmap" + how, BASE + MAILMAP + more, "r", ["-Sfoo --format=%%h %s --author=$'%s\nzz'" % (m, w) for m in ("", "--mailmap", "--no-mailmap") for w in ("a@example.com", "m@x")]) for how, more in (("", ""), (", which nobody wants", "git config log.mailmap false"))],
+    ("letters behind a star, and all letters", BASE, "r", ["-Sfoo --format=%s " + x for x in ("'--diff-filter=A*M'", "--diff-filter=A '--diff-filter=*M'", "--diff-filter=acdmrtuxb", "--diff-filter=acd --diff-filter=mrtuxb", "--diff-filter=Aa", "-n1 '--diff-filter=A*M'")]),
+    ("converted files, all files of a hit and a filter", BASE + "git config diff.up.textconv 'tr a-z A-Z <'; echo '*.c diff=up' > .git/info/attributes; echo one > a.c; git add .; c 5; echo foo >> a.c; echo x > new; git add .; c 6", "r",
+        ["-SFOO --pickaxe-all --diff-filter=%s %s --oneline" % (f, x) for f in "AMD" for x in ("--name-status", "--stat", "", "-p")]),
+    ("names that a whole patch is made for", BASE + "git config diff.x.xfuncname '('; echo 'a diff=x' > .git/info/attributes", "r", ["-Sfoo --oneline --raw -w", "-Sfoo --oneline --name-only -w --word-diff-regex='('", "-Sfoo --oneline --name-only -b"]),
+    ("a merge with too many files", BASE + "git config diff.renameLimit 1; printf 'one\\ntwo\\nthree\\n' > p; printf 'four\\nfive\\nsix\\n' > q; git add .; c 5; git checkout -q -b side; echo s > s; git add .; c 6; git checkout -q main; git rm -q p q; "
+        "printf 'one\\ntwo\\n3 foo\\n' > r; printf 'four\\nfive\\n6 foo\\n' > t; git add .; c 7; git merge -q --no-ff -m merge side", "r", ["-Sfoo -m --merges --oneline", "-Sfoo -m --oneline", "-Sfoo -m --oneline -n1", "-Snothing -m --merges"]),
+    # Refs.
+    ("a linked worktree that is none any more", BASE + "git worktree add -q --detach ../w; cd ../w; echo foo >> a; git add .; c 5; cd ../r; rm .git/worktrees/w/gitdir", "r", ["-Sfoo --all --format=%s", "-Sfoo --format=%s"]),
+    ("a branch that only a worktree has", BASE + "git worktree add -q --detach ../w; cd ../w; echo foo >> a; git add .; c 5; mkdir -p ../r/.git/worktrees/w/refs/heads ../r/.git/worktrees/w/refs/bisect; git rev-parse HEAD > ../r/.git/worktrees/w/refs/heads/odd; "
+        "git checkout -q --detach HEAD~2; git rev-parse HEAD~1 > ../r/.git/worktrees/w/refs/bisect/bad", "w", ["-Sfoo --all --format=%s%d", "-Sfoo --format=%s --decorate"]),
+    *[("packed refs with " + what, "git init -q -b main r; cd r; " + PACKED + how, "r", ["-Sfoo --format=%s%d", "-Sfoo --all --format=%s", "-Sfoo --format=%s b"]) for what, how in (
+        ("a remark", "echo '# a remark' >> $p"), ("another first line", "sed -i.old '1s/.*/# foo/' $p"), ("no first line", "sed -i.old 1d $p"), ("two ends for one tag", "echo ^$x >> $p; echo ^$x >> $p"), ("one name twice", "echo $y refs/heads/b >> $p"),
+        ("a HEAD", "echo $y HEAD >> $p"), ("an empty line", "echo >> $p; echo $y refs/heads/x >> $p"), ("a tab", "printf \"$y\\trefs/heads/x\\n\" >> $p"))],
+    ("a tag without a name", BASE + "t=$(printf 'object %s\\ntype commit\\n\\nm\\n' $(git rev-parse HEAD) | git hash-object --literally -t tag -w --stdin); echo $t > .git/refs/tags/t", "r", ["-Sfoo --format=%s%d", "-Sfoo --format=%s t", "-Sfoo --format=%s --all"]),
+    *[("a setting that git stops at", BASE + "git config core.%s maybe" % x, "r", ["-Sfoo --format=%s"]) for x in ("fsyncObjectFiles", "preferSymlinkRefs")],
+    ("a value that git stops at", BASE, "r", ["! -c core.fsyncObjectFiles=maybe log -Sfoo", "! -c core.preferSymlinkRefs=maybe log -Sfoo", "GIT_NO_LAZY_FETCH=maybe ! -Sfoo", "GIT_NO_LAZY_FETCH=1 ! -Sfoo"]),
     ("plain", BASE, "r", ["-Sfoo", "-Gfoo -- d", "-Sfoo --all --oneline"]),
     ("dot-bare", BASE + MAILMAP + "cd ..; git clone -q --bare r x/.bare; echo 'gitdir: ./.bare' > x/.git; mkdir -p x/d", "x", ["-Sfoo --format='%h %aN'"]),
     ("dot-bare, below", BASE + "cd ..; git clone -q --bare r x/.bare; echo 'gitdir: ./.bare' > x/.git; mkdir -p x/d", "x/d", ["-Sfoo -- a", "-Sfoo -- b"]),

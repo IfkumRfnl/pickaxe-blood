@@ -258,6 +258,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     q.cherry = picks || marks
     style.pluses = marks
     q.walk.sources = style.asks_source()
+    q.walk.backwards = q.reverse
     if q.drawing.on && style.has_marks() { fail Handoff { why: "a graph with other marks" } }
     q.shape.colours = style.colours.clone()
     q.shape.nul = style.nul
@@ -279,6 +280,10 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
         for a in q.wish.args { q.show_args.push(a.clone()) }
         if style.finds is .None && q.git_does.is_empty() { q.git_does = q.wish.args[0].clone() }
     }
+    // git takes a merge that is the same as one parent for a commit with that parent alone, and with these options it shows it all the same.
+    if (q.full_diff || q.shape.more.says) && (q.walk.sparse || q.walk.pulls) { fail Handoff { why: "merges that git has simplified are looked into" } }
+    // There git comes to parents that it knows no name for.
+    if q.walk.sources && q.walk.first_parent && q.walk.order != .Dates { fail Handoff { why: "the names from which commits are reached by first parents in another order" } }
     // Then the last commit that git looks at decides, and with these options whatever it has seen before that.
     if q.shape.more.says && (q.merges.is_wide() || !q.git_does.is_empty() || !q.wish.is_empty() || q.shape.picks() || q.shape.goes_by_content() || q.shape.more.external) { fail Handoff { why: "--exit-code together with an option that may drop hits" } }
     q.git_colours = q.git_does.is_empty() && q.shape.patch && q.shape.moved && q.shape.words == .None && style.colours.are_on()

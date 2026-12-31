@@ -189,7 +189,7 @@ def question(rng, n, *_):
     for _ in range(rng.choice([0, 0, 0, 1, 2])):
         more += rng.choice([["-i"], ["--no-renames"], ["-a"], ["--first-parent"], ["--skip=%d" % rng.randrange(4)], ["--name-status"], ["-p"], ["--no-textconv"], ["--pickaxe-regex"] if look[1] == "S" else ["-i"], ["--diff-filter=" + rng.choice("AMDR")], ["--reverse"]])
     if CROWDS:
-        more += rng.choice([[]] * 9 + [["-l%d" % rng.randint(1, 20)], ["-M"], ["--find-renames=%d" % rng.randint(20, 90)], ["--skip=%d" % rng.randint(1, 9)], ["--skip=%d" % rng.randint(1, 3)], ["--reverse"], ["--name-status"], ["--stat"], ["-p"], ["--raw", "-l0"]])
+        more += rng.choice([[]] * 9 + [["-m"], ["-m", "--merges"], ["-l%d" % rng.randint(1, 20)], ["-M"], ["--find-renames=%d" % rng.randint(20, 90)], ["--skip=%d" % rng.randint(1, 9)], ["--skip=%d" % rng.randint(1, 3)], ["--reverse"], ["--name-status"], ["--stat"], ["-p"], ["--raw", "-l0"]])
     if rng.random() < (0.7 if COPIES else 0.06):
         more += rng.choice(LIKENESS)
     if COPIES:

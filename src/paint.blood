@@ -108,6 +108,8 @@ pub fn Painter.new(q: Query, place: Place, packs: [str], homes: [u64]) -> Painte
     let (where, latin) = head_locale()
     let words: Vec<Words> = []
     if q.shape.patch && q.shape.words != .None { words.push(Words.new(place.config, q.shape, where)?) }
+    // To list names git makes the whole patch then, and stops at a pattern that it cannot read.
+    if q.shape.names_by_content() && (q.shape.words != .None || place.config.keys.any({ k => k.starts_with("diff.") && (k.ends_with("funcname") || k.ends_with("wordregex")) })) { fail Handoff { why: "patterns for a patch that is only made for its names" } }
     let hunker = Hunker.new()
     if q.shape.patch || q.shape.compares() { hunker.set_patterns(ignored_lines(q, Sizes.usual())?) }
     Painter {
@@ -455,6 +457,7 @@ priv fn module_line(oid: [u8]) -> std.bytes.Bytes {
 priv fn Painter.paint_converted(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x: Row, old_about: About, new_about: About, mut out: Painted) needs { std.sys.Fs } fails { NeedsGit } {
     let old_made = old_about.kind == AS_CONVERTED
     let new_made = new_about.kind == AS_CONVERTED
+    if !p.shape.takes(x.state) { return }
     if !p.shape.all || p.shape.patch {
         if (old_made && x.old_text == 0) || (new_made && x.new_text == 0) { fail NeedsGit { why: "a file that is converted" } }
         // A file that nobody converts may have moved to or from such a name.
@@ -472,7 +475,6 @@ priv fn Painter.paint_converted(mut p: Painter, mut r: Reader, st: Store, s: She
         if !p.shape.all && p.options.lines && binary { return }
         if a.len() > XDIFF_MAX_SIZE || b.len() > XDIFF_MAX_SIZE { fail NeedsGit { why: "a very large file" } }
         if !p.shape.all { if !p.is_hit(a, b, mut compared)? { return } }
-        if !p.shape.takes(x.state) { return }
         if p.shape.patch {
             if p.shape.modules && (x.old_mode == 0o160000 || x.new_mode == 0o160000) { fail NeedsGit { why: "a submodule is shown in another way" } }
             if p.shape.more.binary { fail NeedsGit { why: "a file that is converted and may be binary" } }

@@ -589,9 +589,15 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     while true {
         // The first few on this core alone: to wake the others would take longer.
         // Whoever wants all hits gets the first ones at once as well, where all of them take so long that a glance is nothing.
-        if asked || !endless || stretch || (question.limits.is_empty() && st.packed() >= st.sizes.vast) { l.begin(st, question.scope, stake, std.num.min(if asked { if endless && !question.limits.is_empty() { l.work() + st.sizes.glance } else { st.sizes.look } } else { std.u64.MAX }, stake.now(l.found(finder, shower), wanted)), wanted, limit - l.found(finder, shower), q.skip) }
-        watch.lap("first commits")
-        over = l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)?
+        let alone = if asked || !endless || stretch || (question.limits.is_empty() && st.packed() >= st.sizes.vast) { std.num.min(if asked { if endless && !question.limits.is_empty() { l.work() + st.sizes.glance } else { st.sizes.look } } else { std.u64.MAX }, stake.now(l.found(finder, shower), wanted)) } else { 0 }
+        // The very first hit is shown before the next is looked for.
+        for _ in 0..2 {
+            let found = l.found(finder, shower)
+            if alone > 0 { l.begin(st, question.scope, stake, alone, wanted, limit - found, found == 0, q.skip) }
+            watch.lap("first commits")
+            over = l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)?
+            if alone == 0 || over || l.stuck || found > 0 || l.found(finder, shower) == 0 { break }
+        }
         if over || l.stuck || asked || l.is_through() { break }
         // Nothing is left to ask when the last hit that is wanted only has to be painted.
         if l.waiting >= limit - l.found(finder, shower) { break }
@@ -703,13 +709,14 @@ priv fn Newest.room_to_the_end(mut l: Newest, w: Weight, percent: u64, skip: i64
 
 /// How many files are under the path limits at the first commit to start from, if they are few.
 priv fn files_within(mut r: Reader, st: Store, commits: LazyCommits, tips: [Tip], limits: PathSpec, few: u64) -> Option<u64> needs { std.sys.Fs } fails { Handoff } {
-    for t in tips { if t.flags == 0 { let (ids, all) = few_files(mut r, st, commits.tree(t.commit.to_u64()), limits, few)?; return if all { .Some(ids.len() / 20) } else { .None } } }
+    for t in tips { if (t.flags & ~BEHIND_TAG) == 0 { let (ids, all) = few_files(mut r, st, commits.tree(t.commit.to_u64()), limits, few)?; return if all { .Some(ids.len() / 20) } else { .None } } }
     .None
 }
 
-/// Settles commits one after the other on this core alone, until `alone` bytes have been unpacked or `need` hits are there.
-priv fn Newest.begin(mut l: Newest, st: Store, limits: PathSpec, stake: Stake, alone: u64, wanted: u64, need: u64, skip: i64) needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
-    while l.front.hits < need {
+/// Settles commits one after the other on this core alone, until `alone` bytes have been unpacked or `need` hits are there, or just
+/// `one` if that is asked for.
+priv fn Newest.begin(mut l: Newest, st: Store, limits: PathSpec, stake: Stake, alone: u64, wanted: u64, need: u64, one: bool, skip: i64) needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
+    while l.front.hits < (if one { 1 } else { need }) {
         let spent = l.work()
         if spent >= alone { break }
         l.fill(l.front.at + 1, alone, skip, .None)
@@ -757,7 +764,7 @@ priv fn Newest.go_on(
 /// The end of an answer: what git prints, or has to say. `.None` when it is not for us to tell after all.
 priv fn Newest.end(
     mut l: Newest, over: bool, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], finder: Finder, shower: Option<Shower>, mut shows: Shows, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
-) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
+) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     if !over && l.broken { return .None }
     // Nothing to show, but git should still get to complain about its options.
     let (none, any) = (l.hits.len() == 0, if l.queue.len() > 0 { l.queue[0] } else { NONE })
@@ -793,7 +800,7 @@ priv fn Newest.looks_beyond(mut l: Newest, skip: i64) -> bool needs { std.sys.Fs
 /// certain to the finder. True once there are enough.
 priv fn Newest.deliver(
     mut l: Newest, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut finder: Finder, mut shower: Option<Shower>, mut shows: Shows, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
-) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
+) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     if l.refusal is .Some(e) { fail Handoff { why: e.why.clone() } }
     finder.mind_rules(st, l.commits.files, place.repo)?
     if st.has_folded() && finder.lacks_rules(place.repo) {
