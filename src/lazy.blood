@@ -42,6 +42,8 @@ struct Scout {
 pub struct LazyCommits {
     st: view Store
     limits: view PathSpec
+    /// `--full-diff`: what is searched and shown of a commit is more than what the walk goes by.
+    wide: bool = false
     first_parent: bool
     /// Merges are compared with all their parents.
     every_parent: bool
@@ -1230,9 +1232,9 @@ priv fn LazyCommits.take_in(mut s: LazyCommits, d: TreeDiffs, done: [(u32, u32)]
     }
 }
 
-/// The files that a commit changes under the limits, if the walk had to find that out. Not so for a merge.
+/// The files that a commit changes under the limits, if the walk had to find that out and they are all that counts. Not so for a merge.
 pub fn LazyCommits.files_of(s: LazyCommits, c: u32) -> Option<TreeDiffs> {
-    if s.strays(c) { return .None }
+    if s.wide || s.strays(c) { return .None }
     let .Some((from, n)) = s.changed.get_cloned(c) else { return .None }
     let d = TreeDiffs.new()
     for i in from.to_u64()..(from + n).to_u64() {
