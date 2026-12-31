@@ -327,7 +327,8 @@ pub fn LazyCommits.read(mut s: LazyCommits, c: u64) needs { std.sys.Fs } fails {
 
 /// Takes in a commit that is not in the graph. `raw` holds its tree and its parents.
 priv fn LazyCommits.fill(mut s: LazyCommits, c: u64, date: i64, raw: [u8]) {
-    if (s.state[c] & CHECKED) != 0 { return }
+    // One that is in the graph after all has no place among the trees here. `read` takes it from there.
+    if (s.state[c] & CHECKED) != 0 || s.from[c] < OTHER { return }
     s.state[c] |= CHECKED
     let id = (s.from[c] & ~OTHER).to_u64()
     s.dates[c] = date
