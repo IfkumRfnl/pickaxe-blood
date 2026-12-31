@@ -198,9 +198,7 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
         leave_out_dates(mut graph, place.config)
         // Names beyond ASCII are not asked for in the filters here, but git does it, and has something to say about damaged ones.
         if question.limits.is_beyond_ascii() { for g in graph { if !g.filters_are_sound() { fail Handoff { why: FILTERS_DAMAGED } } } }
-        // The first look does not say how a commit was reached.
-        let ways = question.names.len() > 0 || (question.tip_flags.any({ f => (f & LEFT) != 0 }) && q.asks_the_way(place))
-        let looked = if again || ways || q.follows { Looked.Nothing } else { look_first(q, question, style, place, st, names, from, mut store, graph, possible, mut r, mut sink, mut known, mut shows)? }
+        let looked = if again || q.follows { Looked.Nothing } else { look_first(q, question, style, place, st, names, from, mut store, graph, possible, mut r, mut sink, mut known, mut shows)? }
         let answer: Option<u8> = .None
         if q.follows { answer = .Some(follow_file(q, question, style, place, st, names, from, graph, mut r, mut sink)?) }
         else if looked is .Done { code } { answer = .Some(code) } else {

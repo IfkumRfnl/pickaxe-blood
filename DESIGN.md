@@ -468,6 +468,29 @@ Ten random rows in each cell, on the machine of the benchmark. In rust, beside o
 
 **What it has found out is kept.** When the look gives up without an index, the search that goes on takes over which commits are hits and which are none, and looks at the others only. With an index it does not: that one writes down what it finds, and should not have holes.
 
+### Filters for messages, people and letters
+
+`--author`, `--committer`, `--grep` and `--diff-filter` used to be left to git, which was given all hits of the whole history. That is the right answer and the wrong amount of work: `-n3 --author=X` compared everything to print three commits, and where git had to read the hits again one commit with thousands of files in it was enough to give up and hand over the whole search after a second.
+
+**git reads a message before it compares anything,** and so does this program now (`src/messages.blood`). A commit that the filter leaves out is not compared, not counted by `-n` or `--skip`, and what is wrong with it is not mentioned.
+
+- **The rules are those of `commit_match` and `grep.c`,** brought down to this: of each field that is named one pattern has to be found in its line, up to the address and without the date; and in the lines of the message one of the `--grep`, or each of them with `--all-match`, or none with `--invert-grep`.
+- **Three answers and not two.** A message in an encoding that git would convert, a pattern of Perl, a line that locales read in different ways: there the filter says that it does not know, and git is asked about those commits alone, before any of them counts.
+- **People as the mailmap has them,** with what git does there: behind a line that it has changed it goes on one byte too far and may take the first lines of the message for a part of the header, and before 2.51 it stopped at the first person whom the mailmap leaves alone, so a committer counted by another name only if the author did.
+- **A sign for kelvin** is a `k` to a git that was built with the library of Perl, and none to others, when the case does not matter. Nobody can see from outside which one it is, so a line with such a letter is one that git is asked about.
+- **Messages are read while their commits are read.** Without a commit-graph each commit has to be unpacked anyway, and then the filter hears it on the spot. With one they are read ahead, a few at first and then more and more, on all cores.
+- **Where the filter leaves little to compare** the first look goes on to the end of the history: what that costs can be told from how many commits it has let through so far. With an index and all hits wanted, the hits are found first and their messages read afterwards, as there are fewer of those.
+
+**`--diff-filter`** is decided where a hit is painted (`Shape.takes`): git pairs the files that moved, looks for the text, and then asks for the letter, in this order, and a commit of which no file is left is no hit. Whether a commit can have files of the wanted kind at all is known from its list of changed files, so most are out before a file is unpacked. A `*` among the letters lets one file decide about all, and that stays with git.
+
+**In a terminal** git marks what the filter has found. For plain texts that is done here (`src/finds.blood`): the first place from the left, and the longest text where two begin together. For patterns with operators git prints the hits, which it is given.
+
+Three hits of `-Serror` in the TypeScript project, whose history has a commit with 9,709 files, git 2.98 on the machine of the benchmark, before and now:
+
+FILTER_TABLE
+
+**Git decides about the arguments first.** What stays with git can mostly be seen from the arguments alone. They are read once without any settings, before the repository is looked for, so such a search costs the start of this program and nothing else. To put git in our place (`exec`) would save a millisecond of waiting on Linux and macOS. The standard library has it as an unsafe service only, and Windows has nothing like it, so a git that takes over remains a child.
+
 **The other way goes on bit by bit.** It used to search all blocks that may hold the text before it judged one commit. Now, if that is more than 24 MB, or 4 MB when all hits are wanted, and more than 1 KB for each commit, each batch of commits searches the blocks with versions that it needs, together with those that these are described against. How many commits are in a batch depends on how much there is to read for each. For the hits of a search without a limit that costs next to nothing, as all blocks have to be read anyway, and the newest are printed after a tenth of the time.
 
 **`pickaxe -Sword | head -5`** is the same question, and the usual way to ask it for a coding agent. It has to end and not only to answer, because the shell waits for all programs of a pipeline.

@@ -733,9 +733,20 @@ priv fn Finder.leave_out(f: Finder, h: History, place: Place, q: Query, limits: 
 
 /// Searches a batch of commits and shows the hits, or collects them. True when no more are wanted.
 pub fn Finder.show_some(
-    mut f: Finder, mut h: History, mut index: Index, st: Store, q: Query, place: Place, limits: PathSpec, batch: [u32], workers: u64,
+    mut f: Finder, mut h: History, mut index: Index, st: Store, q: Query, place: Place, limits: PathSpec, all: [u32], workers: u64,
     mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut hits: Vec<u32>, mut watch: Stopwatch,
 ) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    // Of a common text there is more to read for each commit than its message. What the index does not know yet is searched all the same,
+    // so that it has no holes.
+    let heard: Vec<u32> = []
+    let sifts = f.sieve is .Some(_)
+    if sifts && f.pending.len() > 0 && !all.any({ c => h.done.byte(c.to_u64()) == 0 }) {
+        if std.mem.replace(mut f.sieve, .None) is .Some(s) { heard = s.choose(st, h, all, workers)?; f.sieve = .Some(move s) }
+        sifts = false
+        if heard.len() == 0 { return false }
+        watch.lap("messages")
+    }
+    let batch: [u32] = if heard.len() > 0 { heard } else { all }
     let known = [f.known.of(h.commits.id(c.to_u64())) for c in batch]
     if q.merges.is_wide() { index.rest(mut h, mut f.case.records, workers)?; f.settle_merges(h, st, q, place, limits, batch, mut known, workers)? }
     let some: Vec<u32> = []
@@ -757,7 +768,7 @@ pub fn Finder.show_some(
             f.doubtful = [c for c in found if asked.contains(c)]
         }
     }
-    if f.sieve is .Some(_) { f.sift(h, st, mut found, workers)? }
+    if sifts { f.sift(h, st, mut found, workers)? }
     f.complain(q, batch, found, q.max_count - (if shower is .Some(s) { s.shown } else { hits.len().to_i64() }))?
     let trouble = ""
     if f.doubtful.len() > 0 && q.git_does.is_empty() && q.max_count >= 0 && !q.reverse {

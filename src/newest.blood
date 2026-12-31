@@ -583,6 +583,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let within: Option<u64> = .None
     let over = false
     let short = false
+    let later = false
     let heard = false
     while true {
         // The first few on this core alone: to wake the others would take longer.
@@ -614,18 +615,21 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         // A stretch of the history whose commits are compared for less than the index costs. Where something is excluded, all of them are
         // known as soon as the first is.
         if stretch && question.limits.is_empty() { if weight is .Some(w) {
-            let there = w.price_of_all(1_000) / 100 * st.sizes.price
-            l.fill(l.front.at + there / EACH + 1, l.work() + there / 16, q.skip, .None)
-            if l.ended && !l.broken { if w.room_for(l.queue.len() - l.front.at, st.sizes.price) is .Some(room) {
+            // Where nothing is excluded each commit has to be read for that, and the first few hits of a common text are found before.
+            later = !endless && !l.walk.limited && stake.now(0, wanted) >= LEAST
+            if !later { if l.room_to_the_end(w, st.sizes.price, q.skip) is .Some(room) {
                 stake = Stake { base: std.num.max(stake.base, l.work() + room), most: stake.most, gap: stake.gap }
                 short = true
             } }
         } }
         // Where the messages leave little to compare, this look is the shorter way to the very end.
         if question.sieve is .Some(_) {
-            let there = if weight is .Some(w) { w.price_of_all(w.commits) / 100 * st.sizes.price } else { st.packed() }
+            let there = if weight is .Some(w) { (if question.limits.is_empty() { w.price_of_all(w.commits) } else { w.worth() }) / 100 * st.sizes.price } else { st.packed() }
             // Whoever reads the first few hits only has to wait longer for them than without it, on either way.
-            if endless { stake = Stake { base: std.num.max(stake.base, l.work() + there / 6), most: std.num.max(stake.most, there / 2), gap: stake.gap } }
+            // With a limit there is less to compare on the way to the hits than the weight of the text says, and git is there before the
+            // index is, unless this look goes on for as long as that takes, or half as long where it takes long.
+            let some = if endless { there / 6 } else { there / 2 + std.num.min(there / 2, st.sizes.bet * 2) }
+            stake = Stake { base: std.num.max(stake.base, l.work() + some), most: std.num.max(stake.most, there / 2), gap: stake.gap }
             if l.way_to_the_end(if weight is .Some(w) { w.commits } else { st.packed() / 10_000 }) <= there { stake = Stake { base: std.num.max(stake.base, l.work() + there * 3), most: stake.most, gap: stake.gap } }
         }
         // All hits: where the history is short the direct way is through before this look has found the first few in one file. And with
@@ -657,7 +661,13 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         l.commits.helpers = helpers
         match l.go_on(crew, stake, wanted, limit, most_hits, if helpers < most_helpers { helpers } else { std.u64.MAX }, q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? {
             .Wants => {},
-            .Over => { break },
+            .Over => {
+                if !later || l.stuck || l.broken { break }
+                later = false
+                let .Some(w) = known.weight else { break }
+                let .Some(room) = l.room_to_the_end(w, st.sizes.price, q.skip) else { break }
+                stake = Stake { base: std.num.max(stake.base, l.work() + room), most: stake.most, gap: stake.gap }
+            },
             .Complete => { crew.send_home(st); return if l.end(true, q, question, style, place, st, names, from, finder, shower, mut shows, mut r, mut sink, mut watch)? is .Some(code) { .Done { code } } else { .Nothing } },
             .Through => { crew.send_home(st); if l.end(false, q, question, style, place, st, names, from, finder, shower, mut shows, mut r, mut sink, mut watch)? is .Some(code) { return .Done { code } }; break },
         }
@@ -680,6 +690,14 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         return .Begun { start: Start { commits: commits.put_away(), walk: move walk, used, counted, shower: move shower, needed: finder.needed } }
     }
     .Nothing
+}
+
+/// Lists a stretch of the history, as far as that is worth it, and says what may be unpacked to compare all of it, if that costs less than the index.
+priv fn Newest.room_to_the_end(mut l: Newest, w: Weight, percent: u64, skip: i64) -> Option<u64> needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
+    let there = w.price_of_all(1_000) / 100 * percent
+    l.fill(l.front.at + there / EACH + 1, l.work() + there / 16, skip, .None)
+    if !l.ended || l.broken { return .None }
+    w.room_for(l.queue.len() - l.front.at, percent)
 }
 
 /// How many files are under the path limits at the first commit to start from, if they are few.
@@ -809,6 +827,7 @@ priv fn Newest.deliver(
     if list.len() == 0 { return false }
     if q.reverse { list.reverse(); at.reverse() }
     if q.git_does.is_empty() && shower is .None { shower = .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?) }
+    if l.walk.knows_ways() { tell_ways(mut shower, l.walk, list, question.names) }
     if q.walk.draws { if std.mem.replace(mut shower, .None) is .Some(s) { s.trail.follow(l.walk, list); shower = .Some(move s) } }
     let batch = [i.to_u32() for i in 0..list.len()]
     let over = false
