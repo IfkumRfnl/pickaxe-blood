@@ -80,7 +80,7 @@ pub fn Damage.new() -> Damage { Damage { counts: [], a: [], b: [], there: [] } }
 
 /// `a_text` and `b_text`: a carriage return in front of a line break is passed over.
 pub fn Damage.between(mut d: Damage, a: [u8], a_text: bool, b: [u8], b_text: bool) -> u64 {
-    if d.counts.len() == 0 { d.counts = Vec.filled(RENAME_HASHES, 0); d.there = Vec.filled(RENAME_HASHES, 0) }
+    if d.counts.len() == 0 { d.counts = hash_table(); d.there = hash_table() }
     // Whole lines that both begin or end with are kept, so only what is between them has to be cut up. The returns in those lines still
     // count for the size of the old file, and are in no piece.
     let common: (u64, u64) = if a_text == b_text { common_lines(a, b) } else { (0, 0) }

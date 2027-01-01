@@ -249,7 +249,7 @@ priv fn Newest.go_a_step(mut l: Newest, crew: Option<view Crew>) -> bool needs {
         l.ahead = l.steps + some
         l.commits.hire(std.tasks.Tasks.width())
         let before = l.commits.work()
-        l.reads_ahead = l.commits.read_on(c.to_u64(), some)
+        l.reads_ahead = l.commits.read_on(c.to_u64(), some, !l.walk.limited)
         // The messages have to be read on the way over the index as well.
         if l.commits.ear is .Some(_) { l.owed += l.commits.work() - before }
     }
@@ -683,7 +683,9 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let walk = Walk.start(commits, tips, read, o)
     walk.go_by(points, o)
     commits.begin(walk, o)
-    if graph.len() == 0 && question.sieve is .Some(_) { for k in 0..names.len() { commits.packs.push("${st.dirs[from[k]]}/pack/${names[k]}") } }
+    // All commits that are left are read before the first one is known then.
+    let excludes = walk.limited
+    if graph.len() == 0 && (excludes || question.sieve is .Some(_)) { for k in 0..names.len() { commits.packs.push("${st.dirs[from[k]]}/pack/${names[k]}") } }
     commits.every_parent = q.merges.is_wide()
     commits.wide = q.full_diff && !question.limits.is_empty()
     if (o.order != .Dates || o.lists()) && !commits.list_all(mut walk, question, o, way.is_empty() && !store.home.is_empty() && store.is_there(), !way.is_empty())? { return .Nothing }
@@ -700,8 +702,6 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         if q.shape.harder { p.limits = question.scope.clone() }
         looker.painter = .Some(move p)
     }
-    // All commits that are left are read before the first one is known then.
-    let excludes = walk.limited
     let l = Newest {
         commits: move commits, walk: move walk, options: o, queue: [], places: [], ranks: [], walked: false, cut_short: false, chunk: if question.limits.is_empty() { 8 } else { 1 }, refusal: .None, passed: 0, given: [], last: std.u64.MAX, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
         front: Front { state: [], at: 0, hits: 0 }, told: 0, waiting: 0, hits: [], looker: move looker,
