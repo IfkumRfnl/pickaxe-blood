@@ -6,7 +6,7 @@ const WHO_KNOWS: PerlReadings = PerlReadings { bytes: true, utf8: true }
 priv fn perl_says(pattern: [u8], line: [u8], fold: bool, readings: PerlReadings) -> RegexVerdict fails { RegexError } {
     let p = PerlPattern.new(pattern, fold, readings, 1 << 14)?
     let x = p.scratch()
-    let v = p.matches(mut x, line)
+    let v = if p.gets_through(mut x, line) { p.matches(mut x, line) } else { RegexVerdict.Unsure }
     // Where the match is says the same about whether there is one.
     let m = p.find(line, 0, false)
     assert m.verdict == v || m.verdict == .Unsure

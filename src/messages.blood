@@ -60,6 +60,10 @@ priv fn Sieve.is_in(s: Sieve, i: u64, mut x: SieveScratch, line: [u8]) -> RegexV
     if std.bytes.find(line, 0, line.len(), b"\xe2\x84\xaa") < line.len() || std.bytes.find(line, 0, line.len(), b"\xc5\xbf") < line.len() { .Unsure } else { .No }
 }
 
+/// Whether the library of Perl may give up at a line, and git with it. It looks at every line for most questions, and behind a match as well.
+@inline
+priv fn Sieve.stops_at(s: Sieve, i: u64, mut x: SieveScratch, line: [u8]) -> bool { let at = s.sought[i].at; !s.perls[at].gets_through(mut x.perls[at], line) }
+
 /// The filter, ready for use. Threads can share it, and each brings a `SieveScratch`.
 pub struct Sieve {
     priv sought: Vec<Sought>
@@ -218,10 +222,12 @@ priv fn Sieve.reads(s: Sieve, mut x: SieveScratch, text: [u8]) -> RegexVerdict {
         if body {
             let line = text[at..end]
             for i in 0..n {
-                if s.sought[i].field != .Message || x.found[i] == .Yes { continue }
+                if s.sought[i].field != .Message { continue }
+                if s.sought[i].perl && s.stops_at(i, mut x, line) { return .Unsure }
+                if x.found[i] == .Yes { continue }
                 x.found[i] = either(x.found[i], s.is_in(i, mut x, line))
-                // Then nothing else matters any more.
-                if s.inverted && x.found[i] == .Yes { return .No }
+                // Then nothing else matters any more, as long as git gets to the end.
+                if s.inverted && x.found[i] == .Yes && s.perls.len() == 0 { return .No }
             }
         } else if text[at] == 'a' || text[at] == 'c' {
             let field: Field = if starts_with_at(text, at, b"author ") { .Author } else if starts_with_at(text, at, b"committer ") { .Committer } else { .Message }
@@ -231,7 +237,11 @@ priv fn Sieve.reads(s: Sieve, mut x: SieveScratch, text: [u8]) -> RegexVerdict {
                 let to = end
                 while to > from + 1 && text[to - 1] != '>' { to -= 1 }
                 if to <= from + 1 { to = end }
-                for i in 0..n { if s.sought[i].field == field { x.found[i] = either(x.found[i], s.is_in(i, mut x, text[from..to])) } }
+                for i in 0..n {
+                    if s.sought[i].field != field { continue }
+                    if s.sought[i].perl && s.stops_at(i, mut x, text[from..to]) { return .Unsure }
+                    x.found[i] = either(x.found[i], s.is_in(i, mut x, text[from..to]))
+                }
             }
         }
         at = end + 1

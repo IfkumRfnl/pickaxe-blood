@@ -40,13 +40,15 @@ priv fn answer(d: [u8], pattern: [u8], fold: bool, mut out: std.bytes.Bytes) fai
         let line = d[at + 8..at + 8 + n]
         at += 8 + n
         for k in 0..3u64 {
-            out.push_str(match all[k].matches(mut tables[k], line) { .Yes => "1 ", .No => "0 ", .Unsure => "? " })
+            out.push_str(match matches(all[k], mut tables[k], line) { .Yes => "1 ", .No => "0 ", .Unsure => "? " })
             push_match(mut out, all[k].find(line, 0, false))
             push_match(mut out, all[k].find(line, from, true))
         }
         out.push_byte('\n')
     }
 }
+
+priv fn matches(p: pickaxe.PerlPattern, mut x: pickaxe.PerlScratch, line: [u8]) -> pickaxe.RegexVerdict { if p.gets_through(mut x, line) { p.matches(mut x, line) } else { .Unsure } }
 
 priv fn push_match(mut out: std.bytes.Bytes, m: pickaxe.RegexMatch) {
     match m.verdict {
@@ -76,7 +78,7 @@ priv fn time(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys
         let (yes, unsure, total, at) = (0u64, 0u64, 0u64, 0u64)
         while at < text.len() {
             let end = std.bytes.find_byte(text, at, text.len(), '\n')
-            match re.matches(mut tables, text.view_of()[at..end]) { .Yes => { yes += 1 }, .Unsure => { unsure += 1 }, .No => {} }
+            match matches(re, mut tables, text.view_of()[at..end]) { .Yes => { yes += 1 }, .Unsure => { unsure += 1 }, .No => {} }
             total += 1
             at = end + 1
         }

@@ -135,6 +135,9 @@ pub struct Sink {
     /// How much of git's stderr has been printed while hits were, and how much of what comes next, see `start_over`.
     complained: u64 = 0
     hushed: u64 = 0
+    /// A pager reads both. Or nobody does, and the terminal gets every line of git as soon as it is there.
+    joined: bool = false
+    bare: bool = false
     /// For `--exit-code`.
     told: Told = Told {}
 }
@@ -202,7 +205,14 @@ pub fn write_failure(kind: std.sys.IoKind) -> str {
     "fatal: write failure on 'stdout': $why"
 }
 
-/// Prints what git would have said on stderr about the next hit, behind all those before it.
+/// Makes sure that what git would say on stderr about the next hit can stand behind all those before it. False when nobody reads any more.
+pub fn Sink.make_way(mut s: Sink) -> bool needs { std.sys.Stdio } fails { Handoff } {
+    if s.bare && !s.started { fail Handoff { why: "git has a complaint between two lines of a hit" } }
+    if !s.joined { s.flush() }
+    !s.closed
+}
+
+/// Prints it.
 pub fn Sink.complain(mut s: Sink, text: [u8]) needs { std.sys.Stdio } {
     let skip = std.num.min(s.hushed, text.len())
     s.hushed -= skip
@@ -2009,7 +2019,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         let nobody: [u8] = []
         let seals = s.seals_of(place, st, h, hits[n..], if q.max_count < 0 || q.reverse { std.u64.MAX } else { (q.max_count - s.shown + 1).to_u64() }, r.data[slot])?
         let complains = seals.len() > 0 && !seals[0].errors.is_empty()
-        if complains { sink.flush(); if sink.closed { return true } }
+        if complains { if !sink.make_way()? { return true }; if sink.joined { sink.out.push_bytes(seals[0].errors); complains = false } }
         let parent = if n < painted.len() { painted[n].parent } else { 0 }
         let one = Commit {
             oid, raw: r.data[slot], parents, oid_short: if short == 40 { 0 } else { short }, tree_short: if tree_short == 40 { 0 } else { tree_short },
@@ -2051,7 +2061,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             for o in painted[n].others {
                 // The same merge once more, for the next parent.
                 table.clear()
-                if complains { sink.flush(); if sink.closed { return true }; sink.complain(seals[0].errors) }
+                if sink.joined { if seals.len() > 0 { sink.out.push_bytes(seals[0].errors) } } else if complains { if !sink.make_way()? { return true }; sink.complain(seals[0].errors) }
                 try {
                     if q.shape.stat { o.stats.print(q.shape, s.columns, mut table)? }
                     s.printer.commit(s.format, Commit { from: h.parent_id(k, o.parent - 1), from_short: s.short_of(st, h.parent_id(k, o.parent - 1)), joined: false, ..one }, s.people, q.shape.shows(), q.shape.stat && q.shape.patch, mut sink.out)?

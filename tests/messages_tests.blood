@@ -61,6 +61,14 @@ test "messages: the four ways to read a pattern" {
     assert is_refused(["--grep=["]) && is_refused(["--grep=a\nb"])
 }
 
+test "messages: git stops at a line that is too much for the library of Perl, also behind a match" {
+    let long = "ab".repeat(900)
+    for a in ["--all-match", "--invert-grep"] {
+        assert asked(["-P", "--grep=(a|b)*", a.clone()], "${HEADER}\na\n$long\n")? == .Unsure
+        assert asked(["-P", "--grep=(a|b)*", a.clone()], "${HEADER}\na\nb\n")? == (if a == "--all-match" { .Yes } else { .No })
+    }
+}
+
 test "messages: the letters that a library of Perl takes for k and s" {
     assert asked(["--grep=mask", "-i"], "${HEADER}\nma\u{17f}k\n")? == .Unsure && asked(["--grep=mask", "-i"], "${HEADER}\nmas\u{212a}\n")? == .Unsure
     assert asked(["--grep=mask", "-i"], "${HEADER}\nMASK \u{e9}\n")? == .Yes && asked(["--grep=mask", "-i"], "${HEADER}\nma \u{e9} sk\n")? == .No

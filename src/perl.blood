@@ -215,11 +215,27 @@ priv fn PerlProgram.column(p: PerlProgram, line: [u8], at: u64) -> (u64, u64) {
     if column == 0 { rx_wide_column(p.re, line, at) } else { (column, 1) }
 }
 
-/// Whether the line has a match.
+/// Whether the line has to be read in more than one way.
+@inline
+priv fn PerlPattern.is_odd(p: PerlPattern, line: [u8]) -> bool { p.wide || p.odd.find_first(line, 0) is .Some(_) }
+
+/// Whether the library certainly gets through this line. At one that is too much for it git stops, and some versions do so at one that is
+/// no UTF-8, whatever the lines before it say.
+pub fn PerlPattern.gets_through(p: PerlPattern, mut x: PerlScratch, line: [u8]) -> bool {
+    if !p.is_odd(line) { return line.len() <= p.safe || p.is_done(p.plain, line) }
+    let .Some(ways) = p.ways(line) else { return false }
+    if line.len() <= p.safe { return true }
+    for way in ways {
+        let i = p.other(mut x, way)
+        let .Some(m) = x.others[i].program else { return false }
+        if !p.is_done(m, line) { return false }
+    }
+    true
+}
+
+/// Whether a line that it gets through has a match.
 pub fn PerlPattern.matches(p: PerlPattern, mut x: PerlScratch, line: [u8]) -> RegexVerdict {
-    if p.wide || p.odd.find_first(line, 0) is .Some(_) { return p.settle(mut x, line) }
-    if line.len() > p.safe && !p.is_done(p.plain, line) { return .Unsure }
-    p.plain.re.matches(mut x.plain, line)
+    if p.is_odd(line) { p.settle(mut x, line) } else { p.plain.re.matches(mut x.plain, line) }
 }
 
 priv fn has_text(line: [u8], text: [u8]) -> bool { std.bytes.find(line, 0, line.len(), text) < line.len() }
@@ -272,7 +288,6 @@ priv fn PerlPattern.settle(p: PerlPattern, mut x: PerlScratch, line: [u8]) -> Re
     for k in 0..ways.len() {
         let i = p.other(mut x, ways[k])
         let .Some(m) = x.others[i].program else { return .Unsure }
-        if line.len() > p.safe && !p.is_done(m, line) { return .Unsure }
         let v = m.re.matches(mut x.others[i].tables, line)
         if v == .Unsure || k > 0 && v != first { return .Unsure }
         first = v
