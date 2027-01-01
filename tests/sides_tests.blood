@@ -1,0 +1,125 @@
+/// How commits hang together. `tools/fuzz/walks.py --sides` compares whole answers.
+namespace pickaxe
+
+/// Goes to the end of a walk that names some commits for `--ancestry-path`.
+priv fn led(t: Toy, tips: [Tip], points: [(u32, bool)], o: WalkOptions) -> Walk {
+    let w = Walk.start(t, tips, [], o)
+    w.go_by(points, o)
+    while w.step(t, o) {}
+    w
+}
+
+priv fn all_of(n: u64) -> Vec<u32> { [i.to_u32() for i in 0..n] }
+
+priv const OUT: u8 = UNINTERESTING | BOTTOM
+
+test "way: what leads to an excluded commit, and nothing that only came in beside it" {
+    // 0 - 1 - 3 - 5, and 2 - 4 beside it from another beginning.
+    let t = toy([[], [0], [], [1], [2], [3, 4]], [1, 2, 3, 4, 5, 6], [])
+    let o = WalkOptions { limited: true, whole: true, onward: true, from_bottoms: true }
+    let tips = [Tip { commit: 1, flags: OUT }, Tip { commit: 5, flags: 0 }]
+    assert led(t, tips, [], o).out == [5u32, 3]
+    // With a commit: what comes from there and what leads to it.
+    let named = WalkOptions { limited: true, whole: true, onward: true }
+    assert led(t, tips, [(4, true)], named).out == [5u32, 4, 2]
+    // When it is a tag that names 4, git marks the tag and not the commit. So what lies behind 4 does not count.
+    assert led(t, tips, [(4, false)], named).out == [5u32, 4]
+}
+
+test "children: the one that was listed last comes first" {
+    let t = toy([[], [0], [0], [0], [1, 2, 3]], [1, 2, 3, 4, 5], [])
+    let w = led(t, [Tip { commit: 4, flags: 0 }], [], WalkOptions { limited: true, children: true, kin: true })
+    assert w.out == [4u32, 3, 2, 1, 0]
+    assert w.sides.kids.of(0) == [1u32, 2, 3]
+    assert w.sides.kids.of(3) == [4u32]
+    assert w.sides.kids.of(4).len() == 0
+}
+
+test "edge: the parents that are not shown, by what was shown until the walk ended" {
+    let t = toy([[], [0], [1], [1], [2, 3], [4]], [1, 2, 3, 4, 5, 6], [])
+    let o = WalkOptions { edge: true }
+    let w = led(t, [Tip { commit: 1, flags: OUT }, Tip { commit: 5, flags: 0 }], [], o)
+    assert w.out == [5u32, 4, 3, 2]
+    w.close(t, o, all_of(4), 4)
+    assert w.sides.tail == [1u32]
+    // A walk that ends at the second hit has more of them, and the one that git found last comes first.
+    let short = led(t, [Tip { commit: 5, flags: 0 }], [], o)
+    short.close(t, o, [0, 1], 2)
+    assert short.sides.tail == [3u32, 2] && short.out == [5u32, 4]
+    // With --skip=1 nobody has seen the first one. And no commit comes before its child here either.
+    let later = led(t, [Tip { commit: 5, flags: 0 }], [], o)
+    later.close(t, o, [1, 2], 3)
+    assert later.sides.tail == [2u32, 1]
+}
+
+test "edge: what stands on the side that nobody wants counts as shown" {
+    // 1 is on the left, 2 on the right, and 3 merges both.
+    let t = toy([[], [0], [0], [1, 2]], [1, 2, 3, 4], [])
+    let o = WalkOptions { limited: true, edge: true, right_only: true }
+    let w = led(t, [Tip { commit: 0, flags: OUT }, Tip { commit: 1, flags: LEFT }, Tip { commit: 3, flags: 0 }], [], o)
+    assert w.out == [3u32, 2]
+    w.close(t, o, all_of(2), 2)
+    assert w.sides.tail == [0u32]
+}
+
+/// What is left of a history with `--simplify-merges`, from the last commit on. Each commit has its parents, and with each of these whether it
+/// has the same files. The first one has none at all.
+priv fn tied(commits: [Vec<(u32, bool)>]) -> Vec<u8> needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+    let signals = std.sync.Shared.new(Signals.new())
+    let st = Store.new([], [], Sizes.usual(), signals)
+    let all = PathSpec.none()
+    let s = LazyCommits.new(st, all, false, [], .None, std.u64.MAX, 1)
+    s.prunes = true
+    let x = Scout.new(1)
+    for i in 0..commits.len() {
+        let raw: Vec<u8> = Vec.filled(20, 1)
+        for p in commits[i] { for _ in 0u64..20 { raw.push(p.0.to_u8()) } }
+        let id: Vec<u8> = Vec.filled(20, i.to_u8())
+        x.note(id, (1000 + i).to_i64(), raw)
+    }
+    let notes = std.mem.take(mut x.commits)
+    s.take_notes(notes)
+    let last: u32 = 0
+    for i in 0..commits.len() {
+        let id: Vec<u8> = Vec.filled(20, i.to_u8())
+        last = s.name(id, 0)
+        if i == 0 { s.note_same(last.to_u64(), 0) }
+        for n in 0..commits[i].len() { if commits[i][n].1 { s.note_same(last.to_u64(), n) } }
+    }
+    let o = WalkOptions { limited: true, whole: true, ties: true, kin: true, order: .Lines, version: 2_098 }
+    let w = Walk.start(s, [Tip { commit: last, flags: 0 }], [], o)
+    let got = try { while w.step(s, o) { let _ = s.next(mut w, o)? }; "" } catch { Handoff { why } => why.clone() }
+    let out = [s.id(c.to_u64())[0] for c in w.out]
+    std.sync.Shared.release(move signals)
+    if !got.is_empty() { fail Handoff { why: got } }
+    out
+}
+
+test "merges: a side that changed nothing makes no merge" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        // 3 comes from 1 and is the same. So 4 has nothing but 2, which it is the same as, and is left out itself.
+        assert tied([[], [(0, false)], [(1, false)], [(1, true)], [(2, true), (3, false)]])? == [2u8, 1]
+        // Had it changed something, both sides and the merge would stay.
+        assert tied([[], [(0, false)], [(1, false)], [(1, false)], [(2, false), (3, false)]])? == [4u8, 3, 2, 1]
+    }
+}
+
+test "merges: one that took the older version is shown with both parents" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        // 3 merges 2 into 1 and keeps what 1 had, although 1 is an ancestor of 2.
+        assert tied([[], [(0, false)], [(1, false)], [(1, true), (2, false)]])? == [3u8, 2, 1]
+    }
+}
+
+test "edge: nobody guesses what git reads when it shows a commit" {
+    // 3 merges 2 into 0, which has none of the files and gives way to 2. With --first-parent git has not read that one when its walk is over,
+    // and does so to compare 3 with it.
+    let t = toy([[], [], [1], [0, 2]], [1, 2, 3, 4], [0, 5, 6, 7])
+    for first_parent in [true, false] {
+        let o = WalkOptions { limited: true, edge: true, kin: true, whole: true, first_parent }
+        let w = led(t, [Tip { commit: 3, flags: 0 }], [], o)
+        w.close(t, o, [0], 1)
+        w.doubt_the_edge(t, o, [0])
+        assert w.is_unsure() == first_parent
+    }
+}

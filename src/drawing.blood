@@ -30,13 +30,32 @@ pub struct DrawingStyle {
 
 const USUAL_LINES: [str; 12] = ["\x1b[31m", "\x1b[32m", "\x1b[33m", "\x1b[34m", "\x1b[35m", "\x1b[36m", "\x1b[1;31m", "\x1b[1;32m", "\x1b[1;33m", "\x1b[1;34m", "\x1b[1;35m", "\x1b[1;36m"]
 
-/// The commits of a walk, as far as the graph has to know them.
-pub struct Rows { commits: Vec<u32>, ends: Vec<u32>, parents: Vec<u32>, marks: Vec<u8> }
+/// The commits of a walk, as far as the graph has to know them. `edge`: how many of them come before those of `--boundary`.
+pub struct Rows { commits: Vec<u32>, ends: Vec<u32>, parents: Vec<u32>, marks: Vec<u8>, edge: u64 }
 
-pub fn Rows.new() -> Rows { Rows { commits: [], ends: [], parents: [], marks: [] } }
+pub fn Rows.new() -> Rows { Rows { commits: [], ends: [], parents: [], marks: [], edge: std.u64.MAX } }
+
+/// Lets the walk end behind the first `n` commits, with those at the edge.
+priv fn Rows.end_with(mut r: Rows, n: u64, x: Sides) {
+    r.edge = n
+    r.cut(n)
+    let first = r.parents.len().to_u32()
+    for i in 0..x.tail.len() { r.commits.push(x.tail[i]); r.ends.push(first + x.ends[i]) }
+    for k in 0..x.parents.len() { r.parents.push(x.parents[k]); r.marks.push(x.marks[k]) }
+}
+
+priv fn Rows.cut(mut r: Rows, n: u64) {
+    if r.commits.len() <= n { return }
+    r.commits.truncate(n)
+    r.ends.truncate(n)
+    let to = if n == 0 { 0 } else { r.ends[n - 1].to_u64() }
+    r.parents.truncate(to)
+    r.marks.truncate(to)
+}
 
 /// Takes in what a walk has shown since the last time: `out` is all so far.
 priv fn Rows.follow(mut r: Rows, out: [u32], kin: Kin) {
+    r.cut(out.len())
     let have = r.commits.len()
     // More may be known by now about the parents of the last two.
     if have >= 1 { for k in (if have >= 3 { r.ends[have - 3].to_u64() } else { 0 })..r.parents.len() { r.marks[k] = kin.marks[k] } }
@@ -46,6 +65,7 @@ priv fn Rows.follow(mut r: Rows, out: [u32], kin: Kin) {
 
 /// Whether there is no line down from a commit, as far as git can say when it knows `ahead` commits behind it.
 priv fn Rows.is_root(r: Rows, i: u64, ahead: u64) -> bool {
+    if i >= r.edge { return false }
     for k in (if i == 0 { 0 } else { r.ends[i - 1].to_u64() })..r.ends[i].to_u64() { if (r.marks[k] >> (ahead * 2).to_u8()) & 3 == COMES { return false } }
     true
 }
@@ -72,6 +92,7 @@ pub struct Drawing {
     /// Which commit this is about, by number, and those that it has lines to.
     commit: u32
     parents: Vec<u32>
+    at_edge: bool
     /// How many commits it has taken in.
     at: u64
     width: u64
@@ -104,7 +125,7 @@ pub struct Drawing {
 pub fn Drawing.new(move style: DrawingStyle) -> Drawing {
     let (kinds, skip) = (style.kinds, style.skip)
     Drawing {
-        style: move style, commit: NONE, parents: [], at: skip, width: 0, row: 0, stage: .Padding, before: .Padding, column: 0, column_before: 0, layout: 0, added: 0, added_before: 0,
+        style: move style, commit: NONE, parents: [], at_edge: false, at: skip, width: 0, row: 0, stage: .Padding, before: .Padding, column: 0, column_before: 0, layout: 0, added: 0, added_before: 0,
         lanes: [], next: [], mapping: [], old: [], mapped: 0, colour: kinds - 1, is_root: false, depth: 0, cascades: false, had_lane: false, open: false,
     }
 }
@@ -211,6 +232,7 @@ priv fn Drawing.needs_room(g: Drawing) -> bool { g.parents.len() >= 3 && g.colum
 priv fn Drawing.update(mut g: Drawing, rows: Rows, i: u64, wants: u64) {
     let ahead = std.num.min(rows.commits.len() - 1 - i, wants)
     g.commit = rows.commits[i]
+    g.at_edge = i >= rows.edge
     rows.lines_of(i, wants, g.style.first_parent, mut g.parents)
     g.column_before = g.column
     g.take_columns()
@@ -296,7 +318,7 @@ priv fn Drawing.draw_commit(mut g: Drawing, mut s: Stroke) {
                 s.blanks(room)
                 g.width += room
             }
-            s.text("*")
+            s.text(if g.at_edge { "o" } else { "*" })
             if g.cuts(i) { s.blanks(1); break }
             if g.parents.len() > 2 { g.draw_octopus(mut s) }
         } else if g.cuts(i) { s.text("~ "); seen = true; break }
@@ -505,6 +527,16 @@ pub fn Query.order_option(mut q: Query, a: str, mut style: Style) -> bool fails 
     if a == "--show-pulls" { q.walk.pulls = true; return true }
     if a == "--dense" { q.walk.sparse = false; return true }
     if a == "--parents" { q.walk.kin = true; style.kin = true; return true }
+    if a == "--children" { q.walk.children = true; style.kids = true; return true }
+    if a == "--boundary" { q.walk.edge = true; return true }
+    if a == "--ancestry-path" { q.walk.onward = true; q.walk.from_bottoms = true; q.walk.whole = true; return true }
+    if a.starts_with("--ancestry-path=") { q.walk.onward = true; q.walk.whole = true; q.waypoints.push(a[16..].clone()); return true }
+    if a == "--simplify-merges" || a == "--simplify-by-decoration" {
+        q.walk.ties = true
+        q.walk.whole = true
+        if a == "--simplify-by-decoration" { q.walk.labels = true }
+        return true
+    }
     if a == "--graph" { q.drawing.on = true; q.drawing.asked_last = false; return true }
     if a == "--no-graph" {
         // git throws the graph away and asks it for its lines all the same.
@@ -530,6 +562,9 @@ pub fn Query.order_option(mut q: Query, a: str, mut style: Style) -> bool fails 
 /// After the last option.
 pub fn Query.settle_order(mut q: Query) fails { Handoff } {
     let d = q.drawing
+    if q.walk.children && (q.walk.kin || d.on || q.walk.ties) { fail Handoff { why: "--children together with options that are about parents" } }
+    if q.walk.children || q.walk.ties { q.walk.kin = true }
+    if q.walk.ties && q.walk.order == .Dates { q.walk.order = .Lines }
     if (d.asked && q.shape.version < 2_056) || (d.limited && q.shape.version < 2_055) { fail Handoff { why: "this git has no such option" } }
     if !d.on && (d.asked || d.lanes > 0) { fail Handoff { why: "an option of --graph without it" } }
     if d.on {
@@ -541,9 +576,22 @@ pub fn Query.settle_order(mut q: Query) fails { Handoff } {
         if q.skip > 0 && q.walk.first_parent { fail Handoff { why: "a graph of first parents that does not begin with the first commit" } }
         if q.shape.nul && q.shape.shows() { fail Handoff { why: "a graph beside names with a NUL" } }
     }
+    if q.walk.edge {
+        // git would not know that these stand at the edge.
+        if !q.git_does.is_empty() || q.git_colours { fail Handoff { why: "git has to print commits at the edge" } }
+        if q.shape.more.says || q.walk.sources { fail Handoff { why: "--boundary together with --exit-code or names" } }
+        if d.on && q.shape.version >= 2_056 && q.max_count > 0 {
+            // For a graph git fetches two commits ahead. It takes that for the end of the walk once there are as many as are wanted, whether
+            // they are hits or not, and does not go on when it turns out that they are none.
+            if q.max_count < 3 { fail Handoff { why: "a graph with --boundary and no more than two commits" } }
+            q.beyond = 2
+            q.max_count -= 2
+        }
+    }
     if !q.walk.kin { return }
-    // Who a parent is, and whether there is a line to it, depends on the messages of all commits then.
-    if !q.wish.is_empty() { fail Handoff { why: "other parents or a graph together with a filter for messages" } }
+    // Who a parent is, and whether there is a line to it, depends on the messages of all commits then. But where the whole list is there
+    // before the first is shown, no order depends on it.
+    if !q.wish.is_empty() && (q.walk.draws || !q.walk.lists()) { fail Handoff { why: "other parents or a graph together with a filter for messages" } }
     if !q.git_does.is_empty() || q.git_colours { fail Handoff { why: "git has to print a part of a graph, or parents" } }
     if q.full_diff { fail Handoff { why: "--full-diff with other parents" } }
     // The files that may have been copied are those of the parent that it has here, and the look knows those of the one it was made from.
@@ -573,14 +621,33 @@ pub fn DrawingStyle.of(q: Query, c: Config) -> DrawingStyle fails { Handoff } {
 
 /// The rows of a graph so far, and what is to be known about the hits: which row each is, by its number in the history, and who its
 /// parents are where the history says something else. `idle`: commits that are shown although nothing in them differs from the parent that they are compared with.
-pub struct Trail { drawing: Drawing, rows: Rows, row_of: Vec<u32>, heirs: Map<u32, Vec<u32>>, idle: Set<u32> }
+/// `edge`: those of `--boundary`. `kids`: for `--children`, by the same numbers, or by their place in `kid_ids` if that is not empty.
+pub struct Trail { drawing: Drawing, rows: Rows, row_of: Vec<u32>, heirs: Map<u32, Vec<u32>>, idle: Set<u32>, edge: Set<u32>, kids: Kids, kid_ids: Vec<u8> }
 
-pub fn Trail.new(move style: DrawingStyle) -> Trail { Trail { drawing: Drawing.new(move style), rows: Rows.new(), row_of: [], heirs: Map.new(), idle: Set.new() } }
+pub fn Trail.new(move style: DrawingStyle) -> Trail { Trail { drawing: Drawing.new(move style), rows: Rows.new(), row_of: [], heirs: Map.new(), idle: Set.new(), edge: Set.new(), kids: Kids.new(), kid_ids: [] } }
+
+/// The commits at the edge, for the history that `take_all` has seen.
+pub fn Trail.end_rows(mut t: Trail, w: Walk) {
+    if !t.drawing.style.on { return }
+    t.rows.end_with(w.out.len(), w.sides)
+    t.row_of = [if x == 0 { NONE } else { x - 1 } for x in w.kin.spot]
+}
+
+/// The ids of the children of a commit, for a search that knows few commits by their numbers.
+pub fn Trail.name_kids(mut t: Trail, s: LazyCommits, w: Walk, list: [u32]) {
+    t.kids = Kids.new()
+    t.kid_ids.clear()
+    for c in list {
+        for k in w.sides.kids.of(c.to_u64()) { t.kids.list.push((t.kid_ids.len() / 20).to_u32()); t.kid_ids.push_bytes(s.id(k.to_u64())) }
+        t.kids.ends.push(t.kids.list.len().to_u32())
+    }
+}
 
 /// Takes in how far a walk has come. `list`: the hits are numbered by their place in it.
 pub fn Trail.follow(mut t: Trail, w: Walk, list: [u32]) {
     if !t.drawing.style.on { return }
     t.rows.follow(w.out, w.kin)
+    if w.sides.closed { t.rows.end_with(w.out.len(), w.sides) }
     t.row_of = [w.kin.spot[c.to_u64()] - 1 for c in list]
 }
 

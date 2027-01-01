@@ -31,8 +31,7 @@ pub enum Frontier {
 pub fn Frontier.of(version: u64) -> Frontier { if version < 2_055 { .AllStale } else if version == 2_055 { .LastFresh } else { .SideDone } }
 
 /// The way down from one commit and some others.
-struct Fork {
-    s: LazyCommits
+pub struct Fork {
     descent: Frontier
     /// What the commit-graph has: a number for each commit, and whether that is a date.
     numbered: bool
@@ -48,22 +47,42 @@ struct Fork {
     of_a: u64
     of_b: u64
     of_both: u64
+    /// Those that have been painted since the last wash.
+    painted: Vec<u32>
+    /// Nobody asks later which commits were read on the way. Then it stops with `READS_ON` after `most` that were not known, at `wanted`, so
+    /// that others can read ahead for it.
+    free: bool
+    unread: u64
+    most: u64
+    wanted: u32
 }
 
+pub const READS_ON: str = "there are many commits to read"
+
 /// `dated`: git may use the dates in the commit-graph as numbers.
-priv fn Fork.new(move s: LazyCommits, descent: Frontier, dated: bool) -> Fork {
+pub fn Fork.new(s: LazyCommits, descent: Frontier, dated: bool) -> Fork {
     let top = s.layers.len()
     let numbered = top > 0 && s.layers[top - 1].count > 0 && s.layers[top - 1].level(0) != 0
     let all = dated && top > 0 && !s.layers.any({ g => g.offsets == 0 })
-    Fork { s: move s, descent, numbered, dated: all, flags: [], queue: std.BinaryHeap.new(), came: 0, last: NONE, waits: [], fresh: 0, of_a: 0, of_b: 0, of_both: 0 }
+    Fork { descent, numbered, dated: all, flags: [], queue: std.BinaryHeap.new(), came: 0, last: NONE, waits: [], fresh: 0, of_a: 0, of_b: 0, of_both: 0, painted: [], free: false, unread: 0, most: 0, wanted: NONE }
 }
 
-priv fn Fork.make_room(mut f: Fork) { while f.flags.len() < f.s.size() { f.flags.push(0); f.waits.push(0) } }
+pub fn Fork.make_room(mut f: Fork, s: LazyCommits) { while f.flags.len() < s.size() { f.flags.push(0); f.waits.push(0) } }
 
 /// Reads a commit. Its parents have a number then.
-priv fn Fork.read(mut f: Fork, c: u32) needs { std.sys.Fs } fails { Handoff } { f.s.read(c.to_u64())?; f.make_room() }
+priv fn Fork.read(mut f: Fork, mut s: LazyCommits, c: u32) needs { std.sys.Fs } fails { Handoff } {
+    if f.free && s.total == 0 && !s.is_known(c.to_u64()) {
+        f.unread += 1
+        if f.unread > f.most { f.wanted = c; fail Handoff { why: READS_ON } }
+    }
+    s.read(c.to_u64())?
+    f.make_room(s)
+}
 
-priv fn Fork.number(f: Fork, c: u32) -> u64 { f.s.generation(c.to_u64(), f.dated) }
+priv fn Fork.number(f: Fork, s: LazyCommits, c: u32) -> u64 { s.generation(c.to_u64(), f.dated) }
+
+@inline
+priv fn Fork.paint(mut f: Fork, c: u32, paint: u8) { if f.flags[c.to_u64()] == 0 { f.painted.push(c) }; f.flags[c.to_u64()] |= paint }
 
 /// Counts one that waits, or no longer does.
 priv fn Fork.count(mut f: Fork, flags: u8, more: bool) {
@@ -75,11 +94,11 @@ priv fn Fork.count(mut f: Fork, flags: u8, more: bool) {
 }
 
 /// Paints a commit that has been read and puts it in the queue. `by_date`: dates alone say what comes next.
-priv fn Fork.put(mut f: Fork, c: u32, paint: u8, by_date: bool) {
+priv fn Fork.put(mut f: Fork, s: LazyCommits, c: u32, paint: u8, by_date: bool) {
     let k = c.to_u64()
     let before = f.flags[k]
     let after = before | paint
-    f.flags[k] = after
+    f.paint(c, paint)
     match f.descent {
         .AllStale => {
             if (after & STALE) == 0 { f.fresh += 1 } else if (before & STALE) == 0 { f.fresh -= f.waits[k].to_u64() }
@@ -88,7 +107,7 @@ priv fn Fork.put(mut f: Fork, c: u32, paint: u8, by_date: bool) {
         .LastFresh => {
             if (before & WAITS) != 0 { return }
             f.flags[k] |= WAITS
-            if (after & STALE) == 0 && (f.last == NONE || !f.is_behind(f.last, c, by_date)) { f.last = c }
+            if (after & STALE) == 0 && (f.last == NONE || !f.is_behind(s, f.last, c, by_date)) { f.last = c }
         },
         .SideDone => {
             if (before & WAITS) != 0 { f.count(before, false); f.count(after, true); return }
@@ -97,18 +116,18 @@ priv fn Fork.put(mut f: Fork, c: u32, paint: u8, by_date: bool) {
         },
     }
     f.came += 1
-    f.queue.push((if by_date { 0 } else { f.number(c) }, f.s.date(k), std.u64.MAX - f.came, c))
+    f.queue.push((if by_date { 0 } else { f.number(s, c) }, s.date(k), std.u64.MAX - f.came, c))
 }
 
 /// Whether `a` comes after `b`.
-priv fn Fork.is_behind(f: Fork, a: u32, b: u32, by_date: bool) -> bool {
-    let (x, y) = if by_date { (0u64, 0u64) } else { (f.number(a), f.number(b)) }
-    if x != y { x < y } else { f.s.date(a.to_u64()) < f.s.date(b.to_u64()) }
+priv fn Fork.is_behind(f: Fork, s: LazyCommits, a: u32, b: u32, by_date: bool) -> bool {
+    let (x, y) = if by_date { (0u64, 0u64) } else { (f.number(s, a), f.number(s, b)) }
+    if x != y { x < y } else { s.date(a.to_u64()) < s.date(b.to_u64()) }
 }
 
 /// `paint_down_to_common`: the common ancestors of `one` and any of the others, in the order in which they are found, as far as git finds
 /// them. `least`: no commit with a smaller number is of interest, or 0.
-priv fn Fork.descend(mut f: Fork, one: u32, others: [u32], least: u64) -> Vec<u32> needs { std.sys.Fs } fails { Handoff } {
+priv fn Fork.descend(mut f: Fork, mut s: LazyCommits, one: u32, others: [u32], least: u64) -> Vec<u32> needs { std.sys.Fs } fails { Handoff } {
     f.queue.clear()
     f.came = 0
     f.last = NONE
@@ -117,19 +136,19 @@ priv fn Fork.descend(mut f: Fork, one: u32, others: [u32], least: u64) -> Vec<u3
     f.of_b = 0
     f.of_both = 0
     let out: Vec<u32> = []
-    if others.len() == 0 { f.flags[one.to_u64()] |= SIDE_A; return [one] }
+    if others.len() == 0 { f.paint(one, SIDE_A); return [one] }
     let by_date = least == 0 && !f.dated && f.descent != .SideDone
     // Below this number a commit comes after all that descend from it.
     let ceiling: u64 = if f.dated { UNNUMBERED } else { 0x3FFF_FFFF }
     let before = UNNUMBERED
-    f.put(one, SIDE_A, by_date)
-    for c in others { f.put(c, SIDE_B, by_date) }
+    f.put(s, one, SIDE_A, by_date)
+    for c in others { f.put(s, c, SIDE_B, by_date) }
     while true {
         if f.descent == .AllStale && f.fresh == 0 || f.descent == .LastFresh && f.last == NONE { break }
         let .Some(next) = f.queue.pop() else { break }
         let c = next.3
         let k = c.to_u64()
-        let number = f.number(c)
+        let number = f.number(s, c)
         if least > 0 && number > before { fail Handoff { why: "the numbers of the commit-graph are not in order" } }
         before = number
         if number < least { break }
@@ -148,53 +167,60 @@ priv fn Fork.descend(mut f: Fork, one: u32, others: [u32], least: u64) -> Vec<u3
             if (flags & FOUND) == 0 { f.flags[k] |= FOUND; out.push(c) }
             paint |= STALE
         }
-        for n in 0..f.s.parent_count(k) {
-            let p = f.s.parent(k, n)
+        for n in 0..s.parent_count(k) {
+            let p = s.parent(k, n)
             if (f.flags[p.to_u64()] & paint) == paint { continue }
-            f.read(p)?
-            f.put(p, paint, by_date)
+            f.read(mut s, p)?
+            f.put(s, p, paint, by_date)
         }
     }
-    f.by_date(mut out)
+    f.by_date(s, mut out)
     out
 }
 
 /// Newest first; those of the same date stay as they are.
-priv fn Fork.by_date(f: Fork, mut list: Vec<u32>) { list.sort_by { x, y => f.s.date(y.to_u64()).cmp(f.s.date(x.to_u64())) } }
+priv fn Fork.by_date(f: Fork, s: LazyCommits, mut list: Vec<u32>) { list.sort_by { x, y => s.date(y.to_u64()).cmp(s.date(x.to_u64())) } }
 
-priv fn Fork.wash(mut f: Fork) { for i in 0..f.flags.len() { f.flags[i] = 0; f.waits[i] = 0 } }
+priv fn Fork.wash(mut f: Fork) { while f.painted.try_pop() is .Some(c) { f.flags[c.to_u64()] = 0; f.waits[c.to_u64()] = 0 } }
 
 /// Every merge base of two commits, in git's order.
-priv fn Fork.bases(mut f: Fork, a: u32, b: u32) -> Vec<u32> needs { std.sys.Fs } fails { Handoff } {
-    f.read(a)?
-    f.read(b)?
+priv fn Fork.bases(mut f: Fork, mut s: LazyCommits, a: u32, b: u32) -> Vec<u32> needs { std.sys.Fs } fails { Handoff } {
+    f.read(mut s, a)?
+    f.read(mut s, b)?
     if a == b { return [a] }
     f.wash()
-    let list = f.descend(a, [b], 0)?
+    let list = f.descend(mut s, a, [b], 0)?
     list.retain { c => (f.flags[c.to_u64()] & STALE) == 0 }
     if list.len() < 2 { return list }
     f.wash()
-    let some = list.any { c => f.number(c) < UNNUMBERED }
-    let left = if f.numbered && some { f.independent_by_number(list)? } else { f.independent(list)? }
-    f.by_date(mut left)
+    let some = list.any { c => f.number(s, c) < UNNUMBERED }
+    let left = if f.numbered && some { f.independent_by_number(mut s, list)? } else { f.independent(mut s, list)? }
+    f.by_date(s, mut left)
     left
 }
 
+/// `reduce_heads`: those of them that are not ancestors of others. All have been read, and each of them is there once.
+pub fn Fork.tops(mut f: Fork, mut s: LazyCommits, list: [u32]) -> Vec<u32> needs { std.sys.Fs } fails { Handoff } {
+    f.wash()
+    let some = list.any { c => f.number(s, c) < UNNUMBERED }
+    if f.numbered && some { f.independent_by_number(mut s, list)? } else { f.independent(mut s, list)? }
+}
+
 /// `remove_redundant_no_gen`: those of them that are not ancestors of others, found by going down from each.
-priv fn Fork.independent(mut f: Fork, list: [u32]) -> Vec<u32> needs { std.sys.Fs } fails { Handoff } {
+priv fn Fork.independent(mut f: Fork, mut s: LazyCommits, list: [u32]) -> Vec<u32> needs { std.sys.Fs } fails { Handoff } {
     let gone: Vec<bool> = Vec.filled(list.len(), false)
     for i in 0..list.len() {
         if gone[i] { continue }
-        let least = f.number(list[i])
+        let least = f.number(s, list[i])
         let others: Vec<u32> = []
         let at: Vec<u64> = []
         for j in 0..list.len() {
             if i == j || gone[j] { continue }
             others.push(list[j])
             at.push(j)
-            least = std.num.min(least, f.number(list[j]))
+            least = std.num.min(least, f.number(s, list[j]))
         }
-        let _ = f.descend(list[i], others, least)?
+        let _ = f.descend(mut s, list[i], others, least)?
         if (f.flags[list[i].to_u64()] & SIDE_B) != 0 { gone[i] = true }
         for j in 0..others.len() { if (f.flags[others[j].to_u64()] & SIDE_A) != 0 { gone[at[j]] = true } }
         f.wash()
@@ -203,23 +229,23 @@ priv fn Fork.independent(mut f: Fork, list: [u32]) -> Vec<u32> needs { std.sys.F
 }
 
 /// `remove_redundant_with_gen`: the same in one go, where the commit-graph numbers the commits.
-priv fn Fork.independent_by_number(mut f: Fork, list: [u32]) -> Vec<u32> needs { std.sys.Fs } fails { Handoff } {
+priv fn Fork.independent_by_number(mut f: Fork, mut s: LazyCommits, list: [u32]) -> Vec<u32> needs { std.sys.Fs } fails { Handoff } {
     let order = list.to_vec()
-    f.by_number(mut order)
+    f.by_number(s, mut order)
     let lowest: u64 = 0
-    let least = f.number(order[0])
+    let least = f.number(s, order[0])
     let starts: Vec<u32> = []
     for c in list {
-        f.flags[c.to_u64()] |= FOUND
-        for n in 0..f.s.parent_count(c.to_u64()) {
-            let p = f.s.parent(c.to_u64(), n)
-            f.read(p)?
-            if (f.flags[p.to_u64()] & STALE) == 0 { f.flags[p.to_u64()] |= STALE; starts.push(p) }
+        f.paint(c, FOUND)
+        for n in 0..s.parent_count(c.to_u64()) {
+            let p = s.parent(c.to_u64(), n)
+            f.read(mut s, p)?
+            if (f.flags[p.to_u64()] & STALE) == 0 { f.paint(p, STALE); starts.push(p) }
         }
     }
-    f.by_number(mut starts)
+    f.by_number(s, mut starts)
     // The way it goes then is up to the sorting of the C library.
-    for i in 1..starts.len() { if !f.is_behind(starts[i - 1], starts[i], false) { fail Handoff { why: "two commits have the same number and date" } } }
+    if !f.free { for i in 1..starts.len() { if !f.is_behind(s, starts[i - 1], starts[i], false) { fail Handoff { why: "two commits have the same number and date" } } } }
     for c in starts { f.flags[c.to_u64()] &= ~STALE }
     let left = list.len()
     let stack: Vec<u32> = []
@@ -228,35 +254,35 @@ priv fn Fork.independent_by_number(mut f: Fork, list: [u32]) -> Vec<u32> needs {
         i -= 1
         stack.clear()
         stack.push(starts[i])
-        f.flags[starts[i].to_u64()] |= STALE
+        f.paint(starts[i], STALE)
         while stack.len() > 0 {
             let c = stack[stack.len() - 1]
             let k = c.to_u64()
-            f.read(c)?
+            f.read(mut s, c)?
             if (f.flags[k] & FOUND) != 0 {
                 f.flags[k] &= ~FOUND
                 left -= 1
                 if left <= 1 { break }
                 if c == order[lowest] {
                     while lowest < order.len() - 1 && (f.flags[order[lowest].to_u64()] & STALE) != 0 { lowest += 1 }
-                    least = f.number(order[lowest])
+                    least = f.number(s, order[lowest])
                 }
             }
             let next = NONE
-            if f.number(c) >= least {
-                for n in 0..f.s.parent_count(k) { let p = f.s.parent(k, n); if (f.flags[p.to_u64()] & STALE) == 0 { next = p; break } }
+            if f.number(s, c) >= least {
+                for n in 0..s.parent_count(k) { let p = s.parent(k, n); if (f.flags[p.to_u64()] & STALE) == 0 { next = p; break } }
             }
-            if next == NONE { let _ = stack.pop() ?? NONE } else { f.flags[next.to_u64()] |= STALE; stack.push(next) }
+            if next == NONE { let _ = stack.pop() ?? NONE } else { f.paint(next, STALE); stack.push(next) }
         }
     }
     [c for c in list if (f.flags[c.to_u64()] & STALE) == 0]
 }
 
 /// Smallest number first, and the oldest first among equals.
-priv fn Fork.by_number(f: Fork, mut list: Vec<u32>) {
+priv fn Fork.by_number(f: Fork, s: LazyCommits, mut list: Vec<u32>) {
     list.sort_by { x, y =>
-        let c = f.number(x).cmp(f.number(y))
-        if c is .Equal { f.s.date(x.to_u64()).cmp(f.s.date(y.to_u64())) } else { c }
+        let c = f.number(s, x).cmp(f.number(s, y))
+        if c is .Equal { s.date(x.to_u64()).cmp(s.date(y.to_u64())) } else { c }
     }
 }
 
@@ -299,24 +325,25 @@ pub fn Named.part(mut x: Named, st: Store, graph: [GraphLayer], version: u64, da
     if x.sides.len() == 0 { return }
     if graph.len() > 0 && graph[graph.len() - 1].count == 0 { fail Handoff { why: "a layer of the commit-graph is empty" } }
     let all = PathSpec.none()
-    let f = Fork.new(LazyCommits.new(st, all, false, graph.to_vec(), .None, std.u64.MAX, 1), Frontier.of(version), dated)
+    let s = LazyCommits.new(st, all, false, graph.to_vec(), .None, std.u64.MAX, 1)
+    let f = Fork.new(s, Frontier.of(version), dated)
     let ids = std.mem.take(mut x.ids)
     let flags = std.mem.take(mut x.flags)
     let names = std.mem.take(mut x.names)
     for i in 0..flags.len() {
         for two in x.sides {
             if two.0 != i { continue }
-            let (a, b) = (f.s.name(ids, two.0 * 20), f.s.name(ids, two.1 * 20))
-            for c in f.bases(a, b)? {
+            let (a, b) = (s.name(ids, two.0 * 20), s.name(ids, two.1 * 20))
+            for c in f.bases(mut s, a, b)? {
                 let hex = std.bytes.Bytes.new()
-                push_hex(mut hex, f.s.id(c.to_u64()), 40)
+                push_hex(mut hex, s.id(c.to_u64()), 40)
                 x.call(lossy(hex))
-                x.add(f.s.id(c.to_u64()), flags[two.1] ^ (UNINTERESTING | BOTTOM))
+                x.add(s.id(c.to_u64()), flags[two.1] ^ (UNINTERESTING | BOTTOM))
             }
         }
         if x.keeps_names { x.call(names[i]) }
         x.add(ids[i * 20..i * 20 + 20], flags[i])
     }
     x.sides.clear()
-    f.s.write_down(mut x.passed, mut x.notes)
+    s.write_down(mut x.passed, mut x.notes)
 }

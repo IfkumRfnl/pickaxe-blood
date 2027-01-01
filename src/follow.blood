@@ -254,7 +254,7 @@ pub fn follow_file(q: Query, question: Question, style: Style, place: Place, st:
     if !q.git_does.is_empty() || q.git_colours || q.full_diff { fail Handoff { why: "git prints a file that is followed" } }
     if question.tip_flags.any({ f => (f & LEFT) != 0 }) || question.names.len() > 0 || question.walk.limited { fail Handoff { why: "sides or names of commits whose file is followed" } }
     let w = question.walk
-    if w.order != .Dates || w.kin || w.whole || w.sparse || w.pulls { fail Handoff { why: "a file that is followed in another walk" } }
+    if w.order != .Dates || w.kin || w.whole || w.sparse || w.pulls || w.edge { fail Handoff { why: "a file that is followed in another walk" } }
     // git compares merges as well then, or not even with --first-parent.
     if w.merges != w.first_parent || q.merges.is_wide() || q.whole { fail Handoff { why: "a file that is followed, and options for merges" } }
     if q.shape.more.turned || q.shape.more.relative || q.shape.more.says { fail Handoff { why: "a file that is followed, and -R, --relative or --exit-code" } }

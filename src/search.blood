@@ -233,6 +233,11 @@ pub struct Question {
     sieve: Option<Sieve>
     /// Which files of these commits are looked at: mostly those under the limits as well.
     scope: PathSpec
+    /// The commits of `--ancestry-path=COMMIT`, 20 bytes each, and which of them were named themselves and not by a tag.
+    waypoints: Vec<u8>
+    direct: Vec<bool>
+    /// What `--simplify-by-decoration` goes by: the commits that refs lead to, 20 bytes each.
+    labels: Vec<u8>
     /// For `-g`: what is asked of the reflogs. Then there are no commits to start from.
     logs: Option<LogAsked> = .None
 }
@@ -263,7 +268,7 @@ priv fn goes_far(name: str) -> bool {
 
 pub fn Question.read(mut q: Query, place: Place, st: Store, mut r: Reader) -> Question
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Handoff } {
-    if !q.revs.any({ a => goes_far(a.text) }) || !place.config.flag("core.commitgraph", true)? { return Question.read_with(mut q, place, st, [], mut r)? }
+    if !(q.revs.any({ a => goes_far(a.text) }) || q.waypoints.any({ x => goes_far(x) })) || !place.config.flag("core.commitgraph", true)? { return Question.read_with(mut q, place, st, [], mut r)? }
     // As in git, the way back goes along the graph.
     let maps = Vec.new_linear<std.ReadMap>()
     let whole = true
@@ -388,11 +393,28 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     // When git reads the commit behind a tag only matters where something is excluded.
     if !named.flags.any({ f => (f & UNINTERESTING) != 0 }) { for i in 0..named.flags.len() { named.flags[i] &= ~BEHIND_TAG } }
     if named.sides.len() > 0 { named.part(st, graph, place.config.version, (place.config.get("commitgraph.generationversion") ?? "2") == "2")? }
-    walk.limited = q.cherry || (place.config.version >= 2_050 && (walk.left_only || walk.right_only))
+    walk.limited = q.cherry || (place.config.version >= 2_050 && (walk.left_only || walk.right_only)) || walk.lists()
     if q.cherry && !named.is_one_sided() { fail Handoff { why: "both sides may have the same change" } }
+    let waypoints: Vec<u8> = []
+    let direct: Vec<bool> = []
+    for name in q.waypoints {
+        let behind: u8 = 0
+        let c = resolve_commit(mut r, st, refs, place.config, graph, name, mut named.passed, mut named.notes, mut behind)?
+        waypoints.push_bytes(c)
+        named.passed.push_bytes(c)
+        // What git knows of a tag it passes on to the commit behind it, if that tag is one to start from as well.
+        if behind != 0 { for i in 0..named.flags.len() { if std.bytes.eq(named.ids.view_of()[i * 20..i * 20 + 20], c) { fail Handoff { why: "--ancestry-path with a tag that is named twice" } } } }
+        direct.push(behind == 0)
+    }
+    if walk.from_bottoms && !named.flags.any({ f => (f & BOTTOM) != 0 }) { fail Handoff { why: "--ancestry-path, and nothing is excluded" } }
+    if walk.edge && q.full_diff && !limits.is_empty() { fail Handoff { why: "--full-diff with commits at the edge" } }
+    let labels: Vec<u8> = []
+    if walk.labels { let all: Vec<Ref> = []; let on = Oids.new(); let _ = label_commits(st, refs, mut r, mut all, mut on)?; labels = on.raw.clone() }
+    walk.version = place.config.version
+    walk.dated = (place.config.get("commitgraph.generationversion") ?? "2") == "2"
     // The way to a commit leads over those that come after it, and a walk that starts there alone meets none of them. What a
     // graph says about them is still to be checked.
-    if !st.places.any({ d => d.graph || d.graphs }) && named.flags.len() == 1 && named.flags[0] == 0 { named.passed.clear() }
+    if !st.places.any({ d => d.graph || d.graphs }) && named.flags.len() == 1 && named.flags[0] == 0 && waypoints.len() == 0 { named.passed.clear() }
     // git stops at a pattern that it cannot read, whether it is needed or not.
     if q.shape.more.patterns.len() > 0 { let _ = ignored_lines(q, st.sizes)? }
     if q.whole && !limits.is_empty() { fail Handoff { why: "merges that are compared under path limits" } }
@@ -412,7 +434,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     }
     watch.lap("question")
     let Named { ids: tip_ids, flags: tip_flags, passed, notes, names, .. } = move named
-    Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, passed: move passed, notes: move notes, names: move names, limits: move limits, walk, scope, sieve: .None, logs: move asked }
+    Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, passed: move passed, notes: move notes, names: move names, limits: move limits, walk, scope, sieve: .None, logs: move asked, waypoints, direct, labels }
 }
 
 /// Answers a question with the index, and with the history of the whole repository.
@@ -442,7 +464,8 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
             }
         }
     }
-    let Question { refs, tip_ids, tip_flags, passed, names: called, limits, walk, scope, sieve, .. } = move question
+    let Question { refs, tip_ids, tip_flags, passed, names: called, limits, walk, scope, sieve, waypoints, direct, .. } = move question
+    if walk.ties && (walk.labels || !limits.is_empty()) { fail Handoff { why: "merges are simplified without the index alone" } }
     let Loaded { index, history: h, records } = move loaded
     h.extend(st, tip_ids, place.config.flag("core.commitgraph", true)?, workers)?
     watch.lap("commits")
@@ -453,6 +476,8 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     }
     let read: Vec<u32> = []
     for i in 0..passed.len() / 20 { let c = h.commits.find(passed, i * 20); if c != NONE { read.push(c) } }
+    let points: Vec<(u32, bool)> = []
+    for i in 0..direct.len() { let c = h.commits.find(waypoints, i * 20); if c != NONE { points.push((c, direct[i])) } }
     let (ranks, authors) = h.numbers_for(mut walk, st, place.config, workers)?
     // One that speaks for a few commits only gets the others from a process that does nothing else.
     let writes = store.writes(st, h.len(), if known.slight { 0 } else { index.have.commits })
@@ -463,17 +488,20 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let sources: Vec<u32> = []
     let inside: Vec<u8> = []
     let covers = (0u64, 0u64, 0u64)
+    let rim: Option<Rim> = .None
     if limits.is_empty() {
-        let (list, w) = walk_commits(h, tips, read, walk, [], ranks, authors)
+        let (list, w) = walk_commits(h, tips, read, walk, [], ranks, authors, points)
         trail.take_all(h, w, list, [])?
+        if walk.children { trail.kids = std.mem.replace(mut w.sides.kids, Kids.new()) }
         looked = move list
-        if w.sided { flags = std.mem.take(mut w.flags) }
+        if w.sided { flags = if walk.edge { w.flags.clone() } else { std.mem.take(mut w.flags) } }
         sources = std.mem.take(mut w.sources)
+        if walk.edge { w.out = looked.clone(); rim = .Some(Rim.new(move w, tips, read, [])) }
     } else {
         // Which commits are looked at depends on the files of those passed on the way. A walk without
         // limits passes nearly all of them. But where dates run backwards, git may stop later when
         // there are limits, so this goes on until a walk stays among the commits that are known.
-        let (_, wide) = walk_commits(h, tips, read, walk, [], ranks, authors)
+        let (_, wide) = walk_commits(h, tips, read, walk, [], ranks, authors, points)
         let passes = in_order(wide.asked, h.len())
         st.is_heard()?
         index.rest(mut h, mut records, workers)?
@@ -494,16 +522,18 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
             covers = history_of_paths(h)
             let sums = path_sums(h, passes, edges, inside)
             st.is_heard()?
-            let (list, w) = walk_commits(h, tips, read, walk, sums, ranks, authors)
+            let (list, w) = walk_commits(h, tips, read, walk, sums, ranks, authors, points)
             let more = false
             let within: Vec<bool> = Vec.filled(h.len(), false)
             for c in passes { within[c.to_u64()] = true }
             for c in w.asked { if !within[c.to_u64()] { passes.push(c); more = true } }
             if more { passes = in_order(passes, h.len()); continue }
             trail.take_all(h, w, list, sums)?
+            if walk.children { trail.kids = std.mem.replace(mut w.sides.kids, Kids.new()) }
             looked = move list
-            if w.sided { flags = std.mem.take(mut w.flags) }
+            if w.sided { flags = if walk.edge { w.flags.clone() } else { std.mem.take(mut w.flags) } }
             sources = std.mem.take(mut w.sources)
+            if walk.edge { w.out = looked.clone(); rim = .Some(Rim.new(move w, tips, read, move sums)) }
             break
         }
     }
@@ -514,7 +544,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     // every commit looked at and otherwise only those shown.
     // The filter for messages comes before that. Without an index only what it leaves has to be searched. With one nearly everything is
     // known by the time the hits are, and there are fewer of those to ask about.
-    if sieve is .Some(s) { if (!writes && index.have.commits == 0) || q.skip > 0 || (q.reverse && q.max_count >= 0) {
+    if sieve is .Some(s) { if (!writes && index.have.commits == 0) || q.skip > 0 || (q.reverse && q.max_count >= 0) || walk.edge {
         looked = s.choose(st, h, looked, workers)?
         sieve = .None
         watch.lap("messages")
@@ -525,11 +555,25 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         if q.reverse && q.max_count >= 0 && commits.len().to_i64() >= q.max_count { break }
         commits.push(looked[i])
     }
-    if q.reverse { commits.reverse() }
+    if q.reverse && rim is .None { commits.reverse() }
     if q.max_count == 0 && q.git_does.is_empty() { return 0 }
 
     // Merges have no diff of their own, except with --first-parent.
     let any = commits.len() > 0
+    // After how many hits the walk ends nobody knows yet, unless there is no limit or nothing that could be a hit.
+    let ends_at_hit = false
+    if std.mem.replace(mut rim, .None) is .Some(x) {
+        x.note_given(commits)
+        commits.retain { c => trail.has_diff(h, c, walk.merges) }
+        ends_at_hit = q.max_count >= 0 && !q.reverse && commits.len() > 0
+        // With `--reverse -n3` git goes to the third commit and no further.
+        let stops = q.reverse && q.max_count >= 0 && x.given.len().to_i64() == q.max_count
+        x.close(h, ranks, authors, if stops { x.given[x.given.len() - 1].to_u64() + 1 } else { std.u64.MAX }, stops, mut trail)
+        if x.walk.is_unsure() { fail Handoff { why: UNSURE_WALK } }
+        if !ends_at_hit { for c in x.walk.sides.tail { if x.walk.only[c.to_u64()] == NONE { commits.push(c) } } }
+        rim = .Some(move x)
+        if q.reverse { commits.reverse() }
+    }
     commits.retain { c => trail.has_diff(h, c, walk.merges) }
     if commits.len() == 0 && q.git_does.is_empty() {
         // git reads the pattern for a commit that changes nothing here as well, and stops if it is none.
@@ -556,7 +600,20 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     if !q.full_diff && scope.within.is_empty() { finder.case.options.inside = move inside; finder.covers = covers }
     limits = move scope
     let hits: Vec<u32> = []
-    let searched = try finder.go(mut h, mut index, st, q, place, limits, commits, workers, mut shower, mut r, mut sink, mut hits, mut watch)
+    let searched = try {
+        if std.mem.replace(mut rim, .None) is .Some(x) {
+            let free = Query { max_count: -1, ..q.clone() }
+            if ends_at_hit { finder.later = x.parents_given(h) }
+            finder.go(mut h, mut index, st, if ends_at_hit || q.reverse { q } else { free }, place, limits, commits, workers, mut shower, mut r, mut sink, mut hits, mut watch)?
+            if ends_at_hit && !sink.closed {
+                let rest = x.go_beyond(h, ranks, authors, q, mut shower)
+                if x.walk.is_unsure() { fail Handoff { why: UNSURE_WALK } }
+                finder.last = false
+                if walk.kin { finder.known.forget() }
+                if rest.len() > 0 { let _ = finder.show_some(mut h, mut index, st, free, place, limits, rest, workers, mut shower, mut r, mut sink, mut hits, mut watch)? }
+            }
+        } else { finder.go(mut h, mut index, st, q, place, limits, commits, workers, mut shower, mut r, mut sink, mut hits, mut watch)? }
+    }
     if searched is .Err(e) { finder.writer.drop_file(); fail e }
     let news = h.len() > index.have.commits || h.fresh.len() > 0 || finder.case.records.fresh.len() > 0
     if news && writes {
@@ -643,6 +700,8 @@ struct Finder {
     asked: Vec<bool>
     /// The commits for which blocks are read together with those of the next batch.
     reach: Vec<u32>
+    /// Those that may have to be searched after the last hit that is wanted, for `--boundary`.
+    later: Vec<u32>
     /// All batches are of the same history, and how much of it there was when `JudgeOptions.inside` was made: paths, files and lists.
     steady: bool
     covers: (u64, u64, u64)
@@ -695,7 +754,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
-        whole_records: Records.new(), keep: 0, pending: [], unkept: [], asked: [], reach: [], steady: false, covers: (0, 0, 0), last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, lookers: [],
+        whole_records: Records.new(), keep: 0, pending: [], unkept: [], asked: [], reach: [], later: [], steady: false, covers: (0, 0, 0), last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, lookers: [],
         writer: Writer.new(dir, if keeps { part_file(dir) } else { "" }, sizes),
     }
 }
@@ -732,7 +791,7 @@ priv fn Finder.go(
         // Often most of what is large cannot change this answer, and it takes longest to read.
         let less = large >= st.sizes.worth && (!limits.is_empty() || f.passes_over_binaries())
         if again || less { index.rest(mut h, mut f.case.records, workers)? }
-        if less { f.cover(h, limits)?; f.leave_out(h, place, q, limits, commits, mut todo)? }
+        if less { f.cover(h, limits)?; if f.later.len() == 0 { f.leave_out(h, place, q, limits, commits, mut todo)? } else { let all = commits.to_vec(); for c in f.later { all.push(c) }; f.leave_out(h, place, q, limits, all, mut todo)? } }
         let much: u64 = 0
         for b in todo { much += b.1.text.to_u64() }
         // Of a rare text there is little to read for each commit, and to pick its blocks for every batch takes longer than to
@@ -1623,9 +1682,10 @@ pub fn join_shown(dir: str, args: [str], vars: Option<Vec<str>>, lines: [u8], fo
 /// at one of them with an error, that goes to `trouble`, and the answer has the hits before. `needed`: what it says of too many files.
 priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [u32], mut trouble: str, mut needed: u64) -> Vec<u32> needs { std.sys.Process } fails { Handoff } {
     // Under path limits a merge may be shown with a single parent, and compared with that. For git it would be a merge here.
-    if q.walk.kin && q.paths.len() > 0 { fail Handoff { why: "git has to judge commits that have other parents here" } }
+    if q.walk.kin && (q.paths.len() > 0 || q.walk.labels) { fail Handoff { why: "git has to judge commits that have other parents here" } }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
-    for a in q.show_args { args.push(a.clone()) }
+    // `--cherry` leaves out merges as well, but not those at the edge.
+    for a in q.show_args { if !(q.walk.edge && a == "--cherry") { args.push(a.clone()) } }
     args.push("-s")
     args.push("--format=%H")
     with_paths(q, mut args)
@@ -1986,7 +2046,7 @@ priv fn Shower.short_of(mut s: Shower, st: Store, id: [u8]) -> u64 needs { std.s
 /// Has git print a few commits in a row that cannot be printed here as it would.
 priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, commits: [u32], why: str, mut sink: Sink) needs { std.sys.Process } fails { Handoff } {
     // The file may have had another name by then. And without `-g` git knows nothing of a reflog.
-    if q.walk.kin || q.follows || q.logs { fail Handoff { why: why.clone() } }
+    if q.walk.kin || q.follows || q.logs || (q.walk.edge && commits.any({ c => s.trail.edge.contains(c) })) { fail Handoff { why: why.clone() } }
     if s.flags.len() > 0 || s.format.pluses || s.sources.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
     for a in q.show_args { args.push(a.clone()) }
@@ -2054,19 +2114,31 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         let short = if want.oid_short { s.abbrev.length(st, oid, s.least) } else { 0 }
         let tree_short = if want.tree_short { s.abbrev.length(st, tree, s.least) } else { 0 }
         let slot = r.load_oid(st, oid)?
-        let mark: u8 = if k < s.flags.len() && (s.flags[k] & LEFT) != 0 { '<' } else { '>' }
+        let at_edge = q.walk.edge && s.trail.edge.contains(c)
+        let kids: Vec<u8> = []
+        let kid_shorts: Vec<u8> = []
+        if q.walk.children {
+            for x0 in s.trail.kids.of(k) {
+                let x = x0.to_u64()
+                let id = if s.trail.kid_ids.len() > 0 { s.trail.kid_ids[x * 20..x * 20 + 20] } else { h.commits.id(x) }
+                kids.push_bytes(id)
+                if want.oid_short { let n = s.abbrev.length(st, id, s.least); kid_shorts.push(if n == 40 { 0 } else { n.to_u8() }) }
+            }
+        }
+        let mark: u8 = if at_edge { '-' } else if k < s.flags.len() && (s.flags[k] & LEFT) != 0 { '<' } else { '>' }
         let nobody: [u8] = []
         let parent = if n < painted.len() { painted[n].parent } else { 0 }
         let one = Commit {
             oid, raw: r.data[slot], parents, oid_short: if short == 40 { 0 } else { short }, tree_short: if tree_short == 40 { 0 } else { tree_short },
             parent_shorts: shorts, refs: here, mark, from: if parent == 0 { nobody } else { h.parent_id(k, parent - 1) }, from_short: if parent == 0 { 0 } else { s.short_of(st, h.parent_id(k, parent - 1)) },
+            at_edge: at_edge && !q.walk.draws, kids, kid_shorts,
             joined: n < painted.len() && painted[n].bare && q.shape.shows(), source: if k < s.sources.len() && s.sources[k] != NONE { s.names[s.sources[k].to_u64()] } else { "" },
             entry: if k < s.entries.len() { .Some(s.entries[k].line()) } else { .None },
         }
         if q.walk.draws {
             let text = std.bytes.Bytes.new()
             let row = s.trail.row_of[k]
-            s.trail.drawing.reach(s.trail.rows, row.to_u64(), if q.max_count < 0 { -1 } else { q.max_count - s.shown })
+            s.trail.drawing.reach(s.trail.rows, row.to_u64(), if q.max_count < 0 || q.walk.edge { -1 } else { q.max_count - s.shown })
             let first = s.shown == 1
             let cut = try { s.printer.bare(s.format, one, s.people, mut text)? } catch { NeedsGit { why } => fail Handoff { why } }
             s.trail.weave(s.format, first, text, cut, mut sink.out)

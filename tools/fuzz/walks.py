@@ -6,7 +6,8 @@
 `-G.` finds every commit that changes a line, as does `-S[^a]` where the number of letters changes, so nothing that the walk gets
 wrong stays hidden. Each question is asked three times, with PICKAXE_WAY=direct, =index and =newest (--set PICKAXE_WAY=... pins it). --prints: with -p, --stat and the like. --ranges: nearly all of them
 about `A...B`, `A^!` and patterns for refs, together with whatever else ends a walk. --orders: every question
-has --topo-order, --graph, --parents, --full-history or the like (orders.py). Saved differences: compare.py replay.
+has --topo-order, --graph, --parents, --full-history or the like (orders.py). --sides: every question has --boundary, --children,
+--ancestry-path, --simplify-merges or --simplify-by-decoration. Saved differences: compare.py replay.
 """
 import os
 import random
@@ -31,6 +32,7 @@ GRAPHS = ["none", "none", "none", "none", "none", "", "bloom", "bloom", "bloom",
 START = 1700000000
 WAYS = ["direct", "index", "newest"]    # wide.py asks in others
 MIDDLE = 0.1    # how often a search is to change its way while it goes on
+SIDES_ONLY = False
 RANGES = 0.45   # how often a question is about `A...B` and its like
 PARENTS = []    # of the commits in the last repository, so that few names lead nowhere
 TAGS = []       # the names of its tags and other refs
@@ -93,7 +95,11 @@ def build(rng, root, git):
     top = os.path.join(root, "r")
     for d in ("objects/info", "objects/pack", "refs/heads"):
         os.makedirs(os.path.join(top, d))
-    refs = ["%s refs/heads/t%d\n" % (c, i) for i, c in enumerate(commits)]
+    # A commit with a branch counts for --simplify-by-decoration. So now and then most have names that are none of that.
+    few = rng.random() < (0.6 if SIDES_ONLY else 0.1)
+    refs = ["%s refs/%st%d\n" % (c, "" if few and i < count - 1 else "heads/", i) for i, c in enumerate(commits)]
+    if few:
+        refs += ["%s refs/heads/b%d\n" % (commits[i], i) for i in rng.sample(range(count), count // rng.choice([3, 8, 20]))]
     # Few tags and remote branches, for the patterns: some of them tags of tags, and one of a file.
     for i in rng.sample(range(count), min(count, rng.choice([0, 0, 3, 9, 30]))):
         at = commits[i]
@@ -243,6 +249,10 @@ def question(rng, n, version=2098, ordered=False, odd=False):
         if ["--graph"] in groups and rng.random() < 0.95:
             more = [a for a in more if a != "--reverse"]
         more += sum(groups, [])
+    if SIDES_ONLY or rng.random() < 0.08:
+        more += orders.sides(rng, ref)
+        if "--ancestry-path" in more and rng.random() < 0.8 and not any(".." in r or r.startswith("^") or r == "--not" for r in revs):   # without that it is an error
+            revs = revs + ["^" + ref()]
     return Query([a if isinstance(a, bytes) else a.encode() for a in (["-S[^a]", "--pickaxe-regex"] if odd else ["-G."]) + ["--format=%h %ct"] + more + revs + limit], env=prints.config_variables(settings))
 
 
@@ -298,11 +308,14 @@ def walk_seed(o, seed, deadline):
 
 
 def main():
-    global RANGES
+    global RANGES, SIDES_ONLY
     sys.argv.insert(1, "walks")
     if "--ranges" in sys.argv:
         sys.argv.remove("--ranges")
         RANGES = 0.95
+    if "--sides" in sys.argv:
+        sys.argv.remove("--sides")
+        SIDES_ONLY = True
     if "--seed" in sys.argv:   # the first of the seeds
         at = sys.argv.index("--seed")
         sys.argv[at:at + 2] = ["--seeds", "%s:1000000000000" % sys.argv[at + 1]]

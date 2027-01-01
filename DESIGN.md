@@ -240,7 +240,7 @@ What stands before `log` is git's own. `-C`, `--no-pager` and `-c name=value` ar
 
 There are two shades of this:
 
-- **All of it goes to git:** options that change the walk in rarer ways (`-L`, `--simplify-merges`, `--simplify-by-decoration`, `--children`, `--show-linear-break`, `--boundary`, `--ancestry-path`, `--cherry-pick` where both sides have commits, `--reflog`, `--stdin`, `:/text`), a graph together with `--author` or `--grep`, replace refs, grafts, partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
+- **All of it goes to git:** options that change the walk in rarer ways (`-L`, `--show-linear-break`, `--cherry-pick` where both sides have commits, `--reflog`, `--stdin`, `:/text`), a graph together with `--author` or `--grep`, replace refs, grafts, partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
 - **Only the printing goes to git:** lines that moved, in colour (`diff.colorMoved`); what a filter has found, in colour, when the filter is a pattern and no plain text; `--diff-filter` with a `*`; and numbers for `--stat`, `-U` or `-M` that git reads in a way of its own. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
 
 ## What was measured
@@ -957,7 +957,7 @@ On a Windows laptop git was ahead of `8995852` in about half of ninety such form
 
 What the sweep still shows, and what else is known:
 
-- **What git answers alone:** `-L`, `--children`, `--boundary`, `--ancestry-path`, `--simplify-by-decoration`, `--simplify-merges` and `--show-signature`. That can be told from the arguments, so it costs the start of a second program, 1 to 3 ms on Linux and 5 to 10 on Windows. A revision that does not exist takes as much, as the repository has to be asked first.
+- **What git answers alone:** `-L` and `--show-signature`. That can be told from the arguments, so it costs the start of a second program, 1 to 3 ms on Linux and 5 to 10 on Windows. A revision that does not exist takes as much, as the repository has to be asked first.
 - **`--grep` with `-P`** is a question for git, commit by commit, if it was built with the library of Perl. Three hits in git's repository take 100 ms, git alone 75.
 - **A question with nothing to find in it,** as `--since=yesterday` after a quiet day: both programs are through as soon as they have started, and this one needs a millisecond more for that.
 - **The first line, in a few forms.** git prints while it walks. This program is through long before it, but where the first hit is among the newest two or three commits, or where a filter for messages or `--reverse` lets the first commit wait, git's first line may be out 1 to 5 ms sooner in a small repository. The largest gaps are in a first search: `-n3 -F --grep='fix('` in Homebrew, 144 ms against 410, where the last line comes after 577 and 416, and `-n3 --committer=NAME` in git's repository, 86 against 307, last line 941 and 636. With an index `--since=3.days --all` in Homebrew has it after 133 ms, where git has it after 16 and `8995852` after 66. The last one comes after 142, 179 and 152.
@@ -1149,6 +1149,25 @@ git's repository, `-Serror`, three hits, without an index, on a quiet machine wi
 | `--topo-order -- revision.c` | 1,071 ms | 408 ms | 218 ms | 87 ms |
 | `--full-history -- revision.c` | 867 ms | 579 ms | 695 ms | 506 ms |
 | `--graph -- Documentation` | 1,489 ms | 1,218 ms | 26 ms | 20 ms |
+
+### What commits hang on
+
+`--ancestry-path`, `--simplify-merges`, `--simplify-by-decoration`, `--children` and `--boundary` are in `src/sides.blood`, a port of what git's `revision.c` does for them. They fall into two kinds.
+
+**The first four need the whole list before anything is shown,** and so they do here: `Walk.step` makes the list as it does where something is excluded, and then it is changed or added to. The three ways to search take their commits from it as from any other walk. Without a commit-graph all cores read the commits out of the packs first. With an index `--children` and `--ancestry-path` are a few milliseconds of work.
+
+- `--ancestry-path` keeps what leads to the commits that are excluded by name, or with `--ancestry-path=COMMIT` what leads to that one or comes from there. The second half of that is a mark that git hands down from commit to parent during the walk. If `COMMIT` is a tag, git marks the tag, and nobody hands that down, so the ancestors are missing. That is so here as well. If the same tag is a place to start from too, the mark does get through, and that is for git.
+- `--simplify-merges` gives every commit its parents anew: each parent gives way to the nearest commit that changed something, and a merge loses the parents that are ancestors of others by now. Those are found in the history as it is after that, with git's own two ways, `Fork.independent` and `Fork.independent_by_number`. For that every commit has to be compared with every one of its parents. So where the history of some paths is simplified, a first walk that asks for no files finds out which commits there are, and all of them are compared at once on all cores. Merges whose sides part long before the first commit of a stretch lead far back. Without a commit-graph that means thousands of commits to read, and after a few the cores read ahead.
+- `--simplify-by-decoration` is the same, except that a commit differs from its parents when a ref leads to it, whatever files it has. What `-S` compares then is one release with the one before. These comparisons are between trees that no index has anything about, so this is done by the first look, which goes to the very end here, and under paths by the direct way.
+- `--children` prints who has a commit as a parent. git makes those lists before it looks for the parents to show, and the last one of the list comes first.
+
+**`--boundary` adds to the end,** and where the end is depends on the hits. git marks the parents of each commit that its walk gives out, hit or not, and when the walk is over it shows those that were not given out themselves, if they are hits. With `-n3` the walk is over at the third hit, for these commits are not counted. So whoever searches says when that is (`Walk.close`), and then the commits at the edge are compared like all others. Going backwards they come first. Three things about that are easy to get wrong:
+
+- **git knows nothing of what lies behind the last hit.** Its walk stands still there. Ours mostly has gone further by then, and has simplified commits that git has not touched, and replaced their parents. At the edge that shows. So the walk begins anew and goes up to that hit, which takes no time, as everything that it asks is known by then.
+- **Filters do not count at the edge.** A merge that `--no-merges` leaves out is shown there, and so is a commit of somebody else than `--author` asks for, or one from before `--since`.
+- **Beside a graph git is two commits ahead** since 2.56. When it asks for the next one and as many commits as are wanted are on their way already, it takes that for the end, hits or no hits, and does not go on when it turns out that they are none. So with `-n5` the walk ends two commits behind the third hit, and what is shown there can be more or less than five. With `-n1` and `-n2` only the first one or two commits are looked at, and that is left to git.
+
+**What is left to git:** `--children` beside a graph, `--parents` or simplified merges, which git refuses. `--boundary` with `--source`, `--exit-code`, options that git prints for us, and `--full-diff` under paths. Merges against all parents (`-m`, `-c`) in a simplified history. A merge that loses all of its parents. `--boundary` with `--first-parent` and replaced parents, where git reads a commit for the first time when it shows another one, as the order at the edge depends on that. And `--ancestry-path` with nothing excluded, which is an error.
 
 ### Copies
 
