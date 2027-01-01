@@ -168,7 +168,7 @@ priv fn few_files(mut r: Reader, st: Store, tree: [u8], limits: PathSpec, few: u
 /// How far this way may go for a search. `way`: see `run_direct`. `slight`: there is an index, but it says nothing.
 pub fn Budget.of(way: str, again: bool, slight: bool, mut store: IndexFiles) -> Option<Budget> needs { std.sys.Fs } {
     if way == "direct" || way == "far" { return .None }
-    .Some(if way == "short" { Budget { files: 4, part: 0, commits: 5, compared: 1000, bytes: 1000 } } else if store.home.is_empty() { NO_INDEX } else if again { INDEX_WAS_ASKED } else if !slight && store.is_there() { INDEX_IS_THERE } else { INDEX_TO_MAKE })
+    .Some(if way == "short" { Budget { files: 4, part: 0, commits: 5, compared: 1000, bytes: 1000 } } else if !store.keeps() { NO_INDEX } else if again { INDEX_WAS_ASKED } else if !slight && store.is_there() { INDEX_IS_THERE } else { INDEX_TO_MAKE })
 }
 
 /// Answers the question, or `.None` when that is for the index to do. Then `sink` is ready to be
@@ -216,7 +216,7 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
         .Err(e) => { if e.why != OBJECT_MISSING || q.follows || q.logs { fail Handoff { why: e.why.clone() } } },
     }
     // The search with the index writes down what it finds out, so it should have no holes.
-    if !store.home.is_empty() { known.forget() }
+    if store.keeps() { known.forget() }
     sink.start_over()
     .None
 }
@@ -289,7 +289,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
                 if b.part == 0 { return .None }
                 let (some, of) = commits.share_of()
                 let expected = (if begun is .Some(w) { commits.own(w) } else { commits.total }) * some / std.num.max(of, 1)
-                if of == 0 || some * b.part > of || (!store.home.is_empty() && expected / 2 > b.commits) { return .None }
+                if of == 0 || some * b.part > of || (store.keeps() && expected / 2 > b.commits) { return .None }
                 // Merges were not counted, and are some more.
                 budget = .Some(Budget { files: b.files, part: b.part, commits: std.num.max(b.commits, expected * 4), compared: std.num.max(b.compared, expected * 8), bytes: b.bytes })
                 seldom = true

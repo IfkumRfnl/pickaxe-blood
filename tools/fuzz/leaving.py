@@ -31,7 +31,7 @@ GIT, PROG, seed, limit = os.path.abspath(shutil.which(o.git)), os.path.abspath(o
 HOME = tempfile.mkdtemp(prefix="leaving-", dir=common.scratch_base())
 end = time.time() + limit
 BASE = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PICKAXE_", "LC_", "XDG_"))}
-BASE.update(PATH=os.path.dirname(GIT) + os.pathsep + os.environ["PATH"], HOME="/nonexistent", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", LC_ALL="C", TZ="UTC")
+BASE.update(PATH=os.path.dirname(GIT) + os.pathsep + os.environ["PATH"], HOME="/nonexistent", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", LC_ALL="C", TZ="UTC", PICKAXE_BACKGROUND="0")
 count = collections.Counter(); why = collections.Counter(); bad = 0
 
 def line(rng, n=[0]):

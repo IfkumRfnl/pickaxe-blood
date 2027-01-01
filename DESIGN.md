@@ -256,6 +256,8 @@ What lost:
 
 ### The benchmark
 
+The benchmark, the chart and the sweep of 190 forms were measured with this version. Four other tables below were measured shortly before its last changes, with `ff83fed`: those of `few.mjs`, `head.mjs` and `usual.mjs`, and the comparison with the version before in turns. So were some of the single numbers from an M2 and a Windows laptop. What came after it concerns a stretch of the history that is searched again, large binary files with `-G`, and the size of the batches with an index.
+
 `bench/run.mjs`. Whole programs, output through a pipe, all cores for everyone. Six searches of the whole history per repository, chosen from the pinned tree by a rule in `bench/repos.mjs` that was fixed before anything was timed: the word in the most files, a word that occurs once, one that never does, one added recently, the rare one as a `-G` pattern, and the common one within the largest folder. Then the common word again in one file, the source file that the newest 1,000 commits changed most often, and in one small folder, the one of 10 to 100 files whose source files they changed most often. And the newest five hits of the common word (`-n5`), once with `-S` and once with `-G`.
 
 git gets one pack, a commit-graph with changed-path filters, a warm cache and `core.deltaBaseCacheLimit=2g`.
@@ -926,7 +928,7 @@ Outside of these tables it wins more, see below.
 | a TypeScript project, 80,000 | finished | 2.2x | 2.0x | 1 | 3 | 15 |
 |   | none yet | 2.2x | 1.9x | 0 | 3 | 11 |
 
-Of 950 with the finished index that leaves eight. Four are in express: `--since=3.days --all` (4 ms against 5), `-n3 --pickaxe-all --name-only` (5 against 7), `-n3 --dirstat` (11 against 12) and `-n3 -C -C --name-status` (19 against 21). Three are in git's repository: `--all | head -5` (45 against 87), `-n3 -F --grep='fix('` (187 against 211) and `--author` with a name that nobody has over the last 200 commits (55 against 62). And one is a folder of the TypeScript project in five commits (3 against 4). Of 950 as the first search of all it leaves five: in express `--all | head -5` (17 against 25), `--since=3.days --all` (5 against 7), `-n3 --pickaxe-all --name-only` (6 against 8) and `-n3 --stat --relative=test/acceptance` (24 against 40), and in Homebrew `-n3 --author` with somebody who has few commits (333 against 395).
+Of 950 with the finished index that leaves eight. That is with seven rounds of each, the tool's default. With three rounds, where chance has a larger say, it was 13. Four are in express: `--since=3.days --all` (4 ms against 5), `-n3 --pickaxe-all --name-only` (5 against 7), `-n3 --dirstat` (11 against 12) and `-n3 -C -C --name-status` (19 against 21). Three are in git's repository: `--all | head -5` (45 against 87), `-n3 -F --grep='fix('` (187 against 211) and `--author` with a name that nobody has over the last 200 commits (55 against 62). And one is a folder of the TypeScript project in five commits (3 against 4). Of 950 as the first search of all it leaves five: in express `--all | head -5` (17 against 25), `--since=3.days --all` (5 against 7), `-n3 --pickaxe-all --name-only` (6 against 8) and `-n3 --stat --relative=test/acceptance` (24 against 40), and in Homebrew `-n3 --author` with somebody who has few commits (333 against 395).
 
 On a Windows laptop git was ahead of `8995852` in about half of ninety such forms in the TypeScript project, by up to a second.
 

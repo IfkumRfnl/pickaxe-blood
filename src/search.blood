@@ -134,6 +134,8 @@ pub struct Sink {
     needed: u64
     /// For `--exit-code`.
     told: Told = Told {}
+    /// Much was found out that the index lacks, and nobody has written it down.
+    owes: bool = false
 }
 
 /// How many hits have been printed, the last of them, and the last commit that git would have looked at if they are not enough.
@@ -451,6 +453,9 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let read: Vec<u32> = []
     for i in 0..passed.len() / 20 { let c = h.commits.find(passed, i * 20); if c != NONE { read.push(c) } }
     let (ranks, authors) = h.numbers_for(mut walk, st, place.config, workers)?
+    // One that speaks for a few commits only gets the others from a process that does nothing else.
+    let writes = store.writes(st, h.len(), if known.slight { 0 } else { index.have.commits })
+    sink.owes = !writes
     let trail = Trail.new(DrawingStyle.of(q, place.config)?)
     let looked: Vec<u32> = []
     let flags: Vec<u8> = []
@@ -508,7 +513,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     // every commit looked at and otherwise only those shown.
     // The filter for messages comes before that. Without an index only what it leaves has to be searched. With one nearly everything is
     // known by the time the hits are, and there are fewer of those to ask about.
-    if sieve is .Some(s) { if store.home.is_empty() || q.skip > 0 || (q.reverse && q.max_count >= 0) {
+    if sieve is .Some(s) { if (!writes && index.have.commits == 0) || q.skip > 0 || (q.reverse && q.max_count >= 0) {
         looked = s.choose(st, h, looked, workers)?
         sieve = .None
         watch.lap("messages")
@@ -542,7 +547,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         s.trail = move trail
         shower = .Some(move s)
     }
-    let finder = Finder.new(q, place, move records, near, st.sizes, if store.home.is_empty() { "" } else { store.dir }, !store.home.is_empty())?
+    let finder = Finder.new(q, place, move records, near, st.sizes, if store.home.is_empty() { "" } else { store.dir }, writes)?
     std.mem.swap(mut finder.case.converted, mut known.converted)
     finder.known = move known
     finder.sieve = move sieve
@@ -553,11 +558,13 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let searched = try finder.go(mut h, mut index, st, q, place, limits, commits, workers, mut shower, mut r, mut sink, mut hits, mut watch)
     if searched is .Err(e) { finder.writer.drop_file(); fail e }
     let news = h.len() > index.have.commits || h.fresh.len() > 0 || finder.case.records.fresh.len() > 0
-    if news && !store.home.is_empty() {
+    if news && writes {
+        if store.scribe == .Keeper { h.need_pairs(st, [c.to_u32() for c in 0..h.len()], near, workers)? }
         let limit = st.sizes.limit
         let room = Room { limit, wanted: st.packed() / 100 * st.sizes.room }
         index.save(mut h, mut finder.case.records, mut finder.writer, finder.keep, room, workers)
         trim_home(store.home, store.dir, limit)
+        if store.scribe == .Itself { store.is_settled() }
         watch.lap("saving")
     }
     finder.cut(q, mut hits)
@@ -769,7 +776,7 @@ priv fn Finder.go(
         if cut < end { cuts -= 1 }
         let batch = commits[at..cut]
         at = cut
-        f.last = at == commits.len() && limits.is_empty()
+        f.last = at == commits.len() && limits.is_empty() && commits.len() >= index.have.commits / 2
         if at != early && cut == end { size *= 4 }
         // When the last hit that is wanted seems far away, or all are wanted, the rest of the index is read in one go.
         if f.pending.len() > 0 && at > first * 4 && !(q.max_count >= 0 && at / (f.sure + 1) < commits.len() / 2 / std.num.max(q.max_count.to_u64(), 1)) { size = commits.len() }
@@ -933,6 +940,11 @@ pub fn Finder.show_some(
     let batch: [u32] = if heard.len() > 0 { heard } else { all }
     let known = [f.known.of(h.commits.id(c.to_u64())) for c in batch]
     if q.merges.is_wide() { index.rest(mut h, mut f.case.records, workers)?; f.settle_merges(h, st, q, place, limits, batch, mut known, workers)? }
+    if f.pending.len() > 0 { f.cover(h, limits)? }
+    if f.pending.len() > 0 && !f.case.options.loose && f.reads_more_than(h, st, batch) && !f.lacks_rules(place.repo) {
+        f.settle_these(h, st, q, place, limits, batch, mut known, workers)?
+        watch.lap("compared from the packs")
+    }
     let some: Vec<u32> = []
     for i in 0..batch.len() { if known[i] == OPEN { some.push(batch[i]) } }
     f.doubtful.clear()
@@ -1186,6 +1198,41 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
     watch.lap("judging")
     hits
 }
+
+/// Whether the blocks that these commits need take longer to read than the commits to compare. For a common word and the commits of one author
+/// that is most of the index, for some megabytes of files.
+priv fn Finder.reads_more_than(f: Finder, h: History, st: Store, batch: [u32]) -> bool {
+    let each = std.num.max(st.packed() / std.num.max(h.len(), 1) * UNPACKED, st.sizes.each)
+    // What the first look has met says more about those that are asked for.
+    if f.known.settled >= 4 { each = std.num.clamp(f.known.spent / f.known.settled, st.sizes.each, each) }
+    let price = batch.len() * each
+    let all: u64 = 0
+    for b in f.pending { all += b.1.text.to_u64() }
+    if all / QUICKER <= price { return false }
+    let wanted: Vec<bool> = Vec.filled(h.blobs.len() + 1, false)
+    let there = [c for c in batch if h.done.byte(c.to_u64()) != 0]
+    // What the index lacks is searched in any case, and written down as well if this run does that.
+    if f.writer.is_on() && there.len() < batch.len() { return false }
+    for c in h.with_bases(there) {
+        let list = h.list_of(c.to_u64())
+        for i in 0..list.len() / 12 { for side in 1u64..3 {
+            let file = nth(list, i * 3 + side)
+            if file == 0 || f.case.options.inside[nth(list, i * 3).to_u64()] == 0 { continue }
+            let b = (file & BLOB_MASK).to_u64()
+            while b < wanted.len() && !wanted[b] { wanted[b] = true; b = f.case.records.base.at(b).to_u64() }
+        } }
+    }
+    let below: Vec<u32> = Vec.with_capacity(wanted.len() + 1)
+    let n: u32 = 0
+    for w in wanted { below.push(n); if w { n += 1 } }
+    below.push(n)
+    let text: u64 = 0
+    for b in f.pending { if b.1.last.to_u64() + 1 < below.len() && b.1.first <= b.1.last && below[b.1.last.to_u64() + 1] > below[b.1.first.to_u64()] { text += b.1.text.to_u64() } }
+    text / QUICKER > price
+}
+
+/// So much quicker is a byte of text from the index than one that has to be unpacked from the packs, with all that belongs to it.
+const QUICKER: u64 = 5
 
 /// Searches those of the pending blocks that these commits need, and makes the records that are new.
 priv fn Finder.read_on(mut f: Finder, mut h: History, index: Index, st: Store, commits: [u32], first: u64, workers: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {

@@ -47,7 +47,7 @@ def main():
     o = p.parse_args()
     git, program = os.path.abspath(o.git), os.path.abspath(o.program)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PICKAXE_"))}
-    env.update(PATH=os.path.dirname(git) + os.pathsep + env["PATH"], GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, LC_ALL="C", TZ="UTC", PICKAXE_NO_GIT="1", PICKAXE_CACHE_DIR=tempfile.mkdtemp(prefix="readers-"))
+    env.update(PATH=os.path.dirname(git) + os.pathsep + env["PATH"], GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, LC_ALL="C", TZ="UTC", PICKAXE_NO_GIT="1", PICKAXE_BACKGROUND="0", PICKAXE_CACHE_DIR=tempfile.mkdtemp(prefix="readers-"))
     rng, count, end, wants, bad = random.Random(1), collections.Counter(), time.time() + o.time, {}, 0
     folders = [x for x in subprocess.run([git, "-c", "core.quotePath=false", "ls-tree", "--name-only", "HEAD"], cwd=o.repo, env=env, capture_output=True).stdout.decode("utf-8", "surrogateescape").split("\n") if x]
     n = 0

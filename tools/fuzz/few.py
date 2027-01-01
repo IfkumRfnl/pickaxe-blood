@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import ages, pager, prints
 from common import middle, plain_copy
 PK,repo,limit,rng=os.path.abspath(sys.argv[1]),sys.argv[2],float(sys.argv[3]),random.Random(int(sys.argv[4])); GIT=shutil.which("git"); C=Counter()
+os.environ.setdefault("PICKAXE_BACKGROUND","0")
 T=tempfile.mkdtemp(prefix="few-"); g=lambda *a: subprocess.run([GIT,"-C",repo,*a],capture_output=True).stdout.decode("utf8","replace")
 files=[f for f in g("-c","core.quotepath=off","ls-tree","-r","--name-only","HEAD").splitlines() if not f.startswith('"')]; words=[]
 for f in rng.sample(files,min(80,len(files))):

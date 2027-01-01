@@ -31,6 +31,13 @@ function warm(at) {
   }
 }
 
+/** Waits until nobody writes an index in this cache folder any more: the search that is measured next is to have the machine for itself. */
+export function settled(cache) {
+  const busy = (dir) => { try { return readFileSync(path.join(cache, dir, "later"), "latin1") === "at it"; } catch { return false; } };
+  const nap = new Int32Array(new SharedArrayBuffer(4));
+  while (existsSync(cache) && readdirSync(cache).some(busy)) Atomics.wait(nap, 0, 0, 5);
+}
+
 /** The most memory a program held, in MB: all of it, and without what is only mapped files. Linux only. */
 function memory(cmd, args, options) {
   if (process.platform !== "linux") return undefined;
@@ -52,8 +59,8 @@ print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024, own // 102
 /**
  * groups: [{ name, cwd, contenders, parts, sizes, first }], in every group the port first and the
  * original second. A part is a set of searches with the contenders' modes for it:
- *   { name, searches: { name: args }, modes: [{ workload, env, before, prepare, aside }], rounds: [port, original] }
- * `before` runs before every search, and `prepare` asks for one untimed search before a round.
+ *   { name, searches: { name: args }, modes: [{ workload, env, before, after, prepare, aside }], rounds: [port, original] }
+ * `before` runs before every search and `after` after it, and `prepare` is the environment of one untimed search before a round.
  * `keep` names a file where the times of an original that takes many minutes are kept between runs.
  */
 export function benchPrograms({ dir, title, contenders, groups, notes = [] }) {
@@ -103,10 +110,11 @@ export function benchPrograms({ dir, title, contenders, groups, notes = [] }) {
           if (round >= c.rounds) continue;
           for (const mode of c.modes) {
             // The index as one search of the whole history leaves it.
-            if (mode.prepare) spawnSync(c.cmd, part.searches[names[0]], { cwd: g.cwd, env: mode.env, maxBuffer: 1 << 30 });
+            if (mode.prepare) spawnSync(c.cmd, part.searches[names[0]], { cwd: g.cwd, env: mode.prepare, maxBuffer: 1 << 30 });
             for (const name of names) {
               mode.before?.();
               once(c, mode, name);
+              mode.after?.();
             }
           }
         }
@@ -132,8 +140,8 @@ export function benchPrograms({ dir, title, contenders, groups, notes = [] }) {
       console.table(last.ms);
     }
     const [port, original] = g.contenders;
-    const { args, env, later } = g.first();
-    const mb = { first: memory(port.cmd, args, { cwd: g.cwd, env }), later: memory(port.cmd, args, { cwd: g.cwd, env: later }) };
+    const { args, env, writing, later } = g.first();
+    const mb = { first: memory(port.cmd, args, { cwd: g.cwd, env }), index: memory(port.cmd, args, { cwd: g.cwd, env: writing }), later: memory(port.cmd, args, { cwd: g.cwd, env: later }) };
     if (g.gitMemory) mb.git = memory(original.cmd, [...original.args, ...args], { cwd: g.cwd, env: original.env });
     Object.assign(own[0], { sizes: g.sizes(), memory: mb });
     console.log(`  index ${(own[0].sizes.index / 1e6).toFixed(1)} MB, repository ${(own[0].sizes.repository / 1e6).toFixed(1)} MB; memory ${JSON.stringify(mb)}`);

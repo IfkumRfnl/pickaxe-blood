@@ -1,5 +1,6 @@
 """folders.py PICKAXE COUNT : folders spelled in other ways than on the disk, through git and through pickaxe. For Windows and macOS."""
 import os, random, subprocess, sys, tempfile, shutil
+os.environ.setdefault("PICKAXE_BACKGROUND","0")
 from collections import Counter
 PK=os.path.abspath(sys.argv[1]); GIT=shutil.which("git"); T=tempfile.mkdtemp(prefix="case-"); R=os.path.join(T,"Repo"); rng=random.Random(4)
 def g(*a): subprocess.run([GIT,"-C",R,"-c","user.name=t","-c","user.email=t@example.com",*a],check=True,capture_output=True)
