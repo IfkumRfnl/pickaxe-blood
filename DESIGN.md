@@ -1186,7 +1186,7 @@ What is different here:
 - **All cores compare ahead,** along the line of first parents from the commit at hand, and find out on the way whether it is a hit. The first megabyte is for one core alone, as most questions are answered after that and waking the others takes as long. After that each stage is as long as all before it.
 - **Only hits are painted,** and they are out as soon as they are known.
 
-Medians of two or three runs in turns on the cloud machine, git 2.98.0, until the last byte and until the first one. "Filters" is a commit-graph with changed-path filters.
+Medians on the cloud machine, both programs in turns (two or three runs in git's repository, 7 to 15 in the small ones), git 2.98.0, until the last byte and until the first one. "Filters" is a commit-graph with changed-path filters.
 
 | | git | here |
 |---|--:|--:|
@@ -1202,7 +1202,7 @@ Medians of two or three runs in turns on the cloud machine, git 2.98.0, until th
 | a repository of 410 commits, `-L1,60:README.md -Sgit -n1` | 5.8 / 5.7 ms | 3.1 / 2.9 ms |
 | the same, git 2.56.1, `-Sreturn -L:GraphLayer:src/bloom.blood -L1,10:src/bloom.blood --skip=2 -n4` | 6.5 / 6.2 ms | 7.8 / 7.0 ms |
 
-The last one is a loss. In a small repository a few questions about a file that is not old take up to a millisecond longer than git. To hand them over would cost more than that. Several changes that touch a range in the old part of a large file are searched ahead along first parents, and what was compared beyond a merge that sends the lines elsewhere is lost.
+The last one is a loss. In a small repository a few questions about a file that is not old take about a millisecond longer than git. To hand them over would cost more than that.
 
 ### Files that a program converts
 
