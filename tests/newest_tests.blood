@@ -284,3 +284,22 @@ test "stake: the look for a few hits goes on while what is missing costs less th
     let none = Weight { some: 0, total: 0, tables: 0, commits: 0, gaps: 0, part: 1 }
     let _ = Stake.first_few(none, false, z).now(0, std.u64.MAX / 2)
 }
+
+test "an index of the newest commits alone says little about a folder, and one from a search there says enough" {
+    let all: Vec<(i64, u64)> = [(t * 10, 2) for t in 0i64..1000]
+    // A hundred of the newest 160, which is what merges leave, and a folder that every tenth commit changes.
+    let newest: Vec<(i64, u64)> = [(t * 10, 2) for t in 840i64..1000 if t % 8 < 5]
+    assert are_newest(mut newest, all)
+    let folder: Vec<(i64, u64)> = [(t * 10, 2) for t in 0i64..1000 if t % 10 == 3]
+    assert !are_newest(mut folder, all)
+    // One that is no older than that.
+    let young: Vec<(i64, u64)> = [(t * 10, 2) for t in 900i64..1000 if t % 4 == 0]
+    assert !are_newest(mut young, all)
+    // Both, one after the other. And one old branch beside the newest ones changes nothing.
+    let both: Vec<(i64, u64)> = [(t * 10, 2) for t in 0i64..1000 if t % 10 == 3 || t > 980]
+    assert !are_newest(mut both, all)
+    newest.push((5, 30))
+    assert are_newest(mut newest, all)
+    let none: Vec<(i64, u64)> = []
+    assert are_newest(mut none, all) && are_newest(mut none, [])
+}

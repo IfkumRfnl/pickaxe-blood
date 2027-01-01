@@ -448,22 +448,68 @@ pub struct Weight {
 /// has none of.
 const SLIGHT: u64 = 20
 
-/// Whether that is so, by a sample. Only how long somebody tries another way depends on it.
-pub fn Index.is_slight(dir: str, sizes: Sizes, names: [str], files: [[u8]]) -> bool {
+/// And so many percent of the newest ones, if a search of the newest commits has left it. One in a folder has those that change something
+/// there, which are a quarter at most in any part of the history.
+const NEWEST: u64 = 40
+
+/// Whether that is so, by a sample. Only how long somebody tries another way depends on it. `limited`: the question is for some paths. Then an index
+/// that a search in a folder has left is a good one, however few commits that are.
+pub fn Index.is_slight(dir: str, sizes: Sizes, names: [str], files: [[u8]], limited: bool) -> bool {
     let x = Index.none(dir, sizes)
     if !x.open_all(names, files) { return false }
     let (done, all) = (0u64, 0u64)
+    let ends: Vec<u64> = []
+    let late: Vec<u32> = []
+    // When these commits were made, and for how many each one stands: those that it has the files of, and all.
+    let these: Vec<(i64, u64)> = []
+    let those: Vec<(i64, u64)> = []
     for s in x.segments {
         let there = s.section(S_DONE)
+        let dates = s.section(S_DATES)
+        if dates.len() != there.len() * 8 { return false }
         let step = there.len() / 2048 + 1
         let k: u64 = 0
-        while k < there.len() { if there[k] != 0 { done += step }; k += step }
+        while k < there.len() {
+            if there[k] != 0 { done += step; if limited { these.push((std.bytes.load_i64_le(dates, k * 8), step)) } }
+            k += step
+        }
         all += there.len()
+        ends.push(all)
         // What was found out later is in later segments.
-        let late = s.section(S_LATE_COMMITS)
-        for i in 0..late.len() / 16 { if nth(late, i * 4 + 3) != 0 { done += 1 } }
+        let more = s.section(S_LATE_COMMITS)
+        for i in 0..more.len() / 16 { if nth(more, i * 4 + 3) != 0 { done += 1; late.push(nth(more, i * 4)) } }
     }
-    done * 100 < all * SLIGHT
+    if done * 100 >= all * SLIGHT { return false }
+    if !limited { return true }
+    let step = late.len() / 2048 + 1
+    let i: u64 = 0
+    while i < late.len() {
+        let c = late[i].to_u64()
+        let k = ends.find_index({ e => c < e }) ?? ends.len()
+        if k < ends.len() { let dates = x.segments[k].section(S_DATES); these.push((std.bytes.load_i64_le(dates, (c + dates.len() / 8 - ends[k]) * 8), step)) }
+        i += step
+    }
+    for s in x.segments {
+        let dates = s.section(S_DATES)
+        let n = dates.len() / 8
+        let step = n / 2048 + 1
+        let k: u64 = 0
+        while k < n { those.push((std.bytes.load_i64_le(dates, k * 8), step)); k += step }
+    }
+    are_newest(mut these, those)
+}
+
+/// Whether these commits are most of the newest ones: of all that are as young as the one in the middle of them, or younger. Each has a date and a weight.
+pub fn are_newest(mut these: Vec<(i64, u64)>, all: [(i64, u64)]) -> bool {
+    these.sort_by { a, b => b.0.cmp(a.0) }
+    let sum: u64 = 0
+    for t in these { sum += t.1 }
+    let half: u64 = 0
+    let middle = std.i64.MAX
+    for t in these { half += t.1; middle = t.0; if half * 2 >= sum { break } }
+    let newer: u64 = 0
+    for a in all { if a.0 >= middle { newer += a.1 } }
+    half * 100 >= newer * NEWEST
 }
 
 /// Finds out how common a text is. `.None` when the index is damaged. Takes nothing else into memory, and stops once `plenty` have

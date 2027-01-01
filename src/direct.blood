@@ -278,9 +278,9 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
 
     // How much there is to look at in the first few tips, and how large those files are.
     let bytes: u64 = 0
+    let seldom = false
     if budget is .Some(b) {
         let looked: u64 = 0
-        let seldom = false
         for t in tips {
             if t.flags != 0 || looked == 4 { continue }
             looked += 1
@@ -315,7 +315,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let scarce = false
     let scale: Option<Scale> = .None
     if !way_is_short && budget is .Some(_) && store.is_there() {
-        if known.weigh(mut store, make_probe(q, st.sizes)?, true, st.sizes) is .Some(w) {
+        if known.weigh(mut store, make_probe(q, st.sizes)?, true, again, st.sizes) is .Some(w) {
             scarce = w.part < RARE && (q.max_count < 0 || known.hits == 0)
             let each = if known.compared >= COMPARED { known.spent / known.compared } else { 30_000 + bytes / 2 }
             let x = Scale {
@@ -330,8 +330,8 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             }
             scale = .Some(x)
         }
-        // It is there, but it does not say anything.
-        if scale is .None { budget = .Some(INDEX_TO_MAKE) }
+        // It is there, but it does not say anything. What the filters have said is still true.
+        if scale is .None && (again || !seldom) { budget = .Some(INDEX_TO_MAKE) }
         watch.lap("weighing")
     }
 

@@ -554,8 +554,13 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     // common text before that, but not that of a rare one, and not where there are many ends of branches to read for it.
     if q.max_count < 0 && question.limits.is_empty() && !question.is_stretch() && question.sieve is .None && st.packed() < st.sizes.vast && store.is_there() {
         if question.tip_flags.len() > 100 && graph.len() == 0 { return .Nothing }
-        let weight = known.weigh(mut store, make_probe(q, st.sizes)?, false, st.sizes)
+        let weight = known.weigh(mut store, make_probe(q, st.sizes)?, false, false, st.sizes)
         if !known.slight { if weight is .Some(w) { if w.some < w.total / 2 { return .Nothing } } else { return .Nothing } }
+    }
+    // A filter for messages and paths, and no graph: each commit has to be read, one after the other, and then the index would have to do the same
+    // with the files of all merges. The direct way does both at once.
+    if graph.len() == 0 && goes_on && question.sieve is .Some(_) && store.is_there() {
+        if known.weigh(mut store, make_probe(q, st.sizes)?, true, false, st.sizes) is .Some(w) { if w.gaps >= MANY_GAPS { return .Nothing } }
     }
     let crew = Crew.new(["${st.dirs[from[k]]}/pack/${names[k]}" for k in 0..names.len()])
     // It takes about as long to start git as to find the first hits, so it starts now.
@@ -640,7 +645,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         if l.waiting >= limit - l.found(finder, shower) {
             // Unless that takes much longer than to ask, for the sake of a large file that is none.
             let much = if store.is_there() { l.unknown_in_front(st) } else { 0 }
-            if much > 0 { if known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), st.sizes) is .Some(w) { l.elsewhere = w.worth() / 100 * st.sizes.price; if much > l.elsewhere { l.stuck = true } } }
+            if much > 0 { if known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), false, st.sizes) is .Some(w) { l.elsewhere = w.worth() / 100 * st.sizes.price; if much > l.elsewhere { l.stuck = true } } }
             break
         }
         // Nor when the filter for messages has left next to nothing of a stretch.
@@ -651,14 +656,18 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         }
         // Is it worth a look? In a few files the direct way goes on from here, so nothing is lost. Otherwise the filter of
         // the index knows whether the text is a common one.
-        let weight = known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), st.sizes)
+        let weight = known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), false, st.sizes)
         if goes_on { if Budget.of(way, false, known.slight, mut store) is .Some(b) { within = files_within(mut r, st, l.commits, tips, question.limits, b.files)? } }
         let narrow = within is .Some(_)
         if weight is .Some(w) { l.elsewhere = w.worth() / 100 * st.sizes.price }
         stake = if narrow { Stake.narrow(l.work(), graph.len() == 0, weight, st.packed(), st.sizes) } else { Stake.ask(st, weight, endless, wanted, !question.limits.is_empty() || (endless && question.sieve is .Some(_)), graph.len() == 0, !store.home.is_empty()) }
         // How much more the rest is likely to cost can be told from the hits so far, unless a filter for messages leaves some of them out.
-        // Under paths that goes for a history without a graph alone. With one the direct way is weighed against the index all the time.
-        if !endless && question.sieve is .None && (question.limits.is_empty() || graph.len() == 0) { if weight is .Some(w) { stake = if question.limits.is_empty() { Stake.first_few(w, q.look == .Lines, st.sizes) } else { Stake.first_few_under(w, narrow, st.sizes) } } }
+        // Under paths that goes for a history without a graph alone. With one the direct way is weighed against the index all the time, and so it
+        // is when the index has no files of merges yet. To read those takes it longer than most such searches.
+        if weight is .Some(w) { if !endless && question.sieve is .None {
+            if question.limits.is_empty() { stake = Stake.first_few(w, q.look == .Lines, st.sizes) }
+            else if graph.len() == 0 && w.gaps < MANY_GAPS { stake = Stake.first_few_under(w, narrow, st.sizes) }
+        } }
         // The index has the first hits of a common text after some tens of milliseconds, and a glance may have one after two or three. Where
         // it has them after a few as well, nobody would notice, and all hits would come later. A patch takes longer to print than that.
         if weight is .Some(w) { if endless && !stretch && question.sieve is .None && question.limits.is_empty() && (st.packed() < st.sizes.vast || stake.base == 0) {
@@ -692,8 +701,11 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
             // With a limit there is less to compare on the way to the hits than the weight of the text says, and git is there before the
             // index is, unless this look goes on for as long as that takes, or half as long where it takes long.
             let some = if endless { there / 6 } else { there / 2 + std.num.min(there / 2, st.sizes.bet * 2) }
-            stake = Stake { base: std.num.max(stake.base, l.work() + some), most: std.num.max(stake.most, there / 2), gap: stake.gap }
-            if l.way_to_the_end(if weight is .Some(w) { w.commits } else { st.packed() / 10_000 }) <= there { stake = stake.at_least(l.work() + there * 3) }
+            // Under paths the direct way comes next, which reads the messages on all cores, so this is for hits that are near.
+            let near = goes_on && !question.limits.is_empty()
+            if near { some = std.num.min(some, NEAR) }
+            stake = Stake { base: std.num.max(stake.base, l.work() + some), most: std.num.max(stake.most, if near { some } else { there / 2 }), gap: stake.gap }
+            if !near && l.way_to_the_end(if weight is .Some(w) { w.commits } else { st.packed() / 10_000 }) <= there { stake = stake.at_least(l.work() + there * 3) }
         }
         // All hits: where the history is short the direct way is through before this look has found the first few in one file. And with
         // many branches it has to compare one commit after the other before it gets anywhere, which the direct way does on all cores,
@@ -758,6 +770,12 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     }
     .Nothing
 }
+
+/// So many commits without a list of files take the index some ten milliseconds.
+const MANY_GAPS: u64 = 1_000
+
+/// What is worth a look under paths when the messages have a say as well.
+const NEAR: u64 = 2_000_000
 
 /// What may be unpacked of folders to find out whether a stretch of the history is a short one.
 const IN_FOLDERS: u64 = 3_300_000
