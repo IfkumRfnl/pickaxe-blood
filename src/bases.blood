@@ -49,22 +49,35 @@ pub struct Fork {
     of_both: u64
     /// Those that have been painted since the last wash.
     painted: Vec<u32>
-    /// Nobody asks later which commits were read on the way.
+    /// Nobody asks later which commits were read on the way. Then it stops with `READS_ON` after `most` that were not known, at `wanted`, so
+    /// that others can read ahead for it.
     free: bool
+    unread: u64
+    most: u64
+    wanted: u32
 }
+
+pub const READS_ON: str = "there are many commits to read"
 
 /// `dated`: git may use the dates in the commit-graph as numbers.
 pub fn Fork.new(s: LazyCommits, descent: Frontier, dated: bool) -> Fork {
     let top = s.layers.len()
     let numbered = top > 0 && s.layers[top - 1].count > 0 && s.layers[top - 1].level(0) != 0
     let all = dated && top > 0 && !s.layers.any({ g => g.offsets == 0 })
-    Fork { descent, numbered, dated: all, flags: [], queue: std.BinaryHeap.new(), came: 0, last: NONE, waits: [], fresh: 0, of_a: 0, of_b: 0, of_both: 0, painted: [], free: false }
+    Fork { descent, numbered, dated: all, flags: [], queue: std.BinaryHeap.new(), came: 0, last: NONE, waits: [], fresh: 0, of_a: 0, of_b: 0, of_both: 0, painted: [], free: false, unread: 0, most: 0, wanted: NONE }
 }
 
 pub fn Fork.make_room(mut f: Fork, s: LazyCommits) { while f.flags.len() < s.size() { f.flags.push(0); f.waits.push(0) } }
 
 /// Reads a commit. Its parents have a number then.
-priv fn Fork.read(mut f: Fork, mut s: LazyCommits, c: u32) needs { std.sys.Fs } fails { Handoff } { s.read(c.to_u64())?; f.make_room(s) }
+priv fn Fork.read(mut f: Fork, mut s: LazyCommits, c: u32) needs { std.sys.Fs } fails { Handoff } {
+    if f.free && s.total == 0 && !s.is_known(c.to_u64()) {
+        f.unread += 1
+        if f.unread > f.most { f.wanted = c; fail Handoff { why: READS_ON } }
+    }
+    s.read(c.to_u64())?
+    f.make_room(s)
+}
 
 priv fn Fork.number(f: Fork, s: LazyCommits, c: u32) -> u64 { s.generation(c.to_u64(), f.dated) }
 

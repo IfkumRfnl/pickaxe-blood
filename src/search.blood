@@ -1603,7 +1603,8 @@ priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [
     // Under path limits a merge may be shown with a single parent, and compared with that. For git it would be a merge here.
     if q.walk.kin && (q.paths.len() > 0 || q.walk.labels) { fail Handoff { why: "git has to judge commits that have other parents here" } }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
-    for a in q.show_args { args.push(a.clone()) }
+    // `--cherry` leaves out merges as well, but not those at the edge.
+    for a in q.show_args { if !(q.walk.edge && a == "--cherry") { args.push(a.clone()) } }
     args.push("-s")
     args.push("--format=%H")
     with_paths(q, mut args)

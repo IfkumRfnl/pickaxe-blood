@@ -204,8 +204,8 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
                 if !g.dates_are_sound() { fail Handoff { why: GRAPH_DAMAGED } }
             }
             // What is left of merges that are simplified the index does not know.
-            let budget = if possible && !question.walk.ties { Budget.of(way, again, known.slight, mut store) } else { Option<Budget>.None }
-            if possible && (again || !known.weighed || question.walk.ties) { answer = search_directly(q, question, style, place, st, names, from, mut store, graph, budget, again, mut r, mut sink, mut known, move looked, mut shows)? }
+            let budget = if possible && !question.compares_whole() { Budget.of(way, again, known.slight, mut store) } else { Option<Budget>.None }
+            if possible && (again || !known.weighed || question.compares_whole()) { answer = search_directly(q, question, style, place, st, names, from, mut store, graph, budget, again, mut r, mut sink, mut known, move looked, mut shows)? }
         }
         .Ok(answer)
     } catch { e => .Err(e) }
@@ -312,7 +312,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     }
 
     let early = begun is .Some(_)
-    let walk = if move begun is .Some(w) { w } else { let points = commits.points(question)?; let w = Walk.start(commits, tips, read, o); w.go_by(points, o); commits.begin(w, o); if question.is_listed(w, o) && graph.len() == 0 { commits.read_packs(o.order == .Written)?; commits.hire(workers) }; w }
+    let walk = if move begun is .Some(w) { w } else { let points = commits.points(question)?; let w = Walk.start(commits, tips, read, o); w.go_by(points, o); commits.begin(w, o); if question.is_listed(w, o) && graph.len() == 0 { commits.read_packs(o.order == .Written)?; commits.hire(workers) }; if question.compares_whole() { commits.compare_whole(tips, read, o)?; w.make_room(commits.size()) }; w }
     // So many hits say how far away the last one is, and whoever wants them all wants the first few soon.
     let wanted: u64 = if !at_once { 0 } else if q.max_count >= 0 { q.max_count.to_u64() } else if again { 0 } else { ENDLESS / 4 }
     // A rare text is hardly in the next few commits, so either all of them or none. But the index speaks of all files, and most
@@ -350,7 +350,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let index = Index.none("", st.sizes)
     let hits: Vec<u32> = []
     commits.stages = at_once
-    if at_once && graph.len() == 0 { for k in 0..names.len() { commits.packs.push("${st.dirs[from[k]]}/pack/${names[k]}") } }
+    if (at_once || o.ties) && graph.len() == 0 { for k in 0..names.len() { commits.packs.push("${st.dirs[from[k]]}/pack/${names[k]}") } }
     let size: u64 = if !at_once { std.u64.MAX } else if early { std.num.min(st.sizes.first, 16) } else if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64(), 1, st.sizes.first) } else if budget is .Some(b) { std.num.min(st.sizes.first, b.commits / 2) } else { st.sizes.first }
     let more = true
     let any = false

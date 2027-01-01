@@ -153,17 +153,18 @@ pub fn Walk.close<S: Commits>(mut w: Walk, s: S, o: WalkOptions, given: [u32], e
 }
 
 /// Goes on from where a walk with `WalkOptions.ties` has made its list: simplifies the merges in it, and leaves out what that makes superfluous.
-pub fn LazyCommits.tie(mut s: LazyCommits, mut w: Walk, o: WalkOptions) needs { std.sys.Fs } fails { Handoff } {
+pub fn LazyCommits.tie(mut s: LazyCommits, mut w: Walk, o: WalkOptions) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     if !s.has_limits() { return }
     let f = Fork.new(s, Frontier.of(o.version), o.dated)
     f.free = true
+    f.most = 64
     f.make_room(s)
     f.simplify_merges(mut s, mut w, o)?
     w.make_room(s.size())
 }
 
 /// `simplify_merges`
-priv fn Fork.simplify_merges(mut f: Fork, mut s: LazyCommits, mut w: Walk, o: WalkOptions) needs { std.sys.Fs } fails { Handoff } {
+priv fn Fork.simplify_merges(mut f: Fork, mut s: LazyCommits, mut w: Walk, o: WalkOptions) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     // What takes the place of each commit, once that is known.
     let heir: Vec<u32> = Vec.filled(s.size(), NONE)
     let stack: Vec<u32> = []
@@ -181,7 +182,14 @@ priv fn Fork.simplify_merges(mut f: Fork, mut s: LazyCommits, mut w: Walk, o: Wa
             for n in 0..(if o.first_parent { 1 } else { s.parent_count(c) }) { let p = s.parent(c, n); if heir[p.to_u64()] == NONE { stack.push(p); open = true } }
             if stack.len() > most { fail Handoff { why: "the history leads in a circle" } }
             if open { continue }
-            heir[c] = f.simplify(mut s, mut w, o, c0, heir)?
+            let got = try f.simplify(mut s, mut w, o, c0, heir)
+            if got is .Err(e) { if e.why == READS_ON {
+                // Nothing has changed yet, so it can begin with this one again.
+                f.most = if s.read_on(f.wanted.to_u64(), f.unread * 4) { f.unread * 2 } else { std.u64.MAX }
+                f.make_room(s)
+                continue
+            } }
+            heir[c] = (move got)?
         }
     }
     w.list.retain { c => heir[c.to_u64()] == c }
@@ -252,6 +260,43 @@ priv fn LazyCommits.adopt(mut s: LazyCommits, c: u64, parents: [u32]) {
     s.parent_at[c] = s.parents.len().to_u32()
     s.parent_n[c] = parents.len().to_u32()
     for p in parents { s.parents.push(p) }
+}
+
+/// Whether a question under path limits is one for `compare_whole`.
+pub fn Question.compares_whole(x: Question) -> bool { x.walk.whole && x.walk.lists() && !x.limits.is_empty() }
+
+/// Where the whole list is needed first, and every parent of a merge counts, the walk has to compare all commits that it comes by. So this finds
+/// out which ones they are, by a walk that does not ask for files, and compares them on all cores.
+pub fn LazyCommits.compare_whole(mut s: LazyCommits, tips: [Tip], read: [u32], o: WalkOptions) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    let free = WalkOptions { max_age: o.max_age, min_age: o.min_age, first_parent: o.first_parent, limited: true }
+    s.prunes = false
+    let w = Walk.start(s, tips, read, free)
+    while true {
+        let c = w.upcoming()
+        if c != NONE {
+            s.read(c.to_u64())?
+            for n in 0..s.parent_count(c.to_u64()) { s.read(s.parent(c.to_u64(), n).to_u64())? }
+            w.make_room(s.size())
+        }
+        if !w.step(s, free) { break }
+    }
+    s.prunes = true
+    let tasks: Vec<Task> = []
+    let trees: Vec<u8> = []
+    for c0 in w.asked {
+        let c = c0.to_u64()
+        if s.is_compared(c) { continue }
+        let count = s.parent_count(c)
+        let own = own_oid(s.tree(c))
+        for n in 0..(if s.first_parent { std.num.min(count, 1) } else { std.num.max(count, 1) }) {
+            if n < count { if std.bytes.eq(own, s.tree(s.parent(c, n).to_u64())) { s.note_same(c, n); continue } }
+            if n == 0 { if !s.filter_is_sound(c) { fail Handoff { why: FILTERS_DAMAGED } }; if !s.may_change(c) { s.note_same(c, 0); continue } }
+            tasks.push(Task { commit: c0, at: (trees.len() / 20).to_u32(), first: n.to_u32(), end: std.num.min(n + 1, count).to_u32(), quick: n > 0 || s.is_quick(c) })
+            trees.push_bytes(own)
+            if n < count { trees.push_bytes(s.tree(s.parent(c, n).to_u64())) }
+        }
+    }
+    s.compare(tasks, trees, .None)?
 }
 
 /// The commits at the edge of a walk that is over, see `Walk.close`, and all that has to be known to compare them. `stops`: git goes no

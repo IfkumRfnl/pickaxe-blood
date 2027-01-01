@@ -554,7 +554,7 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
     if !may_look(q, question, way) { return .Nothing }
     // All commits are needed for that, and the direct way compares them on all cores.
-    if question.walk.ties && goes_on { return .Nothing }
+    if question.compares_whole() && goes_on { return .Nothing }
     if q.max_count < 0 && (way != "" || (!q.git_does.is_empty() && !is_whole(q, question))) { return .Nothing }
     // When all hits are wanted the other way begins with the newest commits as well, if there is an index. A glance has the first hit of a
     // common text before that, but not that of a rare one, and not where there are many ends of branches to read for it.
@@ -623,6 +623,13 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let limit: u64 = if endless || q.reverse { std.u64.MAX / 4 } else { wanted }
     if q.reverse { l.first = q.max_count }
     watch.lap("start")
+    // They need not wait until all others are compared.
+    if o.edge && q.reverse && question.limits.is_empty() {
+        while !l.ended && !l.broken { l.walk_on(q.skip, .None) }
+        l.fill(0, 0, q.skip, .None)
+        if !l.broken { l.edge_first(q, question, style, place, st, names, from, mut finder, mut shower, mut r, mut sink, mut watch)? }
+        if sink.closed { return .Done { code: sink.failed } }
+    }
 
     // To ask the index how common the text is takes about as long as to settle a few small commits, and often those are
     // enough. So they come first, whatever the text is. They are never enough for whoever wants all hits.
@@ -898,6 +905,16 @@ priv fn Newest.is_through(l: Newest) -> bool { l.front.at == l.queue.len() && (l
 /// How many hits there are for certain.
 priv fn Newest.found(_l: Newest, f: Finder, shower: Option<Shower>) -> u64 { if shower is .Some(s) { s.shown.to_u64() } else { f.sure } }
 
+/// Going backwards, the commits at the edge are the first to be shown.
+priv fn Newest.edge_first(
+    mut l: Newest, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut finder: Finder, mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    if shower is .None { shower = .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?) }
+    let given = std.mem.take(mut l.given)
+    let (end, stops) = end_backwards(q, given, l.walk.out.len())
+    l.commits.show_edge(mut l.walk, given, end, end, stops, q, question, place, st, mut finder, mut shower, mut r, mut sink, mut watch)?
+}
+
 /// Goes on with the walk until it is two commits past the last one that is settled, as a graph needs them. False if that does not work.
 priv fn Newest.looks_beyond(mut l: Newest, skip: i64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
     if l.front.at == l.told { return true }
@@ -931,10 +948,7 @@ priv fn Newest.deliver(
     // The oldest are printed first.
     if q.reverse && (!l.is_through() || l.broken) { return false }
     if l.options.edge && q.reverse && !l.walk.sides.closed {
-        if shower is .None { shower = .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?) }
-        let given = std.mem.take(mut l.given)
-        let (end, stops) = end_backwards(q, given, l.walk.out.len())
-        l.commits.show_edge(mut l.walk, given, end, end, stops, q, question, place, st, mut finder, mut shower, mut r, mut sink, mut watch)?
+        l.edge_first(q, question, style, place, st, names, from, mut finder, mut shower, mut r, mut sink, mut watch)?
         if sink.closed { return true }
     }
     // A graph has to know what comes behind the last commits.
