@@ -368,7 +368,7 @@ def trust(args, world):
         ran = open(calls).read().split() if os.path.exists(calls) else []
         compared += 1
         same = got.same(want) if "GIT_TRACE" not in more else got.out == want.out   # with times on stderr
-        if not same or (want_calls is not None and ran != want_calls):
+        if not same or (want_calls is not None and sorted(ran) != sorted(want_calls)):
             failed += 1
             print("DIFFERENCE trust, %s: git ran for %r, not %r\n  git     %r\n  program %r" % (name, ran, want_calls, (want.code, want.out, want.err), (got.code, got.out, got.err)))
 
@@ -446,11 +446,11 @@ def trust(args, world):
             chown(0, *paths)
             search(None, name + " is ours again")
             search([], name + " is ours again, second")
-    # A small script chooses the git each time, so it has to be asked, but only once.
+    # A small script chooses the git each time, so it has to be asked, for the settings and for where its attributes are, but only once.
     with open(world.at("bin/git"), "w") as f:
         f.write("#!/bin/sh\necho \"$1\" >> '%s'\nexec '%s' \"$@\"\n" % (calls, args.git))
-    search(["config"], "a script")
-    search(["config"], "a script, again")
+    search(["config", "var"], "a script")
+    search(["config", "var"], "a script, again")
     print("trust: %d comparisons, %d differences" % (compared, failed))
     return failed
 

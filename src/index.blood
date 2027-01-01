@@ -743,10 +743,10 @@ pub struct Room {
 }
 
 /// Writes what this run has found out: the new blocks lie in the writer's file already and are
-/// about the first `keep` of `r.fresh`.
-pub fn Index.save(mut x: Index, mut h: History, mut r: Records, mut w: Writer, keep: u64, room: Room, workers: u64) needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+/// about the first `keep` of `r.fresh`. False if that came to nothing.
+pub fn Index.save(mut x: Index, mut h: History, mut r: Records, mut w: Writer, keep: u64, room: Room, workers: u64) -> bool needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     // Nothing that is damaged may get a new checksum.
-    if w.failed || w.path.is_empty() || (try x.rest(mut h, mut r, workers)) is .Err(_) { w.drop_file(); return }
+    if w.failed || w.path.is_empty() || (try x.rest(mut h, mut r, workers)) is .Err(_) { w.drop_file(); return false }
     let size: u64 = 0
     for s in x.segments { size += s.data.len() }
     r.cover(h.blobs.len())
@@ -757,7 +757,7 @@ pub fn Index.save(mut x: Index, mut h: History, mut r: Records, mut w: Writer, k
     if from >= x.sizes.chain {
         let tail: u64 = 0
         while from > 0 && tail + x.segments[from - 1].data.len() < x.sizes.tail { tail += x.segments[from - 1].data.len(); from -= 1 }
-        if x.segments.len() - from < 2 { if x.segments.len() > x.sizes.chain * 5 { w.drop_file(); return }; from = x.segments.len() }
+        if x.segments.len() - from < 2 { if x.segments.len() > x.sizes.chain * 5 { w.drop_file(); return false }; from = x.segments.len() }
     }
     let m = if from < x.segments.len() { x.segments[from].before } else { x.have }
     let parent: u64 = if from == 0 { 0 } else { x.segments[from - 1].id }
@@ -826,12 +826,14 @@ pub fn Index.save(mut x: Index, mut h: History, mut r: Records, mut w: Writer, k
         let _ = desk.write(foot)
         .Ok(true)
     } }
-    if ok is .Err(_) || w.failed || size + w.at > room.limit { w.drop_file(); return }
+    if ok is .Err(_) || w.failed || size + w.at > room.limit { w.drop_file(); return false }
     let names = [x.names[i].clone() for i in 0..from]
     names.push(segment_name(std.bytes.load_u64_le(foot, FOOTER - 8)))
     // A failure leaves the index as it was: it is only ever a shortcut.
-    if (try write_index(x.dir, x.sizes, names, w.path)) is .Err(_) { w.drop_file() }
+    let wrote = (try write_index(x.dir, x.sizes, names, w.path)) is .Ok(_)
+    if !wrote { w.drop_file() }
     w.made = false
+    wrote
 }
 
 /// Takes the blocks of an old segment over into the new one; false when it is damaged.

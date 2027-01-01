@@ -535,7 +535,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         if store.scribe == .Keeper { h.need_pairs(st, [c.to_u32() for c in 0..h.len()], near, workers)? }
         let limit = st.sizes.limit
         let room = Room { limit, wanted: st.packed() / 100 * st.sizes.room }
-        index.save(mut h, mut finder.case.records, mut finder.writer, finder.keep, room, workers)
+        sink.owes = !index.save(mut h, mut finder.case.records, mut finder.writer, finder.keep, room, workers)
         trim_home(store.home, store.dir, limit)
         if store.scribe == .Itself { store.is_settled() }
         watch.lap("saving")

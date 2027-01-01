@@ -145,7 +145,7 @@ pub fn Question.of_all(move x: Question) -> Question {
 /// There is an index now, so nobody has to count any more.
 pub fn IndexFiles.is_settled(s: IndexFiles) needs { std.sys.Fs } { std.sys.Fs.remove("${s.dir}/$TALLY") ?? () }
 
-/// The end of a process that had nothing else to do. Somebody may have cut it short by taking the whole folder away.
-pub fn IndexFiles.has_written(s: IndexFiles) needs { std.sys.Fs } {
-    if path_exists("${s.dir}/head") { s.is_settled() } else { place_file(s.dir, TALLY, NO_USE) ?? () }
+/// The end of a process that had nothing else to do. `failed`: something is still missing, or there is nothing at all.
+pub fn IndexFiles.has_written(s: IndexFiles, failed: bool) needs { std.sys.Fs } {
+    if !failed && path_exists("${s.dir}/head") { s.is_settled() } else { place_file(s.dir, TALLY, NO_USE) ?? () }
 }

@@ -672,8 +672,8 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
             if much > 0 { if known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), newest_only, st.sizes) is .Some(w) { l.elsewhere = w.worth() / 100 * st.sizes.price; if much > l.elsewhere { l.stuck = true } } }
             break
         }
-        // Nor when the filter for messages has left next to nothing of a stretch.
-        if stretch && !heard && question.sieve is .Some(_) && question.limits.is_empty() {
+        // Nor when there is next to nothing in a stretch, or the filter for messages has left no more of it.
+        if stretch && !heard && question.limits.is_empty() {
             heard = true
             l.fill(l.front.at + 4, l.work() + LEAST, q.skip, .None)
             if l.ended && !l.broken && l.queue.len() - l.front.at < 4 { stake = Stake { base: l.work() + LEAST, most: 0, gap: 0 }; continue }

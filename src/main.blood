@@ -256,7 +256,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
         }
     } catch { e => .Err(e) }
     let over = match answer { .Ok(_) => true, .Err(e) => e.why == HALTED }
-    if scribe == .Keeper && !store.dir.is_empty() && !(match answer { .Ok(_) => false, .Err(e) => e.why == INDEX_DAMAGED || e.why == TAKEN }) { store.has_written() }
+    if scribe == .Keeper && !store.dir.is_empty() && !(match answer { .Ok(_) => false, .Err(e) => e.why == INDEX_DAMAGED || e.why == TAKEN }) { store.has_written(sink.owes || answer is .Err(_)) }
     Vec.drain_with(move locks) { move f => std.sys.Fs.close_quiet(move f) }
     if over { store.settle_up(packed, sizes.age, since, sink.owes, args) }
     // Hits are printed already, so git has to end this answer. Without this it would have to end the next ones as well.
