@@ -156,7 +156,9 @@ pub fn Walk.close<S: Commits>(mut w: Walk, s: S, o: WalkOptions, given: [u32], e
 /// it knows its parents, and the order at the edge and the lines of a graph depend on that. It takes a first parent that another one has
 /// taken the place of, or beside a graph one commit at the edge that is the first parent of another. Notes that nobody knows then.
 pub fn Walk.doubt_the_edge<S: Commits>(mut w: Walk, s: S, o: WalkOptions, given: [u32]) {
-    if !w.first_parent || !w.kin.on { return }
+    if !w.kin.on { return }
+    w.doubt_the_skipped(s, given)
+    if !w.first_parent { return }
     for i in given {
         if i.to_u64() >= w.out.len() { break }
         let (from, to) = w.kin.run(i.to_u64())
@@ -170,6 +172,22 @@ pub fn Walk.doubt_the_edge<S: Commits>(mut w: Walk, s: S, o: WalkOptions, given:
         if w.parent_count(s, c) == 0 { continue }
         let p = w.parent(s, c, 0)
         if edge.contains(p.to_u32()) && !w.has(p, PARSED) { w.kin.unsure = true }
+    }
+}
+
+/// A commit at the edge has its own parents, but not if the walk has come by it: one that `--skip` has passed over has those that git has given it.
+priv fn Walk.doubt_the_skipped<S: Commits>(mut w: Walk, s: S, given: [u32]) {
+    if given.len() == 0 || w.sides.tail.len() == 0 { return }
+    let edge: Set<u32> = Set.new()
+    for c in w.sides.tail { edge.insert(c) }
+    let k: u64 = 0
+    for i in 0..w.out.len() {
+        if k < given.len() && given[k].to_u64() == i { k += 1; continue }
+        let c = w.out[i].to_u64()
+        if !edge.contains(w.out[i]) { continue }
+        let (from, to) = w.kin.run(i)
+        if to - from != w.parent_count(s, c) { w.kin.unsure = true; return }
+        for n in from..to { if w.kin.parents[n].to_u64() != w.parent(s, c, n - from) { w.kin.unsure = true; return } }
     }
 }
 
@@ -446,7 +464,11 @@ pub fn LazyCommits.show_edge(
     let at_edge: Set<u32> = Set.new()
     for c in edge { list.push(c); at_edge.insert(c) }
     if q.reverse { list.reverse() }
-    if o.kin { s.compare_heirs(list)? }
+    if o.kin {
+        s.compare_heirs(list)?
+        // The same as the parent that it is shown with, whatever its own one has.
+        list.retain { c => !s.strays(c) || s.has_files(c) }
+    }
     s.counts_merges = o.merges
     s.compare_all(list)?
     // A merge may be the same as its first parent and differ from others.

@@ -41,6 +41,7 @@ Revisions, ranges, `--all`, paths, dates, formats and the rest of `git log` work
 | | |
 |---|---|
 | `PICKAXE_NO_INDEX=1` | Neither read nor write an index |
+| `PICKAXE_BACKGROUND=0` | Write the index before the search ends, instead of leaving that to a process in the background |
 | `PICKAXE_CACHE_DIR` | Where the indexes are, one per repository, which all of its worktrees share. By default `pickaxe` in your cache folder, never inside a repository. Delete it whenever you like |
 | `PICKAXE_CACHE_MB` | How large all indexes together may get, 4000 by default |
 | `PICKAXE_NO_GIT=1` | Say why instead of handing a search to git, and exit with 125 |
@@ -74,6 +75,7 @@ function git {
 
 - **It searches what changed, not what is there.** Each version of a file is kept as the lines that differ from the version before it. The number of times a text occurs follows by addition.
 - **One pass answers for every commit.** git counts each version again for each commit that touches it. Here every line that ever changed is read once, on all cores.
+- **Nobody waits for the index.** The first search answers without one and then leaves a process behind, which writes it with half of the cores and ends: a tenth of a second for express, some seconds for git. Only with more than a gigabyte of packs the first search does that itself. Whoever asks again meanwhile goes over to the index as soon as it is there.
 - **An index rules out the rest.** For every three bytes in a row it knows which blocks of history have them, so a later search unpacks only a handful. Of pictures, models and other binary files it knows what is readable in them, and leaves the rest alone. It holds nothing that can go out of date, and a damaged one is ignored.
 - **Five hits cost five hits.** A search with `-n`, or one that ends in `| head`, begins at the newest commits, on all cores, and stops at the last hit it needs. Often one small file is enough to know that a commit is one.
 - **A branch costs a branch.** `main..topic` or `--since=1.week` compares just those commits, unless the index is quicker.

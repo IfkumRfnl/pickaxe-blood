@@ -1407,7 +1407,7 @@ pub fn LazyCommits.first_shown(s: LazyCommits, c: u32) -> u32 {
 /// Whether a commit may be shown with a parent that has other files under the path limits than its own first one: a merge may lose that
 /// one, and with --first-parent git goes past merges that differ from theirs.
 /// With `--simplify-by-decoration` the one that is shown next may be a whole release away.
-priv fn LazyCommits.strays(s: LazyCommits, c: u32) -> bool { s.heirs.contains(c) && (s.first_parent || s.labelled > 0 || s.limits.is_empty() || s.parent_count(c.to_u64()) > 1 || (s.state[c.to_u64()] & WAS_MERGE) != 0) }
+pub fn LazyCommits.strays(s: LazyCommits, c: u32) -> bool { s.heirs.contains(c) && (s.first_parent || s.labelled > 0 || s.limits.is_empty() || s.parent_count(c.to_u64()) > 1 || (s.state[c.to_u64()] & WAS_MERGE) != 0) }
 
 /// Compares those among these commits with the parent that they are shown with.
 pub fn LazyCommits.compare_heirs(mut s: LazyCommits, list: [u32]) needs { std.sys.Fs } fails { Handoff } {
