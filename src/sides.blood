@@ -243,9 +243,12 @@ priv fn Fork.drop_parents(mut f: Fork, mut s: LazyCommits, mut w: Walk, o: WalkO
 
 priv fn Walk.put_same(mut w: Walk, c: u64, yes: bool) { w.flags[c] = if yes { w.flags[c] | TREESAME } else { w.flags[c] & ~TREESAME } }
 
-/// Gives a commit other parents for good. Which files it changes against the first of them may be another question than before.
+/// Gives a commit other parents for good. Which files it changes against the first of them is another question than before for a merge. For
+/// others what takes the place of a parent has the same files, but not with `--first-parent`: git calls a commit the same as its first
+/// parent there if that one does not count and the second one does.
 priv fn LazyCommits.adopt(mut s: LazyCommits, c: u64, parents: [u32]) {
-    if s.parent_n[c] > 1 && !s.first_parent { let _ = s.changed.remove(c.to_u32()); s.state[c] |= WAS_MERGE }
+    if s.first_parent { if parents[0] != s.parent(c, 0) { let _ = s.changed.remove(c.to_u32()) } }
+    else if s.parent_n[c] > 1 { let _ = s.changed.remove(c.to_u32()); s.state[c] |= WAS_MERGE }
     s.parent_at[c] = s.parents.len().to_u32()
     s.parent_n[c] = parents.len().to_u32()
     for p in parents { s.parents.push(p) }
