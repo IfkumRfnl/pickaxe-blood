@@ -108,7 +108,8 @@ function formsOf(w, x) {
     [w, "-n3", "-p", "-W", "-w"], [w, "-n3", "-p", "--ignore-space-at-eol"], [w, "-n3", "-p", "-I^\\s*//"], [w, "-n3", "--stat", "-w"], [w, "-n3", "--name-only", "-w"], [w, "-n3", "--stat", "-R"], [w, "-n3", "--dirstat=lines,0"], [w, "-n3", "--dirstat=files"], [w, "-n3", "-q"],
     [w, "-n3", "-p", `--relative=${x.folder}`], [w, "-n3", "--stat", `--relative=${x.small}`], [w, "-n3", "--no-diff-merges"], [w, "-n3", "--diff-merges=first-parent", "--stat"], [w, "-n20", "-m", "--stat"], [w, "-n20", "--cc"], [w, o, "-m", "HEAD~30.."], [w, o, "--cc", "HEAD~30.."],
     // The order, and other walks.
-    [w, "-n3", "--graph"], [w, "-n3", "--graph", o], [w, o, "--graph", "|head -5"], [w, o, "--graph", "--all", "-n5"], [w, "-n3", "--topo-order"], [w, "-n3", "--date-order"], [w, "-n3", "--author-date-order"], [w, "-n3", "-g"], [w, "-n3", "--simplify-by-decoration"],
+    [w, "-n3", "--graph"], [w, "-n3", "--graph", o], [w, o, "--graph", "|head -5"], [w, o, "--graph", "--all", "-n5"], [w, "-n3", "--topo-order"], [w, "-n3", "--date-order"], [w, "-n3", "--author-date-order"], [w, "-n3", "-g"], [w, "-g", o], [w, "-g", o, "|head -5"], [w, "-n3", "-g", "-p"], [w, "-n3", "-g", "--all"], [w, "-n3", "-g", "HEAD@{1}"], [w, "-n3", "-g", "--date=iso", "--format=%h %gd %gs"], [w, "-n3", "-g", "--grep-reflog=commit"],
+    [w, "-n3", "-g", `--author=${x.author}`], [w, "-n3", "-g", "--", x.file], [w, "-n3", "-g", "--", x.folder], [w, "-n3", "--simplify-by-decoration"],
     [w, "-n3", "--follow", "--", x.file], [w, "-n3", "--full-history", "--", x.file], [w, "-n3", "--simplify-merges", "--", x.file], [w, "-n3", "--ancestry-path", "HEAD~30.."], [w, "-n3", `-L1,5:${x.file}`], [w, "-n3", "--full-diff", "--", x.file], [w, "-n3", "--", ":!docs"], [w, "-n3", "--", `*${x.ext}`], [w, "-n3", "--", ":(glob)**/*.md"],
   ];
   if (x.merge) list.push([w, "-p", `${x.merge}^!`], [w, o, `${x.merge}^1..${x.merge}`], [w, o, `${x.merge}^1...${x.merge}^2`]);

@@ -12,6 +12,7 @@ import bodies
 import orders
 import pager
 import prints
+import reflogs
 from common import pick, quote_all
 
 
@@ -42,7 +43,7 @@ FORMATS = [  # field strings people put after --format
 FIELDS = [b"%h", b"%H", b"%s", b"%ad", b"%an", b"%n", b"%b", b"%ci", b"%as", b"%cs", b"%cd", b"%ai", b"%D", b"%d", b"%cI", b"%aI", b"%at", b"%ct",
           b"%ae", b"%ce", b"%cn", b"%B", b"%P", b"%p", b"%T", b"%t", b"%x09", b"%x00", b"%%", b"%f", b"%e", b"%N", b"%aD", b"%cD", b"%ar", b"%cr",
           b"%ah", b"%ch", b"%al", b"%aN", b"%aE", b"%cl", b"%G?", b"%m", b"%w(20,1,2)", b"%<(10)", b"%<(8,trunc)", b"%>(12)", b"%C(red)", b"%Cred",
-          b"%Creset", b"%C(auto)", b"%+b", b"%-b", b"% s", b"%(trailers)", b"%(trailers:key=Signed-off-by)", b"%(describe)", b"%(decorate)", b"%S", b"%gd",
+          b"%Creset", b"%C(auto)", b"%+b", b"%-b", b"% s", b"%(trailers)", b"%(trailers:key=Signed-off-by)", b"%(describe)", b"%(decorate)", b"%S", b"%gd", b"%gD", b"%gs", b"%gn", b"%gE",
           b"%", b"%q", b"%x4", b"%xzz", b"text", b" ", b" | ", b"\t", b"\xc3\xbc"]
 DATES = [(8, b"short"), (4, b"iso"), (2, b"iso8601"), (2, b"iso-strict"), (2, b"rfc"), (1, b"rfc2822"), (2, b"relative"), (2, b"local"), (1, b"raw"),
          (2, b"unix"), (1, b"human"), (2, b"default"), (3, b"format:%Y-%m-%d"), (1, b"format:%s %z %Z %a %b"), (1, b"format-local:%H:%M"),
@@ -194,7 +195,7 @@ class Maker:
         if repo.window and rng.random() < 0.99:
             return [self.short_range()]
         k = pick(rng, [(40, "none"), (70 if self.saves else 18, "all"), (12, "one"), (10, "range"), (6, "sym"), (4, "not"), (3, "several"), (4, "kind"), (15 if self.saves else 3, "glob"),
-                       (4, "around"), (2, "exclude"), (0.5, "reflog"), (0.4, "walk"), (0.4, "not_all")])
+                       (4, "around"), (2, "exclude"), (1 if not repo.logs else 15, "reflog"), (0.4, "walk"), (0.4, "not_all")])
         r = self.rev
         if k == "all":
             return [b"--all"]
@@ -220,7 +221,7 @@ class Maker:
         if k == "exclude":
             return [rng.choice([b"--exclude=refs/heads/t*", b"--exclude=refs/snapshots/*", b"--exclude=main", b"--exclude=*HEAD", b"--exclude=origin/*", b"--exclude=refs/remotes/*"]), rng.choice([b"--all", b"--branches", b"--remotes", b"--glob=heads", b"--tags"])]
         if k == "reflog":
-            return rng.choice([[b"-g"], [b"--reflog"], [b"--walk-reflogs", b"main"]])
+            return rng.choice([[b"-g"], [b"--reflog"], [b"-g"] + reflogs.revisions(rng, repo), [a for g in reflogs.more(rng, repo) for a in g] + reflogs.revisions(rng, repo)])
         if k == "walk":
             return [rng.choice([b"--no-walk", b"--no-walk=unsorted"]), r(), r()]
         if k == "not_all":

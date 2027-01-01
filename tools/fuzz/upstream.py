@@ -25,7 +25,7 @@ SCRIPTS = ["t4209-log-pickaxe.sh", "t4202-log.sh", "t4013-diff-various.sh", "t40
            "t4064-diff-oidfind.sh",
            "t6111-rev-list-treesame.sh", "t6130-pathspec-noglob.sh",
            "t6132-pathspec-exclude.sh", "t5318-commit-graph.sh", "t6050-replace.sh", "t3900-i18n-commit.sh",
-           "t4210-log-i18n.sh", "t1410-reflog.sh", "t5537-fetch-shallow.sh"]
+           "t4210-log-i18n.sh", "t1410-reflog.sh", "t1411-reflog-show.sh", "t1414-reflog-walk.sh", "t5537-fetch-shallow.sh"]
 
 
 class Shelf:

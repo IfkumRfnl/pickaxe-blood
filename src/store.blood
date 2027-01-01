@@ -264,6 +264,14 @@ priv fn reader_hash(key: u64) -> u64 {
     h ^ (h >> 32)
 }
 
+/// The first half of the key of a loose object. All of its id has a say in it: a reflog that is damaged may name an id that differs from a real
+/// one in a single letter.
+@inline
+pub fn loose_key(oid: [u8]) -> u64 {
+    let a = std.bytes.load_u64_be(oid, 0)
+    LOOSE | ((a >> 16) ^ ((a & 0xFFFF) << 32 | std.bytes.load_u32_be(oid, 16).to_u64()))
+}
+
 /// The slot holding this object, or `NONE`.
 priv fn Reader.find(mut r: Reader, key: u64, key2: u64) -> u64 {
     let mask = r.table.len() - 1
@@ -448,7 +456,7 @@ pub fn Reader.weigh(mut r: Reader, st: Store, oid: [u8]) -> u64 needs { std.sys.
     let last = r.lately[a & (LATELY - 1)]
     let loc = if last.loc != 0 && last.a == a && last.b == b && last.c == c { last.loc } else { st.locate(oid) }
     if loc == 0 {
-        if r.find(LOOSE | (std.bytes.load_u64_be(oid, 0) >> 16), std.bytes.load_u64_be(oid, 8)) != NONE.to_u64() { return 0 }
+        if r.find(loose_key(oid), std.bytes.load_u64_be(oid, 8)) != NONE.to_u64() { return 0 }
         for dir in st.dirs {
             let fd = try { std.sys.Fs.open(loose_path(dir, oid), .Read)? } catch { std.sys.IoError { .. } => continue }
             let file = std.bytes.Bytes.new()
@@ -484,14 +492,14 @@ pub fn Reader.heft(mut r: Reader, st: Store, oid: [u8]) -> u64 needs { std.sys.F
     let a = std.bytes.load_u64_le(oid, 0)
     let last = r.lately[a & (LATELY - 1)]
     let there = if last.loc != 0 && last.a == a && last.b == std.bytes.load_u64_le(oid, 8) && last.c == std.bytes.load_u32_le(oid, 16) { r.find(last.loc, 0) }
-        else { r.find(LOOSE | (std.bytes.load_u64_be(oid, 0) >> 16), std.bytes.load_u64_be(oid, 8)) }
+        else { r.find(loose_key(oid), std.bytes.load_u64_be(oid, 8)) }
     if there != NONE.to_u64() { return 2048 + r.data[there].len() / 4 }
     r.weigh(st, oid)
 }
 
 /// A loose object that an earlier `load_loose_file` already brought in.
 priv fn Reader.load_loose(mut r: Reader, _st: Store, oid: [u8]) -> u64 fails { Handoff } {
-    let slot = r.find(LOOSE | (std.bytes.load_u64_be(oid, 0) >> 16), std.bytes.load_u64_be(oid, 8))
+    let slot = r.find(loose_key(oid), std.bytes.load_u64_be(oid, 8))
     if slot == NONE.to_u64() { fail Handoff { why: "a pack needs an object from outside it" } }
     slot
 }
@@ -507,7 +515,7 @@ pub fn loose_path(dir: str, oid: [u8]) -> str {
 }
 
 priv fn Reader.load_loose_file(mut r: Reader, st: Store, oid: [u8]) -> u64 needs { std.sys.Fs } fails { Handoff } {
-    let key = LOOSE | (std.bytes.load_u64_be(oid, 0) >> 16)
+    let key = loose_key(oid)
     let key2 = std.bytes.load_u64_be(oid, 8)
     let slot = r.find(key, key2)
     if slot != NONE.to_u64() { return slot }
@@ -543,7 +551,7 @@ priv fn Reader.take_loose(mut r: Reader, oid: [u8], file: [u8]) -> u64 fails { H
     r.work += n
     let out = r.blank()
     out.push_bytes(raw[nul + 1..n])
-    r.keep(LOOSE | (std.bytes.load_u64_be(oid, 0) >> 16), std.bytes.load_u64_be(oid, 8), kind, move out)
+    r.keep(loose_key(oid), std.bytes.load_u64_be(oid, 8), kind, move out)
 }
 
 @inline

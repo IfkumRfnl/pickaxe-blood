@@ -1,0 +1,482 @@
+/// `-g`: the commits that the reflogs name, the newest entry first, and what each entry says. A port of git's reflog-walk.c.
+///
+/// Nobody walks along the history here. Every entry counts by itself, as often as it names the same commit, and its own time is what
+/// `--since` and `--until` ask for. Several reflogs are read side by side, and the newest of the entries in front comes next. A line that
+/// is damaged, or names something that is gone or no commit, is passed over in silence.
+namespace pickaxe
+
+/// What stands between the braces behind the name of a reflog that is shown: a number, or a date if the command line has a `--date`. One
+/// that was asked for by number or by date shows that in any case.
+@derive(Copy, Eq, Show)
+pub enum Selector { Either, Number, Date }
+
+/// A reflog that the command line names, by the name that git goes by, and where it begins: with its newest entry, `back` entries
+/// before that, or at the moment `time`, when the ref was at `id`.
+pub struct LogName { name: str, by: Selector, back: u64, time: u64, id: [u8; 20] }
+
+pub fn LogName.plain(name: str) -> LogName { LogName { name: name.clone(), by: .Either, back: 0, time: 0, id: [0; 20] } }
+
+/// What is asked of the reflogs: their names, the limits of `--since` and `--until` or -1, and the patterns of `--grep-reflog`, of which
+/// one has to be in the message of an entry.
+pub struct LogAsked { names: Vec<LogName>, max_age: i64, min_age: i64, patterns: Vec<Sought> }
+
+/// One entry: where its parts are in the text of the reflog. `OLD NEW NAME <MAIL> SECONDS +0100<tab>MESSAGE`
+@derive(Copy)
+pub struct LogEntry { from: u64, mail_end: u64, time_from: u64, time_end: u64, message: u64, end: u64, time: u64 }
+
+/// A reflog, read from its end on, as far as somebody has asked. Entry 0 is the newest.
+pub struct Log { name: str, text: Vec<u8>, at: u64, entries: Vec<LogEntry> }
+
+pub fn Log.new(name: str, move text: Vec<u8>) -> Log { let at = text.len(); Log { name: name.clone(), text: move text, at, entries: [] } }
+
+/// What a line says, or nothing when git would pass it over. What only the C library can read for certain is for git.
+pub fn read_log_line(d: [u8], from: u64, end: u64) -> Option<LogEntry> fails { Handoff } {
+    let line = d[from..end]
+    if std.bytes.find_byte(line, 0, line.len(), 0) < line.len() { fail Handoff { why: "a reflog with a NUL" } }
+    let id: Vec<u8> = []
+    if line.len() < 83 || line[line.len() - 1] != '\n' || !push_unhex_oid(line, 0, mut id) || line[40] != ' ' || !push_unhex_oid(line, 41, mut id) || line[81] != ' ' { return .None }
+    let mail = std.bytes.find_byte(line, 82, line.len(), '>') + 1
+    if mail >= line.len() || line[mail] != ' ' { return .None }
+    let at = mail + 1
+    // strtoumax passes over blanks, and takes a sign.
+    while line[at] == ' ' || (line[at] >= 9 && line[at] <= 13 && line[at] != '\n') { at += 1 }
+    if line[at] == '+' || line[at] == '-' { fail Handoff { why: "a reflog with an odd time" } }
+    let time_from = from + at
+    let time: u64 = 0
+    while line[at] >= '0' && line[at] <= '9' {
+        time = time * 10 + (line[at] - '0').to_u64()
+        if time > 99_999_999_999 { fail Handoff { why: "a reflog with an odd time" } }
+        at += 1
+    }
+    if time == 0 || at + 6 >= line.len() || line[at] != ' ' || (line[at + 1] != '+' && line[at + 1] != '-') || !line[at + 2..at + 6].all({ c => c >= '0' && c <= '9' }) { return .None }
+    if line[at + 6] >= '0' && line[at + 6] <= '9' { fail Handoff { why: "a reflog with an odd time zone" } }
+    .Some(LogEntry { from, mail_end: from + mail, time_from, time_end: from + at, message: from + at + (if line[at + 6] == '\t' { 7 } else { 6 }), end, time })
+}
+
+/// The entry before the last `n`.
+pub fn Log.entry(mut l: Log, n: u64) -> Option<LogEntry> fails { Handoff } {
+    while l.entries.len() <= n && l.at > 0 {
+        let start = l.at - 1
+        while start > 0 && l.text[start - 1] != '\n' { start -= 1 }
+        let end = l.at
+        l.at = start
+        if read_log_line(l.text, start, end)? is .Some(e) { l.entries.push(e) }
+    }
+    if n < l.entries.len() { .Some(l.entries[n]) } else { .None }
+}
+
+priv fn Log.id_at(l: Log, at: u64) -> [u8; 20] {
+    let id: Vec<u8> = []
+    let _ = push_unhex_oid(l.text, at, mut id)
+    own_oid(id)
+}
+
+/// What an entry has led to, and what was there before.
+@inline
+pub fn Log.id(l: Log, e: LogEntry) -> [u8; 20] { l.id_at(e.from + 41) }
+@inline
+pub fn Log.old_id(l: Log, e: LogEntry) -> [u8; 20] { l.id_at(e.from) }
+
+/// Whether each worktree has its own ref of this name.
+priv fn is_own_ref(name: str) -> bool {
+    for start in ["refs/worktree/", "refs/bisect/", "refs/rewritten/"] { if name.starts_with(start) { return true } }
+    for i in 0..name.len() { let c = name.byte(i); if (c < 'A' || c > 'Z') && c != '-' && c != '_' { return false } }
+    true
+}
+
+/// The git directory that a ref is in, and its name there: `worktrees/NAME/HEAD` is that of another worktree, and `main-worktree/HEAD` that of the main one.
+priv fn Refs.place_of(rs: Refs, name: str) -> (str, str) {
+    if name.starts_with("worktrees/") {
+        let .Ok(slash) = try name.find_from("/", 10) else { return ("${rs.common_dir}/$name", "") }
+        let rest: str = name[slash + 1..].clone()
+        if is_own_ref(rest) { return ("${rs.common_dir}/${name[0..slash]}", rest) }
+    }
+    if name.starts_with("main-worktree/") { let rest: str = name[14..].clone(); if is_own_ref(rest) { return (rs.common_dir.clone(), rest) } }
+    (if is_own_ref(name) { rs.git_dir.clone() } else { rs.common_dir.clone() }, name.clone())
+}
+
+priv fn Refs.log_path(rs: Refs, name: str) -> str { let (dir, own) = rs.place_of(name); "$dir/logs/$own" }
+
+priv fn Refs.has_log(rs: Refs, name: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(rs.log_path(name))?.kind is .File } catch { std.sys.IoError { .. } => false } }
+
+/// A ref that has a file of its own. Only those can be symbolic.
+priv fn Refs.loose(rs: Refs, name: str) -> Option<Ref> needs { std.sys.Fs } fails { Handoff } {
+    if name == "HEAD" { return rs.lookup(name)? }
+    let (dir, own) = rs.place_of(name)
+    if read_if_there("$dir/$own")? is .Some(d) { .Some(parse_ref(name, d)?) } else { .None }
+}
+
+priv fn Refs.is_link(rs: Refs, name: str) -> bool needs { std.sys.Fs } fails { Handoff } { if rs.loose(name)? is .Some(r) { !r.target.is_empty() } else { false } }
+
+/// The name of the ref at the end of all symbolic ones, if there is one with a commit.
+priv fn Refs.end_of(rs: Refs, name: str) -> Option<str> needs { std.sys.Fs } fails { Handoff } {
+    let at = name.clone()
+    for _ in 0u64..5 {
+        let .Some(r) = (if at.starts_with("refs/") { rs.lookup(at)? } else { rs.loose(at)? }) else { return .None }
+        if r.target.is_empty() { return .Some(at) }
+        at = r.target.clone()
+    }
+    fail Handoff { why: "a symbolic ref goes round in circles" }
+}
+
+/// `read_complete_reflog`: the reflog that goes by this name, or by that of the ref that it leads to, or of a branch.
+priv fn Refs.whole_log(rs: Refs, name: str) -> Option<Log> needs { std.sys.Fs } fails { Handoff } {
+    let places: Vec<str> = [name.clone()]
+    for k in 0u64..4 {
+        if k == 1 { if rs.is_link(name)? { if rs.end_of(name)? is .Some(end) { places.push(end) } } }
+        if k == 2 { places.push("refs/$name") }
+        if k == 3 { places.push("refs/heads/$name") }
+        if places.len() == 0 { continue }
+        let l = Log.new(name, read_if_there(rs.log_path(places[0]))? ?? [])
+        if l.entry(0)? is .Some(_) { return .Some(move l) }
+        places.clear()
+    }
+    .None
+}
+
+/// What a short name may stand for, in git's order.
+priv fn long_name(k: u64, name: str) -> str { if k == 5 { "refs/remotes/$name/HEAD" } else { "${PLACES[k]}$name" } }
+
+/// The reflog that git walks for a name, or nothing when there is none that has an entry.
+pub fn Refs.log_for(rs: Refs, asked: str, warns: bool) -> Option<Log> needs { std.sys.Fs } fails { Handoff } {
+    let name = asked.clone()
+    if name.is_empty() { name = if rs.lookup("HEAD")? is .Some(h) { if h.target.is_empty() { "HEAD" } else { h.target.clone() } } else { fail Handoff { why: "there is no HEAD" } } }
+    if rs.whole_log(name)? is .Some(l) { return .Some(move l) }
+    // `repo_dwim_log`
+    let found: Vec<str> = []
+    for k in 0u64..6 {
+        let place = long_name(k, name)
+        // Most names have neither a log nor another name behind them, and that is quicker to tell than whether there is such a ref.
+        if !rs.has_log(place) && !rs.is_link(place)? { continue }
+        let .Some(end) = rs.end_of(place)? else { continue }
+        for p in [place, end] { if rs.has_log(p) { found.push(p.clone()); break } }
+        if found.len() > 0 && !warns { break }
+    }
+    if found.len() == 1 { rs.whole_log(found[0])? } else { .None }
+}
+
+/// Which reflogs there are, and which refs have a file of their own, both as `refs/heads/main`. A clone may have thousands of branches and a
+/// reflog for a few, and to ask the system about every place where one could be takes longer than the search. `tops`: what lies beside the
+/// folder `refs` in both places.
+pub struct Around { logs: Set<str>, loose: Set<str>, tops: Set<str> }
+
+/// Lists the files below a folder, in lower case, as the system may not care. False when something there takes a closer look.
+priv fn list_files(dir: str, name: str, mut out: Set<str>) -> bool needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list("$dir/$name")? } catch { std.sys.IoError { kind, .. } => { return is_absent(kind) } }
+    for e in entries {
+        let full = "$name/${e.name}"
+        if e.kind is .Dir { if !list_files(dir, full, mut out) { return false } } else if e.kind is .File { let _ = out.insert(lower_text(full)) } else { return false }
+    }
+    true
+}
+
+pub fn Around.look(rs: Refs) -> Option<Around> needs { std.sys.Fs } {
+    let a = Around { logs: Set.new(), loose: Set.new(), tops: Set.new() }
+    for dir in [rs.common_dir.clone(), "${rs.common_dir}/logs"] { for e in std.sys.Fs.list(dir) ?? [] { if e.name != "refs" { let _ = a.tops.insert(lower_text(e.name)) } } }
+    if list_files("${rs.common_dir}/logs", "refs", mut a.logs) && list_files(rs.common_dir, "refs", mut a.loose) { .Some(move a) } else { .None }
+}
+
+/// Whether there is nothing at all in any of the places where `log_for` would look for a reflog of this name.
+pub fn Around.has_nothing_for(a: Around, name: str) -> bool {
+    let slash = name.find("/") ?? 0
+    // `origin/main` may be there as it is.
+    if slash == 0 || is_own_ref(name) || name.starts_with("main-worktree/") || a.tops.contains(lower_text(name[0..slash].clone())) { return false }
+    // Beyond ASCII the disk may have the same name in other bytes.
+    if std.bytes.find_non_ascii(name, 0, name.len()) < name.len() { return false }
+    for k in 0u64..6 { let place = lower_text(long_name(k, name)); if is_own_ref(place) || a.logs.contains(place) || a.loose.contains(place) { return false } }
+    true
+}
+
+/// From so many names on that is worth it.
+const MANY_NAMES: u64 = 8
+
+/// A ref by the shortest name that means no other one: `refs_shorten_unambiguous_ref`.
+pub fn Refs.short_name(rs: Refs, name: str) -> str needs { std.sys.Fs } fails { Handoff } {
+    for i in [5u64, 4, 3, 2, 1] {
+        let start = PLACES[i].clone()
+        let end: u64 = if i == 5 { 5 } else { 0 }
+        if !name.starts_with(start) || name.len() < start.len() + end || (i == 5 && !name.ends_with("/HEAD")) { continue }
+        let short: str = name[start.len()..name.len() - end].clone()
+        for k in 0u64..i { if rs.end_of(long_name(k, short))? is .Some(_) { break } } else { return short }
+    }
+    name.clone()
+}
+
+/// The words for a moment that git understands for certain, without a digit in them.
+const MOMENTS: [str; 5] = ["now", "yesterday", "noon", "midnight", "never"]
+
+/// Whether strtoul would read a text to its end.
+priv fn is_bare_number(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() && (text.byte(i) == ' ' || text.byte(i) >= 9 && text.byte(i) <= 13) { i += 1 }
+    if i < text.len() && (text.byte(i) == '+' || text.byte(i) == '-') { i += 1 }
+    while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' { i += 1 }
+    i == text.len()
+}
+
+/// The moment that stands in the brackets of `main@{2.days.ago}`, if a ref was somewhere then, and git would have nothing to say about that. And where it was.
+priv fn Refs.moment(rs: Refs, c: Config, branch: str, text: str, now: i64) -> (u64, [u8; 20]) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Handoff } {
+    let odd = "a date in the name of a reflog"
+    let digits = false
+    for i in 0..text.len() { if text.byte(i) >= '0' && text.byte(i) <= '9' { digits = true } }
+    // A bare number is a moment in the name of a commit when it is large, but the number of an entry for the reflog.
+    if is_bare_number(text) || !digits && !(MOMENTS.any({ m => m == text }) || text == "today" && c.version >= 2_055) { fail Handoff { why: odd } }
+    // For the name of a commit git reads what stands in the brackets, and for the reflog the last one as well.
+    let (at, time) = try { (Ages.read(text, now, c.version)?, Ages.read("$text}", now, c.version)?) } catch { Unclear { .. } => fail Handoff { why: odd } }
+    if at != time || at <= 0 { fail Handoff { why: odd } }
+    let places: Vec<str> = []
+    if branch.is_empty() { places.push("HEAD") }
+    else {
+        if !is_plain_name(branch) || is_hex(branch) { fail Handoff { why: odd } }
+        for k in 0u64..6 {
+            let place = long_name(k, branch)
+            if (k > 0 || branch == "HEAD" || branch.starts_with("refs/")) { if rs.end_of(place)? is .Some(_) { places.push(move place) } }
+        }
+        if places.len() != 1 { fail Handoff { why: "there is no revision $branch, or more than one" } }
+    }
+    let .Some(end) = rs.end_of(places[0])? else { fail Handoff { why: odd } }
+    // Git takes the one of the ref itself, or else that of the ref it leads to.
+    let .Some(d) = read_if_there(rs.log_path(if branch.is_empty() { end } else { places[0].clone() }))? else { fail Handoff { why: "there is no reflog" } }
+    let l = Log.new(places[0], move d)
+    let .Some(after) = rs.resolve(places[0])? else { fail Handoff { why: odd } }
+    let n: u64 = 0
+    while l.entry(n)? is .Some(e) {
+        if e.time <= at.to_u64() {
+            if !std.bytes.eq(l.id(e), after) { fail Handoff { why: "a reflog has a gap" } }
+            return (time.to_u64(), after)
+        }
+        after = l.old_id(e)
+        n += 1
+    }
+    fail Handoff { why: "a reflog does not go back that far" }
+}
+
+/// Makes the name of a reflog of a word on the command line that stands for a commit, as git does: `@`, `@{2}`, `main@{yesterday}`, `@{u}`.
+pub fn Refs.log_name(rs: Refs, c: Config, text: str, now: i64) -> LogName needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Handoff } {
+    let .Ok(at) = try text.find("@{") else {
+        if ["^", "~", ":", ".."].any({ o => text.contains(o) }) { fail Handoff { why: "a reflog of $text" } }
+        return LogName.plain(if text == "@" { "HEAD" } else { text })
+    }
+    let branch: str = text[0..at].clone()
+    if !text.ends_with("}") || text[at + 2..].contains("{") || branch.contains("@") { fail Handoff { why: "the revision $text is not simple" } }
+    let what: str = text[at + 2..text.len() - 1].clone()
+    if is_plain_number(what) { return LogName { name: branch, by: .Number, back: std.num.parse_u64(what) ?? 0, time: 0, id: [0; 20] } }
+    let low = lower_text(what)
+    if what.starts_with("-") || low == "u" || low == "upstream" {
+        let full = ""
+        match rs.look_back(c, text, mut full)? { .Name { name } => { return LogName.plain(name) }, .Commit { .. } => fail Handoff { why: "the revision $text is not simple" } }
+    }
+    let (time, id) = rs.moment(c, branch, what, now)?
+    LogName { name: branch, by: .Date, back: 0, time, id }
+}
+
+/// A reflog in use. `next`: the entry that comes next, and whether that one is known to name a commit, or to be behind the last one.
+@derive(Copy)
+priv struct Mark { log: u64, by: Selector, next: u64, ready: bool }
+
+/// An entry by the number of its mark and its own.
+@derive(Copy)
+pub struct Spot { mark: u32, entry: u32 }
+
+/// Entries in the order in which git comes by them.
+pub struct Ledger {
+    asked: LogAsked
+    logs: Vec<Log>
+    short: Vec<Option<str>>
+    marks: Vec<Mark>
+    /// The commits that were named so far, with their number in the walk, or `NONE` when it is none.
+    seen: Oids
+    numbers: Vec<u32>
+    scratch: Vec<RegexScratch>
+    /// Entries that were read ahead and their commits, and how many of those are done with.
+    ahead: Vec<(Spot, u32)>
+    at: u64
+    reach: u64
+    over: bool
+    trouble: Option<Handoff>
+    /// Why it goes no further.
+    why: str = ""
+    /// The entry for each commit that the walk has given, and the queue's first place for each commit plus one.
+    given: Vec<Spot>
+    first_at: Vec<u32>
+    /// What was painted for hits that may come again, and how much of that there is.
+    kept: Map<u32, Painted>
+    held: u64
+}
+
+/// As much as is kept of that.
+const LEDGER_KEEPS: u64 = 64_000_000
+
+/// Opens the reflogs. `warns`: git looks whether a name means more than one of them.
+pub fn Ledger.open(asked: LogAsked, rs: Refs, warns: bool) -> Ledger needs { std.sys.Fs } fails { Handoff } {
+    let g = Ledger { asked: LogAsked { names: [], max_age: asked.max_age, min_age: asked.min_age, patterns: [] }, logs: [], short: [], marks: [], seen: Oids.new(), numbers: [], scratch: [], ahead: [], at: 0, reach: 1, over: false, trouble: .None, given: [], first_at: [], kept: Map.new(), held: 0 }
+    let names: Map<str, u64> = Map.new()
+    let linked: Vec<u64> = []
+    let around: Option<Around> = if asked.names.len() < MANY_NAMES { .None } else { Around.look(rs) }
+    for n in asked.names {
+        let at: Option<u64> = names.get_cloned(n.name)
+        if at is .None {
+            if around is .Some(a) { if a.has_nothing_for(n.name) { continue } }
+            let .Some(l) = rs.log_for(n.name, warns)? else { continue }
+            at = .Some(g.logs.len())
+            names.insert(n.name.clone(), g.logs.len())
+            if n.name.starts_with("worktrees/") { linked.push(g.logs.len()) }
+            g.logs.push(move l)
+            g.short.push(.None)
+        }
+        let log = at ?? 0
+        let next = n.back
+        if n.by == .Date {
+            next = 0
+            while true { let .Some(e) = g.logs[log].entry(next)? else { next = NONE.to_u64(); break }; if n.time >= e.time { break }; next += 1 }
+            if next == NONE.to_u64() { continue }
+        }
+        g.marks.push(Mark { log, by: n.by, next, ready: false })
+    }
+    // Git takes the other worktrees in the order of the disk, and of two entries with the same time the one that it has taken first.
+    if linked.len() > 1 {
+        let times: Map<u64, u64> = Map.new()
+        for log in linked {
+            let n: u64 = 0
+            while g.logs[log].entry(n)? is .Some(e) {
+                if (times.get_cloned(e.time) ?? log) != log { fail Handoff { why: "the reflogs of two worktrees have the same time" } }
+                times.insert(e.time, log)
+                n += 1
+            }
+        }
+    }
+    g.asked.patterns = asked.patterns.clone()
+    g.scratch = [p.re.scratch() for p in g.asked.patterns]
+    g
+}
+
+/// The commit that an entry names, by its number, or `NONE`.
+priv fn Ledger.commit_of(mut g: Ledger, mut s: LazyCommits, id: [u8; 20]) -> u32 needs { std.sys.Fs } fails { Handoff } {
+    let (i, fresh) = g.seen.add(id, 0)
+    if !fresh { return g.numbers[i.to_u64()] }
+    g.numbers.push(NONE)
+    if is_no_id(id) { return NONE }
+    let kind = s.st.kind(id)?
+    if kind == 0 {
+        match try s.reader.load_oid(s.st, id) {
+            .Ok(slot) => { kind = s.reader.kinds[slot] },
+            .Err(e) => { if e.why != OBJECT_MISSING || s.st.dirs.any({ d => path_exists(loose_path(d, id)) }) { fail Handoff { why: e.why.clone() } } },
+        }
+        s.reader.tidy()
+    }
+    if kind == KIND_COMMIT { g.numbers[i.to_u64()] = s.name(id, 0) }
+    g.numbers[i.to_u64()]
+}
+
+/// `next_reflog_entry`: the next entry that names a commit, of all reflogs, and that commit.
+priv fn Ledger.next(mut g: Ledger, mut s: LazyCommits) -> Option<(Spot, u32)> needs { std.sys.Fs } fails { Handoff } {
+    let best: Option<u64> = .None
+    let newest: u64 = 0
+    for k in 0..g.marks.len() {
+        let log = g.marks[k].log
+        while !g.marks[k].ready {
+            let .Some(e) = g.logs[log].entry(g.marks[k].next)? else { g.marks[k].ready = true; break }
+            if g.commit_of(mut s, g.logs[log].id(e))? != NONE { g.marks[k].ready = true } else { g.marks[k].next += 1 }
+        }
+        if g.marks[k].next >= g.logs[log].entries.len() { continue }
+        let time = g.logs[log].entries[g.marks[k].next].time
+        if best is .None || time > newest { best = .Some(k); newest = time }
+    }
+    let .Some(k) = best else { return .None }
+    let n = g.marks[k].next
+    g.marks[k].next += 1
+    g.marks[k].ready = false
+    let log = g.marks[k].log
+    .Some((Spot { mark: k.to_u32(), entry: n.to_u32() }, g.commit_of(mut s, g.logs[log].id(g.logs[log].entries[n]))?))
+}
+
+/// Whether an entry is among those that `--since`, `--until` and `--grep-reflog` ask for.
+priv fn Ledger.counts(mut g: Ledger, x: Spot) -> bool fails { Handoff } {
+    let log = g.marks[x.mark.to_u64()].log
+    let e = g.logs[log].entries[x.entry.to_u64()]
+    if g.asked.max_age != -1 && e.time.to_i64() < g.asked.max_age || g.asked.min_age != -1 && e.time.to_i64() > g.asked.min_age { return false }
+    if g.asked.patterns.len() == 0 { return true }
+    let unsure = false
+    for i in 0..g.asked.patterns.len() {
+        match g.asked.patterns[i].is_in(mut g.scratch[i], g.logs[log].text[e.message..e.end - 1]) { .Yes => { return true }, .Unsure => { unsure = true }, .No => {} }
+    }
+    if unsure { fail Handoff { why: "a pattern for reflogs that depends on the locale" } }
+    false
+}
+
+priv fn Ledger.next_wanted(mut g: Ledger, mut s: LazyCommits) -> Option<(Spot, u32)> needs { std.sys.Fs } fails { Handoff } {
+    while true {
+        let x = g.next(mut s)?
+        if x is .Some(one) { if !g.counts(one.0)? { continue } }
+        return x
+    }
+    .None
+}
+
+/// Reads some entries ahead, and compares their commits under the path limits, all in one go. What goes wrong with one of them counts
+/// when its turn comes.
+priv fn Ledger.look_ahead(mut g: Ledger, mut s: LazyCommits, crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    g.ahead.clear()
+    g.at = 0
+    while g.ahead.len() < g.reach && !g.over && g.trouble is .None {
+        let got = try g.next_wanted(mut s)
+        if got is .Err(e) { g.trouble = .Some(Handoff { why: e.why.clone() }); break }
+        if got is .Ok(x) { if x is .Some(one) { g.ahead.push(one) } else { g.over = true } }
+    }
+    if s.limits.is_empty() { return }
+    // One alone goes from one to the next. With helpers there can be many at a time.
+    g.reach = if s.helpers == 0 { 1 } else { std.num.min(g.reach * 2, 1024) }
+    if g.ahead.len() > 1 { s.compare_some([x.1 for x in g.ahead], crew)? }
+}
+
+/// Goes on by one entry, whose commit it adds to `w.out` if it is to be shown; false at the end.
+pub fn Ledger.step(mut g: Ledger, mut s: LazyCommits, mut w: Walk, o: WalkOptions, crew: Option<view Crew>) -> bool needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    if g.at == g.ahead.len() {
+        g.look_ahead(mut s, crew)?
+        if g.ahead.len() == 0 {
+            if g.trouble is .Some(e) { fail Handoff { why: e.why.clone() } }
+            return false
+        }
+    }
+    let (spot, c) = g.ahead[g.at]
+    g.at += 1
+    w.make_room(s.size())
+    s.prepare(mut w, o, c.to_u64(), .None)?
+    w.make_room(s.size())
+    w.simplify(s, c.to_u64())
+    if w.wanted(s, o, c.to_u64()) { w.out.push(c); g.given.push(spot) }
+    true
+}
+
+/// Where a commit stands in the queue already, or `NONE`. Then it gets the place `i`.
+pub fn Ledger.twin(mut g: Ledger, c: u32, i: u64) -> u32 {
+    while g.first_at.len() <= c.to_u64() { g.first_at.push(0) }
+    let known = g.first_at[c.to_u64()]
+    if known == 0 { g.first_at[c.to_u64()] = i.to_u32() + 1; NONE } else { known - 1 }
+}
+
+/// Keeps what was painted of a hit, in case the same commit comes again.
+pub fn Ledger.keep(mut g: Ledger, c: u32, p: Painted) {
+    if g.kept.contains(c) { return }
+    g.held += p.patch.len() + p.raw.len() + p.stats.text.len() + 200
+    if g.held < LEDGER_KEEPS { g.kept.insert(c, p.clone()) }
+}
+
+/// An entry that is shown, on its own.
+pub struct LogShown { name: str, short: str, by: Selector, number: u64, person: Vec<u8>, time: Vec<u8>, zone: Vec<u8>, message: Vec<u8> }
+
+@inline
+pub fn LogShown.line(x: LogShown) -> LogLine from { x } { LogLine { name: x.name, short: x.short, by: x.by, number: x.number, person: x.person, time: x.time, zone: x.zone, message: x.message } }
+
+/// What is shown of an entry.
+pub fn Ledger.shown(mut g: Ledger, rs: Refs, x: Spot) -> LogShown needs { std.sys.Fs } fails { Handoff } {
+    let m = x.mark.to_u64()
+    let log = g.marks[m].log
+    if g.short[log] is .None { g.short[log] = .Some(rs.short_name(g.logs[log].name)?) }
+    let e = g.logs[log].entries[x.entry.to_u64()]
+    let d: [u8] = g.logs[log].text
+    LogShown {
+        name: g.logs[log].name.clone(), short: g.short[log].clone() ?? "", by: g.marks[m].by, number: x.entry.to_u64(), person: d[e.from + 82..e.mail_end].to_vec(),
+        time: d[e.time_from..e.time_end].to_vec(), zone: d[e.time_end + 1..e.time_end + 6].to_vec(), message: d[e.message..e.end].to_vec(),
+    }
+}

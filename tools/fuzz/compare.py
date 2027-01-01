@@ -13,6 +13,7 @@
 --few-hits                nearly every question has -n with 1 to 60, many with -G, -p, --stat, --skip, --reverse or -i
 --prints                  most questions print patches, --stat and the like, with all that changes how they look (prints.py)
 --orders                  nearly every question has --topo-order, --graph, --parents, --full-history or the like (orders.py)
+--reflogs                 every repository has reflogs, and nearly every question is about them (reflogs.py)
 --save DIR                where differences go (default ./fuzz-failures)
 --keep-going N            stop after N differences (default 20)
 --no-shrink, --no-stderr  leave a difference as found; do not compare stderr of commands that succeed
@@ -45,6 +46,7 @@ import gen_repo
 import orders
 import pairs
 import prints
+import reflogs
 from common import LAYOUTS, SETTINGS, Result, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run, run_program
 
 TIMEOUT = 30
@@ -372,7 +374,7 @@ def ask_all(o, asker, rng, tally, reports, label, deadline):
             return
         if deadline and time.time() > deadline:
             return
-        query = pairs.question(maker) if o.pairs else maker.query()
+        query = pairs.question(maker) if o.pairs else reflogs.question(maker) if o.reflogs and asker.repo.logs else maker.query()
         if asker.repo.program_first or o.handover and rng.randrange(o.handover) == 0:
             runs = [(False, True), (True, False)]
         elif o.index == "both":
@@ -430,7 +432,7 @@ def fuzz_seed(o, seed, deadline):
     root = os.path.join(o.scratch, "s%d" % seed)
     try:
         t = time.time()
-        repo = gen_repo.make(seed, root, o.git, commits=o.commits, variant=o.variant, prints=o.prints)
+        repo = gen_repo.make(seed, root, o.git, commits=o.commits, variant=o.variant, prints=o.prints, logs=o.reflogs)
         tally["seconds building"] += time.time() - t
         tally["repositories"] += 1
         ask_all(o, Asker(o, repo), random.Random("q%d" % seed), tally, reports, "seed%d" % seed, deadline)
@@ -651,6 +653,7 @@ def options(doc=__doc__, modes=("fuzz", "real", "replay")):
     p.add_argument("--few-hits", action="store_true")
     p.add_argument("--prints", action="store_true", help="most questions print patches, --stat and the like, in all their forms")
     p.add_argument("--orders", action="store_true", help="nearly every question has --topo-order, --graph, --parents, --full-history or the like")
+    p.add_argument("--reflogs", action="store_true", help="questions with -g about repositories with reflogs")
     p.add_argument("--pairs", action="store_true", help="any two options meet as often as any other two, see pairs.py")
     p.add_argument("--other", help="index_attack: another build of the program, whose index takes the place of this one's and the other way round")
     p.add_argument("--repo")

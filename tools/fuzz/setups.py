@@ -57,7 +57,23 @@ git checkout -q main; git mv old new; sed -i 1d new; git add .; c 5; echo foo b 
 sed 2d twin > new; git add .; c 12; echo foo d >> new; git add .; c 13; """
 GRAPHED = "git commit-graph write --reachable --changed-paths; "
 
+# A week of work, as git itself writes it down: amended, put on top of another branch, thrown away, and a stash.
+WEEK = BASE + """git checkout -q -b topic HEAD~2; echo foo t > t; git add .; c t1; echo foo >> t; git add .; n=$((n+60)); GIT_COMMITTER_DATE="$n +0000" git commit -q --amend -m t2; git checkout -q main; c() { n=$((n+60)); GIT_COMMITTER_DATE="$n +0000" git "$@"; }
+c merge -q topic -m merged; c reset -q --hard HEAD~1; c checkout -q topic; c rebase -q main; c checkout -q main; c merge -q --ff-only topic; echo foo s >> a; c stash -q; echo foo s2 >> b; c stash -q; c checkout -q --detach HEAD~2; git tag v1; git tag -a -m v2 v2; c checkout -q main; """
+LOGS = ["-g -Sfoo " + x for x in ("", "--oneline", "-n2 -p", "main", "HEAD@{3}", "--all --oneline", "topic main HEAD --format='%h %gd %gD %gs %gn %ge'", "--oneline --date=iso", "HEAD@{now} --oneline", "main@{1} topic@{now} --oneline", "@{1} --oneline", "@{-1} --oneline", "stash -m --stat", "v1", "v2",
+                                 "refs/heads/main --format=%gd", "-- a", "--grep-reflog=rebase", "--no-merges --oneline --skip=2", "-m -p", "nothing", "--reverse", "main~1", "main..topic", "HEAD@{99}", "--since=@1700000600 --oneline")]
+
 CASES = [
+    # Reflogs.
+    ("a reflog", WEEK, "r", LOGS + ["main -g -Sfoo", "-g -Sfoo main -g topic --oneline", "--all -g -Sfoo", "-g -G'foo s' --oneline stash --first-parent", "-Sfoo HEAD@{2} --oneline", "-Sfoo @{-1} --oneline"]),
+    ("a reflog and a date in the settings", WEEK + "git config log.date iso", "r", ["-g -Sfoo", "-g -Sfoo --oneline", "-g -Sfoo --oneline --date=short", "-g -Sfoo --oneline main@{now}"]),
+    ("reflogs of a clone", WEEK + "cd ..; git clone -q r k; cd k; git checkout -q topic", "k", ["-g -Sfoo " + x for x in ("--oneline", "origin/main --oneline", "origin --oneline", "--remotes --oneline", "--all --oneline", "origin/main --format='%gd %gD'", "@{u} --oneline")]),
+    ("reflogs of worktrees", WEEK + "git worktree add -q ../w topic; cd ../w; echo foo w > w; git add .; git commit -q -m w; git worktree add -q --detach ../x HEAD~1", "w", ["-g -Sfoo " + x for x in ("--oneline", "main --oneline", "topic --oneline", "--all --oneline", "main-worktree/HEAD --oneline", "HEAD@{1}")]),
+    ("no reflog of HEAD, or an empty one", WEEK + "cp -r ../r ../e; rm .git/logs/HEAD; : > ../e/.git/logs/HEAD", ".", ["-C %s log -g -Sfoo --oneline%s" % (d, x) for d in "re" for x in ("", " HEAD", " main", " HEAD@{1}", " @{1}", " --all")]),
+    ("no reflog at all", BASE + "git config core.logAllRefUpdates false; rm -r .git/logs", "r", ["-g -Sfoo", "-g -Sfoo main", "-g -Sfoo --all", "-g -Sfoo main@{0}", "-g -Sfoo HEAD@{now}"]),
+    ("a reflog whose commits are gone", WEEK + "cp .git/logs/HEAD l; x=$(git commit-tree -m gone HEAD^{tree}); sed -i \"5,7s/^\\(.\\{41\\}\\).\\{40\\}/\\1$x/\" l; cat l l > .git/logs/HEAD; rm l .git/objects/$(echo $x | cut -c1-2)/$(echo $x | cut -c3-)", "r", LOGS[:8]),
+    ("a reflog that is damaged", WEEK + "sed -i '2s/>//; 4s/> /> 0 /; 6s/^/x/; 8s/\\t.*//; 9s/ +0000//' .git/logs/HEAD; printf '%s' \"$(tail -n1 .git/logs/HEAD)\" >> .git/logs/HEAD", "r", LOGS[:8] + ["-Sfoo HEAD@{2} --oneline"]),
+    ("a branch and a tag of one name, and their reflogs", WEEK + "git config core.logAllRefUpdates always; git tag topic; git update-ref refs/tags/other HEAD~1; git branch other", "r", ["-g -Sfoo --all --format='%gd %gs'", "-g -Sfoo topic", "-g -Sfoo refs/tags/topic --oneline", "-g -Sfoo --tags --format=%gd", "-g -Sfoo --branches --format=%gd"]),
     # What readers with fresh eyes found: the walk.
     ("all parents of a merge that changes nothing", BY_HAND + "ci A 00000 a 1; ci S 00100 foo 1 A; ci M 00200 a 1 A S; ci T 00300 a 2 M; git commit-graph write --reachable --changed-paths", "r", ["-Sfoo --oneline --full-history T -- f", "-Sfoo --oneline --full-history --sparse T -- f"]),
     ("commits that count though they change nothing", BY_HAND + "ci A 00000 foo 1; ci B 00100 foo 2 A; ci C 00200 foo 3 B; git commit-graph write --reachable --changed-paths", "r", ["-Sfoo --oneline --sparse --skip=2 C -- f", "-Sfoo --oneline --sparse --reverse -n2 C -- f"]),

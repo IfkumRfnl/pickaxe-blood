@@ -22,6 +22,8 @@ pub struct Wish {
     all: bool
     /// The options themselves, for a git that is asked.
     args: Vec<str>
+    /// `--grep-reflog`: what is asked of an entry of a reflog, and not of a commit.
+    log: Vec<str> = []
 }
 
 pub fn Wish.new() -> Wish { Wish { patterns: [], syntax: .Usual, fold: false, inverted: false, all: false, args: [] } }
@@ -32,6 +34,7 @@ pub fn Wish.option(mut w: Wish, a: str) -> bool {
     for f in fields {
         if a.starts_with(f.0) { w.patterns.push((f.1, a[f.0.len()..].clone())); w.args.push(a.clone()); return true }
     }
+    if a.starts_with("--grep-reflog=") { w.log.push(a[14..].clone()); return true }
     if a == "-E" || a == "--extended-regexp" { w.syntax = .Extended }
     else if a == "-F" || a == "--fixed-strings" { w.syntax = .Fixed }
     else if a == "-P" || a == "--perl-regexp" { w.syntax = .Perl }
@@ -47,11 +50,11 @@ pub fn Wish.option(mut w: Wish, a: str) -> bool {
 pub fn Wish.is_empty(w: Wish) -> bool { w.patterns.len() == 0 }
 
 /// `folds`: a text without operators whose case does not matter.
-priv struct Sought { field: Field, re: Regex, folds: bool }
+pub struct Sought { field: Field, re: Regex, folds: bool }
 
 /// Whether a line matches. Many a git looks for plain texts with the library of Perl, to which the sign for kelvin is a `k` and the long s
 /// an `s` when the case does not matter. Others do not, and nobody can see which.
-priv fn Sought.is_in(p: Sought, mut x: RegexScratch, line: [u8]) -> RegexVerdict {
+pub fn Sought.is_in(p: Sought, mut x: RegexScratch, line: [u8]) -> RegexVerdict {
     let v = p.re.matches(mut x, line)
     if v != .No || !p.folds { return v }
     if std.bytes.find(line, 0, line.len(), b"\xe2\x84\xaa") < line.len() || std.bytes.find(line, 0, line.len(), b"\xc5\xbf") < line.len() { .Unsure } else { .No }
@@ -109,21 +112,36 @@ priv fn seek(text: [u8], syntax: Syntax, fold: bool, sizes: Sizes) -> Regex need
     regex_for_locale(if literal { as_pattern(text) } else { text.to_vec() }, fold, basic, literal, sizes)?
 }
 
+/// How patterns are to be read, by the options or else by the settings.
+priv fn Wish.syntax_in(w: Wish, c: Config) -> Syntax fails { Handoff } {
+    if w.syntax != .Usual { return w.syntax }
+    let named = c.get("grep.patterntype") ?? "default"
+    if named == "basic" { .Basic } else if named == "extended" { .Extended } else if named == "fixed" { .Fixed } else if named == "perl" { .Perl }
+        else if c.flag("grep.extendedregexp", false)? { .Extended } else { .Basic }
+}
+
+/// Whether the case of a pattern does not matter, and it has no operators.
+priv fn folds_plainly(w: Wish, syntax: Syntax, text: str) -> bool { w.fold && (syntax == .Fixed || !std.bytes.of_str(text).any({ c => is_special(c) })) }
+
+/// The patterns for the entries of a reflog.
+pub fn Wish.log_patterns(w: Wish, c: Config, sizes: Sizes) -> Vec<Sought> needs { std.sys.Env } fails { Handoff } {
+    let out: Vec<Sought> = []
+    if w.log.len() == 0 { return out }
+    let syntax = w.syntax_in(c)?
+    for p in w.log { out.push(Sought { field: .Message, re: seek(std.bytes.of_str(p), syntax, w.fold, sizes)?, folds: folds_plainly(w, syntax, p) }) }
+    out
+}
+
 /// `people`: the mailmap, unless there is none or it does not count. `maps`: whether git would go by it.
 pub fn Sieve.new(w: Wish, place: Place, move people: Option<Mailmap>, maps: bool, sizes: Sizes) -> Sieve needs { std.sys.Env } fails { Handoff } {
-    let syntax = w.syntax
-    if syntax == .Usual {
-        let named = place.config.get("grep.patterntype") ?? "default"
-        syntax = if named == "basic" { .Basic } else if named == "extended" { .Extended } else if named == "fixed" { .Fixed } else if named == "perl" { .Perl }
-            else if place.config.flag("grep.extendedregexp", false)? { .Extended } else { .Basic }
-    }
+    let syntax = w.syntax_in(place.config)?
     let s = Sieve { sought: [], inverted: w.inverted, all: w.all, people: Mailmap.new(), maps: false, stops: place.config.version < 2_051, foreign: false, args: w.args.clone(), dir: place.dir.clone(), vars: place.vars.clone() }
     if w.fold { s.args.push("-i") }
     s.args.push(if maps { "--mailmap" } else { "--no-mailmap" })
     if move people is .Some(m) { s.maps = !m.is_empty(); s.people = move m }
     for p in w.patterns {
         match try seek(std.bytes.of_str(p.1), syntax, w.fold, sizes) {
-            .Ok(re) => s.sought.push(Sought { field: p.0, re: move re, folds: w.fold && (syntax == .Fixed || !std.bytes.of_str(p.1).any({ c => is_special(c) })) }),
+            .Ok(re) => s.sought.push(Sought { field: p.0, re: move re, folds: folds_plainly(w, syntax, p.1) }),
             .Err(_) => { s.foreign = true },
         }
     }
