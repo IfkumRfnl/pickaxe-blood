@@ -193,10 +193,26 @@ typedef struct { int yes; long from, to; } Answer;   /* yes: 0, 1, or 2 when the
 
 static int same(Answer a, Answer b) { return a.yes == b.yes && (a.yes != 1 || (a.from == b.from && a.to == b.to)); }
 
-static Answer ask(pcre2_code *re, const char *s, size_t n, size_t from, int flags)
+/* Before 10.34 nobody may ask about a line that is no UTF-8 as if it were. */
+static int may_ask(const char *s, size_t n)
+{
+	size_t i = 0;
+	if (PCRE2_MATCH_INVALID_UTF) return 1;
+	while (i < n) {
+		unsigned char c = s[i], d = i + 1 < n ? s[i + 1] : 0;
+		size_t more = c < 0x80 ? 0 : c < 0xc2 ? 9 : c < 0xe0 ? 1 : c < 0xf0 ? 2 : c < 0xf5 ? 3 : 9, k;
+		if (more > 3 || i + more >= n + !more || (c == 0xe0 && d < 0xa0) || (c == 0xed && d >= 0xa0) || (c == 0xf0 && d < 0x90) || (c == 0xf4 && d >= 0x90)) return 0;
+		for (k = 1; k <= more; k++) if (((unsigned char)s[i + k] & 0xc0) != 0x80) return 0;
+		i += more + 1;
+	}
+	return 1;
+}
+
+static Answer ask(pcre2_code *re, const char *s, size_t n, size_t from, int flags, int text)
 {
 	Answer a[2];
 	int k;
+	if (text && !may_ask(s + from, n - from)) { a[0].yes = 2; a[0].from = a[0].to = 0; return a[0]; }
 	for (k = 0; k < 2; k++) {
 		int r = k ? pcre2_match(re, (PCRE2_SPTR)s + from, n - from, 0, flags, data, NULL) : pcre2_jit_match(re, (PCRE2_SPTR)s + from, n - from, 0, flags, data, NULL);
 		PCRE2_SIZE *at = pcre2_get_ovector_pointer(data);
@@ -266,8 +282,8 @@ static int check(const char *cases, const char *answers)
 			get(f, text, m);
 			if (!ours) { free(text); continue; }
 			if (good) for (k = 0; k < READINGS * ENDS; k++) {
-				theirs[0][k / ENDS][k % ENDS] = theirs[1][k / ENDS][k % ENDS] = ask(codes[k / ENDS][k % ENDS], text, m, 0, 0);
-				theirs[2][k / ENDS][k % ENDS] = ask(codes[k / ENDS][k % ENDS], text, m, from, PCRE2_NOTBOL);
+				theirs[0][k / ENDS][k % ENDS] = theirs[1][k / ENDS][k % ENDS] = ask(codes[k / ENDS][k % ENDS], text, m, 0, 0, k >= ENDS);
+				theirs[2][k / ENDS][k % ENDS] = ask(codes[k / ENDS][k % ENDS], text, m, from, PCRE2_NOTBOL, k >= ENDS);
 			}
 			/* For bytes alone, UTF-8 alone, and for both: whether there is a match, where it is, and where the next one is. */
 			for (k = 0; k < 3; k++) for (part = 0; part < 3; part++) {

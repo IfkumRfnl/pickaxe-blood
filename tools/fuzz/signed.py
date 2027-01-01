@@ -90,7 +90,7 @@ def header(name, text):
 
 def commit(rng, parents, tree, i, often):
     who = rng.choice([b"Ann <ann@example.com>", b"Bob <bob@example.com>"]) + b" %d +0000\n" % (START + i)
-    lines = [b"tree " + tree.encode() + b"\n"] + [b"parent " + p.encode() + b"\n" for p in parents] + [b"author " + who, b"committer " + (who if rng.random() < 0.98 else b"Nobody\n")]
+    lines = [b"tree " + tree.encode() + b"\n"] + [b"parent " + p.encode() + b"\n" for p in parents] + [b"author " + who, b"committer " + (who if rng.random() < 0.94 else rng.choice([b"Nobody\n", b"C <c@example.com>\n"]))]
     message = b"\n" + rng.choice([b"m%d\n", b"m%d\n\ngpgsig is no header here\n", b"m%d\n\nmore\n", b"m%d"]) % i
     tags = []
     if rng.random() < (0.3 if len(parents) > 1 else 0.02):
