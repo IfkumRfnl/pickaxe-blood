@@ -244,7 +244,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
         let question = Question.read(mut q, place, st, mut r)?
         question.listen(q, style, place, st, mut r)?
         // An index is of no use for the entries of a reflog, so nobody has to write one for them.
-        if question.logs is .Some(_) { store.scribe = .Itself }
+        if question.logs is .Some(_) || q.follows || q.lines.len() > 0 { store.scribe = .Itself }
         // To print for somebody who is gone must not end this process before it has said what is still to be done.
         if store.scribe == .Another && !store.home.is_empty() { sink.wary = true }
         let known = Known.new()
