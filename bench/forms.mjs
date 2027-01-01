@@ -20,6 +20,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { settled } from "./harness.mjs";
 
 const argv = process.argv.slice(2);
 const take = (name, usual) => {
@@ -154,7 +155,7 @@ for (const dir of argv.map((d) => path.resolve(d))) {
     env[who + state] = { ...base, PICKAXE_CACHE_DIR: cache, ...(state === "none" ? { PICKAXE_NO_INDEX: "1" } : {}) };
     // The index as one search of the whole history leaves it, and what is noted about git.
     if (there) continue;
-    for (const refs of state === "none" ? [["-1"]] : [["--all"], []]) spawnSync(program, ["log", "-Szq_no_such_word", ...refs], { cwd: dir, env: env[who + state], maxBuffer: 1 << 30 });
+    for (const refs of state === "none" ? [["-1"]] : [["--all"], []]) spawnSync(program, ["log", "-Szq_no_such_word", ...refs], { cwd: dir, env: { ...env[who + state], PICKAXE_BACKGROUND: "wait" }, maxBuffer: 1 << 30 });
     writeFileSync(path.join(cache, "whole"), "");
   }
   const rows = [];
@@ -168,6 +169,7 @@ for (const dir of argv.map((d) => path.resolve(d))) {
     const run = async (who, state, limit) => {
       const args = ["log", ...form];
       const r = who === "git" ? await once(git, args, dir, base, limit) : await once(who === "ours" ? exe : other, args, dir, env[who + state], limit);
+      if (who !== "git") settled(env[who + state].PICKAXE_CACHE_DIR);
       const t = (times[who + (who === "git" ? "" : state)] ??= { all: [], first: [], late: false });
       if (r.late) { t.late = true; t.all.push(limit); t.first.push(limit); return r; }
       t.all.push(r.all); t.first.push(r.first);

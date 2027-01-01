@@ -108,7 +108,7 @@ for (const [name, [repo, build]] of Object.entries(bases)) {
   const cwd = make(name, build(from));
   const cache = path.join(data, "cache", `usual-${name}`);
   rmSync(cache, { recursive: true, force: true });
-  run(exe, all.absent, { cwd, env: { ...env, PICKAXE_CACHE_DIR: cache } });
+  run(exe, all.absent, { cwd, env: { ...env, PICKAXE_CACHE_DIR: cache, PICKAXE_BACKGROUND: "wait" } });
   // Notes about git, and no index.
   const bare = path.join(data, "cache", "usual-bare");
   run(exe, ["log", "-1", "-Sx", "--", all.file.at(-1)], { cwd, env: { ...env, PICKAXE_CACHE_DIR: bare } });

@@ -514,11 +514,14 @@ priv fn Scout.look_at(mut x: Scout, s: LazyCommits, c: u64) -> bool needs { std.
 }
 
 /// Keeps what is to be known about a commit: its id, date, tree and parents.
-pub fn Scout.note(mut x: Scout, oid: [u8], date: i64, raw: [u8]) {
-    x.commits.push_bytes(oid)
-    x.commits.push_u64_le(date.to_u64())
-    x.commits.push_u32_le((raw.len() / 20 - 1).to_u32())
-    x.commits.push_bytes(raw)
+pub fn Scout.note(mut x: Scout, oid: [u8], date: i64, raw: [u8]) { note_commit(mut x.commits, oid, date, raw) }
+
+/// Writes it down for `LazyCommits.take_notes`. `raw`: the tree and the parents.
+pub fn note_commit(mut out: Vec<u8>, oid: [u8], date: i64, raw: [u8]) {
+    out.push_bytes(oid)
+    out.push_u64_le(date.to_u64())
+    out.push_u32_le((raw.len() / 20 - 1).to_u32())
+    out.push_bytes(raw)
 }
 
 /// Reads a commit and its first parents, down to a date.
@@ -843,8 +846,9 @@ pub fn LazyCommits.ahead_of(mut s: LazyCommits, w: Walk, count: u64) -> Ahead ne
     if s.total == 0 {
         let (newer, all) = s.newer_than(date)
         if all == 0 { return Ahead { read: count, compared: .None } }
-        let passed = count * newer / all
-        return Ahead { read: (count - passed) / 1000 * part_read(s.passed, passed), compared: .None }
+        // Nothing is read beyond the end of a stretch.
+        let (until, _) = s.newer_than(s.oldest)
+        return Ahead { read: count * (until - std.num.min(newer, until)) / all * part_read(s.passed, count * newer / all) / 1000, compared: .None }
     }
     if s.sample.len() == 0 {
         let step = s.total / 4096 + 1

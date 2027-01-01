@@ -4,16 +4,19 @@
 //   --against P             an older build of the program as well, with an index of its own
 //   --time S                so many seconds for each repository (default 120)
 //   --seed N                other searches (default 1)
+//   --hurry                 the next search begins at once, while the index of the one before may still be written
 //
 // Each other tool here times a search that finds no index or a whole one. What people have is something in between: the index that their
 // last few searches have left. So every program begins each day with nothing, and keeps what it writes until the evening, which is after
 // eight searches: words that are common or rare, all hits, a few, `| head -5`, the last 200 commits, the last weeks, one author, and half
 // of them in a folder or a file. A third of them go where the search before went, in the same folder, file or stretch of the history, as
-// somebody does who is looking for something there. Outputs are compared.
+// somebody does who is looking for something there. Nobody asks the next question before the index is there that the last one has left to
+// another process: that takes less time than to read an answer. Outputs are compared.
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { settled } from "./harness.mjs";
 
 const argv = process.argv.slice(2);
 const take = (name, usual) => {
@@ -26,6 +29,8 @@ const programs = { git, pickaxe: which(take("--program", process.env.PICKAXE ?? 
 const older = take("--against", "");
 if (older) programs.older = which(older);
 const seconds = Number(take("--time", 120));
+const hurry = argv.includes("--hurry");
+if (hurry) argv.splice(argv.indexOf("--hurry"), 1);
 let state = Number(take("--seed", 1)) >>> 0;
 const random = () => {
   state = (state + 0x6d2b79f5) >>> 0;
@@ -112,12 +117,13 @@ for (const repo of argv) {
       const { args, first, where, place, stretch } = draw(x, last);
       const row = { i, where, what: args.join(" ") + (first ? ` | head -${first}` : "") };
       // In any order, as whoever comes first brings what the others read into the caches.
-      for (const name of names.map((n) => [random(), n]).sort((a, b) => a[0] - b[0]).map(([, n]) => n)) row[name] = await run(programs[name], dir, args, first, name === "git" ? "" : path.join(home, name));
+      for (const name of names.map((n) => [random(), n]).sort((a, b) => a[0] - b[0]).map(([, n]) => n)) row[name] = await run(programs[name], dir, args, first, name === "git" ? "" : path.join(home, name)).then((r) => { if (!hurry && name !== "git") settled(path.join(home, name)); return r; });
       if (names.some((n) => row[n].said !== row.git.said)) { wrong += 1; console.log(`WRONG: git log ${row.what}`); }
       for (const n of names) delete row[n].said;
       rows.push(row);
       last = { place, stretch };
     }
+    for (const n of names) settled(path.join(home, n));
     rmSync(home, { recursive: true, force: true });
   }
   console.log(`\n${path.basename(dir)}: ${days} days, ${rows.length} searches`);
@@ -129,8 +135,9 @@ for (const repo of argv) {
   tell("all", rows);
   for (const w of ["whole", "folder", "file", "again"]) tell(w, rows.filter((r) => r.where === w));
   for (const i of [0, 1, 2, 7]) tell(`search ${i + 1}`, rows.filter((r) => r.i === i));
-  const rival = older ? "older" : "git";
-  console.log(`  furthest behind ${rival}:`);
-  for (const r of [...rows].sort((a, b) => b.pickaxe.last / b[rival].last - a.pickaxe.last / a[rival].last).slice(0, 5)) console.log(`    ${(r.pickaxe.last / r[rival].last).toFixed(2)}  ${names.map((n) => `${n} ${r[n].last.toFixed(0)} ms`).join(", ")}   ${r.what}`);
+  for (const rival of names.filter((n) => n !== "pickaxe")) {
+    console.log(`  furthest behind ${rival}:`);
+    for (const r of [...rows].sort((a, b) => b.pickaxe.last / b[rival].last - a.pickaxe.last / a[rival].last).slice(0, Number(process.env.WORST ?? 5))) console.log(`    ${(r.pickaxe.last / r[rival].last).toFixed(2)}  ${names.map((n) => `${n} ${r[n].soon.toFixed(0)}/${r[n].last.toFixed(0)}`).join(", ")} ms   ${r.i + 1}: ${r.what}`);
+  }
 }
 if (wrong) process.exitCode = 1;

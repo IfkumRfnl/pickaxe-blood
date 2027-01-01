@@ -6,7 +6,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { benchPrograms } from "./harness.mjs";
+import { benchPrograms, settled } from "./harness.mjs";
 import { REPOS, prepare, searches } from "./repos.mjs";
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
@@ -35,6 +35,8 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
   const cwd = await prepare(repo, data);
   const cache = path.join(data, "cache", repo.name);
   const withIndex = { ...env, PICKAXE_CACHE_DIR: cache };
+  // The search ends when the index is there.
+  const writing = { ...withIndex, PICKAXE_BACKGROUND: "wait" };
   const alone = { ...env, PICKAXE_CACHE_DIR: path.join(data, "cache", "none"), PICKAXE_NO_INDEX: "1" };
   const forget = () => rmSync(cache, { recursive: true, force: true });
   const all = searches(repo, cwd, data);
@@ -51,8 +53,8 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
     contenders: [{ name: "pickaxe", cmd: exe }, { name: "git", cmd: gitCommand, args: ["-c", "core.deltaBaseCacheLimit=2g"], env }],
     parts: [
       { name: "", searches: pick(whole), modes: [
-        { workload: "first", env: withIndex, before: forget },
-        { workload: "later", env: withIndex, prepare: true },
+        { workload: "first", env: withIndex, before: forget, after: () => settled(cache) },
+        { workload: "later", env: withIndex, prepare: writing },
         { workload: "no index", env: alone, aside: true },
         // git takes minutes per search in rust and with all the snapshots. One round of it is enough, and is kept for the runs after that.
       ], rounds: [5, repo.name === "express" ? 5 : repo.name === "git" ? 3 : 1], keep: (repo.snapshots || repo.name === "rust") && path.join(data, `git-${repo.name}.json`) },
@@ -63,7 +65,7 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
       paths("small folder", pick(["small"])),
       ...(repo.snapshots ? [paths("one file, main line", pick(["file, main line"])), paths("small folder, main line", pick(["small, main line"]))] : []),
     ],
-    first: () => { forget(); return { args: all.absent, env: withIndex, later: withIndex }; },
+    first: () => { forget(); return { args: all.absent, env: { ...env, PICKAXE_NO_INDEX: "1", PICKAXE_CACHE_DIR: cache }, writing: { ...withIndex, PICKAXE_BACKGROUND: "0" }, later: withIndex }; },
     gitMemory: !repo.snapshots,
     sizes: () => ({ repository: size(cwd), packs: size(path.join(cwd, "objects/pack")), index: size(cache) }),
   });
@@ -83,7 +85,7 @@ benchPrograms({
     "every contender may use all cores; git's search uses one",
     "git runs with core.deltaBaseCacheLimit=2g, which makes it 18% faster on git/git than its default",
     "packed into one pack, with a commit-graph that has changed-path filters, everything in the page cache",
-    "first: the index does not exist, and building and saving it counts. later: it does",
+    "first: the index does not exist. Another process writes it once the answer is there, and the next search is not begun before that has ended. later: it exists",
     "a part of it, one file, small folder: with no more of an index than these searches leave themselves, which is none or a small one of the newest commits, and with the one that a search of the whole history has left",
     "newest five: the common word with -n5, once with -S and once with -G",
     "a part of it: the common word in the newest 200 commits, in the last 30 days, and its newest five hits by one author and with a word in the message",

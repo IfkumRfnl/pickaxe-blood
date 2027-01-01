@@ -44,7 +44,7 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
   const cache = path.join(data, "cache", `few-${repo.name}`);
   rmSync(cache, { recursive: true, force: true });
   const all = searches(repo, cwd, data);
-  time(exe, all.absent, cwd, { PICKAXE_CACHE_DIR: cache });
+  time(exe, all.absent, cwd, { PICKAXE_CACHE_DIR: cache, PICKAXE_BACKGROUND: "wait" });
   // What is noted about git is there after the first search, whether or not there may be an index.
   const bare = path.join(data, "cache", "bare");
   time(exe, all.file, cwd, { PICKAXE_CACHE_DIR: bare, PICKAXE_NO_INDEX: "1" });

@@ -33,7 +33,7 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
   const bare = path.join(data, "cache", "bare");
   rmSync(cache, { recursive: true, force: true });
   const all = searches(repo, cwd, data);
-  time(5, exe, all.absent, cwd, { PICKAXE_CACHE_DIR: cache });
+  time(5, exe, all.absent, cwd, { PICKAXE_CACHE_DIR: cache, PICKAXE_BACKGROUND: "wait" });
   time(5, exe, all.file, cwd, { PICKAXE_CACHE_DIR: bare, PICKAXE_NO_INDEX: "1" });
   const word = all.common.find((a) => a.startsWith("-S")).slice(2);
   const wanted = [["`-S`", all.common], ["`-G`", all.common.map((a) => (a.startsWith("-S") ? `-G${word}` : a))], ["one file", all.file], ["small folder", all.small], ["large folder", all.folder]];
