@@ -53,6 +53,8 @@ pub struct LazyCommits {
     labelled: u64 = 0
     /// Merges are compared with all their parents.
     every_parent: bool
+    /// The files that a merge has changed against its first parent matter like those of any other commit.
+    counts_merges: bool = false
     layers: Vec<GraphLayer>
     /// How many commits are in the graph, and which number each has got, plus one. A walk that ends soon
     /// is only ever in a few places, so this comes in pages of `PAGE`, made when they are needed.
@@ -187,7 +189,7 @@ priv fn later_key(c: u64, n: u64) -> u64 { (c << 24) | n }
 /// Whether it is enough to know of a commit that it differs from its first parent. The files of a merge do not
 /// matter, unless it is compared like any other commit.
 @inline
-pub fn LazyCommits.is_quick(s: LazyCommits, c: u64) -> bool { !s.first_parent && s.parent_count(c) > 1 && !s.heirs.contains(c.to_u32()) }
+pub fn LazyCommits.is_quick(s: LazyCommits, c: u64) -> bool { !s.first_parent && !s.counts_merges && s.parent_count(c) > 1 && !s.heirs.contains(c.to_u32()) }
 
 /// Which layer holds this position.
 @inline

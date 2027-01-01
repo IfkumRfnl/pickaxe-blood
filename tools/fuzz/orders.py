@@ -31,6 +31,9 @@ def sides(rng, ref):
     out = one()
     while rng.random() < 0.35:
         out += one()
+    # What is compared of a merge, as it may stand at the edge, or take the place of another.
+    if rng.random() < 0.2:
+        out.append(rng.choice(["--dd", "--dd", "--diff-merges=first-parent", "-m", "-c", "--cc", "--diff-merges=off"]))
     return out
 
 

@@ -447,6 +447,7 @@ pub fn LazyCommits.show_edge(
     for c in edge { list.push(c); at_edge.insert(c) }
     if q.reverse { list.reverse() }
     if o.kin { s.compare_heirs(list)? }
+    s.counts_merges = o.merges
     s.compare_all(list)?
     // A merge may be the same as its first parent and differ from others.
     list.retain { c => s.has_files(c) || (q.merges.is_wide() && s.parent_count(c.to_u64()) > 1) }

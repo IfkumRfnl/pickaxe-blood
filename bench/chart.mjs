@@ -17,7 +17,7 @@ const labels = JSON.parse(readFileSync(path.join(here, "labels.json"), "utf8"));
 const [W, left, barX, barEnd, right] = [1280, 56, 330, 960, 1224];
 const [thick, thin, rowHeight, headHeight] = [30, 9, 84, 62];
 const panels = [
-  ["first", "The first search", "no index yet: building and saving it is part of the time"],
+  ["first", "The first search", "no index yet. Another process writes it once the answer is there"],
   ["later", "Every search after that", "the same searches with the index in place"],
 ].map(([mode, name, detail]) => ({ name, detail, rows: report.workloads.filter((w) => w.name.endsWith(`, ${mode}`) && w.name.split(", ").length === 2) }));
 const longest = Math.max(...panels.flatMap((panel) => panel.rows).map((w) => w.speedup));
@@ -42,6 +42,11 @@ const time = (ns) => {
   if (s >= 1) return `${s.toFixed(1)} s`;
   return s >= 0.01 ? `${(s * 1e3).toFixed(0)} ms` : `${(s * 1e3).toFixed(1)} ms`;
 };
+// What the index costs after the first search: a while of another process, and the time of its cores. With a gigabyte of packs the search
+// writes it itself, so that it is part of its time.
+const VAST = 1e9;
+const writing = (w) => w.sizes.packs >= VAST ? "the index is written by the search itself here, with packs of over a gigabyte"
+  : `the index takes ${time(w.memory.index.ms * 1e6)} after that, and ${time(w.memory.index.cores * 1e6)} of processor time`;
 const factor = (x) => (x < 20 ? x.toFixed(1) : Math.round(x).toLocaleString("en-US")) + "x";
 
 for (const theme of ["dark", "light"]) {
@@ -67,6 +72,7 @@ for (const theme of ["dark", "light"]) {
       body += `<path stroke="${c.rival}" stroke-width="${thin}" stroke-linecap="butt" d="M${barX} ${ry}h${rw.toFixed(1)}"/>`;
       body += text(barX + rw + 14, ry + 5, "git log", { size: 14, fill: c.muted });
       body += text(right, ry + 5, time(w.results[1].ns), { size: 14, fill: c.muted, anchor: "end" });
+      if (p === 0) body += text(barEnd + 110, ry + 5, writing(w), { size: 14, fill: c.muted, anchor: "end" });
     });
   });
   const group = (top, name, detail, list, size) => {
