@@ -423,6 +423,15 @@ priv fn Sealer.is_due(s: Sealer) -> bool needs { std.sys.Fs, std.sys.Clock } {
     head.view_of().starts_with(b"\x01gpg") && due > 0 && due <= std.sys.Clock.wall().ns / 1_000_000_000
 }
 
+/// Whether gpg has something to do before it checks a signature, and will say so.
+pub fn Sealer.has_to_do(s: Sealer) -> bool needs { std.sys.Fs, std.sys.Clock } { s.is_due() || s.is_new() }
+
+/// Appends the lines that were said now and not a second time.
+pub fn push_once(mut out: Vec<str>, now: [u8], later: [u8]) {
+    let stays = lossy(later).split("\n")
+    for line in lossy(now).split("\n") { if !line.is_empty() && !stays.contains(line) { out.push(line.clone()) } }
+}
+
 /// Whether gpg has no keys at all yet, and has to make its files.
 priv fn Sealer.is_new(s: Sealer) -> bool needs { std.sys.Fs } { !["pubring.kbx", "pubring.gpg"].any({ name => (try std.sys.Fs.stat("${s.home}/$name")) is .Ok(_) }) }
 
@@ -513,14 +522,11 @@ priv fn Sealer.take_alone(s: Sealer, place: Place, st: Store, id: [u8]) -> Seal 
     let r = Reader.new(st.sizes.reader(1_000_000))
     let slot = r.load_oid(st, id)?
     let when = if s.signers.is_empty() { "" } else { time_for_ssh(r.data[slot]) }
-    let (due, new) = (s.is_due(), s.is_new())
-    if !due && !new { return s.look_or_ask(place, id, r.data[slot], when, .One)? }
+    if !s.has_to_do() { return s.look_or_ask(place, id, r.data[slot], when, .One)? }
     let one = s.ask(place, id, r.data[slot], .One)?
-    if due && s.is_due() || new && s.is_new() { return one }
+    if s.has_to_do() { return one }
     let two = s.look_or_ask(place, id, r.data[slot], when, .One)?
-    for (now, later) in [(lossy(one.lines), lossy(two.lines)), (lossy(one.said), lossy(two.said))] {
-        let stays = later.split("\n")
-        for line in now.split("\n") { if !stays.contains(line) { one.once.push(line.clone()) } }
-    }
+    push_once(mut one.once, one.lines, two.lines)
+    push_once(mut one.once, one.said, two.said)
     one
 }

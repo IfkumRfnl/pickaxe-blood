@@ -2070,7 +2070,7 @@ priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h:
 
 /// Has git print these hits in its colours: the first one at once, and then more and more of them at a time, shared among the cores.
 priv fn Shower.show_coloured(mut s: Shower, q: Query, place: Place, st: Store, h: History, hits: [u32], mut sink: Sink) -> bool
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     if s.flags.len() > 0 || s.format.pluses || s.sources.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
     let left = if q.max_count >= 0 && !q.reverse { std.num.min(std.num.max(q.max_count - s.shown, 0).to_u64(), hits.len()) } else { hits.len() }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
@@ -2081,8 +2081,9 @@ priv fn Shower.show_coloured(mut s: Shower, q: Query, place: Place, st: Store, h
     while at < left {
         let some = hits[at..std.num.min(at + size, left)]
         need_messages(q, st, h, some)?
-        let few = if some.len() == 1 { 1 } else { std.num.min(std.tasks.Tasks.width(), some.len()) }
-        let parts: Vec<Result<GitSaid, Handoff>> = std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, some[some.len() * w / few..some.len() * (w + 1) / few]), place.vars) }
+        let has_to_do = match s.sealer { .Some(x) => x.has_to_do(), .None => false }
+        let few = if some.len() == 1 || has_to_do { 1 } else { std.num.min(std.tasks.Tasks.width(), some.len()) }
+        let parts: Vec<Result<GitSaid, Handoff>> = if few == 1 { [try s.have_git_show(place, args, hex_lines(h, some), mut sink)] } else { std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, some[some.len() * w / few..some.len() * (w + 1) / few]), place.vars) } }
         for part in move parts {
             let said = (move part)?
             if !said.ok || !said.quiet { fail Handoff { why: "git log did not take the commits" } }
@@ -2113,16 +2114,27 @@ priv fn Shower.is_picked(_s: Shower, q: Query, place: Place, h: History, c: u32)
 priv fn Shower.short_of(mut s: Shower, st: Store, id: [u8]) -> u64 needs { std.sys.Fs } { let n = s.abbrev.length(st, id, s.least); if n == 40 { 0 } else { n } }
 
 /// Has git print a few commits in a row that cannot be printed here as it would.
-priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, commits: [u32], why: str, mut sink: Sink) needs { std.sys.Process } fails { Handoff } {
+priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, commits: [u32], why: str, mut sink: Sink) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Handoff } {
     // The file may have had another name by then. And without `-g` git knows nothing of a reflog.
     if q.walk.kin || q.follows || q.logs || q.lines.len() > 0 || (q.walk.edge && commits.any({ c => s.trail.edge.contains(c) })) { fail Handoff { why: why.clone() } }
     if s.flags.len() > 0 || s.format.pluses || s.sources.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
     for a in q.show_args { args.push(a.clone()) }
     with_paths(q, mut args)
-    let out = run_and_read(place.dir, args, hex_lines(h, commits), place.vars)?
+    let out = s.have_git_show(place, args, hex_lines(h, commits), mut sink)?
     if !out.ok || !out.quiet { fail Handoff { why: why.clone() } }
     s.printer.add_foreign(s.format, out.out, mut sink.out)
+}
+
+/// Runs a git that prints commits with their signatures. What gpg says only this once does not count when a git takes over later.
+priv fn Shower.have_git_show(s: Shower, place: Place, args: [str], input: [u8], mut sink: Sink) -> GitSaid needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Handoff } {
+    let has_to_do = match s.sealer { .Some(x) => x.has_to_do(), .None => false }
+    let said = run_and_read(place.dir, args, input, place.vars)?
+    if has_to_do { if s.sealer is .Some(x) { if !x.has_to_do() {
+        let again = run_and_read(place.dir, args, input, place.vars)?
+        push_once(mut sink.once, said.out, again.out)
+    } } }
+    said
 }
 
 /// What is to be said of the signature of the first of these commits, if it has one and somebody asks.
@@ -2210,7 +2222,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         let seals = s.seals_of(place, st, h, hits[n..], if q.max_count < 0 || q.reverse { std.u64.MAX } else { (q.max_count - s.shown + 1).to_u64() }, r.data[slot])?
         let complains = seals.len() > 0 && !(seals[0].errors.is_empty() && seals[0].more.is_empty())
         sink.written = sink.out.len()
-        if seals.len() > 0 { for line in seals[0].once { if !line.is_empty() { sink.once.push(line.clone()) } } }
+        if seals.len() > 0 { for line in seals[0].once { sink.once.push(line.clone()) } }
         let parent = if n < painted.len() { painted[n].parent } else { 0 }
         let one = Commit {
             oid, raw: r.data[slot], parents, oid_short: if short == 40 { 0 } else { short }, tree_short: if tree_short == 40 { 0 } else { tree_short },
