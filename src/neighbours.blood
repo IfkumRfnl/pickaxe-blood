@@ -70,7 +70,7 @@ priv fn Scout.read_all(mut x: Scout, st: Store, pack: u64, list: [u32], sieve: O
         let .Ok(slot) = try x.reader.load(st, loc) else { continue }
         raw.clear()
         let .Ok(date) = try commit_links(st, p.idx[1032 + i * 20..1052 + i * 20], x.reader.data[slot], mut raw) else { continue }
-        let said = if sieve is .Some(s) { match s.says(mut ear, x.reader.data[slot]) { .Yes => COUNTS, .No => LEFT_OUT, .Unsure => DOUBTED } } else { UNHEARD }
+        let said = if sieve is .Some(s) { s.verdict(mut ear, x.reader.data[slot]) } else { UNHEARD }
         x.note(p.idx[1032 + i * 20..1052 + i * 20], date, said, raw)
         last = .Some(date)
     }

@@ -610,7 +610,7 @@ priv fn Newest.way_to_the_end(l: Newest, commits: u64) -> u64 {
 }
 
 /// How much has been unpacked that another way would not have to.
-priv fn Newest.work(l: Newest) -> u64 { l.commits.work() - l.owed + l.steps * 256 + l.lent + l.looker.judge.reader.work - l.looker.painting }
+priv fn Newest.work(l: Newest) -> u64 { l.commits.work().saturating_sub(l.owed) + l.steps * 256 + l.lent + l.looker.judge.reader.work - l.looker.painting }
 
 /// Whether all hits in a stretch of the history are wanted, or all that there can be with `--simplify-by-decoration`.
 priv fn is_whole(q: Query, question: Question) -> bool { question.limits.is_empty() && ((q.max_count < 0 && question.is_stretch()) || question.walk.labels) }

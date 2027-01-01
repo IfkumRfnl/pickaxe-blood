@@ -293,15 +293,15 @@ pub struct Named {
     /// Pairs of them that are the two sides of an `A...B`.
     sides: Vec<(u64, u64)>
     passed: Vec<u8>
-    /// What there is to know about some of the last ones, as `Scout.note` writes it down, so that nobody has to unpack them again.
-    notes: Vec<u8>
+    /// What there is to know about some of the last ones, so that nobody has to unpack them again.
+    notes: Notes
     /// How git calls each of them, if somebody wants to know, and the name for those that are added next.
     names: Vec<str>
     keeps_names: bool
     name: str
 }
 
-pub fn Named.new() -> Named { Named { ids: [], flags: [], sides: [], passed: [], notes: [], names: [], keeps_names: false, name: "" } }
+pub fn Named.new() -> Named { Named { ids: [], flags: [], sides: [], passed: [], notes: Notes.new(), names: [], keeps_names: false, name: "" } }
 
 pub fn Named.add(mut x: Named, id: [u8], flags: u8) { x.ids.push_bytes(id); x.flags.push(flags); if x.keeps_names { x.names.push(x.name.clone()) } }
 
@@ -345,5 +345,5 @@ pub fn Named.part(mut x: Named, st: Store, graph: [GraphLayer], version: u64, da
         x.add(ids[i * 20..i * 20 + 20], flags[i])
     }
     x.sides.clear()
-    s.write_down(mut x.passed, mut x.notes)
+    s.write_down(mut x.passed, mut x.notes.all)
 }

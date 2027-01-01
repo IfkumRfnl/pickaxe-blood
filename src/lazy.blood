@@ -408,6 +408,33 @@ pub fn LazyCommits.take_commits(mut s: LazyCommits) {
     }
 }
 
+/// What has been read of commits on the way to the first one of a walk, as `note_commit` writes it down. With a filter for messages the commits
+/// are kept as well until it is there: where each stands in `all`, how long it is, and the whole of it.
+pub struct Notes { all: Vec<u8>, texts: Vec<u8>, keeps: bool }
+
+pub fn Notes.new() -> Notes { Notes { all: [], texts: [], keeps: false } }
+
+pub fn Notes.add(mut n: Notes, oid: [u8], date: i64, links: [u8], text: [u8]) {
+    if n.keeps && n.texts.len() < 8_000_000 {
+        n.texts.push_u32_le(n.all.len().to_u32())
+        n.texts.push_u32_le(text.len().to_u32())
+        n.texts.push_bytes(text)
+    }
+    note_commit(mut n.all, oid, date, UNHEARD, links)
+}
+
+/// Writes down what the filter says of them.
+pub fn Notes.hear(mut n: Notes, s: Sieve) {
+    let x = s.scratch()
+    let texts = std.mem.take(mut n.texts)
+    let at: u64 = 0
+    while at < texts.len() && !s.is_foreign() {
+        let (note, len) = (std.bytes.load_u32_le(texts, at).to_u64(), std.bytes.load_u32_le(texts, at + 4).to_u64())
+        n.all[note + 31] = s.verdict(mut x, texts[at + 8..at + 8 + len])
+        at += 8 + len
+    }
+}
+
 /// Takes in commits that were written down with `Scout.note`.
 pub fn LazyCommits.take_notes(mut s: LazyCommits, d: [u8]) {
     let at: u64 = 0
