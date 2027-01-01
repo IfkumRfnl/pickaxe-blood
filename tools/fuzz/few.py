@@ -1,13 +1,14 @@
-"""few.py PICKAXE REPO SECONDS SEED [--prints] [--stretch | --under-paths] : searches of a real repository that end after a few hits, through git and through pickaxe.
+"""few.py PICKAXE REPO SECONDS SEED [--prints] [--sides] [--stretch | --under-paths] : searches of a real repository that end after a few hits, through git and through pickaxe.
 Many have an option that makes git drop some of the hits, so that more of them have to be found.
 --prints: nearly all of them print patches, --stat and the like, in all their forms.
+--sides: --boundary, --children, --ancestry-path and the like with each of them, and other orders and graphs with some.
 --stretch: over a part of the history that ends soon, and most without a limit. There is a full index, and it is given another price now and then.
 --under-paths: git prints the hits, or they come backwards, so none can be printed before all are known. With a full index as well. REPO should have
 changed-path filters."""
 import os, random, re, shutil, subprocess, sys, tempfile, time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-import ages, pager, prints
+import ages, orders, pager, prints
 from common import middle, plain_copy
 PK,repo,limit,rng=os.path.abspath(sys.argv[1]),sys.argv[2],float(sys.argv[3]),random.Random(int(sys.argv[4])); GIT=shutil.which("git"); C=Counter()
 T=tempfile.mkdtemp(prefix="few-"); g=lambda *a: subprocess.run([GIT,"-C",repo,*a],capture_output=True).stdout.decode("utf8","replace")
@@ -48,6 +49,14 @@ def q():
     if STRETCH: a+=stretch()
     elif rng.random()<.3: a.append(back())
     return a+[os.fsdecode(x) for x in prints.some(rng,"--prints" in sys.argv)]+rng.choice([[],[],[],["--",rng.choice(dirs)],["--",rng.choice(files)]])
+if "--sides" in sys.argv:
+    plain=q
+    def q():
+        a=plain(); cut=a.index("--") if "--" in a else len(a)
+        more=orders.sides(rng,lambda: rng.choice(["HEAD","HEAD~%d"%rng.randint(1,60),"HEAD~%d^2"%rng.randint(1,300)]))
+        if "--ancestry-path" in more and not any(".." in x or x.startswith("^") for x in a[:cut]): more.append("^HEAD~%d"%rng.choice([1,5,20,60,200]))
+        more+=rng.choice([[],[],["--graph"],["--topo-order"],["--first-parent"],["--all"],["--reverse"]])
+        return [x for x in a[:cut] if x!="--reverse" or "--graph" not in more]+more+a[cut:]
 def one(k):
     if time.time()>end: return
     a,e,where=k; e={**{k:v for k,v in os.environ.items() if k not in ("TERM","COLUMNS")},"PICKAXE_CACHE_DIR":T,**e}; front,e=prints.as_options(e)

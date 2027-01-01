@@ -569,10 +569,12 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let searched = try {
         if std.mem.replace(mut rim, .None) is .Some(x) {
             let free = Query { max_count: -1, ..q.clone() }
+            if ends_at_hit { finder.later = x.parents_given(h) }
             finder.go(mut h, mut index, st, if ends_at_hit || q.reverse { q } else { free }, place, limits, commits, workers, mut shower, mut r, mut sink, mut hits, mut watch)?
             if ends_at_hit && !sink.closed {
                 let rest = x.go_beyond(h, ranks, authors, q, mut shower)
                 finder.last = false
+                if walk.kin { finder.known.forget() }
                 if rest.len() > 0 { let _ = finder.show_some(mut h, mut index, st, free, place, limits, rest, workers, mut shower, mut r, mut sink, mut hits, mut watch)? }
             }
         } else { finder.go(mut h, mut index, st, q, place, limits, commits, workers, mut shower, mut r, mut sink, mut hits, mut watch)? }
@@ -661,6 +663,8 @@ struct Finder {
     asked: Vec<bool>
     /// The commits for which blocks are read together with those of the next batch.
     reach: Vec<u32>
+    /// Those that may have to be searched after the last hit that is wanted, for `--boundary`.
+    later: Vec<u32>
     /// All batches are of the same history, and how much of it there was when `JudgeOptions.inside` was made: paths, files and lists.
     steady: bool
     covers: (u64, u64, u64)
@@ -713,7 +717,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
-        whole_records: Records.new(), keep: 0, pending: [], unkept: [], asked: [], reach: [], steady: false, covers: (0, 0, 0), last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, lookers: [],
+        whole_records: Records.new(), keep: 0, pending: [], unkept: [], asked: [], reach: [], later: [], steady: false, covers: (0, 0, 0), last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, lookers: [],
         writer: Writer.new(dir, if keeps { part_file(dir) } else { "" }, sizes),
     }
 }
@@ -750,7 +754,7 @@ priv fn Finder.go(
         // Often most of what is large cannot change this answer, and it takes longest to read.
         let less = large >= st.sizes.worth && (!limits.is_empty() || f.passes_over_binaries())
         if again || less { index.rest(mut h, mut f.case.records, workers)? }
-        if less { f.cover(h, limits)?; f.leave_out(h, place, q, limits, commits, mut todo)? }
+        if less { f.cover(h, limits)?; if f.later.len() == 0 { f.leave_out(h, place, q, limits, commits, mut todo)? } else { let all = commits.to_vec(); for c in f.later { all.push(c) }; f.leave_out(h, place, q, limits, all, mut todo)? } }
         let much: u64 = 0
         for b in todo { much += b.1.text.to_u64() }
         // Of a rare text there is little to read for each commit, and to pick its blocks for every batch takes longer than to

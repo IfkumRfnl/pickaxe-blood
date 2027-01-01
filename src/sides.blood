@@ -322,8 +322,8 @@ pub fn LazyCommits.close(mut s: LazyCommits, mut w: Walk, question: Question, gi
     w.close(s, o, given, end)
     for c0 in w.sides.tail {
         let c = c0.to_u64()
-        // Whoever stands at the edge has its own parents.
-        if w.kin.on { let _ = s.heirs.remove(c0) }
+        // Whoever stands at the edge has its own parents, also if the walk had come further before and has compared it with another one.
+        if s.heirs.remove(c0) is .Some(_) { let _ = s.changed.remove(c0) }
         s.read(c)?
         for n in 0..s.parent_count(c) { s.read(s.parent(c, n).to_u64())? }
     }
@@ -353,6 +353,17 @@ pub fn Rim.new(move walk: Walk, tips: [Tip], read: [u32], move sums: Vec<u64>) -
 
 /// git has looked at these, in this order.
 pub fn Rim.note_given(mut x: Rim, commits: [u32]) { for c in commits { x.given.push(x.place[c.to_u64()]) } }
+
+/// All commits that may turn out to stand at the edge.
+pub fn Rim.parents_given(x: Rim, h: History) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i0 in x.given {
+        let i = i0.to_u64()
+        if x.walk.kin.on { let (from, to) = x.walk.kin.run(i); for n in from..to { out.push(x.walk.kin.parents[n]) } }
+        else { let list = h.parents_of(x.walk.out[i].to_u64()); for n in 0..list.len() / 4 { out.push(nth(list, n)) } }
+    }
+    out
+}
 
 /// `end` and `stops`: see `LazyCommits.close`.
 pub fn Rim.close(mut x: Rim, h: History, ranks: [u64], authors: [u64], end: u64, stops: bool, mut trail: Trail) {
@@ -426,6 +437,7 @@ pub fn LazyCommits.show_edge(
         shower = .Some(move x)
     }
     let free = Query { max_count: -1, ..q.clone() }
+    if o.kin { finder.known.forget() }
     let batch = [i.to_u32() for i in 0..list.len()]
     let index = Index.none("", st.sizes)
     let hits: Vec<u32> = []

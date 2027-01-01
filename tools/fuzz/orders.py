@@ -90,6 +90,8 @@ def some(rng, version, limited=True):
         out.append(rng.choice([["--source"], ["--format=%h %S"], ["--format=%h %m"], ["--left-right"]]))
     if limited and rng.random() < 0.03:
         out.append(["--full-diff"])
+    if rng.random() < 0.15:
+        out.append(sides(rng, lambda: rng.choice(["HEAD", "HEAD~1", "HEAD~2", "HEAD~5"])))
     if rng.random() < 0.5:   # in any order: the last one counts
         rng.shuffle(out)
     return out, settings
