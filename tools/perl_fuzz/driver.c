@@ -3,6 +3,9 @@
  * `git log -P`, used the way grep.c does. Needs PCRE2 10.30 or newer: cc -O2 driver.c -lpcre2-8. Each version of it is another reference.
  *
  *   driver gen SEED PATTERNS > cases     random cases
+ *   driver everyday SEED PATTERNS > cases   patterns as people write them, and lines made out of them
+ *   driver faults probes                 the mistakes that this version makes in machine code, by the output of `perl_fuzz probes`:
+ *                                        for bytes and for UTF-8, as `perl_fuzz` wants them
  *   driver check cases answers           compares those of run.blood with the library's
  *   driver kinds answers                 the same for every character: `run.blood kinds` says what it takes them for
  *
@@ -182,6 +185,172 @@ static void generate(uint64_t seed, long patterns)
 	}
 }
 
+/*
+ * What people write: words and their forms, something optional in front, a few characters of a kind, and then the rest of the line. The
+ * lines are made out of the pattern, so that they match it or nearly do. Machine code has lost matches just there, see src/perl_faults.blood.
+ */
+typedef struct Part Part;
+struct Part { int kind, kids, low, high; const char *text, *chars, *times; Part *kid[4]; };
+enum { TEXT, KIND, GROUP, ROW, MARK };
+static Part parts[400];
+static int used;
+
+static const char *forms[][4] = {
+	{ "added", "add", "adds", "adding" }, { "fixes", "fix", "fixed", "fi" }, { "closes", "close", "closed", "clos" }, { "tests", "test", "testing", "te" }, { "config", "conf", "configs", "con" },
+	{ "imports", "import", "imp", "imported" }, { "docs", "doc", "do", "documents" }, { "Reverts", "Revert", "Rev", "Reverted" }, { "GH-", "#", "PR #", "PR" }, { "release", "rel", "releases", "r" },
+	{ "ab", "a", "abc", "b" }, { "ba", "b", "bc", "c" }, { "a", "b", "c", "ab" }, { "en", "de", "dis", "e" }, { "core", "ui", "u", "core/ui" }, { "the", "a", "an", "th" },
+};
+static const char *words[] = { "helper", "user", "module", "crash", "support", "api", "v", "feat", "s", "e", "a", "b", "c", "ab", "1.20", "2.00", "12", "0", "x", "he", "us", "fix", "bug" };
+static const char *between[] = { " ", " ", "-", ": ", ".", "#", "/", "(", ")", ", ", "_" };
+static const char *optional[] = { "s", "v", "-", "#", "(", "s", "e", "a", "b", "re", "un", "x", "1", "[", "é" };
+static const char *kinds_of[][2] = {
+	{ ".", "ab1 -ex" }, { "\\w", "abced1_x" }, { "\\d", "0123" }, { "\\S", "ab1.-d" }, { "\\s", " " }, { "[a-z]", "abcdexs" }, { "[A-Z]", "ABRX" }, { "[0-9]", "012" }, { "[^ ]", "ab1." }, { "[a-c]", "abc" },
+	{ "[bc]", "bc" }, { "[^a]", "bc1 " }, { "[a-z0-9]", "ab12x" }, { "[\\w.]", "ab1." }, { "[ab]", "ab" }, { ".", "abcd" }, { "\\w", "abc" }, { "\\d", "00" }, { "a", "a" }, { "[a-zA-Z]", "abXs" }, { "[^ab]", "cd" }, { "\\D", "ab-" },
+};
+static const struct { const char *text; int low, high; } counted[] = {
+	{ "", 1, 1 }, { "*", 0, 4 }, { "+", 1, 4 }, { "*", 0, 3 }, { "+", 1, 3 }, { "?", 0, 1 }, { "{2}", 2, 2 }, { "{3}", 3, 3 }, { "{2,}", 2, 4 }, { "{1,2}", 1, 2 }, { "{2,4}", 2, 4 }, { "{0,2}", 0, 2 }, { "{1,}", 1, 3 }, { "*?", 0, 3 }, { "+?", 1, 3 },
+	{ "??", 0, 1 }, { "{2}?", 2, 2 }, { "{0,3}", 0, 3 }, { "{0,}", 0, 3 }, { "{4}", 4, 4 }, { "{2,}?", 2, 4 }, { "{5,}", 5, 7 }, { "++", 1, 4 },
+};
+
+static Part *part(int kind, const char *text)
+{
+	Part *p = &parts[used++];
+	memset(p, 0, sizeof(*p));
+	p->kind = kind; p->text = text; p->low = p->high = 1; p->times = "";
+	return p;
+}
+
+static void repeat(Part *p, int from, int to) { int i = from + rnd(to - from); p->times = counted[i].text; p->low = counted[i].low; p->high = counted[i].high; }
+
+static Part *row(int depth, int most);
+
+static Part *kind(int from, int to)
+{
+	int k = rnd(sizeof(kinds_of) / sizeof(*kinds_of));
+	Part *p = part(KIND, kinds_of[k][0]);
+	p->chars = kinds_of[k][1];
+	repeat(p, from, to);
+	return p;
+}
+
+static Part *either(void)
+{
+	Part *p = part(GROUP, rnd(3) ? "(" : "(?:");
+	int k = rnd(sizeof(forms) / sizeof(*forms)), i;
+	p->kids = 2 + !rnd(3);
+	for (i = 0; i < p->kids; i++) p->kid[i] = part(TEXT, forms[k][rnd(4)]);
+	return p;
+}
+
+/* `(fixes|fix).*\d`, `-?\d+0`, `s?he\w{2}`, `\w+: [a-z]+e` and their like. */
+static Part *skeleton(void)
+{
+	Part *p = part(ROW, "");
+	int sort = rnd(4);
+	if (!rnd(4)) p->kid[p->kids++] = part(TEXT, rnd(2) ? ONE(between) : ONE(words));
+	if (sort < 2) p->kid[p->kids++] = either();
+	else if (sort == 2) { Part *o = part(TEXT, ONE(optional)); if (strlen(o->text) == 1) repeat(o, 5, 6); p->kid[p->kids++] = o; }
+	else p->kid[p->kids++] = kind(1, 15);
+	if (p->kids < 2 && !rnd(3)) p->kid[p->kids++] = part(TEXT, rnd(2) ? ONE(between) : ONE(words));
+	p->kid[p->kids++] = rnd(3) ? kind(1, 5) : kind(5, 23);
+	if (p->kids < 4) p->kid[p->kids++] = rnd(3) == 0 ? part(TEXT, ONE(words)) : rnd(3) ? kind(0, 15) : either();
+	return p;
+}
+
+static Part *piece(int depth)
+{
+	Part *p;
+	int i, k;
+	switch (rnd(depth ? 9 : 12)) {
+	case 0: case 1: return part(TEXT, ONE(words));
+	case 2: p = part(TEXT, ONE(optional)); if (strlen(p->text) == 1) { repeat(p, 5, 6); if (!rnd(5)) repeat(p, 1, 23); } return p;
+	case 3: return part(TEXT, ONE(between));
+	case 4: p = part(MARK, rnd(6) ? "\\b" : rnd(2) ? "$" : "\\B"); return p;
+	case 5: case 6: case 7: case 8: return kind(0, rnd(3) ? 9 : 23);
+	default:
+		if (used > 300) return part(TEXT, "a");
+		p = part(GROUP, rnd(3) ? "(" : "(?:");
+		k = rnd(sizeof(forms) / sizeof(*forms));
+		p->kids = 1 + rnd(3);
+		for (i = 0; i < p->kids; i++) p->kid[i] = rnd(6) ? part(TEXT, forms[k][rnd(4)]) : row(depth + 1, 3);
+		if (!rnd(3)) repeat(p, rnd(2) ? 5 : 1, rnd(2) ? 6 : 15);
+		return p;
+	}
+}
+
+static Part *row(int depth, int most)
+{
+	Part *p;
+	int n = 1 + rnd(most), i;
+	if (depth == 0 && rnd(2)) return skeleton();
+	p = part(ROW, "");
+	if (n > 4) n = 4;
+	for (i = 0; i < n; i++) p->kid[p->kids++] = piece(depth);
+	return p;
+}
+
+static void spell(const Part *p)
+{
+	int i;
+	if (p->kind == TEXT) for (i = 0; p->text[i]; i++) { char c[2] = { p->text[i], 0 }; if (strchr("().+*?[", *c)) add("\\"); add(c); }
+	else if (p->kind != ROW) add(p->text);
+	for (i = 0; i < p->kids; i++) { if (i && p->kind == GROUP) add("|"); spell(p->kid[i]); }
+	if (p->kind == GROUP) add(")");
+	add(p->times);
+}
+
+/* A text that it matches, most of the time. */
+static void sample(const Part *p)
+{
+	int n = p->low + (p->high > p->low ? rnd(p->high - p->low + 1) : 0), i;
+	while (n-- > 0) {
+		if (p->kind == TEXT) add(p->text);
+		else if (p->kind == KIND) { char c[2] = { p->chars[rnd(strlen(p->chars))], 0 }; add(c); }
+		else if (p->kind == GROUP) sample(p->kid[rnd(p->kids)]);
+		else if (p->kind == ROW) for (i = 0; i < p->kids; i++) sample(p->kid[i]);
+	}
+}
+
+static void everyday(uint64_t seed, long patterns)
+{
+	state = seed * 0x9e3779b97f4a7c15u + 1;
+	while (patterns--) {
+		uint8_t flag = !rnd(6), count = 16;
+		uint16_t n;
+		int lines = count, k;
+		Part *all[3];
+		int rows = rnd(8) ? 1 : 2 + rnd(2);
+		used = 0;
+		len = 0;
+		for (k = 0; k < rows; k++) { if (k) add("|"); if (!rnd(6)) add("^"); all[k] = row(0, 5); spell(all[k]); if (!rnd(8)) add("$"); }
+		if (memchr(out, 0xc3, len)) flag = 0;
+		n = len;
+		put(&flag, 1); put(&n, 2); put(out, n); put(&count, 1);
+		while (lines--) {
+			uint32_t m, from;
+			len = 0;
+			if (!rnd(3)) { add(rnd(2) ? ONE(words) : forms[rnd(sizeof(forms) / sizeof(*forms))][rnd(4)]); if (rnd(2)) add(ONE(between)); }
+			k = len;
+			sample(all[rnd(rows)]);
+			/* Something off it, or twice. */
+			if (rnd(2) && (int)len > k) {
+				size_t at = k + rnd(len - k), many = 1 + rnd(2);
+				if (at + many > len) many = len - at;
+				if (rnd(2)) { memmove(out + at, out + at + many, len - at - many); len -= many; }
+				else { memmove(out + at + many, out + at, len - at); len += many; }
+			}
+			if (!rnd(4)) { if (rnd(2)) add(ONE(between)); add(ONE(words)); }
+			/* A half of a letter says nothing about these. */
+			for (from = 0; from < len; from++) if ((unsigned char)out[from] >= 0x80 && rnd(8)) out[from] = 'e';
+			if (!rnd(40)) add("é");
+			m = len;
+			from = m ? rnd(m) : 0;
+			while (from < m && ((unsigned char)out[from] & 0xc0) == 0x80) from++;
+			put(&m, 4); put(&from, 4); put(out, m);
+		}
+	}
+}
+
 /* git asks for the letters of Unicode only since 10.35, and up to there and in 10.35 it works around some mistakes. */
 #define READINGS (PCRE2_MAJOR == 10 && PCRE2_MINOR < 35 ? 2 : 3)
 #define WORKAROUND (PCRE2_MAJOR == 10 && PCRE2_MINOR < 36 ? PCRE2_NO_START_OPTIMIZE : 0)
@@ -189,7 +358,7 @@ static void generate(uint64_t seed, long patterns)
 static pcre2_code *codes[3][ENDS];
 static pcre2_match_data *data;
 
-typedef struct { int yes; long from, to; } Answer;   /* yes: 0, 1, or 2 when the library gives up */
+typedef struct { int yes; long from, to; } Answer;   /* yes: 0, 1, or 2 when the library gives up, or machine code says something else */
 
 static int same(Answer a, Answer b) { return a.yes == b.yes && (a.yes != 1 || (a.from == b.from && a.to == b.to)); }
 
@@ -208,18 +377,21 @@ static int may_ask(const char *s, size_t n)
 	return 1;
 }
 
-static Answer ask(pcre2_code *re, const char *s, size_t n, size_t from, int flags, int text)
+/* `any`: where the match is does not matter. */
+static Answer ask(pcre2_code *re, const char *s, size_t n, size_t from, int flags, int text, Answer *any)
 {
 	Answer a[2];
 	int k;
-	if (text && !may_ask(s + from, n - from)) { a[0].yes = 2; a[0].from = a[0].to = 0; return a[0]; }
+	if (text && !may_ask(s + from, n - from)) { a[0].yes = 2; a[0].from = a[0].to = 0; *any = a[0]; return a[0]; }
 	for (k = 0; k < 2; k++) {
-		int r = k ? pcre2_match(re, (PCRE2_SPTR)s + from, n - from, 0, flags, data, NULL) : pcre2_jit_match(re, (PCRE2_SPTR)s + from, n - from, 0, flags, data, NULL);
+		int r = k ? pcre2_match(re, (PCRE2_SPTR)s + from, n - from, 0, flags | PCRE2_NO_JIT, data, NULL) : pcre2_jit_match(re, (PCRE2_SPTR)s + from, n - from, 0, flags, data, NULL);
 		PCRE2_SIZE *at = pcre2_get_ovector_pointer(data);
 		a[k].yes = r == PCRE2_ERROR_NOMATCH ? 0 : r < 0 ? 2 : 1;
 		a[k].from = a[k].yes == 1 ? (long)(at[0] + from) : 0;
 		a[k].to = a[k].yes == 1 ? (long)(at[1] + from) : 0;
 	}
+	any->yes = a[0].yes == a[1].yes ? a[0].yes : 2;
+	any->from = any->to = 0;
 	if (!same(a[0], a[1])) a[0].yes = 2;
 	return a[0];
 }
@@ -282,8 +454,9 @@ static int check(const char *cases, const char *answers)
 			get(f, text, m);
 			if (!ours) { free(text); continue; }
 			if (good) for (k = 0; k < READINGS * ENDS; k++) {
-				theirs[0][k / ENDS][k % ENDS] = theirs[1][k / ENDS][k % ENDS] = ask(codes[k / ENDS][k % ENDS], text, m, 0, 0, k >= ENDS);
-				theirs[2][k / ENDS][k % ENDS] = ask(codes[k / ENDS][k % ENDS], text, m, from, PCRE2_NOTBOL, k >= ENDS);
+				Answer unused;
+				theirs[1][k / ENDS][k % ENDS] = ask(codes[k / ENDS][k % ENDS], text, m, 0, 0, k >= ENDS, &theirs[0][k / ENDS][k % ENDS]);
+				theirs[2][k / ENDS][k % ENDS] = ask(codes[k / ENDS][k % ENDS], text, m, from, PCRE2_NOTBOL, k >= ENDS, &unused);
 			}
 			/* For bytes alone, UTF-8 alone, and for both: whether there is a match, where it is, and where the next one is. */
 			for (k = 0; k < 3; k++) for (part = 0; part < 3; part++) {
@@ -313,6 +486,26 @@ static int check(const char *cases, const char *answers)
 	}
 	printf("%ld patterns, %ld refused, %ld answers, %ld sure, %ld of them yes, %ld unsure for nothing, the library gave up %ld times, %ld wrong\n", patterns, refused, lines, sure, yes, needless, gave_up, wrong);
 	return wrong != 0;
+}
+
+/* Which of these lines are not found. */
+static int faults(const char *probes)
+{
+	FILE *f = fopen(probes, "rb");
+	char text[1000];
+	unsigned missed[2] = { 0, 0 };
+	data = pcre2_match_data_create(200, NULL);
+	while (fgets(text, sizeof(text), f)) {
+		char *pattern = strchr(text, '\t') + 1, *line = strchr(pattern, '\t');
+		int k;
+		*line++ = 0;
+		line[strcspn(line, "\n")] = 0;
+		if (!compile(pattern, strlen(pattern), 0)) { printf("no pattern: %s\n", pattern); return 1; }
+		for (k = 0; k < 2; k++)
+			if (pcre2_jit_match(codes[k ? READINGS - 1 : 0][0], (PCRE2_SPTR)line, strlen(line), 0, 0, data, NULL) < 0) missed[k] |= atoi(text);
+	}
+	printf("%u %u\n", missed[0], missed[1]);
+	return 0;
 }
 
 /* `\w`, `\d`, `\s` and `[[:alpha:]]` of every character, against a line "NUMBER KIND" for each that is known. */
@@ -346,9 +539,11 @@ static int kinds(const char *answers)
 int main(int argc, char **argv)
 {
 	if (argc == 4 && !strcmp(argv[1], "gen")) { generate(strtoull(argv[2], NULL, 10), atol(argv[3])); return 0; }
+	if (argc == 4 && !strcmp(argv[1], "everyday")) { everyday(strtoull(argv[2], NULL, 10), atol(argv[3])); return 0; }
 	state = 1;
 	if (argc == 4 && !strcmp(argv[1], "check")) return check(argv[2], argv[3]);
+	if (argc == 3 && !strcmp(argv[1], "faults")) return faults(argv[2]);
 	if (argc == 3 && !strcmp(argv[1], "kinds")) return kinds(argv[2]);
-	fprintf(stderr, "driver gen SEED PATTERNS | check CASES ANSWERS | kinds ANSWERS\n");
+	fprintf(stderr, "driver gen SEED PATTERNS | everyday SEED PATTERNS | check CASES ANSWERS | faults PROBES | kinds ANSWERS\n");
 	return 2;
 }

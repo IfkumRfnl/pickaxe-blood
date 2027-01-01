@@ -132,12 +132,15 @@ pub struct Sink {
     word: str
     /// The limit that git would have taken for renames, if some commit had too many files, for the very end.
     needed: u64
-    /// How much of git's stderr has been printed while hits were, and how much of what comes next, see `start_over`.
+    /// How much of git's stderr has been printed while hits were, whoever asked for it, and how much of what comes next, see `start_over`.
     complained: u64 = 0
     hushed: u64 = 0
-    /// A pager reads both. Or a terminal does without one, and gets every line of git as soon as it is there.
+    /// Both go to the same place, a pager or whoever else reads, so that what git says on stderr has its place in `out`. Or a terminal gets
+    /// them without a pager, and every line of git as soon as it is there.
     joined: bool = false
     bare: bool = false
+    /// Up to where in `out` git has written out what it has: at the end of each commit at the latest.
+    written: u64 = 0
     /// For `--exit-code`.
     told: Told = Told {}
     /// Much was found out that the index lacks, and nobody has written it down.
@@ -153,7 +156,7 @@ pub fn Told.exit_code(t: Told, max_count: i64) -> u8 { if t.shown > 0 && (t.show
 
 pub fn Sink.new() -> Sink { Sink { out: std.bytes.Bytes.new(), started: false, closed: false, known: 0, sent: 0, sum: 0, failed: 0, word: "", needed: 0 } }
 
-pub fn Sink.speak(mut s: Sink) needs { std.sys.Stdio } { if !s.word.is_empty() { std.sys.Stdio.eprintln(s.word); s.word = "" } }
+pub fn Sink.speak(mut s: Sink) needs { std.sys.Stdio } { if !s.word.is_empty() { std.sys.Stdio.eprintln(s.word); s.complained += s.word.len() + 1; s.word = "" } }
 
 /// A hash that does not depend on how the bytes were cut into pieces.
 @overflow(wrap)
@@ -167,6 +170,7 @@ pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio } {
     let skip = std.num.min(s.known, s.out.len())
     s.known -= skip
     if s.out.len() == skip || s.closed { s.out.clear(); return }
+    if !s.started { s.speak() }
     s.started = true
     s.sent += s.out.len() - skip
     s.sum = add_to_sum(s.sum, s.out.view_of()[skip..])
@@ -207,22 +211,33 @@ pub fn write_failure(kind: std.sys.IoKind) -> str {
     "fatal: write failure on 'stdout': $why"
 }
 
-/// Prints what git says on stderr about the signature of a hit. `at`: where in `out` that stands, and where the message begins.
-pub fn Sink.complain(mut s: Sink, seal: Seal, at: (u64, u64)) needs { std.sys.Stdio } {
-    if !s.bare { s.say(seal.errors); s.say(seal.more); return }
-    // git has printed all lines that were whole by then.
+/// Puts what git says on stderr about the signature of a hit where it says it. `at`: where in `out` the check for the lines comes, and that
+/// for the fields. What git has printed by then is out if it has started a program. Else it is out up to `written`, and on a terminal
+/// every whole line is.
+pub fn Sink.complain(mut s: Sink, seal: Seal, at: (u64, u64)) needs { std.sys.Stdio } fails { Handoff } {
+    if (s.joined || s.bare) && seal.said_when == .Unknown { fail Handoff { why: "where a complaint about a signature stands" } }
     let out = std.mem.take(mut s.out)
     let all: [u8] = out
-    let first = match std.bytes.rfind_byte(all[0..at.0], '\n') { .Some(i) => i + 1, .None => 0 }
-    let second = match std.bytes.rfind_byte(all[0..at.1], '\n') { .Some(i) => i + 1, .None => 0 }
-    s.out.push_bytes(all[0..first])
-    if !seal.errors.is_empty() { s.flush(); s.say(seal.errors) }
-    s.out.push_bytes(all[first..second])
-    if !seal.more.is_empty() { s.flush(); s.say(seal.more) }
-    s.out.push_bytes(all[second..])
+    let done = s.written
+    s.out.push_bytes(all[0..done])
+    for k in 0..2 {
+        let place = if k == 0 { at.0 } else { at.1 }
+        let text: [u8] = if k == 0 { seal.errors } else { seal.more }
+        if text.is_empty() { continue }
+        let end = done
+        if seal.said_when != .Before { end = place }
+        else if s.bare { if std.bytes.rfind_byte(all[done..place], '\n') is .Some(i) { end = done + i + 1 } }
+        // There is room for that much before git has to write it out.
+        if s.joined && place - end >= 4096 { fail Handoff { why: "where a complaint about a signature stands" } }
+        s.out.push_bytes(all[done..end])
+        done = end
+        if s.joined { s.out.push_bytes(text) } else { s.flush(); s.say(text) }
+    }
+    s.written = s.out.len()
+    s.out.push_bytes(all[done..])
 }
 
-priv fn Sink.say(mut s: Sink, text: [u8]) needs { std.sys.Stdio } {
+fn Sink.say(mut s: Sink, text: [u8]) needs { std.sys.Stdio } {
     let skip = std.num.min(s.hushed, text.len())
     s.hushed -= skip
     if s.closed || skip == text.len() { return }
@@ -236,7 +251,6 @@ pub fn Sink.start_over(mut s: Sink) {
     s.out.clear()
     s.known = s.sent
     s.hushed = s.complained
-    s.complained = 0
 }
 
 priv fn hex_lines(h: History, commits: [u32]) -> std.bytes.Bytes {
@@ -275,7 +289,7 @@ pub struct Question {
 }
 
 /// Makes the filter for messages ready.
-pub fn Question.listen(mut x: Question, q: Query, style: Style, place: Place, st: Store, mut r: Reader) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Handoff } {
+pub fn Question.listen(mut x: Question, q: Query, mut style: Style, place: Place, st: Store, mut r: Reader) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Handoff } {
     if q.wish.is_empty() { return }
     if q.wish.patterns.any({ p => p.0 == .Message }) && style.shows_notes() { for name in places_of_notes() { if x.refs.lookup(name)? is .Some(_) { fail Handoff { why: "git searches the notes as well" } } } }
     let people: Option<Mailmap> = .None
@@ -284,7 +298,8 @@ pub fn Question.listen(mut x: Question, q: Query, style: Style, place: Place, st
         people = .Some(load_mailmap(place, st, x.refs, mut r)?)
     }
     let s = Sieve.new(q.wish, place, move people, style.maps_people(), st.sizes)?
-    s.let_git_read(cache_home() ?? "")?
+    let faults = s.let_git_read(cache_home() ?? "")?
+    if style.finds is .Some(_) { style.know_faults(faults) }
     x.notes.hear(s)
     x.sieve = .Some(move s)
 }
@@ -1408,7 +1423,7 @@ pub fn parts_i(name: str) -> bool {
 }
 
 /// The name of the locale that says what a character is, or nothing.
-priv fn locale_name() -> str needs { std.sys.Env } {
+fn locale_name() -> str needs { std.sys.Env } {
     for name in ["LC_ALL", "LC_CTYPE", "LANG"] { if std.sys.Env.var(name) is .Some(v) { if !v.is_empty() { return v } } }
     ""
 }
@@ -1687,7 +1702,8 @@ priv fn git_shows(q: Query, style: Style, place: Place, h: History, hits: [u32],
     // Where git picks some of the hits only one can count them.
     let all = q.max_count < 0 || q.reverse || hits.len().to_i64() <= q.max_count
     let format: Option<Format> = if all && hits.len() > 1 { (try Format.compile(style)).ok() } else { .None }
-    let few = if format is .None { 1 } else { std.num.min(std.tasks.Tasks.width(), hits.len()) }
+    // Two gpg at once get in each other's way, and what they say of that would stand in the answer.
+    let few = if format is .None || style.checks_signatures() { 1 } else { std.num.min(std.tasks.Tasks.width(), hits.len()) }
     let parts: Vec<Result<GitSaid, Handoff>> = std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, hits[hits.len() * w / few..hits.len() * (w + 1) / few]), place.vars) }
     let said: Vec<GitSaid> = []
     for part in move parts { said.push((move part)?) }
@@ -2045,7 +2061,7 @@ priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h:
 
 /// Has git print these hits in its colours: the first one at once, and then more and more of them at a time, shared among the cores.
 priv fn Shower.show_coloured(mut s: Shower, q: Query, place: Place, st: Store, h: History, hits: [u32], mut sink: Sink) -> bool
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     if s.flags.len() > 0 || s.format.pluses || s.sources.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
     let left = if q.max_count >= 0 && !q.reverse { std.num.min(std.num.max(q.max_count - s.shown, 0).to_u64(), hits.len()) } else { hits.len() }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
@@ -2056,8 +2072,9 @@ priv fn Shower.show_coloured(mut s: Shower, q: Query, place: Place, st: Store, h
     while at < left {
         let some = hits[at..std.num.min(at + size, left)]
         need_messages(q, st, h, some)?
-        let few = if some.len() == 1 { 1 } else { std.num.min(std.tasks.Tasks.width(), some.len()) }
-        let parts: Vec<Result<GitSaid, Handoff>> = std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, some[some.len() * w / few..some.len() * (w + 1) / few]), place.vars) }
+        // Nor shall two gpg run at once.
+        let few = if some.len() == 1 || s.sealer is .Some(_) { 1 } else { std.num.min(std.tasks.Tasks.width(), some.len()) }
+        let parts: Vec<Result<GitSaid, Handoff>> = if few == 1 { [try s.have_git_show(place, args, hex_lines(h, some))] } else { std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, some[some.len() * w / few..some.len() * (w + 1) / few]), place.vars) } }
         for part in move parts {
             let said = (move part)?
             if !said.ok || !said.quiet { fail Handoff { why: "git log did not take the commits" } }
@@ -2088,17 +2105,27 @@ priv fn Shower.is_picked(_s: Shower, q: Query, place: Place, h: History, c: u32)
 priv fn Shower.short_of(mut s: Shower, st: Store, id: [u8]) -> u64 needs { std.sys.Fs } { let n = s.abbrev.length(st, id, s.least); if n == 40 { 0 } else { n } }
 
 /// Has git print a few commits in a row that cannot be printed here as it would.
-priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, commits: [u32], why: str, mut sink: Sink) needs { std.sys.Process } fails { Handoff } {
+priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, commits: [u32], why: str, mut sink: Sink) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Handoff } {
     // The file may have had another name by then. And without `-g` git knows nothing of a reflog.
     if q.walk.kin || q.follows || q.logs || q.lines.len() > 0 || (q.walk.edge && commits.any({ c => s.trail.edge.contains(c) })) { fail Handoff { why: why.clone() } }
     if s.flags.len() > 0 || s.format.pluses || s.sources.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
     for a in q.show_args { args.push(a.clone()) }
     with_paths(q, mut args)
-    let out = run_and_read(place.dir, args, hex_lines(h, commits), place.vars)?
+    let out = s.have_git_show(place, args, hex_lines(h, commits))?
     if !out.ok || !out.quiet { fail Handoff { why: why.clone() } }
     s.printer.add_foreign(s.format, out.out, mut sink.out)
 }
+
+/// Runs a git that prints commits with their signatures, if somebody asks for them. What gpg says only once is left out, see `take_alone`.
+priv fn Shower.have_git_show(s: Shower, place: Place, args: [str], input: [u8]) -> GitSaid needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Handoff } {
+    let had_to = s.is_due()
+    let said = run_and_read(place.dir, args, input, place.vars)?
+    if had_to && !s.is_due() { run_and_read(place.dir, args, input, place.vars)? } else { said }
+}
+
+/// Whether gpg has something to do before it checks a signature.
+priv fn Shower.is_due(s: Shower) -> bool needs { std.sys.Fs, std.sys.Clock } { match s.sealer { .Some(x) => x.has_to_do(), .None => false } }
 
 /// What is to be said of the signature of the first of these commits, if it has one and somebody asks.
 priv fn Shower.seals_of(mut s: Shower, place: Place, st: Store, h: History, hits: [u32], most: u64, raw: [u8]) -> Vec<Seal> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
@@ -2184,11 +2211,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         let nobody: [u8] = []
         let seals = s.seals_of(place, st, h, hits[n..], if q.max_count < 0 || q.reverse { std.u64.MAX } else { (q.max_count - s.shown + 1).to_u64() }, r.data[slot])?
         let complains = seals.len() > 0 && !(seals[0].errors.is_empty() && seals[0].more.is_empty())
-        // It stands behind all the hits before, and in front of this one.
-        if complains {
-            if sink.joined { sink.out.push_bytes(seals[0].errors); sink.out.push_bytes(seals[0].more); complains = false }
-            else { sink.flush(); if sink.closed { return true } }
-        }
+        sink.written = sink.out.len()
         let parent = if n < painted.len() { painted[n].parent } else { 0 }
         let one = Commit {
             oid, raw: r.data[slot], parents, oid_short: if short == 40 { 0 } else { short }, tree_short: if tree_short == 40 { 0 } else { tree_short },
@@ -2206,7 +2229,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             let signature: [u8] = nobody
             if seals.len() > 0 && s.format.shows_signatures() { signature = seals[0].lines }
             s.trail.weave(s.format, first, text, cut, signature, mut sink.out)
-            if complains { sink.complain(seals[0], s.trail.drawing.sealed) }
+            if complains { sink.complain(seals[0], s.trail.drawing.sealed)?; if sink.closed { return true } }
             if n < painted.len() && q.shape.shows() {
                 let margin = s.trail.drawing.margin()
                 try { if q.shape.stat { painted[n].stats.print(q.shape, s.columns - s.trail.drawing.margin_width(margin).to_i64(), mut table)? } } catch { NeedsGit { why } => fail Handoff { why } }
@@ -2226,19 +2249,17 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             // What is left over from the commits before cannot be had for one alone.
             if shows_leftovers(r.data[slot]) { fail Handoff { why } }
             s.show_foreign(q, place, h, [c], why, mut sink)?
-        } else if complains { sink.complain(seals[0], s.printer.places(s.format, seals[0])) }
+        } else if complains { sink.complain(seals[0], s.printer.places(s.format, seals[0]))?; if sink.closed { return true } }
         if why.is_empty() && n < painted.len() {
             painted[n].print(q.shape, table, mut sink.out)
             for o in painted[n].others {
                 // The same merge once more, for the next parent.
                 table.clear()
-                if sink.joined { if seals.len() > 0 { sink.out.push_bytes(seals[0].errors); sink.out.push_bytes(seals[0].more) } }
-                else if complains { sink.flush(); if sink.closed { return true } }
                 try {
                     if q.shape.stat { o.stats.print(q.shape, s.columns, mut table)? }
                     s.printer.commit(s.format, Commit { from: h.parent_id(k, o.parent - 1), from_short: s.short_of(st, h.parent_id(k, o.parent - 1)), joined: false, ..one }, s.people, q.shape.shows(), q.shape.stat && q.shape.patch, mut sink.out)?
                 } catch { NeedsGit { why } => fail Handoff { why } }
-                if complains { sink.complain(seals[0], s.printer.places(s.format, seals[0])) }
+                if complains { sink.complain(seals[0], s.printer.places(s.format, seals[0]))?; if sink.closed { return true } }
                 o.print(q.shape, table, mut sink.out)
             }
         }

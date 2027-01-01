@@ -47,7 +47,7 @@ import orders
 import pairs
 import prints
 import reflogs
-from common import LAYOUTS, SETTINGS, Result, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run, run_program
+from common import HANDED, LAYOUTS, SETTINGS, Result, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run, run_program
 
 TIMEOUT = 30
 
@@ -132,13 +132,14 @@ def difference(want, got, compare_stderr=True):
     """What kind of difference there is, None when equal. got may be a hand-over, which is not one."""
     if got.handed is not None:
         # The caller would now see git's output after ours: nothing may have been printed.
-        return "output before hand-over" if got.out else None
+        return "output before hand-over" if got.out and (got.err or not got.out.startswith(HANDED)) else None
     if got.code is None:
         return "timeout"
     if got.code < 0 and got.code != want.code:
         return "crash %d" % -got.code
-    if want.code == 128 and got.code == 0 and any(x in want.err for x in GIT_LACKS) and got.out.startswith(want.out):
-        # DESIGN.md, "Differences": git stopped at an object the repository lacks and the program never needed.
+    if want.code == 128 and got.code == 0 and any(x in want.err for x in GIT_LACKS + GIT_GIVES_UP) and got.out.startswith(want.out):
+        # DESIGN.md, "Differences": git stopped at an object the repository lacks or at a line that is too much for the library of Perl, and
+        # the program never needed it.
         difference.lacking += 1
         return None
     if stopped_halfway(got) and want.code == 128 and any(x in want.err for x in GIT_LACKS) and got.out.startswith(want.out):
@@ -151,6 +152,11 @@ def difference(want, got, compare_stderr=True):
         difference.lacking += 1    # git died and what it had not written yet is lost. We had written it.
         return None
     if got.out != want.out:
+        # DESIGN.md, "Differences": both streams are one file or terminal. What git dies of stands in front of what it had not written yet,
+        # and when it has to take over halfway on a terminal its complaints come at the end.
+        if not want.err and not got.err and want.code == got.code and (want.code == 128 or got.halfway) and sorted(got.out) == sorted(want.out):
+            difference.lacking += 1
+            return None
         return "stdout"
     # A git that dies of a signal while it runs for the program is reported the way shells do.
     if got.code != want.code and not (want.code < 0 and got.code == 128 - want.code):
@@ -170,6 +176,7 @@ def stopped_halfway(got):
 
 
 difference.lacking = 0
+GIT_GIVES_UP = (b"pcre2_jit_match failed with error code -4",)
 GIT_LACKS = (b"unable to read tree", b"unable to read ", b"Could not read ", b"Failed to traverse parents", b"Failed to read notes tree")
 
 

@@ -1,0 +1,167 @@
+/// Mistakes that the library for patterns of Perl makes when it translates a pattern to machine code: it passes over a match that is there,
+/// and git with it, so the answer to give is the wrong one. PCRE2 10.35 to 10.42 do so, which are in many a system, and 10.45 to 10.48.
+///
+/// Nobody can see which version git has. So it is asked to find a few lines with patterns that these mistakes hit, all at once, and what it
+/// said is noted beside what is known about git. Of a pattern that such a mistake may hit only a `.No` counts then: git is asked about the rest.
+namespace pickaxe
+
+/// Behind a choice: `(added|add).*[a-z]+` is not found in "added".
+pub const FAULT_CHOICE: u32 = 1
+/// Behind a choice or any repetition: `-?\d+0` is not found in "release 2.00".
+pub const FAULT_RANGE: u32 = 2
+/// `s?he\w{2}` is not found in "helper".
+pub const FAULT_COUNT: u32 = 4
+/// `x?yz[a-c]{0,2}` is not found in "yz".
+pub const FAULT_NONE: u32 = 8
+/// What is not known for certain may have all of them.
+pub const ALL_FAULTS: u32 = 15
+
+/// A pattern, a line in which it is found, and the mistake that gets in its way. No other pattern here is found in that line. Without the
+/// first one in the answer nothing of it counts.
+pub const PERL_PROBES: [(u32, str, str); 9] = [
+    (0, "con.rol", "control"),
+    (FAULT_CHOICE, "(added|add).*[a-z]+", "added"),
+    (FAULT_CHOICE, "(?:fixes|fix)\\w*s", "fixes"),
+    (FAULT_RANGE, "-?\\d+0", "release 2.00"),
+    (FAULT_RANGE, "\\w{2}[^ ]+k", "abc xabak"),
+    (FAULT_COUNT, "s?he\\w{2}", "helper"),
+    (FAULT_COUNT, "(GH-|#)\\d{2}", "close #12"),
+    (FAULT_NONE, "x?yz[a-c]{0,2}", "yz"),
+    (FAULT_NONE, "(ui|u)q[a-z]{0,3}", "uq"),
+]
+
+const PERL_LINES: str = "git-perl-lines"
+const PERL_NOTE: str = "git-perl"
+const PERL_NOTE_HEAD: str = "pickaxe-perl-2"
+/// The library can be replaced without git. So it is asked again after a day, in seconds.
+const PERL_NOTE_AGE: i64 = 86_400
+
+/// What is known about the library that git has for `git log -P`. That is asked only for a search with such a pattern.
+pub struct PerlNote {
+    /// The files that run as git, as in `Git`, and what else decides which library it takes and how it reads a byte beyond ASCII.
+    key: str
+    around: str
+    now: i64
+    pub known: Option<bool>
+    pub faults: u32
+}
+
+pub fn PerlNote.find(home: str) -> PerlNote needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let n = PerlNote { key: git_files(std.sys.Env.var("PATH") ?? "", std.os.target() is .Windows), around: locale_name(), now: std.sys.Clock.wall().ns / 1_000_000_000, known: .None, faults: ALL_FAULTS }
+    for name in ["LD_LIBRARY_PATH", "LD_PRELOAD", "DYLD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "LOCPATH"] { n.around.push("\t"); n.around.push(std.sys.Env.var(name) ?? "") }
+    // Linux writes this one anew with every library that is installed.
+    if std.os.linux() { if file_print("/etc/ld.so.cache", true) is .Some((print, _)) { n.around.push("\t"); n.around.push(print) } }
+    if n.can_be_kept(home) { if read_file("$home/$PERL_NOTE") is .Some(d) { if (try std.text.from_utf8_slice(d)) is .Ok(text) { n.take_in(text) } } }
+    n
+}
+
+/// Takes what was noted before, unless it is about something else or too old.
+fn PerlNote.take_in(mut n: PerlNote, text: str) {
+    let lines = text.split("\n")
+    if lines.len() != 9 || lines[7] != hex64(checksum(std.text.join(lines.slice(0, 7), "\n"), 5)) { return }
+    if lines[0] != PERL_NOTE_HEAD || lines[1] != n.key || lines[2] != n.around || lines[6] != perl_probe_sum() { return }
+    let age = n.now - (std.num.parse_i64(lines[3]) ?? 0)
+    if age < 0 || age >= PERL_NOTE_AGE { return }
+    n.known = .Some(lines[4] == "yes")
+    n.faults = (std.num.parse_u64(lines[5]) ?? ALL_FAULTS.to_u64()).to_u32()
+}
+
+fn PerlNote.text(n: PerlNote) -> str {
+    let text = "$PERL_NOTE_HEAD\n${n.key}\n${n.around}\n${n.now}\n${if n.known ?? false { "yes" } else { "no" }}\n${n.faults}\n${perl_probe_sum()}"
+    "$text\n${hex64(checksum(text, 5))}\n"
+}
+
+priv fn PerlNote.can_be_kept(n: PerlNote, home: str) -> bool { !home.is_empty() && !n.key.is_empty() && !n.key.contains("\n") && !n.around.contains("\n") }
+
+priv fn PerlNote.keep(n: PerlNote, home: str) needs { std.sys.Fs } { if n.can_be_kept(home) { place_file(home, PERL_NOTE, n.text()) ?? () } }
+
+/// Asks git. `dir` and `vars` are for a question about the repository itself, if it cannot be asked about the lines.
+pub fn PerlNote.ask(mut n: PerlNote, home: str, dir: str, vars: Option<Vec<str>>) needs { std.sys.Fs, std.sys.Process } fails { Handoff } {
+    if !home.is_empty() {
+        std.sys.Fs.make_dir_all(home) ?? ()
+        if (try place_file(home, PERL_LINES, perl_probe_lines())) is .Ok(_) {
+            let said = run_and_read(home, perl_probe_args(), "", vars)?
+            if said.quiet { if perl_probe_faults(said.out) is .Some(faults) { n.known = .Some(true); n.faults = faults; n.keep(home); return } }
+            if lacks_perl(said) { n.known = .Some(false); n.keep(home); return }
+        }
+    }
+    let said = run_and_read(dir, ["log", "--perl-regexp", "--grep=.", "-s", "--no-walk=unsorted", "--stdin"], "", vars)?
+    if said.ok && said.quiet { n.known = .Some(true) } else if lacks_perl(said) { n.known = .Some(false) } else { fail Handoff { why: "git has something to say about a pattern of Perl" } }
+}
+
+priv fn lacks_perl(said: GitSaid) -> bool { said.err.contains("USE_LIBPCRE") }
+
+/// Stands for what was asked: another version of this program may ask more.
+priv fn perl_probe_sum() -> str { hex64(checksum("${std.text.join(perl_probe_args(), "\n")}\n${perl_probe_lines()}", 5)) }
+
+pub fn perl_probe_lines() -> str { let out = ""; for p in PERL_PROBES { out.push("${p.2}\n") }; out }
+
+/// `-h -n`: the numbers of the lines. The rest is for whoever has settings.
+pub fn perl_probe_args() -> Vec<str> {
+    let args: Vec<str> = ["grep", "--no-index", "--threads=1", "--no-color", "--no-column", "--no-heading", "--no-break", "-a", "-h", "-n", "-P"]
+    for p in PERL_PROBES { args.push("-e"); args.push(p.1.clone()) }
+    args.push("--")
+    args.push(PERL_LINES.clone())
+    args
+}
+
+/// The mistakes that show in git's answer, or nothing when that is none.
+pub fn perl_probe_faults(out: [u8]) -> Option<u32> {
+    let there: Vec<bool> = Vec.filled(PERL_PROBES.len(), false)
+    for line in lossy(out).lines() {
+        let n = std.num.parse_u64(line[0..line.find(":") ?? 0]) ?? 0
+        if n == 0 || n > PERL_PROBES.len() || line != "$n:${PERL_PROBES[n - 1].2}" { return .None }
+        there[n - 1] = true
+    }
+    if !there[0] { return .None }
+    let faults: u32 = 0
+    for i in 0..there.len() { if !there[i] { faults |= PERL_PROBES[i].0 } }
+    .Some(faults)
+}
+
+
+/// What the parser has passed on its way through a pattern, as far as these mistakes depend on it.
+@derive(Copy)
+struct PerlCourse {
+    /// There was a `|`, something with a repetition, or something that need not be there.
+    choice: bool = false
+    repeats: bool = false
+    optional: bool = false
+    /// How many single characters repeat without a limit, a few times, or up to a few times.
+    runs: u32 = 0
+    counts: u32 = 0
+    nones: u32 = 0
+    /// The mistakes that may hit this pattern.
+    risks: u32 = 0
+}
+
+/// At a `|`. `before`: as it was where the first of the alternatives began.
+fn PerlCourse.choose(mut c: PerlCourse, before: PerlCourse) {
+    if c.counts > before.counts { c.risks |= FAULT_COUNT }
+    if c.nones > before.nones { c.risks |= FAULT_NONE }
+    c.choice = true
+}
+
+/// A single character that is there `low` to `high` times.
+fn PerlCourse.repeat(mut c: PerlCourse, low: i64, high: i64) {
+    if high == -1 {
+        if c.choice { c.risks |= FAULT_CHOICE }
+        if c.choice || c.repeats { c.risks |= FAULT_RANGE }
+        c.runs += 1
+    }
+    let open = c.choice || c.optional
+    if low > 1 { if open { c.risks |= FAULT_COUNT }; c.counts += 1 }
+    if low == 0 && high > 1 { if open { c.risks |= FAULT_NONE }; c.nones += 1 }
+    c.pass(low)
+}
+
+fn PerlCourse.repeat_group(mut c: PerlCourse, low: i64, high: i64, before: PerlCourse) {
+    // It comes behind itself.
+    if high != 1 && c.runs > before.runs { c.risks |= FAULT_CHOICE | FAULT_RANGE }
+    c.pass(low)
+}
+
+priv fn PerlCourse.pass(mut c: PerlCourse, low: i64) {
+    c.repeats = true
+    if low == 0 { c.optional = true }
+}

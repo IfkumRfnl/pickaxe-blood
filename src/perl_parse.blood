@@ -57,12 +57,14 @@ struct PerlParser {
     borders: bool = false
     /// There is something that `PerlReading.Slips` is about.
     slips: bool = false
+    /// Where machine code may lose a match, see perl_faults.blood.
+    course: PerlCourse
 }
 
 priv fn perl_parser(text: [u8], fold: bool, reading: PerlReading, returns: bool) -> PerlParser fails { RegexError } {
     let p = rx_parser(text, false, reading != .Bytes)?
     if fold && std.bytes.find_non_ascii(text, 0, text.len()) < text.len() { rx_refuse("ignoring the case of non-ASCII text")? }
-    PerlParser { p: move p, reading, returns, fold, dots: false }
+    PerlParser { p: move p, reading, returns, fold, dots: false, course: PerlCourse {} }
 }
 
 /// The whole pattern: its tree, followed by the end mark.
@@ -80,9 +82,11 @@ priv fn PerlParser.ahead(x: PerlParser, by: u64) -> u8 { if x.p.at + by < x.p.te
 
 priv fn PerlParser.alternatives(mut x: PerlParser, nest: u64) -> u32 fails { RegexError } {
     if nest > RX_MAX_NEST { rx_refuse("deeply nested groups")? }
+    let before = x.course
     let tree = x.branch(nest)?
     while x.ahead(0) == '|' {
         x.p.at += 1
+        x.course.choose(before)
         let other = x.branch(nest)?
         tree = rx_node(mut x.p, .Alt, tree, other, 0)?
     }
@@ -104,11 +108,13 @@ priv fn PerlParser.item(mut x: PerlParser, nest: u64) -> u32 fails { RegexError 
     let tree = RX_NONE
     // git says what it thinks of a repeated anchor.
     let repeats = true
+    let before = x.course
     if c == '(' {
         x.p.at += 1
         if x.ahead(0) == '*' { rx_refuse("a verb of Perl")? }
         // Flags count up to the end of the group, in its other alternatives as well.
         let (fold, dots) = (x.fold, x.dots)
+        before = x.course
         if x.ahead(0) == '?' { if !x.flags()? { x.p.at += 1; return RX_NONE } }
         let body = x.alternatives(nest + 1)?
         if x.ahead(0) != ')' { rx_refuse("an unmatched (")? }
@@ -130,7 +136,7 @@ priv fn PerlParser.item(mut x: PerlParser, nest: u64) -> u32 fails { RegexError 
         if c == '{' && x.may_repeat() { rx_refuse("a repetition of nothing")? }
         tree = x.character()?
     }
-    x.times(tree, repeats)?
+    x.times(tree, repeats, before)?
 }
 
 /// `(?:`, `(?i:` or `(?i)`, from the `?` on. False when it was the last of these, and that is no group.
@@ -152,7 +158,8 @@ priv fn PerlParser.flags(mut x: PerlParser) -> bool fails { RegexError } {
 /// Whether a `{` begins a repetition, or does in some versions: `{,3}` and `{ 2 }` are text up to 10.42.
 priv fn PerlParser.may_repeat(x: PerlParser) -> bool { let c = x.ahead(1); c >= '0' && c <= '9' || c == ',' || c == ' ' || c == '\t' }
 
-priv fn PerlParser.times(mut x: PerlParser, tree: u32, repeats: bool) -> u32 fails { RegexError } {
+/// `before`: what there was in front of it.
+priv fn PerlParser.times(mut x: PerlParser, tree: u32, repeats: bool, before: PerlCourse) -> u32 fails { RegexError } {
     let c = x.ahead(0)
     // No limit is -1.
     let (low, high) = (0i64, -1i64)
@@ -172,6 +179,7 @@ priv fn PerlParser.times(mut x: PerlParser, tree: u32, repeats: bool) -> u32 fai
     let next = x.ahead(0)
     if next == '*' || next == '+' || next == '?' || next == '{' && x.may_repeat() { rx_refuse("a repetition of a repetition")? }
     if tree == RX_NONE { return tree }
+    if x.p.tree[tree.to_u64()].kind == .Set { x.course.repeat(low, high) } else { x.course.repeat_group(low, high, before) }
     // Whether giving something back would help is easy to tell for a single character only.
     if keeps && x.p.tree[tree.to_u64()].kind != .Set { rx_refuse("a group that gives nothing back")? }
     let out = x.repeat(tree, low, high, lazy)?

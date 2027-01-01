@@ -46,3 +46,51 @@ test "seals: blank lines and blanks at the ends of lines go" {
     push_tidy(mut out, b"\nc")
     assert lossy(out) == " a\n\nb\nc\n"
 }
+
+/// What comes out of a sink in which both streams are one.
+priv fn joined(text: str, at: (u64, u64), when: SaidWhen, bare: bool) -> str needs { std.sys.Stdio } fails { Handoff } {
+    let s = Sink.new()
+    s.joined = true
+    s.bare = bare
+    s.out.push_str("before\n")
+    s.written = s.out.len()
+    s.out.push_str(text)
+    let seal = Seal.none()
+    seal.errors = std.bytes.of_str("<1>")
+    seal.more = std.bytes.of_str("<2>")
+    seal.said_when = when
+    s.complain(seal, (7 + at.0, 7 + at.1))?
+    lossy(s.out)
+}
+
+test "seals: a complaint stands where git's output had got to" {
+    provide { std.sys.Stdio.Null } {
+        // Before git starts a program it writes out what it has, be it half a line.
+        assert joined("c0ffee No signature\nmessage\n", (7, 20), .Started, false)? == "before\nc0ffee <1>No signature\n<2>message\n"
+        // Without one everything of the commit comes later, and on a terminal what stands on its line.
+        assert joined("commit c0ffee\nNo signature\nmessage\n", (14, 27), .Before, false)? == "before\n<1><2>commit c0ffee\nNo signature\nmessage\n"
+        assert joined("commit c0ffee\nab No signature\nmessage\n", (17, 30), .Before, true)? == "before\ncommit c0ffee\n<1>ab No signature\n<2>message\n"
+        // There only git can tell.
+        assert (try joined("c\n", (2, 2), .Unknown, false)) is .Err(_)
+        let long = std.text.repeat("x", 5000)
+        assert (try joined(long, (4999, 4999), .Before, false)) is .Err(_)
+    }
+}
+
+test "seals: when git complains" {
+    let s = Sealer { lines: true, fields: false, coloured: false, good: "", bad: "", program: "gpg", signers: "", ssh: true, folder: "", home: "", ready: [], step: 1, cores: 1 }
+    assert s.when_said(std.bytes.of_str(SIGNED)) == .Started && s.when_said(b"tree 1\ngpgsig -----BEGIN SSH SIGNATURE-----\n x\n\nm\n") == .Before
+    assert s.when_said(b"tree 1\nmergetag object 2\n\nm\n") == .Unknown && s.when_said(b"tree 1\ngpgsig x\ngpgsig y\n\nm\n") == .Unknown
+    s.signers = "/a"
+    assert s.when_said(b"tree 1\ngpgsig -----BEGIN SSH SIGNATURE-----\n x\n\nm\n") == .Started
+}
+
+test "seals: what has been said once is not said again, and counts when git takes over" {
+    provide { std.sys.Stdio.Null } {
+        let s = Sink.new()
+        s.complained = 5
+        s.start_over()
+        s.say(b"12345")
+        assert s.complained == 5 && s.hushed == 0
+    }
+}
