@@ -11,10 +11,10 @@ namespace pickaxe
 pub enum Selector { Either, Number, Date }
 
 /// A reflog that the command line names, by the name that git goes by, and where it begins: with its newest entry, `back` entries
-/// before that, or at the moment `time`.
-pub struct LogName { name: str, by: Selector, back: u64, time: u64 }
+/// before that, or at the moment `time`, when the ref was at `id`.
+pub struct LogName { name: str, by: Selector, back: u64, time: u64, id: [u8; 20] }
 
-pub fn LogName.plain(name: str) -> LogName { LogName { name: name.clone(), by: .Either, back: 0, time: 0 } }
+pub fn LogName.plain(name: str) -> LogName { LogName { name: name.clone(), by: .Either, back: 0, time: 0, id: [0; 20] } }
 
 /// What is asked of the reflogs: their names, the limits of `--since` and `--until` or -1, and the patterns of `--grep-reflog`, of which
 /// one has to be in the message of an entry.
@@ -155,6 +155,41 @@ pub fn Refs.log_for(rs: Refs, name: str, warns: bool) -> Option<Log> needs { std
     if found.len() == 1 { rs.whole_log(found[0])? } else { .None }
 }
 
+/// Which reflogs there are, and which refs have a file of their own, both as `refs/heads/main`. A clone may have thousands of branches and a
+/// reflog for a few, and to ask the system about every place where one could be takes longer than the search. `tops`: what lies beside the
+/// folder `refs` in both places.
+pub struct Around { logs: Set<str>, loose: Set<str>, tops: Set<str> }
+
+/// Lists the files below a folder, in lower case, as the system may not care. False when something there takes a closer look.
+priv fn list_files(dir: str, name: str, mut out: Set<str>) -> bool needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list("$dir/$name")? } catch { std.sys.IoError { kind, .. } => { return is_absent(kind) } }
+    for e in entries {
+        let full = "$name/${e.name}"
+        if e.kind is .Dir { if !list_files(dir, full, mut out) { return false } } else if e.kind is .File { let _ = out.insert(lower_text(full)) } else { return false }
+    }
+    true
+}
+
+pub fn Around.look(rs: Refs) -> Option<Around> needs { std.sys.Fs } {
+    let a = Around { logs: Set.new(), loose: Set.new(), tops: Set.new() }
+    for dir in [rs.common_dir.clone(), "${rs.common_dir}/logs"] { for e in std.sys.Fs.list(dir) ?? [] { if e.name != "refs" { let _ = a.tops.insert(lower_text(e.name)) } } }
+    if list_files("${rs.common_dir}/logs", "refs", mut a.logs) && list_files(rs.common_dir, "refs", mut a.loose) { .Some(move a) } else { .None }
+}
+
+/// Whether there is nothing at all in any of the places where `log_for` would look for a reflog of this name.
+pub fn Around.has_nothing_for(a: Around, name: str) -> bool {
+    let slash = name.find("/") ?? 0
+    // `origin/main` may be there as it is.
+    if slash == 0 || is_own_ref(name) || name.starts_with("main-worktree/") || a.tops.contains(lower_text(name[0..slash].clone())) { return false }
+    // Beyond ASCII the disk may have the same name in other bytes.
+    if std.bytes.find_non_ascii(name, 0, name.len()) < name.len() { return false }
+    for k in 0u64..6 { let place = lower_text(long_name(k, name)); if is_own_ref(place) || a.logs.contains(place) || a.loose.contains(place) { return false } }
+    true
+}
+
+/// From so many names on that is worth it.
+const MANY_NAMES: u64 = 8
+
 /// A ref by the shortest name that means no other one: `refs_shorten_unambiguous_ref`.
 pub fn Refs.short_name(rs: Refs, name: str) -> str needs { std.sys.Fs } fails { Handoff } {
     for i in [5u64, 4, 3, 2, 1] {
@@ -172,13 +207,22 @@ pub fn Refs.short_name(rs: Refs, name: str) -> str needs { std.sys.Fs } fails { 
 /// The words for a moment that git understands for certain, without a digit in them.
 const MOMENTS: [str; 5] = ["now", "yesterday", "noon", "midnight", "never"]
 
-/// The moment that stands in the brackets of `main@{2.days.ago}`, if a ref was somewhere then, and git would have nothing to say about that.
-priv fn Refs.moment(rs: Refs, c: Config, branch: str, text: str, now: i64) -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Handoff } {
+/// Whether strtoul would read a text to its end.
+priv fn is_bare_number(text: str) -> bool {
+    let i: u64 = 0
+    while i < text.len() && (text.byte(i) == ' ' || text.byte(i) >= 9 && text.byte(i) <= 13) { i += 1 }
+    if i < text.len() && (text.byte(i) == '+' || text.byte(i) == '-') { i += 1 }
+    while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' { i += 1 }
+    i == text.len()
+}
+
+/// The moment that stands in the brackets of `main@{2.days.ago}`, if a ref was somewhere then, and git would have nothing to say about that. And where it was.
+priv fn Refs.moment(rs: Refs, c: Config, branch: str, text: str, now: i64) -> (u64, [u8; 20]) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Handoff } {
     let odd = "a date in the name of a reflog"
-    let (digits, others) = (false, false)
-    for i in 0..text.len() { let c = text.byte(i); if c >= '0' && c <= '9' { digits = true } else if c != ' ' && c != '+' && c != '-' { others = true } }
+    let digits = false
+    for i in 0..text.len() { if text.byte(i) >= '0' && text.byte(i) <= '9' { digits = true } }
     // A bare number is a moment in the name of a commit when it is large, but the number of an entry for the reflog.
-    if !others || !digits && !MOMENTS.any({ m => m == text }) { fail Handoff { why: odd } }
+    if is_bare_number(text) || !digits && !(MOMENTS.any({ m => m == text }) || text == "today" && c.version >= 2_055) { fail Handoff { why: odd } }
     // For the name of a commit git reads what stands in the brackets, and for the reflog the last one as well.
     let (at, time) = try { (Ages.read(text, now, c.version)?, Ages.read("$text}", now, c.version)?) } catch { Unclear { .. } => fail Handoff { why: odd } }
     if at != time || at <= 0 { fail Handoff { why: odd } }
@@ -201,7 +245,7 @@ priv fn Refs.moment(rs: Refs, c: Config, branch: str, text: str, now: i64) -> u6
     while l.entry(n)? is .Some(e) {
         if e.time <= at.to_u64() {
             if !std.bytes.eq(l.id(e), after) { fail Handoff { why: "a reflog has a gap" } }
-            return time.to_u64()
+            return (time.to_u64(), after)
         }
         after = l.old_id(e)
         n += 1
@@ -218,14 +262,14 @@ pub fn Refs.log_name(rs: Refs, c: Config, text: str, now: i64) -> LogName needs 
     let branch: str = text[0..at].clone()
     if !text.ends_with("}") || text[at + 2..].contains("{") || branch.contains("@") { fail Handoff { why: "the revision $text is not simple" } }
     let what: str = text[at + 2..text.len() - 1].clone()
-    if is_plain_number(what) { return LogName { name: branch, by: .Number, back: std.num.parse_u64(what) ?? 0, time: 0 } }
+    if is_plain_number(what) { return LogName { name: branch, by: .Number, back: std.num.parse_u64(what) ?? 0, time: 0, id: [0; 20] } }
     let low = lower_text(what)
     if what.starts_with("-") || low == "u" || low == "upstream" {
         let full = ""
         match rs.look_back(c, text, mut full)? { .Name { name } => { return LogName.plain(name) }, .Commit { .. } => fail Handoff { why: "the revision $text is not simple" } }
     }
-    let time = rs.moment(c, branch, what, now)?
-    LogName { name: branch, by: .Date, back: 0, time }
+    let (time, id) = rs.moment(c, branch, what, now)?
+    LogName { name: branch, by: .Date, back: 0, time, id }
 }
 
 /// A reflog in use. `next`: the entry that comes next, and whether that one is known to name a commit, or to be behind the last one.
@@ -269,9 +313,11 @@ pub fn Ledger.open(asked: LogAsked, rs: Refs, warns: bool) -> Ledger needs { std
     let g = Ledger { asked: LogAsked { names: [], max_age: asked.max_age, min_age: asked.min_age, patterns: [] }, logs: [], short: [], marks: [], seen: Oids.new(), numbers: [], scratch: [], ahead: [], at: 0, reach: 1, over: false, trouble: .None, given: [], first_at: [], kept: Map.new(), held: 0 }
     let names: Map<str, u64> = Map.new()
     let linked: Vec<u64> = []
+    let around: Option<Around> = if asked.names.len() < MANY_NAMES { .None } else { Around.look(rs) }
     for n in asked.names {
         let at: Option<u64> = names.get_cloned(n.name)
         if at is .None {
+            if around is .Some(a) { if a.has_nothing_for(n.name) { continue } }
             let .Some(l) = rs.log_for(n.name, warns)? else { continue }
             at = .Some(g.logs.len())
             names.insert(n.name.clone(), g.logs.len())

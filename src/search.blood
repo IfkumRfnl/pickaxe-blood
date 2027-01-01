@@ -299,7 +299,12 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
             if q.logs && text.contains("@{") {
                 let one = refs.log_name(place.config, text, place.now)?
                 if word_is_path { fail Handoff { why: "$text is both a revision and a file" } }
-                if one.by == .Date { if n >= q.logs_from { logs.push(move one) }; continue }
+                if one.by == .Date {
+                    if (peel_to_commit(mut r, st, one.id)? ?? []) != one.id.to_vec() { fail Handoff { why: "$text is no commit" } }
+                    r.tidy()
+                    if n >= q.logs_from { logs.push(move one) }
+                    continue
+                }
             }
             let no_file = ""
             let as_rev = try { no_file = r.name_tips(st, refs, place.config, graph, text, flags, mut named)?; "" } catch { Handoff { why } => why.clone() }

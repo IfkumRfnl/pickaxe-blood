@@ -159,17 +159,24 @@ WITHOUT = (b"--reverse", b"--graph", b"--topo-order", b"--date-order", b"--autho
 def question(maker):
     """One of the usual questions, about reflogs."""
     rng, repo = maker.rng, maker.repo
-    usual, ordered = maker.revisions, maker.ordered
+    usual, ordered, needle = maker.revisions, maker.ordered, maker.needle
     maker.revisions, maker.ordered = (lambda: revisions(rng, repo)), 0.02
+    if rng.random() < 0.45:   # nearly every entry is a hit then, and it shows which ones are looked at
+        maker.needle = lambda: rng.choice([[b"-G."], [b"-G^"], [b"-Se"], [b"-S[^a]", b"--pickaxe-regex"]])
     try:
         q = maker.query()
     finally:
-        maker.revisions, maker.ordered = usual, ordered
+        maker.revisions, maker.ordered, maker.needle = usual, ordered, needle
     args = list(q.args)
     at = args.index(b"--") if b"--" in args else len(args)
+    if rng.random() < 0.4:
+        del args[at:]
     if rng.random() < 0.9:   # git refuses these
         keep = [a for a in args[:at] if not a.startswith(WITHOUT)]
         args, at = keep + args[at:], len(keep)
+    if rng.random() < 0.05:   # what stands before the last -g counts for nothing
+        args[:0] = revisions(rng, repo) + [b"-g"] * (rng.random() < 0.5)
+        at = args.index(b"--") if b"--" in args else len(args)
     for g in more(rng, repo):
         k = 0 if rng.random() < 0.7 else rng.choice([0] + [i for i in range(1, at) if args[i].startswith(b"-") and args[i - 1].startswith(b"--") and b"=" in args[i - 1]])
         args[k:k] = g

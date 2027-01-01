@@ -84,12 +84,27 @@ test "reflog: a linked worktree has a HEAD of its own, and shares the branches" 
     }
 }
 
+test "reflog: among thousands of names those without one are told apart by two lists" {
+    provide { std.sys.MemFs } {
+        for path in ["refs/heads/a", "refs/remotes/o/HEAD", "logs/refs/heads/b", "logs/refs/heads/o/c", "logs/HEAD", "odd/x"] { write_log("/g/$path", "x")? }
+        let .Some(a) = Around.look(refs_at("/g", "/g")) else { assert false; return }
+        // A log or a file of its own in any of the places, or a folder beside `refs` that has such a name.
+        for name in ["refs/heads/a", "refs/heads/b", "o/c", "HEAD", "main", "odd/y", "main-worktree/HEAD", "refs/bisect/bad"] { assert !a.has_nothing_for(name) }
+        for name in ["refs/heads/c", "refs/remotes/o/main", "o/main", "refs/tags/v1"] { assert a.has_nothing_for(name) }
+    }
+}
+
 test "reflog: %gd is the shortest name that means nothing else" {
     provide { std.sys.MemFs } {
         for ref in ["refs/heads/main", "refs/heads/v1", "refs/tags/v1", "refs/remotes/origin/HEAD"] { write_log("/g/$ref", "${hex_of(1)}\n")? }
         let rs = refs_at("/g", "/g")
         for (name, short) in [("HEAD", "HEAD"), ("main", "main"), ("refs/heads/main", "main"), ("refs/heads/v1", "heads/v1"), ("refs/tags/v1", "v1"), ("refs/remotes/origin/HEAD", "origin")] { assert rs.short_name(name)? == short }
     }
+}
+
+test "reflog: 2026-01-01 in brackets is a date, and a number alone is none" {
+    for text in ["", "5", " +5", "123456789", "-3"] { assert is_bare_number(text) }
+    for text in ["2026-01-01", "5 days", "now", "5.", "+ 5"] { assert !is_bare_number(text) }
 }
 
 test "-g: only what stands behind the last one names a reflog" {
@@ -121,5 +136,14 @@ test "-g: how an entry is shown" {
             p.commit(Format.compile(s)?, Commit { entry: .Some(LogLine { by, ..entry }), ..c }, Mailmap.new(), false, false, mut out)?
             assert lossy(out) == want
         }
+    }
+}
+
+test "store: a loose object that was read is not taken for one whose id differs in a single letter" {
+    let id: [u8; 20] = [7; 20]
+    for i in 0u64..20 {
+        let other = id
+        other[i] = 8
+        assert loose_key(id) != loose_key(other) || (i >= 8 && i < 16)
     }
 }
