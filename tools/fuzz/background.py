@@ -12,7 +12,10 @@ ones to ask as well. What may happen:
     killed      whoever writes the index is killed
     appears     a search is told that somebody writes the index, and it appears in the middle of it
     vanishes    the same, but the one who writes it ends without one
+    limited     no file may get large, and the system ends whoever writes more than that
     repacked    git packs the repository anew, again and again, while all of this goes on
+
+Each search is handed one more open pipe than it needs, as some shells do, and whoever reads from that must not have to wait for the index.
 
 And at first, once: in a clone that lacks files and would have to fetch them, nobody asks the other side for anything, and nothing is left behind.
 """
@@ -22,6 +25,8 @@ import fcntl
 import glob
 import os
 import random
+import resource
+import select
 import shutil
 import signal
 import subprocess
@@ -51,6 +56,8 @@ WORDS = [b"foo", b"bar", b"return", b"x", b"if (a)", b"count", b"}", b"zeta"]
 def make(rng, path):
     """A history with merges, moves and branches, from fast-import."""
     subprocess.run([GIT, "init", "-q", "-b", "main", path], env=ENV, check=True)
+    # How long a short id is depends on the number of objects, and that is twice as large for a moment while git packs them anew.
+    subprocess.run([GIT, "-C", path, "config", "core.abbrev", "9"], env=ENV, check=True)
     n, out, files, tip, side, date, k = rng.choice([150, 600, 1500, 3000]), [], {}, None, None, 1500000000, 0
     names = [b"%s/f%d.%s" % (d, i, e) for d in (b"a", b"b/c", b"d") for i in range(6) for e in (b"c", b"txt")]
     for i in range(1, n + 1):
@@ -94,7 +101,7 @@ class Place:
     """A repository, a cache folder of its own, and what git says."""
 
     def __init__(self, repo, cache, real):
-        self.repo, self.cache, self.real, self.wants = repo, cache, real, {}
+        self.repo, self.cache, self.real, self.wants, self.pipes, self.limit = repo, cache, real, {}, {}, 0
         os.makedirs(cache, exist_ok=True)
 
     def want(self, a):
@@ -102,12 +109,26 @@ class Place:
         return self.wants[tuple(a)]
 
     def begin(self, a, more):
-        return subprocess.Popen([PROG, *a], cwd=self.repo, env={**ENV, **more, "PICKAXE_CACHE_DIR": self.cache}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        r, w = os.pipe()
+        limit = (lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (self.limit, self.limit))) if self.limit else None
+        p = subprocess.Popen([PROG, *a], cwd=self.repo, env={**ENV, **more, "PICKAXE_CACHE_DIR": self.cache}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=[w], preexec_fn=limit)
+        os.close(w); self.pipes[p.pid] = r
+        return p
+
+    def let_go(self, p):
+        """Whether the pipe that was handed down has been closed by all, although somebody may still write the index."""
+        global bad
+        r = self.pipes.pop(p.pid)
+        gone = bool(select.select([r], [], [], 2)[0]) and os.read(r, 1) == b""
+        os.close(r)
+        if not gone: bad += 1; print("SOMEBODY HOLDS ON TO A PIPE", self.repo, keepers(), flush=True)
+        return gone
 
     def end(self, p, a, what, more):
         """Compares. False when it differs."""
         global bad
         out, err = p.communicate(timeout=120)
+        if not self.let_go(p): return False
         if p.returncode == common.HANDED_CODE and b"handed to git" in err: count["handed to git"] += 1; return True
         g = self.want(a); count["compared"] += 1; count[what] += 1
         if (p.returncode, out, err) == (g.code, g.out, g.err): return True
@@ -170,7 +191,7 @@ def keepers():
 
 
 def scene(rng, x):
-    what = rng.choice(["alone", "alone", "together", "left", "killed", "appears", "appears", "vanishes"] + ([] if x.real else ["repacked"]))
+    what = rng.choice(["alone", "alone", "together", "left", "killed", "limited", "appears", "appears", "vanishes"] + ([] if x.real else ["repacked"]))
     more = {} if rng.random() < .6 else {k: v for k, v in {"PICKAXE_LOOK": rng.choice(["", "1", "3000"]), "PICKAXE_GLANCE": rng.choice(["", "1"]), "PICKAXE_BATCH": rng.choice(["", "7", "100"]), "PICKAXE_PRINT": rng.choice(["", "1"])}.items() if v}
     x.forget()
     if what == "repacked":
@@ -182,6 +203,11 @@ def scene(rng, x):
         try: fine = all(x.ask(rng, what, more) for _ in range(6)) and x.rest()
         finally: stop.set(); t.join()
         return fine and x.is_sound(what) and x.ask(rng, "after that", more)
+    if what == "limited":
+        x.limit = rng.choice([1000, 5000, 20000, 60000, 200000])
+        try: fine = all(x.ask(rng, what, more) for _ in range(rng.choice([2, 4, 6])))
+        finally: x.limit = 0
+        return fine and x.rest()
     if what in ("alone", "together", "left", "killed"):
         if what == "together":
             qs = [question(rng, x.real) for _ in range(3)]
@@ -189,6 +215,7 @@ def scene(rng, x):
             if not all([x.end(q, a, what, more) for q, a in zip(ps, qs)]): return False
         elif what == "left":
             q = x.begin(question(rng, x.real), more); os.read(q.stdout.fileno(), rng.choice([1, 100, 4000])); q.stdout.close(); err = q.stderr.read(); q.wait(); count[what] += 1
+            if not x.let_go(q): return False
             if q.returncode not in (0, 141, -13, common.HANDED_CODE): print("ODD END", q.returncode, err[:300], x.repo, flush=True); return False
         elif not x.ask(rng, what, more): return False
         if what == "killed":

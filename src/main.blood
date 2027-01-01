@@ -256,6 +256,8 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
     // To ask how many cores there are takes a quarter of a millisecond on Linux, where a container may have a say in it.
     let shows = Shows.new(if q.git_does.is_empty() { 1 } else { std.tasks.Tasks.width() })
     let packed: u64 = 0
+    let vast = false
+    let noted = false
     let locks = Vec.new_linear<std.os.Fd>()
     let answer: Result<u8, Handoff> = try {
         open_packs(mut dirs, mut maps, mut names, mut from)?
@@ -264,8 +266,8 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
         let st = Store.new(move packs, dirs, sizes, signals)
         packed = st.packed()
         // There the index takes so long to write that the next search would mostly come before it is there. So this one does it, and the next one
-        // is quick.
-        if scribe == .Another && packed >= sizes.vast { store.scribe = .Itself }
+        // is quick. Not if somebody has ended the last one that tried: this one answers, and sees to the index after that.
+        if scribe == .Another && packed >= sizes.vast && !store.was_ended() { store.scribe = .Itself; vast = true }
         let r = Reader.new(sizes.reader(16_000_000))
         watch.lap("packs")
         let question = Question.read(mut q, place, st, mut r)?
@@ -275,10 +277,12 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
         // To print for somebody who is gone must not end this process before it has said what is still to be done.
         if store.scribe == .Another && !store.home.is_empty() { sink.wary = true }
         let known = Known.new()
-        if scribe == .Keeper { question = question.of_all(); q = Query.nothing(q)? }
+        if scribe == .Keeper { question = question.of_all(); q = Query.nothing()? }
         if run_direct(false, q, question, style, place, st, names, from, mut store, mut r, mut sink, mut known, mut shows)? is .Some(code) { .Ok(code) } else {
             store.find()
-            let _ = store.keeps()
+            if vast && store.scribe == .Itself && !store.home.is_empty() && !store.is_there() {
+                match store.begin_writing() { .Some(f) => { locks.push_linear(move f); store.note_work(); noted = true }, .None => store.scribe = .Another }
+            }
             if scribe == .Keeper { match store.begin_writing() { .Some(f) => locks.push_linear(move f), .None => fail Handoff { why: TAKEN } } }
             if !fresh_index { store.open(sizes) }
             let files = [store.maps[k].view_of() for k in 0..(if fresh_index { 0 } else { store.names.len() })]
@@ -287,8 +291,17 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
     } catch { e => .Err(e) }
     let over = match answer { .Ok(_) => true, .Err(e) => e.why == HALTED }
     if scribe == .Keeper && !store.dir.is_empty() && !(match answer { .Ok(_) => false, .Err(e) => e.why == INDEX_DAMAGED || e.why == TAKEN }) { store.has_written(sink.owes || answer is .Err(_)) }
+    if noted { store.is_settled() }
     Vec.drain_with(move locks) { move f => std.sys.Fs.close_quiet(move f) }
     if over { store.settle_up(packed, sizes.age, since, sink.owes, args) }
+    // Everything has been said. To give back what it was made from, piece by piece, takes longer than some searches, and the system does it anyway.
+    if answer is .Ok(code) { if screen is .None && scribe != .Keeper && shows.is_alone() {
+        if if doubt is .Some(g) { std.sync.Shared.with_mutex(g) { mut d => d.settle() } } else { true } {
+            sink.speak()
+            sink.warn()
+            std.sys.Process.exit(if q.shape.more.says && code == 0 { sink.told.exit_code(q.max_count) } else { code })
+        }
+    } }
     // Hits are printed already, so git has to end this answer. Without this it would have to end the next ones as well.
     if answer is .Err(e) { if e.why == INDEX_DAMAGED && sink.started { store.forget() } }
     Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }

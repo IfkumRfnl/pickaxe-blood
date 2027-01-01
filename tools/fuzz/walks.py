@@ -4,7 +4,7 @@
     walks.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N]
 
 `-G.` finds every commit that changes a line, as does `-S[^a]` where the number of letters changes, so nothing that the walk gets
-wrong stays hidden. Each question is asked three times, with PICKAXE_WAY=direct, =index and =newest (--set PICKAXE_WAY=... pins it). --prints: with -p, --stat and the like. --ranges: nearly all of them
+wrong stays hidden. Each question is asked with PICKAXE_WAY=direct, =index and =newest, and without it (--set PICKAXE_WAY=... pins it). --prints: with -p, --stat and the like. --ranges: nearly all of them
 about `A...B`, `A^!` and patterns for refs, together with whatever else ends a walk. --orders: every question
 has --topo-order, --graph, --parents, --full-history or the like (orders.py). --sides: every question has --boundary, --children,
 --ancestry-path, --simplify-merges or --simplify-by-decoration. Saved differences: compare.py replay.
@@ -30,7 +30,7 @@ LIMITS = [["a"], ["a"], ["b"], ["a/x"], ["a/x"], ["c"], ["a/x", "c"], ["b/d"], [
           [b"\xe9"], [b"b/d2/\xc3\xa9"]]
 GRAPHS = ["none", "none", "none", "none", "none", "", "bloom", "bloom", "bloom", "split", "split-bloom", "split-bloom", "part", "part"]
 START = 1700000000
-WAYS = ["direct", "index", "newest"]    # wide.py asks in others
+WAYS = ["direct", "index", "newest", ""]    # the last one leaves the choice to the program. wide.py asks in others
 MIDDLE = 0.1    # how often a search is to change its way while it goes on
 SIDES_ONLY = False
 RANGES = 0.45   # how often a question is about `A...B` and its like

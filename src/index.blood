@@ -154,14 +154,13 @@ pub linear struct IndexFiles {
     opened: bool
     names: Vec<str>
     maps: Vec<std.ReadMap>
-    /// Who writes down what a search finds out, and whether anybody has asked yet if that is still true.
+    /// Who writes down what a search finds out.
     scribe: Scribe
-    asked: bool
 }
 
 pub fn IndexFiles.new(home: str, repo: Repo, scribe: Scribe) -> IndexFiles {
     let real = repo.common_dir == repo.git_dir && repo.seen.any { x => x.0 == repo.git_dir && (x.1.kind is .Dir) }
-    IndexFiles { home: home.clone(), dir: "", common_dir: repo.common_dir.clone(), real, head: .None, opened: false, names: [], maps: Vec.new_linear<std.ReadMap>(), scribe, asked: false }
+    IndexFiles { home: home.clone(), dir: "", common_dir: repo.common_dir.clone(), real, head: .None, opened: false, names: [], maps: Vec.new_linear<std.ReadMap>(), scribe }
 }
 
 /// Works out the folder: one for all worktrees of a repository.
@@ -197,7 +196,7 @@ pub fn IndexFiles.forget(s: IndexFiles) needs { std.sys.Fs } { if !s.dir.is_empt
 
 /// The same index for somebody else, with nothing opened.
 pub fn IndexFiles.twin(s: IndexFiles) -> IndexFiles {
-    IndexFiles { home: s.home.clone(), dir: s.dir.clone(), common_dir: s.common_dir.clone(), real: s.real, head: s.head.clone(), opened: false, names: [], maps: Vec.new_linear<std.ReadMap>(), scribe: s.scribe, asked: s.asked }
+    IndexFiles { home: s.home.clone(), dir: s.dir.clone(), common_dir: s.common_dir.clone(), real: s.real, head: s.head.clone(), opened: false, names: [], maps: Vec.new_linear<std.ReadMap>(), scribe: s.scribe }
 }
 
 pub fn IndexFiles.release(move s: IndexFiles) {
