@@ -294,9 +294,9 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
                 if b.part == 0 { return .None }
                 let (some, of) = commits.share_of()
                 let expected = (if begun is .Some(w) { commits.own(w) } else { commits.total }) * some / std.num.max(of, 1)
-                // Without a graph nobody knows. But a stretch of the history has an end, and to list the whole of it for an index that is not there
-                // yet takes longer than most of them. The other limits still hold.
-                let short = of == 0 && commits.total == 0 && question.is_stretch() && !store.is_there()
+                // That is about the whole history. A stretch of it has an end, and where there may be no index, to list everything for the other
+                // way takes longer than to compare the stretch. Otherwise the next search of it finds an index, and is the quicker one of the two.
+                let short = question.is_stretch() && store.home.is_empty()
                 if !short && (of == 0 || some * b.part > of || (!store.home.is_empty() && expected / 2 > b.commits)) { return .None }
                 // Merges were not counted, and are some more.
                 budget = .Some(Budget { files: b.files, part: b.part, commits: std.num.max(b.commits, expected * 4), compared: std.num.max(b.compared, expected * 8), bytes: b.bytes })

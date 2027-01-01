@@ -57,7 +57,18 @@ git checkout -q main; git mv old new; sed -i 1d new; git add .; c 5; echo foo b 
 sed 2d twin > new; git add .; c 12; echo foo d >> new; git add .; c 13; """
 GRAPHED = "git commit-graph write --reachable --changed-paths; "
 
+# Two sides that meet again, and a tag in front of one of them.
+SIDES = BY_HAND + "ci c0 00001 a a; ci c1 00002 b a c0; ci c2 00003 a b c0; ci c3 00004 b b c1 c2; ci c4 00005 b c c3; ci c5 00006 c c c4; git update-ref refs/heads/main c5; git tag -a -m x v2 c2; "
+
 CASES = [
+    ("what leads to a commit, and to a tag", SIDES, "r", ["-G. --oneline " + x for x in ("--ancestry-path=c2 c5", "--ancestry-path=v2 c5", "--ancestry-path=v2^{} c5", "--ancestry-path=v2 c5 v2", "--ancestry-path=c4 c5 ^c1", "--ancestry-path c1..c5",
+     "--ancestry-path c1...c2", "--ancestry-path c2...c4", "--ancestry-path", "--ancestry-path=c1 --ancestry-path c2..c5", "--ancestry-path=nothing c5", "--ancestry-path c5 --since=1700000003")]),
+    ("what stands at the edge", SIDES, "r", ["-G. --oneline --boundary " + x for x in ("c3..c5", "-n1", "-n2", "-n1 --graph", "-n2 --graph", "-n3 --graph", "-n4 --graph", "-n2 --reverse", "--reverse c3..", "--no-merges -m", "--no-merges c1..", "c1...c2", "--left-only c1...c4",
+     "--author=nobody", "--author=A -n1", "--skip=1 -n1", "--first-parent -n3", "--since=1700000004", "-n3 -- f", "-n1 -- g", "--children -n2", "--format=%m%h%d", "--format=%m%h --left-right c1...c4", "--source --all", "--follow -- f", "-p -n1")]),
+    ("one release after the other", SIDES + "git branch r1 c1; git branch r3 c3; git update-ref refs/stash c4; git update-ref refs/other/x c2; git tag -d v2 c0 c1 c2 c3 c4 c5; ", "r", ["-G. --oneline --simplify-by-decoration " + x for x in ("", "-p", "--graph", "--boundary r1..",
+     "-- f", "-- g", "--first-parent", "-n1 --stat", "--reverse", "refs/stash", "--all --children", "--format=%h%d%p")]),
+    ("one release after the other, where a shallow clone ends", SIDES + "git tag -d v2 c0 c1 c2 c3 c4 c5; git clone -q --depth 3 file://$PWD ../s; ", "s", ["-G. --oneline --simplify-by-decoration --decorate", "-G. --simplify-by-decoration --graph", "-G. --boundary -n1", "-G. --children"]),
+    ("who comes after whom", SIDES, "r", ["-G. --children " + x for x in ("", "--oneline", "--pretty=raw", "--abbrev-commit --color=always", "--oneline -- f", "--oneline c0..c4", "--oneline --parents", "--oneline --graph", "--reverse -n2 --abbrev=6 --oneline", "--format=%h")]),
     # What readers with fresh eyes found: the walk.
     ("all parents of a merge that changes nothing", BY_HAND + "ci A 00000 a 1; ci S 00100 foo 1 A; ci M 00200 a 1 A S; ci T 00300 a 2 M; git commit-graph write --reachable --changed-paths", "r", ["-Sfoo --oneline --full-history T -- f", "-Sfoo --oneline --full-history --sparse T -- f"]),
     ("commits that count though they change nothing", BY_HAND + "ci A 00000 foo 1; ci B 00100 foo 2 A; ci C 00200 foo 3 B; git commit-graph write --reachable --changed-paths", "r", ["-Sfoo --oneline --sparse --skip=2 C -- f", "-Sfoo --oneline --sparse --reverse -n2 C -- f"]),
