@@ -246,7 +246,7 @@ What lost:
 
 ### The benchmark
 
-All numbers of the benchmark, the chart and the README come from this version. Four other tables below were measured shortly before its last changes, with `ff83fed`: those of `few.mjs`, `head.mjs` and `usual.mjs`, and the comparison with the version before in turns. What came after it concerns a stretch of the history that is searched again, large binary files with `-G`, and the size of the batches with an index.
+The benchmark, the chart and the sweep of 190 forms were measured with this version. Four other tables below were measured shortly before its last changes, with `ff83fed`: those of `few.mjs`, `head.mjs` and `usual.mjs`, and the comparison with the version before in turns. So were some of the single numbers from an M2 and a Windows laptop. What came after it concerns a stretch of the history that is searched again, large binary files with `-G`, and the size of the batches with an index.
 
 `bench/run.mjs`. Whole programs, output through a pipe, all cores for everyone. Six searches of the whole history per repository, chosen from the pinned tree by a rule in `bench/repos.mjs` that was fixed before anything was timed: the word in the most files, a word that occurs once, one that never does, one added recently, the rare one as a `-G` pattern, and the common one within the largest folder. Then the common word again in one file, the source file that the newest 1,000 commits changed most often, and in one small folder, the one of 10 to 100 files whose source files they changed most often. And the newest five hits of the common word (`-n5`), once with `-S` and once with `-G`.
 
