@@ -271,6 +271,14 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
     if noted { store.is_settled() }
     Vec.drain_with(move locks) { move f => std.sys.Fs.close_quiet(move f) }
     if over { store.settle_up(packed, sizes.age, since, sink.owes, args) }
+    // Everything has been said. To give back what it was made from, piece by piece, takes longer than some searches, and the system does it anyway.
+    if answer is .Ok(code) { if screen is .None && scribe != .Keeper && shows.is_alone() {
+        if if doubt is .Some(g) { std.sync.Shared.with_mutex(g) { mut d => d.settle() } } else { true } {
+            sink.speak()
+            sink.warn()
+            std.sys.Process.exit(if q.shape.more.says && code == 0 { sink.told.exit_code(q.max_count) } else { code })
+        }
+    } }
     // Hits are printed already, so git has to end this answer. Without this it would have to end the next ones as well.
     if answer is .Err(e) { if e.why == INDEX_DAMAGED && sink.started { store.forget() } }
     Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }

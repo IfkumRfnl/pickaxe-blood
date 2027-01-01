@@ -143,6 +143,7 @@ struct Newest {
     awaits: str
     /// Whether to read commits ahead of the walk, and how far that has come.
     reads_ahead: bool
+    wants_all: bool
     /// What was unpacked for messages that every way has to read.
     owed: u64
     ahead: u64
@@ -274,8 +275,13 @@ priv fn Newest.listen(mut l: Newest, crew: Option<view Crew>) -> bool needs { st
     let ready = l.walk.out.len() - l.used
     if ready == 0 || l.commits.heard(l.walk.out[l.used]) != UNHEARD { return true }
     if ready < l.chunk && !l.walked { return false }
+    // Whoever wants all hits of a stretch wants all of its messages.
+    if l.walked && l.wants_all { l.chunk = ready }
     let some = l.walk.out[l.used..l.used + std.num.min(ready, l.chunk)].to_vec()
+    let before = l.commits.work()
     l.commits.hear(some, crew)
+    // All commits are there, and every way has to read what they say.
+    if l.walked { l.owed += l.commits.work() - before }
     if (try l.commits.clear_doubts(some)) is .Err(e) { l.refusal = .Some(e) }
     l.chunk = std.num.min(l.chunk * 2, 4096)
     true
@@ -699,7 +705,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let l = Newest {
         commits: move commits, walk: move walk, options: o, queue: [], places: [], ranks: [], walked: false, cut_short: false, chunk: if question.limits.is_empty() { 8 } else { 1 }, refusal: .None, passed: 0, given: [], last: std.u64.MAX, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
         front: Front { state: [], at: 0, hits: 0 }, told: 0, waiting: 0, hits: [], looker: move looker,
-        sent: 0, tried: [], hefts: [], shown: [], elsewhere: std.u64.MAX, sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0, awaits: "", owed: 0, reads_ahead: graph.len() == 0 && question.logs is .None && (excludes || (question.limits.is_empty() && question.sieve is .Some(_))), ahead: FIRST_AHEAD, looked_at: 0, looks: 0,
+        sent: 0, tried: [], hefts: [], shown: [], elsewhere: std.u64.MAX, sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0, awaits: "", owed: 0, wants_all: q.max_count < 0, reads_ahead: graph.len() == 0 && question.logs is .None && (excludes || (question.limits.is_empty() && question.sieve is .Some(_))), ahead: FIRST_AHEAD, looked_at: 0, looks: 0,
         ledger: if question.logs is .Some(x) { .Some(Ledger.open(x, question.refs, place.config.flag("core.warnambiguousrefs", true)?)?) } else { .None }, twins: [],
     }
     let shower: Option<Shower> = .None

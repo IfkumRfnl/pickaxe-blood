@@ -165,6 +165,9 @@ pub fn Shows.finish(mut s: Shows, mut sink: Sink) -> u8 needs { std.sys.Process,
     join_shown(s.dir, s.args, s.vars, s.lines, s.format, move said, mut sink)?
 }
 
+/// Whether no git was started to print something.
+pub fn Shows.is_alone(s: Shows) -> bool { s.gits.len() == 0 }
+
 /// Lets go of all that is still running.
 pub fn Shows.release(move s: Shows) {
     let Shows { gits, idle, .. } = move s
