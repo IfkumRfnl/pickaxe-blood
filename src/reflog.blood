@@ -2,41 +2,40 @@
 /// where git would warn, look at dates or fail, it is a `Handoff`.
 namespace pickaxe
 
-/// What a line in a reflog says, see `LogEntry`.
-struct Moved { from: [u8; 20], to: [u8; 20], message: str }
+pub fn is_no_id(id: [u8]) -> bool { id.all { b => b == 0 } }
 
-priv fn is_no_id(id: [u8]) -> bool { id.all { b => b == 0 } }
-
-/// The lines of a reflog, the newest first, or nothing when there is none. What is no line of one git passes over.
-priv fn Refs.log_of(rs: Refs, name: str) -> Option<Vec<Moved>> needs { std.sys.Fs } fails { Handoff } {
+/// The reflog of a ref, or nothing when there is none.
+priv fn Refs.log_of(rs: Refs, name: str) -> Option<Log> needs { std.sys.Fs } fails { Handoff } {
     let .Some(d) = read_if_there("${if is_per_worktree(name) { rs.git_dir } else { rs.common_dir }}/logs/$name")? else { return .None }
-    let out: Vec<Moved> = []
-    let l = Log.new(name, move d)
-    while l.entry(out.len())? is .Some(e) { out.push(Moved { from: l.old_id(e), to: l.id(e), message: lossy(l.text[e.message..e.end - 1]) }) }
-    .Some(out)
+    .Some(Log.new(name, move d))
 }
 
 /// Where `log` says that a ref was `n` changes ago. `now`: where it is.
-priv fn steps_back(log: [Moved], n: u64, now: [u8]) -> [u8; 20] fails { Handoff } {
+priv fn steps_back(mut log: Log, n: u64, now: [u8]) -> [u8; 20] fails { Handoff } {
     let gap = "a reflog has a gap"
-    if log.len() == 0 { fail Handoff { why: "a reflog is empty" } }
-    if n == 0 { if !std.bytes.eq(log[0].to, now) { fail Handoff { why: gap } }; return log[0].to }
-    if n > log.len() || is_no_id(log[n - 1].from) { fail Handoff { why: "a reflog does not go back that far" } }
+    let .Some(newest) = log.entry(0)? else { fail Handoff { why: "a reflog is empty" } }
+    if n == 0 { if !std.bytes.eq(log.id(newest), now) { fail Handoff { why: gap } }; return log.id(newest) }
+    let .Some(later) = log.entry(n - 1)? else { fail Handoff { why: "a reflog does not go back that far" } }
+    let before = log.old_id(later)
+    if is_no_id(before) { fail Handoff { why: "a reflog does not go back that far" } }
     // The oldest line says where it was before that.
-    if n == log.len() { return log[n - 1].from }
-    if !std.bytes.eq(log[n].to, log[n - 1].from) { fail Handoff { why: gap } }
-    log[n].to
+    let .Some(e) = log.entry(n)? else { return before }
+    if !std.bytes.eq(log.id(e), before) { fail Handoff { why: gap } }
+    before
 }
 
 /// The name of what was checked out before the last `n` times that somebody changed to another branch.
-priv fn left_before(log: [Moved], n: u64) -> str fails { Handoff } {
+priv fn left_before(mut log: Log, n: u64) -> str fails { Handoff } {
     let left = n
     let start = "checkout: moving from "
-    for m in log {
-        if !m.message.starts_with(start) { continue }
-        let .Ok(to) = try m.message.find_from(" to ", start.len()) else { continue }
+    let i: u64 = 0
+    while log.entry(i)? is .Some(e) {
+        i += 1
+        if !starts_with_at(log.text, e.message, start) { continue }
+        let message = lossy(log.text[e.message..e.end - 1])
+        let .Ok(to) = try message.find_from(" to ", start.len()) else { continue }
         left -= 1
-        if left == 0 { return m.message[start.len()..to].clone() }
+        if left == 0 { return message[start.len()..to].clone() }
     }
     fail Handoff { why: "the reflog knows no earlier branch" }
 }
@@ -105,7 +104,7 @@ pub fn Refs.look_back(rs: Refs, c: Config, name: str, mut full: str) -> Meant ne
     if back {
         if at != 0 || n == 0 { fail Handoff { why: odd } }
         let .Some(log) = rs.log_of("HEAD")? else { fail Handoff { why: "there is no reflog" } }
-        let was = left_before(log, n)?
+        let was = left_before(mut log, n)?
         // Git does not take that for the beginning of an id.
         if is_hex(was) && was.len() < 40 { fail Handoff { why: odd } }
         return .Name { name: was }
@@ -124,7 +123,7 @@ pub fn Refs.look_back(rs: Refs, c: Config, name: str, mut full: str) -> Meant ne
         let .Some(now) = rs.resolve(place)? else { fail Handoff { why: "the ref $place leads nowhere" } }
         if answer is .Some(_) { fail Handoff { why: "the name $branch is ambiguous" } }
         let .Some(all) = rs.log_of(place)? else { fail Handoff { why: "there is no reflog" } }
-        answer = .Some(steps_back(all, n, now)?)
+        answer = .Some(steps_back(mut all, n, now)?)
     }
     let .Some(id) = answer else { fail Handoff { why: "there is no revision $name" } }
     .Commit { id }

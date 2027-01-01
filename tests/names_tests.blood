@@ -96,29 +96,36 @@ test "--glob: what git makes of a pattern, and how the names begin that fit" {
     assert short.is_left_out("x/y/z") && !short.is_left_out("refs/heads/x")
 }
 
-priv fn line(from: u8, to: u8) -> Moved { Moved { from: [from; 20], to: [to; 20], message: "" } }
+/// A reflog with these entries, the newest first: where the ref was, where it went, and what is said about that.
+priv fn log_with(entries: [(u8, u8, str)]) -> Log {
+    let text = ""
+    for i in 0..entries.len() { let e = entries[entries.len() - 1 - i]; text.push("${hex_id(e.0)} ${hex_id(e.1)} A <a@b> 1 +0000\t${e.2}\n") }
+    Log.new("HEAD", std.bytes.of_str(text))
+}
 
-priv fn said(message: str) -> Moved { Moved { from: [1; 20], to: [2; 20], message: message.clone() } }
+priv fn hex_id(n: u8) -> str { let out = std.bytes.Bytes.new(); push_hex(mut out, [n; 20], 40); lossy(out) }
 
 test "@{2}: a line of the reflog has to go on where the one before it ended" {
-    let log = [line(3, 4), line(2, 3), line(1, 2)]
+    let log = log_with([(3, 4, ""), (2, 3, ""), (1, 2, "")])
     let now: [u8; 20] = [4; 20]
-    assert steps_back(log, 0, now)?[0] == 4 && steps_back(log, 1, now)?[0] == 3 && steps_back(log, 2, now)?[0] == 2
+    assert steps_back(mut log, 0, now)?[0] == 4 && steps_back(mut log, 1, now)?[0] == 3 && steps_back(mut log, 2, now)?[0] == 2
     // One more than there are lines: what the oldest says about before.
-    assert steps_back(log, 3, now)?[0] == 1
-    assert (try steps_back(log, 4, now)) is .Err(_)
+    assert steps_back(mut log, 3, now)?[0] == 1
+    assert (try steps_back(mut log, 4, now)) is .Err(_)
+    assert (try steps_back(mut log, 0, [5; 20])) is .Err(_)
     // The branch was made there, or somebody has moved it without a word, or taken a line out.
-    assert (try steps_back([line(0, 4)], 1, now)) is .Err(_)
-    assert (try steps_back(log, 0, [5; 20])) is .Err(_)
-    assert (try steps_back([line(3, 4), line(1, 2)], 1, now)) is .Err(_)
+    let made = log_with([(0, 4, "")])
+    assert (try steps_back(mut made, 1, now)) is .Err(_)
+    let gap = log_with([(3, 4, ""), (1, 2, "")])
+    assert (try steps_back(mut gap, 1, now)) is .Err(_)
 }
 
 test "@{-1}: the branch that was left, whatever else happened" {
-    let log = [said("commit: checkout: moving from x to y"), said("checkout: moving from topic to main"), said("reset: moving to HEAD~1"), said("checkout: moving from to do to topic")]
-    assert left_before(log, 1)? == "topic"
+    let log = log_with([(1, 2, "commit: checkout: moving from x to y"), (1, 2, "checkout: moving from topic to main"), (1, 2, "reset: moving to HEAD~1"), (1, 2, "checkout: moving from to do to topic")])
+    assert left_before(mut log, 1)? == "topic"
     // Git looks for the first ` to `.
-    assert left_before(log, 2)? == "to do"
-    assert (try left_before(log, 3)) is .Err(_)
+    assert left_before(mut log, 2)? == "to do"
+    assert (try left_before(mut log, 3)) is .Err(_)
 }
 
 test "@{u}: what a refspec makes of a branch" {
