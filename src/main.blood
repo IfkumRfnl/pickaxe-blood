@@ -306,7 +306,7 @@ pub fn respond(args: [str], screen: Option<view Screen>, doubt: Option<view std.
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, std.sys.Threads.Live } {
-        if std.sys.Env.arg(0) == .Some(KEEPER) { return write_index_for(std.os.args()[1..]) }
+        if std.sys.Env.arg(0) == .Some(KEEPER) { close_what_was_handed_down(); return write_index_for(std.os.args()[1..]) }
         if on_terminal() { return run_on_terminal(std.os.args(), std.os.args_bytes()) }
         let gate = std.sync.Shared.new_mutex(Doubt.none())
         let answer = provide { Held(gate) } { try respond(std.os.args(), .None, .Some(gate)) }

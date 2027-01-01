@@ -55,8 +55,8 @@ priv fn Store.kind_at(st: Store, loc: u64) -> u8 {
 }
 
 /// Reads those of these objects that are commits, and answers the date of the last one. What does not unpack is left out: it
-/// matters only when the walk gets there.
-priv fn Scout.read_all(mut x: Scout, st: Store, pack: u64, list: [u32]) -> Option<i64> {
+/// matters only when the walk gets there. With a filter for messages each of them is heard at once, as nobody else unpacks it again then.
+priv fn Scout.read_all(mut x: Scout, st: Store, pack: u64, list: [u32], sieve: Option<view Sieve>, mut ear: SieveScratch) -> Option<i64> {
     let last: Option<i64> = .None
     let p = st.packs[pack]
     let raw: Vec<u8> = []
@@ -70,7 +70,8 @@ priv fn Scout.read_all(mut x: Scout, st: Store, pack: u64, list: [u32]) -> Optio
         let .Ok(slot) = try x.reader.load(st, loc) else { continue }
         raw.clear()
         let .Ok(date) = try commit_links(st, p.idx[1032 + i * 20..1052 + i * 20], x.reader.data[slot], mut raw) else { continue }
-        x.note(p.idx[1032 + i * 20..1052 + i * 20], date, raw)
+        let said = if sieve is .Some(s) { match s.says(mut ear, x.reader.data[slot]) { .Yes => COUNTS, .No => LEFT_OUT, .Unsure => DOUBTED } } else { UNHEARD }
+        x.note(p.idx[1032 + i * 20..1052 + i * 20], date, said, raw)
         last = .Some(date)
     }
     last
@@ -107,7 +108,7 @@ pub fn LazyCommits.read_ends(mut s: LazyCommits, ids: [u8]) needs { std.sys.Fs, 
                 if one[0].reader.kinds[slot] != KIND_COMMIT { continue }
                 raw.clear()
                 let .Ok(date) = try commit_links(s.st, id, one[0].reader.data[slot], mut raw) else { continue }
-                one[0].note(id, date, raw)
+                one[0].note(id, date, UNHEARD, raw)
             }
         }
     }
@@ -127,13 +128,15 @@ pub fn LazyCommits.read_neighbours(mut s: LazyCommits, oid: [u8; 20], many: u64)
     if list.len() == 0 { return .None }
     let next = std.sync.Atomic.new(0u64)
     let scouts = std.mem.take(mut s.scouts)
+    let sieve: Option<view Sieve> = if s.ear is .Some(e) { e.at_hand() } else { .None }
     std.tasks.par_for_chunks_mut(mut scouts[0..], 1) { _, mut one =>
+        let ear = if sieve is .Some(s) { s.scratch() } else { SieveScratch.none() }
         one[0].reached = (0, 0)
         while true {
             let from = next.fetch_add(NEIGHBOURS, .Relaxed)
             if from >= list.len() { break }
             // Behind the commits there are trees.
-            let .Some(date) = one[0].read_all(s.st, pack, list[from..std.num.min(from + NEIGHBOURS, list.len())]) else { break }
+            let .Some(date) = one[0].read_all(s.st, pack, list[from..std.num.min(from + NEIGHBOURS, list.len())], sieve, mut ear) else { break }
             one[0].reached = (from + 1, date)
         }
     }

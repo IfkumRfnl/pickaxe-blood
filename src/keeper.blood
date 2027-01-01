@@ -100,6 +100,18 @@ pub fn IndexFiles.settle_up(mut s: IndexFiles, packed: u64, age: u64, since: u64
     }
 }
 
+/// A shell may have given the search more open files than the usual three: a pipe of which somebody reads until nobody can write to it any more,
+/// or the file with a lock of a script. Whoever stays behind to write the index must not hold on to them, so this comes first of all, when
+/// it has opened none of its own.
+pub fn close_what_was_handed_down() needs { std.sys.Fs } {
+    let dir = match std.os.target() { .Linux => "/proc/self/fd", .MacOs => "/dev/fd", _ => return }
+    let .Ok(names) = try std.sys.Fs.list(dir) else { return }
+    for name in names {
+        let n = std.num.parse_u64(name.name) ?? 0
+        if n > 2 && n < 1 << 30 { std.sys.Fs.close_quiet(std.os.from_raw(n.to_i32())) }
+    }
+}
+
 /// Whether somebody is writing the index right now.
 pub fn IndexFiles.is_being_written(mut s: IndexFiles) -> bool needs { std.sys.Fs, std.sys.Clock } {
     if s.home.is_empty() || s.scribe != .Another || s.is_there() { return false }

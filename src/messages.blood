@@ -180,6 +180,8 @@ pub fn Sieve.new(w: Wish, place: Place, move people: Option<Mailmap>, maps: bool
 
 pub fn Sieve.scratch(s: Sieve) -> SieveScratch { SieveScratch { regexes: [r.scratch() for r in s.regexes], perls: [p.scratch() for p in s.perls], buffer: [], found: [] } }
 
+pub fn SieveScratch.none() -> SieveScratch { SieveScratch { regexes: [], perls: [], buffer: [], found: [] } }
+
 /// Whether any of the patterns is about people, so that the mailmap counts.
 pub fn Wish.names_people(w: Wish) -> bool { w.patterns.any { p => p.0 != .Message } }
 
@@ -320,12 +322,14 @@ pub struct Ear {
     priv said: Vec<u8>
     priv rounds: u64
     pub work: u64
+    /// How many messages `reader` has unpacked.
+    priv alone: u64
 }
 
 pub fn Ear.new(move sieve: Sieve, sizes: Sizes) -> Ear {
     let scratch = sieve.scratch()
     // Its rounds are none of those in which trees are compared.
-    Ear { sieve: move sieve, scratch: move scratch, reader: Reader.new(sizes.reader(1_000_000)), said: [], rounds: 1 << 40, work: 0 }
+    Ear { sieve: move sieve, scratch: move scratch, reader: Reader.new(sizes.reader(1_000_000)), said: [], rounds: 1 << 40, work: 0, alone: 0 }
 }
 
 @inline
@@ -335,6 +339,12 @@ priv fn Ear.note(mut e: Ear, c: u32, got: u8) {
     while e.said.len() <= c.to_u64() { e.said.push(UNHEARD) }
     e.said[c.to_u64()] = got
 }
+
+/// The filter, for somebody who unpacks commits on other cores and hears them there. None when only git can tell.
+pub fn Ear.at_hand(e: Ear) -> Option<view Sieve> { if e.sieve.foreign { .None } else { .Some(e.sieve) } }
+
+/// Takes in what somebody else has heard.
+pub fn Ear.take(mut e: Ear, c: u32, said: u8) { if e.heard(c) == UNHEARD { e.note(c, said) } }
 
 /// Hears a commit that somebody has unpacked for another reason.
 pub fn Ear.listen(mut e: Ear, c: u32, raw: [u8]) {
@@ -348,13 +358,21 @@ pub const MESSAGE: u64 = 1_500
 /// To hear so many commits is worth waking other cores for.
 const MANY_MESSAGES: u64 = 512
 
+/// What one core may unpack for commits before others are woken to help, and the fewest to wake them for.
+pub const ALONE: u64 = 1_500_000
+pub const A_FEW_MESSAGES: u64 = 48
+
+/// Whether others should help with so many messages. That is so for a few already where commits are kept as changes to other ones, one behind
+/// the other: in git's own repository it takes 50 microseconds to unpack one.
+pub fn Ear.needs_help(e: Ear, n: u64) -> bool { n >= A_FEW_MESSAGES && e.alone > 0 && n * (e.reader.work / e.alone) >= ALONE }
+
 /// Hears these commits, whose ids are in `ids`: with the crew, if somebody helps in it, else on so many cores, or alone.
 pub fn Ear.hear(mut e: Ear, st: Store, list: [u32], ids: [u8], cores: u64, crew: Option<view Crew>, helpers: u64) needs { std.sys.Fs, std.tasks.Tasks } {
     let n = list.len()
     let before = e.reader.work
     let out: Vec<u8> = []
     if crew is .Some(c) { if helpers > 0 && n >= MANY_MESSAGES / 4 { out = e.hear_with(st, c, ids, helpers) } }
-    else if cores > 1 && n >= MANY_MESSAGES && !e.sieve.foreign {
+    else if cores > 1 && (n >= MANY_MESSAGES || e.needs_help(n)) && !e.sieve.foreign {
         let sieve = e.sieve
         let parts: Vec<Vec<u8>> = std.tasks.run_workers(cores) { w =>
             let (x, r, part) = (sieve.scratch(), Reader.new(st.sizes.reader(1_000_000)), Vec.new<u8>())
@@ -363,7 +381,7 @@ pub fn Ear.hear(mut e: Ear, st: Store, list: [u32], ids: [u8], cores: u64, crew:
         }
         for p in parts { out.push_bytes(p) }
     }
-    if out.len() == 0 { e.sieve.hear(mut e.scratch, mut e.reader, st, ids, mut out) }
+    if out.len() == 0 { e.sieve.hear(mut e.scratch, mut e.reader, st, ids, mut out); e.alone += n }
     e.work += n * MESSAGE + e.reader.work - before
     for i in 0..n { e.note(list[i], out[i]) }
 }

@@ -322,7 +322,7 @@ pub fn LazyCommits.read_packs(mut s: LazyCommits, authors: bool) needs { std.sys
                 raw.clear()
                 let .Ok(date) = try commit_links(s.st, p.idx[1032 + i * 20..1052 + i * 20], one[0].reader.data[slot], mut raw) else { continue }
                 let id = p.idx[1032 + i * 20..1052 + i * 20]
-                one[0].note(id, date, raw)
+                one[0].note(id, date, UNHEARD, raw)
                 if authors { one[0].authors.push((own_oid(id), author_time(one[0].reader.data[slot]))) }
             }
         }

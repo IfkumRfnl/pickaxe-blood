@@ -413,8 +413,9 @@ pub fn LazyCommits.take_notes(mut s: LazyCommits, d: [u8]) {
     let at: u64 = 0
     while at < d.len() {
         let c = s.name(d, at)
-        let n = std.bytes.load_u32_le(d, at + 28).to_u64()
+        let (said, n) = (d[at + 31], std.bytes.load_u32_le(d, at + 28).to_u64() & 0xFF_FFFF)
         s.fill(c.to_u64(), std.bytes.load_u64_le(d, at + 20).to_i64(), d[at + 32..at + 52 + n * 20])
+        if said != UNHEARD { if std.mem.replace(mut s.ear, .None) is .Some(ear) { ear.take(c, said); s.ear = .Some(move ear) } }
         at += 52 + n * 20
     }
 }
@@ -526,13 +527,13 @@ priv fn Scout.look_at(mut x: Scout, s: LazyCommits, c: u64) -> bool needs { std.
 }
 
 /// Keeps what is to be known about a commit: its id, date, tree and parents.
-pub fn Scout.note(mut x: Scout, oid: [u8], date: i64, raw: [u8]) { note_commit(mut x.commits, oid, date, raw) }
+pub fn Scout.note(mut x: Scout, oid: [u8], date: i64, said: u8, raw: [u8]) { note_commit(mut x.commits, oid, date, said, raw) }
 
-/// Writes it down for `LazyCommits.take_notes`. `raw`: the tree and the parents.
-pub fn note_commit(mut out: Vec<u8>, oid: [u8], date: i64, raw: [u8]) {
+/// Writes it down for `LazyCommits.take_notes`. `said`: what the filter for messages says of it, see `Ear`. `raw`: the tree and the parents.
+pub fn note_commit(mut out: Vec<u8>, oid: [u8], date: i64, said: u8, raw: [u8]) {
     out.push_bytes(oid)
     out.push_u64_le(date.to_u64())
-    out.push_u32_le((raw.len() / 20 - 1).to_u32())
+    out.push_u32_le((raw.len() / 20 - 1).to_u32() | (said.to_u32() << 24))
     out.push_bytes(raw)
 }
 
@@ -547,7 +548,7 @@ priv fn Scout.follow(mut x: Scout, st: Store, from: [u8; 20], until: i64) needs 
         raw.clear()
         let date = commit_links(st, oid, x.reader.data[slot], mut raw)?
         if date <= until { return }
-        x.note(oid, date, raw)
+        x.note(oid, date, UNHEARD, raw)
         if raw.len() < 40 { return }
         oid = own_oid(raw[20..40])
     }
@@ -680,6 +681,7 @@ pub fn LazyCommits.hear(mut s: LazyCommits, list: [u32], crew: Option<view Crew>
     let open = [c for c in list if ear.heard(c) == UNHEARD]
     let ids: Vec<u8> = Vec.with_capacity(open.len() * 20)
     for c in open { ids.push_bytes(s.id(c.to_u64())) }
+    if crew is .None && s.scouts.len() == 1 && ear.needs_help(open.len()) { s.hire(std.tasks.Tasks.width()) }
     ear.hear(s.st, open, ids, s.scouts.len(), crew, s.helpers)
     s.ear = .Some(move ear)
 }

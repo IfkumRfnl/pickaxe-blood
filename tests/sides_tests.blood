@@ -75,7 +75,7 @@ priv fn tied(commits: [Vec<(u32, bool)>]) -> Vec<u8> needs { std.sys.Fs, std.tas
         let raw: Vec<u8> = Vec.filled(20, 1)
         for p in commits[i] { for _ in 0u64..20 { raw.push(p.0.to_u8()) } }
         let id: Vec<u8> = Vec.filled(20, i.to_u8())
-        x.note(id, (1000 + i).to_i64(), raw)
+        x.note(id, (1000 + i).to_i64(), UNHEARD, raw)
     }
     let notes = std.mem.take(mut x.commits)
     s.take_notes(notes)
