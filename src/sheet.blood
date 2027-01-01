@@ -54,6 +54,8 @@ pub struct Sheet {
     /// The tree of the first parent, where all of its files may have been copied; and what git has to say about too many of them, see `Crowd`.
     parent: Option<[u8; 20]> = .None
     crowd: u64 = 0
+    /// With `-L` the lines that are followed, each with the place of its file's name in `names`: nothing else is shown.
+    spans: Vec<(u32, Span)> = []
 }
 
 pub fn Sheet.new() -> Sheet { Sheet { names: [], rows: [], texts: [], paired: false, came: 0, went: 0 } }
@@ -119,6 +121,9 @@ pub fn Sheet.of(h: History, list: [u8], inside: [u8], counts: Counts, records: R
     s
 }
 
+/// The lines of a file that are shown, if that is not all of them.
+pub fn Sheet.spans_of(s: Sheet, x: Row) -> Vec<Span> { [one.1 for one in s.spans if one.0 == x.from] }
+
 /// Some of the files on a sheet of their own.
 pub fn Sheet.part(s: Sheet, from: u64, to: u64) -> Sheet {
     let p = Sheet { names: [], rows: [], texts: [], paired: true, came: 0, went: 0 }
@@ -126,6 +131,7 @@ pub fn Sheet.part(s: Sheet, from: u64, to: u64) -> Sheet {
         let r = s.rows[i]
         let at = p.names.len().to_u32()
         p.names.push_bytes(s.name(r))
+        if s.spans.len() > 0 { for one in s.spans_of(r) { p.spans.push((at, one)) } }
         let moved = r.was_from != r.from
         let old = if moved { p.names.len().to_u32() } else { at }
         if moved { p.names.push_bytes(s.old_name(r)) }

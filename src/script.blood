@@ -39,23 +39,36 @@ priv fn Hunker.list_changes(mut h: Hunker, a: [u8], b: [u8], o: HunkOptions) fai
         h.make_tables(a, b)
         if !h.simple { h.above_lines = std.bytes.count_byte(a[0..h.middle.from], '\n') }
     }
-    if h.simple { h.changes.push(Change { a: 0, b: 0, gone: h.a_total.to_i64(), come: h.b_total.to_i64(), skipped: false }) }
-    else {
-        let above = h.above_lines.to_i64()
-        let (gone, come): (i64, i64) = (0, 0)
-        let (i, j): (u64, u64) = (0, 0)
-        while i < h.a_runs.len() || j < h.b_runs.len() {
-            let same = hunk_next_change(h.a_runs, i, h.b_runs, j)
-            let c = Change { a: above + same.to_i64() + gone, b: above + same.to_i64() + come, gone: 0, come: 0, skipped: false }
-            if i < h.a_runs.len() && h.a_runs[i].same == same { c.gone = (h.a_runs[i].to - h.a_runs[i].from).to_i64(); i += 1 }
-            if j < h.b_runs.len() && h.b_runs[j].same == same { c.come = (h.b_runs[j].to - h.b_runs[j].from).to_i64(); j += 1 }
-            gone += c.gone
-            come += c.come
-            h.changes.push(c)
-        }
-    }
+    if h.simple { h.changes.push(Change { a: 0, b: 0, gone: h.a_total.to_i64(), come: h.b_total.to_i64(), skipped: false }) } else { h.changes_of_runs(h.above_lines.to_i64()) }
     if !o.skips() { return }
     for k in 0..h.changes.len() { if h.is_skipped(a, b, h.changes[k], o)? { h.changes[k].skipped = true } }
+}
+
+/// Appends a change for each place with a run on either side. `above`: how many lines are before the middle.
+priv fn Hunker.changes_of_runs(mut h: Hunker, above: i64) {
+    let (gone, come): (i64, i64) = (0, 0)
+    let (i, j): (u64, u64) = (0, 0)
+    while i < h.a_runs.len() || j < h.b_runs.len() {
+        let same = hunk_next_change(h.a_runs, i, h.b_runs, j)
+        let c = Change { a: above + same.to_i64() + gone, b: above + same.to_i64() + come, gone: 0, come: 0, skipped: false }
+        if i < h.a_runs.len() && h.a_runs[i].same == same { c.gone = (h.a_runs[i].to - h.a_runs[i].from).to_i64(); i += 1 }
+        if j < h.b_runs.len() && h.b_runs[j].same == same { c.come = (h.b_runs[j].to - h.b_runs[j].from).to_i64(); j += 1 }
+        gone += c.gone
+        come += c.come
+        h.changes.push(c)
+    }
+}
+
+/// What differs between two files for somebody who shows nothing of it: git's `xdi_diff` with a function for hunks and no other option.
+pub fn Hunker.changes(mut h: Hunker, a: [u8], b: [u8], version: u32) -> Vec<Change> fails { NeedsGit } {
+    let o = HunkOptions { indent: false, context: 0, version }
+    h.compare(a, b, o)?
+    h.changes.clear()
+    if h.simple { if h.gone + h.come > 0 { h.changes.push(Change { a: 0, b: 0, gone: h.gone.to_i64(), come: h.come.to_i64(), skipped: false }) } } else {
+        h.slide_both(a[0..h.a_len], b[0..h.b_len], o)
+        h.changes_of_runs(std.bytes.count_byte(a[0..h.middle.from], '\n').to_i64())
+    }
+    std.mem.take(mut h.changes)
 }
 
 /// git's `xdl_blankline`. Unless blanks are passed over, any line of a single byte is blank, whatever that byte is.

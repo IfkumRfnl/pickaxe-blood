@@ -1,0 +1,114 @@
+/// The part of a patch that lies in some lines of the new file: what `-L` shows of it.
+///
+/// git makes the whole patch, with more context than usual, and lets its lines go by one after the other. What is in one of the ranges goes
+/// into a hunk for that range. Of a line that went nobody knows at first which range it belongs to, so it waits for the next line that is
+/// there. This is `line_range_line_fn` and what belongs to it in git's diff.c.
+namespace pickaxe
+
+/// The hunk for the range at hand, and the lines that wait.
+struct Excerpt {
+    text: std.bytes.Bytes
+    open: bool
+    changed: bool
+    old_from: i64
+    old_count: i64
+    new_from: i64
+    new_count: i64
+    gone: std.bytes.Bytes
+    gone_count: i64
+    gone_from: i64
+}
+
+priv fn Excerpt.forget_gone(mut e: Excerpt) { e.gone.clear(); e.gone_count = 0 }
+
+/// Lets those that wait into the hunk.
+priv fn Excerpt.take_gone(mut e: Excerpt) {
+    if e.gone_count == 0 { return }
+    e.text.push_bytes(e.gone)
+    e.old_count += e.gone_count
+    e.changed = true
+    e.forget_gone()
+}
+
+/// Ends the hunk, and shows it if anything has changed in it. `head`: what stands behind the second `@@`.
+priv fn Excerpt.end(mut e: Excerpt, head: [u8], mut out: std.bytes.Bytes) {
+    if !e.open { return }
+    e.take_gone()
+    e.open = false
+    if !e.changed { return }
+    out.push_str("@@ -")
+    out.push_i64(e.old_from)
+    out.push_byte(',')
+    out.push_i64(e.old_count)
+    out.push_str(" +")
+    out.push_i64(e.new_from)
+    out.push_byte(',')
+    out.push_i64(e.new_count)
+    out.push_str(" @@")
+    out.push_bytes(head)
+    out.push_byte('\n')
+    out.push_bytes(e.text)
+}
+
+/// Leaves of the hunks that begin at `from` what is in these ranges.
+pub fn cut_to_spans(mut out: std.bytes.Bytes, from: u64, spans: [Span]) {
+    let d: Vec<u8> = out.view_of()[from..].to_vec()
+    out.truncate(from)
+    let e = Excerpt { text: std.bytes.Bytes.new(), open: false, changed: false, old_from: 0, old_count: 0, new_from: 0, new_count: 0, gone: std.bytes.Bytes.new(), gone_count: 0, gone_from: 0 }
+    let (old, new): (i64, i64) = (0, 0)
+    let (head_from, head_to): (u64, u64) = (0, 0)
+    let k: u64 = 0
+    let at: u64 = 0
+    while at < d.len() {
+        let end = std.bytes.find_byte(d, at, d.len(), '\n') + 1
+        let line = d[at..end]
+        let start = at
+        at = end
+        let sign = line[0]
+        if sign == '@' {
+            let x = pretty_number(line, 4)
+            old = x.value.to_i64()
+            let plus = std.bytes.find_byte(line, 0, line.len(), '+') + 1
+            new = pretty_number(line, plus).value.to_i64()
+            head_from = start + std.bytes.find(line, plus, line.len(), b"@@") + 2
+            head_to = end - 1
+            continue
+        }
+        if sign == '-' {
+            if e.gone_count == 0 { e.gone_from = old }
+            old += 1
+            e.gone.push_bytes(line)
+            e.gone_count += 1
+            continue
+        }
+        if sign == '\\' {
+            if e.gone_count > 0 { e.gone.push_bytes(line) } else if e.open { e.text.push_bytes(line) }
+            continue
+        }
+        // A line that came, or one that both have. `diff.suppressBlankEmpty` takes the blank from an empty one.
+        let i = new - 1
+        let before = old
+        new += 1
+        if sign != '+' { old += 1 }
+        while k < spans.len() && i >= spans[k].to {
+            e.end(d[head_from..head_to], mut out)
+            e.forget_gone()
+            k += 1
+        }
+        if k == spans.len() || i < spans[k].from { e.forget_gone(); continue }
+        if !e.open {
+            e.open = true
+            e.changed = false
+            e.new_from = i + 1
+            e.old_from = if e.gone_count > 0 { e.gone_from } else { before }
+            e.old_count = 0
+            e.new_count = 0
+            e.text.clear()
+        }
+        e.take_gone()
+        e.text.push_bytes(line)
+        e.new_count += 1
+        if sign == '+' { e.changed = true } else { e.old_count += 1 }
+    }
+    e.end(d[head_from..head_to], mut out)
+}

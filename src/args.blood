@@ -62,6 +62,8 @@ pub struct Query {
     /// `--follow`, once given. `follows`: it is so, for this one path, because of that or of `log.follow`.
     follow: Option<bool> = .None
     follows: bool = false
+    /// Each `-L`.
+    lines: Vec<LineArg> = []
     /// What is shown of the files of a hit.
     shape: Shape
     /// What is asked of the message, the author and the committer.
@@ -181,6 +183,11 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
             if q.look == .Text && lines || q.look == .Lines && !lines { fail Handoff { why: "-S and -G are both given" } }
             q.look = if lines { .Lines } else { .Text }
             q.text = text
+        }
+        else if a.starts_with("-L") {
+            let text = a[2..].clone()
+            if text.is_empty() { i += 1; if i < args.len() { text = args[i].clone() } }
+            q.lines.push(LineArg.read(text)?)
         }
         else if a == "--pickaxe-regex" { choosing = false; q.pickaxe_regex = true }
         else if a == "-i" || a == "--regexp-ignore-case" { choosing = false; q.fold = true }
@@ -306,6 +313,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     q.git_drops = (drops || q.by_letter) && !q.git_does.is_empty()
     if q.pickaxe_regex && q.look == .Lines { fail Handoff { why: "-G and --pickaxe-regex are both given" } }
     if q.logs { q.refuse_beside_logs(style)? }
+    q.settle_lines()?
     q
 }
 
@@ -314,6 +322,8 @@ priv fn Query.refuse_beside_logs(q: Query, style: Style) fails { Handoff } {
     let why = if q.revs.any({ r => r.negated }) { "something is excluded" }
         else if q.cherry || q.walk.left_only || q.walk.right_only || style.has_marks() { "an option about sides" }
         else if q.reverse || q.walk.order != .Dates || q.drawing.on || q.walk.kin { "another order, a graph, or other parents" }
+        else if q.walk.edge || q.walk.children || q.walk.onward || q.walk.from_bottoms || q.walk.ties || q.walk.labels { "what hangs on the commits of a walk" }
+        else if q.lines.len() > 0 { "-L" }
         else if q.walk.whole || q.walk.sparse || q.walk.pulls { "a history that is not simplified as usual" }
         else if q.walk.sources { "the name from which a commit was reached" }
         else if q.ignores_missing { "--ignore-missing" }

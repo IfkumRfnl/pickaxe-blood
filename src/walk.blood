@@ -66,6 +66,8 @@ pub struct WalkOptions {
     children: bool = false
     /// `--boundary`
     edge: bool = false
+    /// `-L`: some lines are followed, and all commits have a say in where they were, those that are not shown as well.
+    lines: bool = false
 }
 
 /// Whether an option of `src/sides.blood` needs the whole list before anything is shown.
@@ -346,7 +348,7 @@ priv fn Walk.limit<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
         w.slop -= 1
         return w.slop > 0
     }
-    if o.min_age != -1 && s.date(c) > o.min_age { return true }
+    if o.min_age != -1 && s.date(c) > o.min_age && !o.lines { return true }
     w.date = s.date(c)
     w.list.push(next)
     true
@@ -356,6 +358,7 @@ priv fn Walk.limit<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
 pub fn Walk.wanted<S: Commits>(w: Walk, s: S, o: WalkOptions, c: u64) -> bool {
     if w.has(c, UNINTERESTING) { return false }
     if w.limited && (if w.has(c, LEFT) { o.right_only } else { o.left_only }) { return false }
+    if o.lines { return true }
     if o.min_age != -1 && s.date(c) > o.min_age { return false }
     let n = w.parent_count(s, c)
     if n < o.min_parents || n > o.max_parents { return false }

@@ -1,0 +1,94 @@
+/// What git showed of a range of lines up to 2.52: a patch of its own kind, without a line for the ids, and with the whole range whatever
+/// has changed in it. No option but the colours has a say in how it looks (`dump_diff_hacky` in git's line-log.c).
+namespace pickaxe
+
+/// Whether this git is one of them. The release after it is the same, but what was built between that one and the next calls itself so as well.
+pub fn shows_ranges_apart(version: u64) -> bool { version <= 2_052 }
+
+/// One line with its sign, and a note where it has no end.
+priv fn put_line(mut out: std.bytes.Bytes, sign: u8, d: [u8], t: LineTable, i: i64, colour: str, reset: str) {
+    let line = t.line(d, i)
+    let whole = line.len() > 0 && line[line.len() - 1] == '\n'
+    out.push_str(colour)
+    out.push_byte(sign)
+    out.push_bytes(if whole { line[0..line.len() - 1] } else { line })
+    out.push_str(reset)
+    out.push_byte('\n')
+    if !whole { out.push_str("\\ No newline at end of file\n") }
+}
+
+/// Appends the hunks for the ranges of a file. `list`: the changes that touch any of them.
+pub fn put_ranges(mut out: std.bytes.Bytes, a: [u8], b: [u8], spans: [Span], list: [Change], wrong: bool, k: Colours) {
+    let on = k.are_on()
+    let reset: str = if on { RESET } else { "" }
+    let (frag, old, new, context): (str, str, str, str) = if on { (k.frag.clone(), k.old.clone(), k.new.clone(), k.context.clone()) } else { ("", "", "", "") }
+    let (x, y) = (LineTable.of(a), LineTable.of(b))
+    let j: u64 = 0
+    for s in spans {
+        // A change may be in two ranges, which git knows since 2.51.1.
+        if !wrong && j > 0 && list[j - 1].b + list[j - 1].come > s.from { j -= 1 }
+        while j < list.len() && list[j].b + list[j].come < s.from { j += 1 }
+        if j == list.len() || list[j].b > s.to || (!wrong && list[j].b == s.to) { continue }
+        let last = j
+        while last < list.len() && list[last].b < s.to { last += 1 }
+        if last > j { last -= 1 }
+        let (c, e) = (list[j], list[last])
+        // Where the range was before, as far as these changes tell.
+        let from = if s.from < c.b { c.a - (c.b - s.from) } else { c.a }
+        let to = if s.to > e.b + e.come { e.a + e.gone + s.to - (e.b + e.come) } else { e.a + e.gone }
+        if from == 0 && to == 0 { from = -1; to = -1 }
+        out.push_str(frag)
+        out.push_str("@@ -")
+        out.push_i64(from + 1)
+        out.push_byte(',')
+        out.push_i64(to - from)
+        out.push_str(" +")
+        out.push_i64(s.from + 1)
+        out.push_byte(',')
+        out.push_i64(s.to - s.from)
+        out.push_str(" @@")
+        out.push_str(reset)
+        out.push_byte('\n')
+        let at = s.from
+        while j < list.len() && list[j].b < s.to {
+            while at < list[j].b { put_line(mut out, ' ', b, y, at, context, reset); at += 1 }
+            for i in list[j].a.to_u64()..(list[j].a + list[j].gone).to_u64() { put_line(mut out, '-', a, x, i.to_i64(), old, reset) }
+            while at < list[j].b + list[j].come && at < s.to { put_line(mut out, '+', b, y, at, new, reset); at += 1 }
+            j += 1
+        }
+        while at < s.to { put_line(mut out, ' ', b, y, at, context, reset); at += 1 }
+    }
+}
+
+/// The patch for the files of a commit. `touched`: for each of them the changes that count.
+pub fn paint_ranges(mut r: Reader, st: Store, s: Sheet, touched: [Vec<Change>], wrong: bool, k: Colours) -> Painted needs { std.sys.Fs } fails { NeedsGit } {
+    let p = Painted.new()
+    // Each commit that changed some lines is shown, whatever there is to see.
+    p.files = 1
+    p.patch.push_byte('\n')
+    let (meta, reset): (str, str) = if k.are_on() { (k.meta.clone(), RESET) } else { ("", "") }
+    for i in 0..s.rows.len() {
+        let x = s.rows[i]
+        let (was, name) = (s.old_name(x), s.name(x))
+        for n in 0u64..3 {
+            p.patch.push_str(meta)
+            if n == 0 { p.patch.push_str("diff --git a/"); p.patch.push_bytes(was); p.patch.push_str(" b/"); p.patch.push_bytes(name) }
+            else if n == 2 { p.patch.push_str("+++ b/"); p.patch.push_bytes(name) }
+            else if x.old_mode == 0 { p.patch.push_str("--- /dev/null") } else { p.patch.push_str("--- a/"); p.patch.push_bytes(was) }
+            p.patch.push_str(reset)
+            p.patch.push_byte('\n')
+        }
+        let a_own: Vec<u8> = []
+        let b_own: Vec<u8> = []
+        let a_at = load_version(mut r, st, x.old_mode, x.old, mut a_own)?
+        let b_at = load_version(mut r, st, x.new_mode, x.new, mut b_own)?
+        let a: [u8] = if a_at.there { r.data[a_at.slot].view_of() } else { a_own.view_of() }
+        let b: [u8] = if b_at.there { r.data[b_at.slot].view_of() } else { b_own.view_of() }
+        let spans = s.spans_of(x)
+        // Where -S has hidden that a file was moved, the lines may be those of another file, and git reads on behind its end.
+        if spans.len() > 0 { if spans[spans.len() - 1].to > LineTable.of(b).count() { fail NeedsGit { why: "a range of lines behind the end of a file" } } }
+        put_ranges(mut p.patch, a, b, spans, touched[i], wrong, k)
+        r.tidy()
+    }
+    p
+}

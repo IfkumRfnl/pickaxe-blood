@@ -745,6 +745,31 @@ priv fn LazyCommits.leap(s: LazyCommits, from: u32, least: i64, most: u64, seen:
     l
 }
 
+/// From a commit along the first parents to the next one that may change these files, itself included. Nothing when it is too old to count.
+pub fn LazyCommits.next_on_line(mut s: LazyCommits, c: u64, filter: Option<PathFilter>) -> Option<u64> needs { std.sys.Fs } fails { Handoff } {
+    s.read(c)?
+    let at = s.from[c].to_u64()
+    if s.date(c) < s.oldest { return .None }
+    let .Some(f) = filter else { return .Some(c) }
+    if s.from[c] >= OTHER { return .Some(c) }
+    let k = s.layer(at)
+    let start = at
+    while true {
+        if at < s.layers[k].first { k = s.layer(at) }
+        let i = at - s.layers[k].first
+        if s.layers[k].date(i) < s.oldest { return .None }
+        if s.layers[k].filter_kind() != .Some(f.kind) || s.layers[k].filter_may_change(i, f) { break }
+        let p = s.layers[k].first_parent(i, s.total).to_u64()
+        // A parent in a layer above its child is not what git writes.
+        if p >= s.layers[k].first + s.layers[k].count { break }
+        at = p
+    }
+    if at == start { return .Some(c) }
+    let next = s.at_position(at.to_u32()).to_u64()
+    s.read(next)?
+    .Some(next)
+}
+
 /// The commit that the walk's next step is about, or `NONE`. As long as one commit is waiting alone, what changes nothing under the
 /// limits is passed over: those are nearly all commits of a history, and nobody has to give them a number or ask about their parents.
 pub fn LazyCommits.next(mut s: LazyCommits, mut w: Walk, o: WalkOptions) -> u32 needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {

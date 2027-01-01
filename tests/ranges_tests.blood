@@ -1,0 +1,201 @@
+/// `-L`: how ranges are read, what becomes of them in an older version, and what is shown of a patch. `tools/fuzz/lines.py` compares all of it
+/// with git.
+namespace pickaxe
+
+priv fn spans_from(text: str) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for w in text.split(" ") { if w.is_empty() { continue }; let at = w.find("-") ?? 0; out.push(Span { from: std.num.parse_i64(w[0..at]) ?? 0, to: std.num.parse_i64(w[at + 1..]) ?? 0 }) }
+    out
+}
+
+priv fn spans_said(list: [Span]) -> str { std.text.join(["${s.from}-${s.to}" for s in list], " ") }
+
+priv fn one_a_line(text: str) -> std.bytes.Bytes { let b = std.bytes.Bytes.new(); for i in 0..text.len() { b.push_byte(text.byte(i)); b.push_byte('\n') }; b }
+
+/// Ranges of `new` in `old`, whose lines are single letters, and how many changes touched them.
+priv fn spans_moved(ranges: str, old: str, new: str, rules: RangeRules) -> str {
+    let h = Hunker.new()
+    try {
+        let changes = h.changes(one_a_line(old), one_a_line(new), 2098)?
+        let touched: Vec<Change> = []
+        let back = trace_spans(spans_from(ranges), changes, rules, mut touched)?
+        "${spans_said(back)} (${touched.len()})"
+    } catch { NeedsGit { why } => why.clone(), Handoff { why } => why.clone() }
+}
+
+test "ranges: what is before them moves them, and what is in them counts" {
+    assert spans_moved("2-4", "abcdef", "abcdef", .Right) == "2-4 (0)"
+    assert spans_moved("3-5", "abcdef", "xabcdef", .Right) == "2-4 (0)"
+    assert spans_moved("0-2", "abcdef", "abcdefx", .Right) == "0-2 (0)"
+    assert spans_moved("2-4", "abcdef", "abXdef", .Right) == "2-4 (1)"
+    // All that stood there before, and no more than that.
+    assert spans_moved("2-3", "abcdefg", "abXg", .Right) == "2-6 (1)"
+    assert spans_moved("1-3", "ad", "abcd", .Right) == " (1)"
+}
+
+test "ranges: lines that went count between two lines of a range, and not at its ends" {
+    assert spans_moved("1-3", "abxcd", "abcd", .Right) == "1-4 (1)"
+    assert spans_moved("2-4", "abxcd", "abcd", .Right) == "3-5 (0)"
+    assert spans_moved("0-2", "abxcd", "abcd", .Right) == "0-2 (0)"
+}
+
+test "ranges: up to 2.51.0 git lost the second of two" {
+    // The change begins right behind the first range and is about the second one.
+    assert spans_moved("1-3 5-6", "abcz", "abcdefz", .Right) == "1-3 (1)"
+    assert spans_moved("1-3 5-6", "abcz", "abcdefz", .Wrong) == LOST_RANGES
+    assert spans_moved("1-3 5-6", "abcz", "abcdefz", .Either) == LOST_RANGES
+    assert spans_moved("1-3", "abcz", "abcdefz", .Wrong) == "1-3 (0)"
+    assert RangeRules.of(2_050) == .Wrong && RangeRules.of(2_051) == .Either && RangeRules.of(2_098) == .Right
+}
+
+test "ranges: those that touch are one" {
+    let list = spans_from("5-7 1-3 3-4 9-9 6-6")
+    tidy_spans(mut list)
+    assert spans_said(list) == "1-4 5-7"
+    assert spans_said(join_spans(spans_from("1-3 8-9"), spans_from("2-5 9-10"))) == "1-5 8-10" && spans_said(join_spans([], spans_from("4-4 5-6"))) == "5-6"
+}
+
+/// The lines that one or more `-L` mean, from 1 on, as in git's messages.
+priv fn lines_meant(args: [str], text: str, driver: str) -> str {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("LC_ALL", "C")]) ?? std.sys.EnvMap.empty()) } {
+        let heads = Heads.new(Config.none(), 2098, .Bytes, true)
+        let anchor: i64 = 1
+        let out: Vec<Span> = []
+        try {
+            for a in args {
+                let rule = if driver.is_empty() { 0 } else { heads.rule(driver)? }
+                let s = LineArg.read(a)?.resolve(text, anchor, Sizes.usual(), mut heads, rule)?
+                out.push(Span { from: s.from + 1, to: s.to })
+                anchor = s.to + 1
+            }
+            spans_said(out)
+        } catch { Handoff { why } => why.clone(), NeedsGit { why } => why.clone() }
+    }
+}
+
+const RANGES_TEXT: str = "int a()\n{\n\n}\nint b()\n{\n\treturn 1;\n}\n\nend"
+
+test "ranges: numbers" {
+    assert lines_meant(["2,4:f"], RANGES_TEXT, "") == "2-4" && lines_meant(["4,2:f"], RANGES_TEXT, "") == "2-4" && lines_meant(["8:f"], RANGES_TEXT, "") == "8-10" && lines_meant([",3:f"], RANGES_TEXT, "") == "1-3"
+    assert lines_meant(["3,+2:f"], RANGES_TEXT, "") == "3-4" && lines_meant(["3,-2:f"], RANGES_TEXT, "") == "2-3" && lines_meant(["2,-9:f"], RANGES_TEXT, "") == "1-2" && lines_meant(["9,99:f"], RANGES_TEXT, "") == "9-10" && lines_meant([",:f"], RANGES_TEXT, "") == "1-10"
+    assert lines_meant(["11:f"], RANGES_TEXT, "") == "a file has not so many lines" && lines_meant(["1:f"], "", "") == "a file has not so many lines" && lines_meant([",:f"], "", "") == "1-0"
+}
+
+test "ranges: patterns begin behind the last range of the file" {
+    assert lines_meant(["/^int/,/^}/:f"], RANGES_TEXT, "") == "1-4" && lines_meant(["/^int/,/^}/:f", "/^int/,/^}/:f"], RANGES_TEXT, "") == "1-4 5-8"
+    assert lines_meant(["5:f", "^/^int/,+1:f"], RANGES_TEXT, "") == "5-10 1-1" && lines_meant(["6,/return \\(1\\|2\\);/:f"], RANGES_TEXT, "") == "6-7"
+    assert lines_meant(["/a.b\\/c/:f"], "x\na:b/c\n", "") == "2-2"
+}
+
+test "ranges: a pattern for an empty line also fits behind the last one, for an end alone" {
+    assert lines_meant(["5,/^$/:f"], RANGES_TEXT, "") == "5-9" && lines_meant(["1,/^$/:f"], "a\nb\n", "") == "1-2" && lines_meant(["1,/^$/:f"], "a\nb", "") == "a pattern for a range matches nowhere"
+    assert lines_meant(["/^$/:f"], "a\nb\n", "") == "a pattern for a range matches nowhere" && lines_meant(["/$/:f"], "a", "") == "a pattern for a range that matches at the end of a file"
+}
+
+test "ranges: functions" {
+    assert lines_meant([":b:f"], RANGES_TEXT, "") == "5-9" && lines_meant([":^int:f", ":int:f"], RANGES_TEXT, "") == "1-4 5-9" && lines_meant([":end:f"], RANGES_TEXT, "") == "10-10"
+    // `return` is in no line that begins one.
+    assert lines_meant([":return:f"], RANGES_TEXT, "") == "a pattern for a range matches nowhere"
+    assert lines_meant([":two:f"], "class A:\n    def one(self):\n        pass\n    def two(self):\n        pass\n", "python") == "4-5"
+    assert lines_meant([":x\\:y:f"], "x:y\n", "") == "1-1"
+}
+
+test "ranges: what git would stop at, or reads in a way of its own" {
+    for a in ["1", "1:", "0:f", "1,+0:f", "-3:f", "+3:f", "1,2,3:f", "x:f", "/a:f", "//:f", "^5:f", ":f", "::f", "1,^/a/:f", " 1:f", "1::f", "1:/f", "1:f/", "99999999999:f"] { assert lines_meant([a.clone()], RANGES_TEXT, "") == ODD_RANGE }
+    assert lines_meant(["/a[[:space:]]b/:f"], RANGES_TEXT, "") == "a pattern for a range that may go over the end of a line"
+    assert lines_meant(["/b/:f"], "a\0b\n", "") == "a pattern for a range in a binary file" && lines_meant(["1:f"], "a\0b\n", "") == "1-1"
+}
+
+priv fn hunks_cut(hunks: str, ranges: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("head\n")
+    b.push_str(hunks)
+    cut_to_spans(mut b, 5, spans_from(ranges))
+    lossy(b)[5..].clone()
+}
+
+test "ranges: of a patch what is in them is shown" {
+    let hunk = "@@ -1,5 +1,5 @@ int a()\n a\n-b\n+B\n c\n d\n-e\n\\ No newline at end of file\n+e\n"
+    assert hunks_cut(hunk, "0-5") == hunk
+    assert hunks_cut(hunk, "1-2") == "@@ -2,1 +2,1 @@ int a()\n-b\n+B\n"
+    // Nothing has changed in the second one.
+    assert hunks_cut(hunk, "0-2 2-3") == "@@ -1,2 +1,2 @@ int a()\n a\n-b\n+B\n"
+    assert hunks_cut(hunk, "4-5") == "@@ -5,1 +5,1 @@ int a()\n-e\n\\ No newline at end of file\n+e\n"
+}
+
+test "ranges: lines that went belong to the next line that is there, or to the end of a range" {
+    assert hunks_cut("@@ -1,4 +1,2 @@\n a\n-b\n-c\n d\n", "1-2") == "@@ -2,3 +2,1 @@\n-b\n-c\n d\n"
+    assert hunks_cut("@@ -1,3 +1,2 @@\n a\n-b\n c\n", "0-1") == "@@ -1,2 +1,1 @@\n a\n-b\n"
+    assert hunks_cut("@@ -1,2 +1 @@\n a\n-b\n", "0-1") == "@@ -1,2 +1,1 @@\n a\n-b\n"
+    assert hunks_cut("@@ -0,0 +1,3 @@\n+a\n+b\n+c\n", "1-2") == "@@ -0,0 +2,1 @@\n+b\n"
+    // `diff.suppressBlankEmpty`
+    assert hunks_cut("@@ -3,2 +3,3 @@\n a\n\n+b\n", "3-5") == "@@ -4,1 +4,2 @@\n\n+b\n"
+}
+
+priv fn ranges_apart(old: str, new: str, ranges: str, wrong: bool) -> str {
+    let h = Hunker.new()
+    let out = std.bytes.Bytes.new()
+    try {
+        let changes = h.changes(old, new, 2046)?
+        let touched: Vec<Change> = []
+        let _ = trace_spans(spans_from(ranges), changes, if wrong { .Wrong } else { .Right }, mut touched)?
+        put_ranges(mut out, old, new, spans_from(ranges), touched, wrong, Colours {})
+    } catch { NeedsGit { why } => return why.clone(), Handoff { why } => return why.clone() }
+    lossy(out)
+}
+
+test "ranges: git up to 2.52 shows all of a range" {
+    assert ranges_apart("a\nb\nc\nd", "a\nB\nc\nd", "0-4", false) == "@@ -1,4 +1,4 @@\n a\n-b\n+B\n c\n d\n\\ No newline at end of file\n"
+    assert ranges_apart("", "a\nb\nc\n", "1-2", false) == "@@ -0,0 +2,1 @@\n+b\n"
+    // One change in both ranges.
+    assert ranges_apart("", "a\nb\nc\n", "0-1 2-3", false) == "@@ -0,0 +1,1 @@\n+a\n@@ -0,0 +3,1 @@\n+c\n"
+    assert ranges_apart("", "a\nb\nc\n", "0-1 2-3", true) == "@@ -0,0 +1,1 @@\n+a\n"
+}
+
+priv fn letters_drawn(mut seed: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+    for i in 0u64..(seed >> 33) % 9 { b.push_byte('a' + ((seed >> (36 + i * 3)) % 3).to_u8()); b.push_byte('\n') }
+    b
+}
+
+/// For many files and all ranges in them: how many were asked about, and how many of those needed no diff. Both ways have to say the same.
+priv fn ranges_told_twice(mut all: u64, mut rough: u64) -> bool fails { NeedsGit, Handoff } {
+    let h = Hunker.new()
+    let seed: u64 = 7
+    for _ in 0u64..4000 {
+        let a = letters_drawn(mut seed)
+        // The same file with some of its lines replaced by others.
+        let new = letters_drawn(mut seed)
+        let count = a.len() / 2
+        let from = (seed >> 40) % (count + 1)
+        let to = from + (seed >> 50) % (count - from + 1)
+        let b = std.bytes.Bytes.new()
+        b.push_bytes(a.view_of()[0..from * 2])
+        b.push_bytes(new)
+        b.push_bytes(a.view_of()[to * 2..])
+        let lines = b.len() / 2
+        let full = h.changes(a, b, 2098)?
+        for from in 0..lines {
+            for to in from + 1..lines + 1 {
+                let list: Vec<Span> = [Span { from: from.to_i64(), to: to.to_i64() }]
+                let d = differs_of(mut h, a, b, list, 0, 2098)?
+                all += 1
+                if !d.settles(list) { continue }
+                if !d.whole { rough += 1 }
+                let one: Vec<Change> = []
+                let other: Vec<Change> = []
+                let x = trace_spans(list, d.list, .Right, mut one)?
+                let y = trace_spans(list, full, .Right, mut other)?
+                if spans_said(x) != spans_said(y) || one.len() != other.len() { return false }
+            }
+        }
+    }
+    true
+}
+
+test "ranges: where a range has only moved, comparing bytes says the same as a diff" {
+    let (all, rough): (u64, u64) = (0, 0)
+    let same = try { ranges_told_twice(mut all, mut rough)? } catch { NeedsGit { .. } => false, Handoff { .. } => false }
+    assert same && rough * 20 > all
+}

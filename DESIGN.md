@@ -240,7 +240,7 @@ What stands before `log` is git's own. `-C`, `--no-pager` and `-c name=value` ar
 
 There are two shades of this:
 
-- **All of it goes to git:** options that change the walk in rarer ways (`-L`, `--show-linear-break`, `--cherry-pick` where both sides have commits, `--reflog`, `--stdin`, `:/text`), a graph together with `--author` or `--grep`, replace refs, grafts, partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
+- **All of it goes to git:** options that change the walk in rarer ways (`--show-linear-break`, `--cherry-pick` where both sides have commits, `--reflog`, `--stdin`, `:/text`), a graph together with `--author` or `--grep`, replace refs, grafts, partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
 - **Only the printing goes to git:** lines that moved, in colour (`diff.colorMoved`); what a filter has found, in colour, when the filter is a pattern and no plain text; `--diff-filter` with a `*`; and numbers for `--stat`, `-U` or `-M` that git reads in a way of its own. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
 
 ## What was measured
@@ -957,7 +957,7 @@ On a Windows laptop git was ahead of `8995852` in about half of ninety such form
 
 What the sweep still shows, and what else is known:
 
-- **What git answers alone:** `-L` and `--show-signature`. That can be told from the arguments, so it costs the start of a second program, 1 to 3 ms on Linux and 5 to 10 on Windows. A revision that does not exist takes as much, as the repository has to be asked first.
+- **What git answers alone:** `--show-signature`. That can be told from the arguments, so it costs the start of a second program, 1 to 3 ms on Linux and 5 to 10 on Windows. A revision that does not exist takes as much, as the repository has to be asked first.
 - **`--grep` with `-P`** is a question for git, commit by commit, if it was built with the library of Perl. Three hits in git's repository take 100 ms, git alone 75.
 - **A question with nothing to find in it,** as `--since=yesterday` after a quiet day: both programs are through as soon as they have started, and this one needs a millisecond more for that.
 - **The first line, in a few forms.** git prints while it walks. This program is through long before it, but where the first hit is among the newest two or three commits, or where a filter for messages or `--reverse` lets the first commit wait, git's first line may be out 1 to 5 ms sooner in a small repository. The largest gaps are in a first search: `-n3 -F --grep='fix('` in Homebrew, 144 ms against 410, where the last line comes after 577 and 416, and `-n3 --committer=NAME` in git's repository, 86 against 307, last line 941 and 636. With an index `--since=3.days --all` in Homebrew has it after 133 ms, where git has it after 16 and `8995852` after 66. The last one comes after 142, 179 and 152.
@@ -1217,6 +1217,45 @@ Medians on the cloud machine with 4 cores, git 2.98.0, no index unless it says s
 
 The last two are level: without a graph the few commits up to the last hit have to be unpacked here as well, and to wake the other cores for them takes about as long as it saves.
 
+### Some lines of a file
+
+`-L START,END:FILE` and `-L :NAME:FILE` together with `-S` or `-G` (`src/ranges.blood`, `src/trace.blood`, `src/excerpt.blood`). This is what git does with both:
+
+- **The ranges** are read against the file as it is in the one commit that the question begins with. Patterns are basic ones and look behind the last range of the same file, a name goes from the line that begins a function to the next such line, and ranges that touch are one from then on.
+- **The walk** is that of `--topo-order` over all commits, without simplifying any. Each commit says to its parents where the lines were in them: a plain diff without git's usual embellishments, in which a change that touches a range is replaced by what stood there before, and all others only move it up or down. Dates, people and messages have a say in what is shown, not in what becomes of the lines.
+- **A merge** looks for the first parent that has the same in these lines, and hands everything on to that one alone. Without one all parents get what belongs to them. Where several children meet again, their ranges are joined. Such a merge is never shown, but `--skip` and `--reverse -n` count it.
+- **A file that comes new** is compared with all files that went in that commit. If one is alike, the lines go on in that one. A file that moved is shown as a changed one with two names.
+- **`-S` and `-G` look at whole files,** not only at the lines. A commit is shown if it has changed some of the lines and is a hit in one of the files that it has changed them in.
+- **The patch** is git's usual one with so much context that the whole range is in it, and of that only what lies in the ranges.
+
+That is so since git 2.55. Up to 2.53 `-S` and `-G` are only asked when a file comes new, so they can hide from git that it was moved, and every commit that changed a line is shown whatever they say. The patch is one of its own kind there, always with the whole range and without a line for the ids. 2.54 is halfway between both. And up to 2.51.0 git loses lines, goes on for ever or stops at an assertion if there are several ranges that touch something at the same time. All of this is done here as the git that is asked would do it, but for 2.53 and 2.54, which go to that git, since what was built between two releases calls itself like the last one. So do questions at which git may stop.
+
+What is different here:
+
+- **No walk as long as the lines are in one place.** Then there is one commit to go on with, and nobody has to know what else the history has in it. git puts all commits in order first. Only a merge that hands the lines to several parents makes the order matter, and the walk begins then.
+- **The filters of the commit-graph** rule out most commits before their trees are opened.
+- **Most versions of a file need no diff.** What is the same at the beginning and at the end of both is told by comparing bytes. If the lines are all in there, and no group of changed lines can slide into them, they have only moved.
+- **All cores compare ahead,** along the line of first parents from the commit at hand, and find out on the way whether it is a hit. The first megabyte is for one core alone, as most questions are answered after that and waking the others takes as long. After that each stage is as long as all before it.
+- **Only hits are painted,** and they are out as soon as they are known.
+
+Medians on the cloud machine, both programs in turns (two or three runs in git's repository, 7 to 15 in the small ones), git 2.98.0, until the last byte and until the first one. "Filters" is a commit-graph with changed-path filters.
+
+| | git | here |
+|---|--:|--:|
+| git, filters, `-L1,20:wt-status.c -Sstruct --oneline` | 186 / 143 ms | 70 / 44 ms |
+| git, filters, `-L1,50:diff.c -Sreturn --oneline -s` | 429 / 129 ms | 177 / 75 ms |
+| git, filters, `-L1,50:diff.c -Sreturn -n1` | 135 / 133 ms | 88 / 79 ms |
+| git, filters, `-L:cmd_log:builtin/log.c -Sif -n3` | 62 / 8 ms | 33 / 5 ms |
+| git, filters, `-L100,200:Makefile -Gtest --oneline` | 448 / 45 ms | 192 / 21 ms |
+| git, no graph, `-L1,50:diff.c -Sreturn -n1` | 945 / 923 ms | 460 / 431 ms |
+| git, no graph, `-L:cmd_log:builtin/log.c -Sif -n3` | 896 / 802 ms | 111 / 7 ms |
+| git, no graph, `-L100,200:Makefile -Gtest --oneline` | 1,338 / 830 ms | 889 / 58 ms |
+| express, no graph, `-L1,40:package.json -S2 --oneline -s` | 71 / 33 ms | 60 / 2.6 ms |
+| a repository of 410 commits, `-L1,60:README.md -Sgit -n1` | 5.8 / 5.7 ms | 3.1 / 2.9 ms |
+| the same, git 2.56.1, `-Sreturn -L:GraphLayer:src/bloom.blood -L1,10:src/bloom.blood --skip=2 -n4` | 6.5 / 6.2 ms | 7.8 / 7.0 ms |
+
+The last one is a loss. In a small repository a few questions about a file that is not old take about a millisecond longer than git. To hand them over would cost more than that.
+
 ### Files that a program converts
 
 Whether such a file is a hit and what `-p` shows of it are about the text that the program makes. `--stat`, `--raw`, the names, `--summary`, the ids and modes in the patch and which files moved are about the file as it is stored, and git runs nothing for them. The search has the texts by then, so they are put on the sheet beside the file (`Sheet.take_texts`), and no program runs for the printing. git runs it twice for each version that `-p` shows, once to search and once to print, and again the next time.
@@ -1443,6 +1482,12 @@ Eleven mistakes were planted, one at a time. Eight were found within 75 seconds 
 The scores were compared with git first, without any search: `tools/rename_fuzz.py` makes histories whose files move, are copied and change, and asks git for the pairs with `-M`, `-C` and `-C -C`, at several likenesses and limits. In 4,521 sets with files on both sides no pair was different. Then the searches: `settling.py --copies` for commits of any kind and `following.py` for files that move on branches that are merged again, both with git 2.98, 2.56.1 and 2.46.0, and `limits.py --follow` for the files of real repositories.
 
 Thirteen mistakes were planted, one at a time: a used source preferred, letters given before `-S` had its say, what a file held before the commit forgotten, the index trusted about copies, folders left closed, one name for all commits in git 2.56, the old filter kept under a new name, nothing compared again after a move, the most alike file taken before one that is gone, carriage returns without a look at the attributes, and three in the search among all files. Twelve were found within 50 seconds of asking. For the other one the questions had to become sharper: a copy without the text, of a file that changes in the same commit and keeps it.
+
+### Some lines of a file, compared
+
+`lines.py` builds files that look like programs, whose lines move, come, go and are doubled, on branches that are merged hunk by hunk. Files get other names, come back, become empty, lose their last line break or get carriage returns. It draws ranges that fit these files most of the time, together with other options, and asks git 2.98, 2.56.1 and 2.46.0, and also 2.55, 2.52 and 2.50.1, since what git shows has changed in between. More than half of the questions go to git, most of them because git itself stops at them. It found four faults that are mended: a path that begins with a colon after the file was moved, `-G` with a binary file, a patch that an old git does not get out because it stops at an assertion, and a warning of an old git about `diff.renameLimit`.
+
+Five mistakes were planted, one at a time: a change at the beginning of a range that does not move it, a change that is said never to reach into the lines behind it, ranges of two children that are not joined, lines that went and are kept for a later range, and a change in two ranges shown in one for an old git. Four were found within 1,000 comparisons. The second one came up once in 9,654, so a unit test holds the quick comparison of bytes against the diff now, for 4,000 pairs of files with every range in them, and finds it at once.
 
 ### On a terminal, compared
 

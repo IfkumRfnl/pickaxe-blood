@@ -1,0 +1,263 @@
+/// Ranges of lines, as `-L` names them: how they are read from the command line, and what becomes of them on the way back through a diff.
+/// The steps are those of git's line-range.c and line-log.c.
+namespace pickaxe
+
+/// Lines from number `from` up to `to`, counted from 0; the last one does not belong to it.
+@derive(Copy, Eq, Show)
+pub struct Span { from: i64, to: i64 }
+
+/// Where a range begins or ends, as it is written.
+pub enum Edge {
+    Open
+    Number { n: i64 }
+    /// `+N` and `-N`, which only an end can be.
+    Plus { n: i64 }
+    Minus { n: i64 }
+    /// `/regex/`, and `^/regex/`, which begins to look at the top.
+    Match { text: str, top: bool }
+}
+
+/// One `-L`. With a name of a function there are no edges.
+pub struct LineArg { start: Edge, end: Edge, name: Option<str>, top: bool, path: str }
+
+const ODD_RANGE: str = "a range of lines is written in an unusual way"
+
+/// Digits from `at` on, and where they end. What else `strtol` takes is rare.
+priv fn line_number(a: str, mut at: u64) -> i64 fails { Handoff } {
+    let n: i64 = 0
+    let from = at
+    while at < a.len() && a.byte(at) >= '0' && a.byte(at) <= '9' { n = n * 10 + (a.byte(at) - '0').to_i64(); at += 1; if at - from > 9 { fail Handoff { why: ODD_RANGE } } }
+    // git stops at a range that is empty, and at line 0.
+    if n == 0 { fail Handoff { why: ODD_RANGE } }
+    n
+}
+
+priv fn Edge.read(a: str, mut at: u64, ends: bool) -> Edge fails { Handoff } {
+    if at >= a.len() { return .Open }
+    let c = a.byte(at)
+    if c >= '0' && c <= '9' { return .Number { n: line_number(a, mut at)? } }
+    if ends && (c == '+' || c == '-') {
+        at += 1
+        let n = line_number(a, mut at)?
+        return if c == '+' { .Plus { n } } else { .Minus { n } }
+    }
+    if c == ':' || (c == ',' && !ends) { return .Open }
+    let top = c == '^' && !ends
+    if top { at += 1 }
+    if at >= a.len() || a.byte(at) != '/' { fail Handoff { why: ODD_RANGE } }
+    let from = at + 1
+    at = from
+    while at < a.len() && a.byte(at) != '/' { at += if a.byte(at) == '\\' { 2 } else { 1 } }
+    if at >= a.len() || at == from { fail Handoff { why: ODD_RANGE } }
+    let text = a[from..at].clone()
+    at += 1
+    .Match { text, top }
+}
+
+/// Reads what stands behind `-L`. What git would stop at is for git to say.
+pub fn LineArg.read(a: str) -> LineArg fails { Handoff } {
+    let x = LineArg { start: .Open, end: .Open, name: .None, top: a.starts_with("^:"), path: "" }
+    let at: u64 = if x.top { 1 } else { 0 }
+    if a.starts_with(":") || x.top {
+        let from = at + 1
+        at = from
+        while at < a.len() && a.byte(at) != ':' { at += if a.byte(at) == '\\' && at + 1 < a.len() { 2 } else { 1 } }
+        if at >= a.len() || at == from { fail Handoff { why: ODD_RANGE } }
+        x.name = .Some(a[from..at].clone())
+    } else {
+        x.start = Edge.read(a, mut at, false)?
+        if at < a.len() && a.byte(at) == ',' { at += 1; x.end = Edge.read(a, mut at, true)? }
+    }
+    if at + 1 >= a.len() || a.byte(at) != ':' { fail Handoff { why: ODD_RANGE } }
+    x.path = a[at + 1..].clone()
+    // git reads the names as path limits later on.
+    if x.path.starts_with(":") || x.path.ends_with("/") || is_absolute(x.path) { fail Handoff { why: ODD_RANGE } }
+    x
+}
+
+/// A file with the places where its lines begin, and one more for its end.
+pub struct LineTable { starts: Vec<u64> }
+
+pub fn LineTable.of(d: [u8]) -> LineTable {
+    let t = LineTable { starts: [0] }
+    let at: u64 = 0
+    while at < d.len() {
+        at = std.num.min(std.bytes.find_byte(d, at, d.len(), '\n') + 1, d.len())
+        t.starts.push(at)
+    }
+    t
+}
+
+pub fn LineTable.count(t: LineTable) -> i64 { (t.starts.len() - 1).to_i64() }
+
+/// A line with its end, if it has one.
+pub fn LineTable.line(t: LineTable, d: [u8], i: i64) -> [u8] from { d } { d[t.starts[i.to_u64()]..t.starts[i.to_u64() + 1]] }
+
+priv fn without_end(line: [u8]) -> [u8] from { line } { if line.len() > 0 && line[line.len() - 1] == '\n' { line[0..line.len() - 1] } else { line } }
+
+/// What somebody looks for in the lines of a file: a basic regular expression, for which git runs over the whole text at once. Here it goes line
+/// by line, so nothing that a match could run over the end of a line with is taken.
+struct LineFinder { re: Regex, scratch: RegexScratch }
+
+priv fn LineFinder.new(text: str, sizes: Sizes) -> LineFinder needs { std.sys.Env } fails { Handoff } {
+    let re = regex_for_locale(text, false, true, false, sizes)?
+    if re.facts.can_match_newline || text.contains("\\`") || text.contains("\\'") || text.contains("\n") { fail Handoff { why: "a pattern for a range that may go over the end of a line" } }
+    LineFinder { scratch: re.scratch(), re }
+}
+
+priv fn LineFinder.fits(mut f: LineFinder, line: [u8]) -> bool fails { Handoff } {
+    let v = f.re.matches(mut f.scratch, without_end(line))
+    if v == .Unsure { fail Handoff { why: "a pattern for a range that depends on the locale" } }
+    v == .Yes
+}
+
+/// The first line from number `from` on that matches, counted from 0. Without one git stops.
+priv fn LineFinder.first(mut f: LineFinder, d: [u8], t: LineTable, from: i64) -> i64 fails { Handoff } {
+    for i in from.to_u64()..t.count().to_u64() { if f.fits(t.line(d, i.to_i64()))? { return i.to_i64() } }
+    fail Handoff { why: "a pattern for a range matches nowhere" }
+}
+
+/// The same for the end of a range. A pattern like `^$` fits behind the last line as well, and the range goes on to the end of the file.
+priv fn LineFinder.last(mut f: LineFinder, d: [u8], t: LineTable, from: i64) -> i64 fails { Handoff } {
+    for i in from.to_u64()..t.count().to_u64() { if f.fits(t.line(d, i.to_i64()))? { return i.to_i64() } }
+    if (from == t.count() || d[d.len() - 1] == '\n') && f.fits(b"")? { return t.count() }
+    fail Handoff { why: "a pattern for a range matches nowhere" }
+}
+
+/// Which lines of the file `d` are meant. `anchor`: the number of the line, from 1 on, behind the last range that was named for it. `rule`: how
+/// to tell the lines that begin a function.
+pub fn LineArg.resolve(x: LineArg, d: [u8], anchor: i64, sizes: Sizes, mut heads: Heads, rule: u32) -> Span needs { std.sys.Env } fails { Handoff } {
+    let t = LineTable.of(d)
+    let lines = t.count()
+    let near = std.num.clamp(anchor, 1, lines + 1)
+    let looks = x.name is .Some(_) || x.start is .Match { .. } || x.end is .Match { .. }
+    // There git's text would end.
+    if looks && std.bytes.find_byte(d, 0, d.len(), 0) < d.len() { fail Handoff { why: "a pattern for a range in a binary file" } }
+    if x.name is .Some(text) {
+        let f = LineFinder.new(text, sizes)?
+        let i = if x.top { 0 } else { near - 1 }
+        while true {
+            i = f.first(d, t, i)?
+            if heads.begins(rule, t.line(d, i))? {
+                // git takes the next line then.
+                if without_end(t.line(d, i)).len() == 0 { fail Handoff { why: "an empty line begins a function" } }
+                break
+            }
+            i += 1
+        }
+        let end = i + 1
+        while end < lines && !heads.begins(rule, t.line(d, end))? { end += 1 }
+        return Span { from: i, to: end }
+    }
+    let (begin, end): (i64, i64) = (0, 0)
+    match x.start {
+        .Number { n } => { begin = n },
+        .Match { text, top } => {
+            let f = LineFinder.new(text, sizes)?
+            begin = f.first(d, t, if top { 0 } else { near - 1 })? + 1
+            // What matches at the very end is behind the last line for git, if that has no line break.
+            if begin == lines && d[d.len() - 1] != '\n' && f.re.facts.can_match_empty { fail Handoff { why: "a pattern for a range that matches at the end of a file" } }
+        },
+        _ => {},
+    }
+    if begin > lines { fail Handoff { why: "a file has not so many lines" } }
+    match x.end {
+        .Number { n } => { end = n },
+        .Plus { n } => { end = begin + n - 1 },
+        .Minus { n } => { end = std.num.max(begin + 1 - n, 1) },
+        .Match { text, .. } => { let f = LineFinder.new(text, sizes)?; end = f.last(d, t, begin)? + 1 },
+        .Open => {},
+    }
+    if begin > 0 && end > 0 && end < begin { std.mem.swap(mut begin, mut end) }
+    if (lines == 0 && (begin > 0 || end > 0)) || begin > lines { fail Handoff { why: "a file has not so many lines" } }
+    Span { from: std.num.max(begin, 1) - 1, to: if end < 1 || end > lines { lines } else { end } }
+}
+
+priv fn NeedsGit.handed(e: NeedsGit) -> Handoff { Handoff { why: e.why.clone() } }
+
+/// Whether a line begins a function. Without a rule of its own a file has git's usual one.
+priv fn Heads.begins(mut h: Heads, rule: u32, line: [u8]) -> bool fails { Handoff } {
+    match try h.find(rule, line) { .Ok(found) => found is .Some(_), .Err(e) => fail e.handed() }
+}
+
+/// git's `sort_and_merge_range_set`: in order, and those that touch are one.
+pub fn tidy_spans(mut list: Vec<Span>) {
+    list.sort_by { a, b => a.from.cmp(b.from) }
+    let out: Vec<Span> = []
+    for s in list {
+        if s.from == s.to { continue }
+        if out.len() > 0 && s.from <= out[out.len() - 1].to { let last = out.len() - 1; out[last].to = std.num.max(out[last].to, s.to) } else { out.push(s) }
+    }
+    list = move out
+}
+
+/// git's `range_set_union`.
+pub fn join_spans(a: [Span], b: [Span]) -> Vec<Span> {
+    let out: Vec<Span> = []
+    let (i, j): (u64, u64) = (0, 0)
+    while i < a.len() || j < b.len() {
+        let first = if i == a.len() { false } else if j == b.len() { true } else if a[i].from != b[j].from { a[i].from < b[j].from } else { a[i].to < b[j].to }
+        let s = if first { a[i] } else { b[j] }
+        if first { i += 1 } else { j += 1 }
+        if s.from == s.to { continue }
+        let last = out.len()
+        if last == 0 || out[last - 1].to < s.from { out.push(s) } else if out[last - 1].to < s.to { out[last - 1].to = s.to }
+    }
+    out
+}
+
+/// Until 2.51.0 git took the line behind a range for a part of it in two places. With several ranges in a file it lost some of them then, or it
+/// stopped, or went on for ever.
+@derive(Copy, Eq)
+pub enum RangeRules { Right, Wrong, Either }
+
+pub fn RangeRules.of(version: u64) -> RangeRules { if version >= 2_052 { .Right } else if version == 2_051 { .Either } else { .Wrong } }
+
+const LOST_RANGES: str = "this git loses its way with several ranges"
+
+/// git has nothing to append before the end of the last one, or it stops.
+priv fn put_span(mut out: Vec<Span>, from: i64, to: i64) fails { Handoff } {
+    if out.len() > 0 && out[out.len() - 1].to > from { fail Handoff { why: LOST_RANGES } }
+    out.push(Span { from, to })
+}
+
+/// What becomes of ranges in the new version of a file: where these lines were in the old one. Lines that came do not count any more, and in the
+/// place of those that were changed come those that stood there. `touched` gets the changes that have a say in it: then the commit is one to
+/// show. (`range_set_map_across_diff`)
+pub fn trace_spans(list: [Span], changes: [Change], rules: RangeRules, mut touched: Vec<Change>) -> Vec<Span> fails { Handoff } {
+    touched.clear()
+    if rules == .Either && list.len() > 1 { fail Handoff { why: LOST_RANGES } }
+    let wrong = rules == .Wrong
+    // `diff_ranges_filter_touched`
+    let j: u64 = 0
+    for c in changes {
+        while j < list.len() && (c.b > list[j].to || (!wrong && c.b == list[j].to)) { j += 1 }
+        if j == list.len() { break }
+        if c.b + c.come > list[j].from && c.b < list[j].to { touched.push(c) }
+    }
+    // `range_set_difference`
+    let left: Vec<Span> = []
+    j = 0
+    for s in list {
+        let from = s.from
+        while from < s.to {
+            while j < touched.len() && from >= touched[j].b + touched[j].come { j += 1 }
+            if j == touched.len() || s.to <= touched[j].b {
+                if wrong && j < touched.len() && s.to == touched[j].b { fail Handoff { why: LOST_RANGES } }
+                put_span(mut left, from, s.to)?
+                break
+            }
+            if from < touched[j].b { put_span(mut left, from, touched[j].b)? }
+            from = touched[j].b + touched[j].come
+        }
+    }
+    // `range_set_shift_diff`
+    let back: Vec<Span> = []
+    let by: i64 = 0
+    let k: u64 = 0
+    for s in left {
+        while k < changes.len() && s.from >= changes[k].b { by += changes[k].gone - changes[k].come; k += 1 }
+        put_span(mut back, s.from + by, s.to + by)?
+    }
+    join_spans(back, [Span { from: c.a, to: c.a + c.gone } for c in touched])
+}
