@@ -138,8 +138,8 @@ priv fn Refs.whole_log(rs: Refs, name: str) -> Option<Log> needs { std.sys.Fs } 
 priv fn long_name(k: u64, name: str) -> str { if k == 5 { "refs/remotes/$name/HEAD" } else { "${PLACES[k]}$name" } }
 
 /// The reflog that git walks for a name, or nothing when there is none that has an entry.
-pub fn Refs.log_for(rs: Refs, name: str, warns: bool) -> Option<Log> needs { std.sys.Fs } fails { Handoff } {
-    let name = name.clone()
+pub fn Refs.log_for(rs: Refs, asked: str, warns: bool) -> Option<Log> needs { std.sys.Fs } fails { Handoff } {
+    let name = asked.clone()
     if name.is_empty() { name = if rs.lookup("HEAD")? is .Some(h) { if h.target.is_empty() { "HEAD" } else { h.target.clone() } } else { fail Handoff { why: "there is no HEAD" } } }
     if rs.whole_log(name)? is .Some(l) { return .Some(move l) }
     // `repo_dwim_log`
@@ -197,9 +197,7 @@ pub fn Refs.short_name(rs: Refs, name: str) -> str needs { std.sys.Fs } fails { 
         let end: u64 = if i == 5 { 5 } else { 0 }
         if !name.starts_with(start) || name.len() < start.len() + end || (i == 5 && !name.ends_with("/HEAD")) { continue }
         let short: str = name[start.len()..name.len() - end].clone()
-        let taken = false
-        for k in 0u64..i { if rs.end_of(long_name(k, short))? is .Some(_) { taken = true; break } }
-        if !taken { return short }
+        for k in 0u64..i { if rs.end_of(long_name(k, short))? is .Some(_) { break } } else { return short }
     }
     name.clone()
 }
@@ -273,6 +271,7 @@ pub fn Refs.log_name(rs: Refs, c: Config, text: str, now: i64) -> LogName needs 
 }
 
 /// A reflog in use. `next`: the entry that comes next, and whether that one is known to name a commit, or to be behind the last one.
+@derive(Copy)
 priv struct Mark { log: u64, by: Selector, next: u64, ready: bool }
 
 /// An entry by the number of its mark and its own.
