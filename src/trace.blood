@@ -5,6 +5,10 @@
 /// the same in those lines, and hands everything on to that one alone. Nothing goes to the others then, and with several children the lines of
 /// all of them come together again in their parent. When a commit brings a file, git looks for the one that it was made from.
 ///
+/// As long as the lines are in one place, there is one commit to go on with, and nobody has to know what else the history has in it: most
+/// searches never ask for the order of all commits. Only when a merge hands them on to several parents does it matter which of those comes
+/// first, and the walk starts from the beginning.
+///
 /// What a commit has to say about the lines is little to do, once it is known what differs between its files and those of its parents. So
 /// while the commits are gone through in order, all cores compare those that are likely to come next: the line of first parents from here on,
 /// as far as the filters of the commit-graph do not rule out that they change one of the files.
@@ -14,14 +18,59 @@ namespace pickaxe
 struct Traced { path: Vec<u8>, spans: Vec<Span> }
 
 /// What differs between a commit and a parent in the files that are followed. `came`: some of them are new, and may have had other names.
-struct Compared { sheet: Sheet, changes: Vec<Vec<Change>>, came: bool }
+struct Compared { sheet: Sheet, files: Vec<Differs>, came: bool }
+
+/// The places where two versions of a file differ: all of them, or one that they all lie in. `still`: then none of them reaches into the
+/// lines behind it.
+struct Differs { list: Vec<Change>, whole: bool, still: bool }
+
+/// Whether this is enough to say what becomes of these lines.
+priv fn Differs.settles(d: Differs, list: [Span]) -> bool {
+    d.whole || list.all { s => s.to <= d.list[0].b || (d.still && s.from >= d.list[0].b + d.list[0].come) }
+}
+
+/// Whether a text has this line, with its end.
+priv fn has_line(d: [u8], line: [u8]) -> bool {
+    let at: u64 = 0
+    while true {
+        at = std.bytes.find(d, at, d.len(), line)
+        if at >= d.len() { return false }
+        if at == 0 || d[at - 1] == '\n' { return true }
+        at += 1
+    }
+    false
+}
+
+/// The same lines at the beginning and at the end of both files are told by comparing bytes. What is between them takes a search, and that
+/// nobody needs as long as the lines that are followed are not in it. `near`: where those may be, give or take `drift`.
+///
+/// git moves a group of changed lines down for as long as the line behind it is the same as its first one, so a change can reach into the
+/// lines that are the same at the end. It cannot when the first of those is nowhere among the changed ones. And up it never goes further
+/// than to a place where the other file has changed lines as well.
+priv fn differs_of(mut h: Hunker, a: [u8], b: [u8], near: [Span], drift: i64, version: u32) -> Differs fails { NeedsGit } {
+    if a.len() > 0 && b.len() > 0 && near.len() > 0 {
+        let (head, tail) = common_lines(a, b)
+        let above = std.bytes.count_byte(a[0..head], '\n').to_i64()
+        let (x, y) = (a[head..a.len() - tail], b[head..b.len() - tail])
+        let c = Change { a: above, b: above, gone: xdiff_line_count(x).to_i64(), come: xdiff_line_count(y).to_i64(), skipped: false }
+        if near.all({ s => s.to + drift <= c.b || s.from >= c.b + c.come + drift }) {
+            let behind = b[b.len() - tail..]
+            let line = behind[0..std.num.min(std.bytes.find_byte(behind, 0, tail, '\n') + 1, tail)]
+            return Differs { list: [c], whole: false, still: line.len() == 0 || !(has_line(x, line) || has_line(y, line)) }
+        }
+    }
+    Differs { list: h.changes(a, b, version)?, whole: true, still: true }
+}
 
 /// A commit and the number of one of its parents. That is 0 for a commit without any.
 @derive(Copy)
 struct Pair { commit: u32, n: u32 }
 
+/// What all threads need to know for that. `near`: the files that are followed, and where in them the lines are about.
+struct Quest { limits: view PathSpec, near: view [Traced], first_parent: bool, renames: bool, apart: bool, drift: i64, version: u32 }
+
 /// One thread's share of the comparing.
-struct Tracer { reader: Reader, walker: TreeWalker, found: TreeDiffs, hunker: Hunker, done: Vec<(Pair, Compared)>, trouble: Option<Handoff> }
+struct Tracer { reader: Reader, walker: TreeWalker, found: TreeDiffs, hunker: Hunker, painter: Painter, done: Vec<(Pair, Compared)>, trouble: Option<Handoff> }
 
 /// The names of all files that are followed at some commit, as limits and as the filters know them.
 struct Names1 { names: Vec<Vec<u8>>, limits: PathSpec, filter: Option<PathFilter> }
@@ -29,9 +78,11 @@ struct Names1 { names: Vec<Vec<u8>>, limits: PathSpec, filter: Option<PathFilter
 struct Trace {
     commits: LazyCommits
     tracers: Vec<Tracer>
+    /// How many cores there are, once somebody has asked.
     workers: u64
-    /// How many commits to compare ahead the next time.
-    ahead: u64
+    /// How many commits have been compared, and how much had to be unpacked for that.
+    compared: u64
+    spent: u64
     sets: Vec<Names1>
     /// What has been compared ahead, by commit, parent and set.
     known: Map<(u32, u32, u32), Compared>
@@ -44,56 +95,84 @@ struct Trace {
     renames: bool
     rules: RangeRules
     version: u32
-    /// The commits that changed some of the lines, and what they changed. Of a merge nothing is shown.
-    changed: Vec<(u32, Option<Sheet>)>
+    /// Up to 2.52 git shows every commit that has changed some of the lines, and -S and -G have a say in which files were moved.
+    apart: bool
+    /// There is no commit-graph, and there are more commits to read ahead in the packs.
+    reads: bool
+    changed: Vec<Doing>
+    /// So many of them may be hits.
+    likely: u64
 }
+
+/// A commit that changed some of the lines, what it changed, and in which places of each file. Of a merge git shows no files.
+struct Doing { commit: u32, sheet: Sheet, touched: Vec<Vec<Change>>, merge: bool }
 
 const GONE_FILE: str = "git stops at a file that is gone"
 
-priv fn Tracer.new(budget: u64) -> Tracer { Tracer { reader: Reader.new(budget), walker: TreeWalker.new(), found: TreeDiffs.new(), hunker: Hunker.new(), done: [], trouble: .None } }
+priv fn Tracer.new(budget: u64, move painter: Painter) -> Tracer { Tracer { reader: Reader.new(budget), walker: TreeWalker.new(), found: TreeDiffs.new(), hunker: Hunker.new(), painter: move painter, done: [], trouble: .None } }
 
-/// What differs in each file of a sheet that is still there.
-priv fn changes_of(mut r: Reader, mut h: Hunker, st: Store, s: Sheet, version: u32) -> Vec<Vec<Change>> needs { std.sys.Fs } fails { Handoff } {
-    let out: Vec<Vec<Change>> = []
-    for x in s.rows {
-        if x.new_mode == 0 || (x.old_mode != 0 && std.bytes.eq(x.old, x.new)) { out.push([]); continue }
-        let a_own: Vec<u8> = []
-        let b_own: Vec<u8> = []
-        let got = try {
-            let a_at = load_version(mut r, st, x.old_mode, x.old, mut a_own)?
-            let b_at = load_version(mut r, st, x.new_mode, x.new, mut b_own)?
-            let a: [u8] = if a_at.there { r.data[a_at.slot].view_of() } else { a_own.view_of() }
-            let b: [u8] = if b_at.there { r.data[b_at.slot].view_of() } else { b_own.view_of() }
-            if a.len() > XDIFF_MAX_SIZE || b.len() > XDIFF_MAX_SIZE { fail NeedsGit { why: "a very large file" } }
-            h.changes(a, b, version)?
+/// Compares both versions of a file. `counts`: whoever is at it finds out whether that is a hit as well, where the lines are among those that
+/// have changed.
+priv fn Tracer.compare_file(mut t: Tracer, st: Store, mut s: Sheet, i: u64, q: Quest, counts: bool) -> Differs needs { std.sys.Fs } fails { NeedsGit } {
+    let x = s.rows[i]
+    if x.new_mode == 0 || (x.old_mode != 0 && std.bytes.eq(x.old, x.new)) { return Differs { list: [], whole: true, still: true } }
+    let name = s.name(x)
+    let near: Vec<Span> = []
+    for one in q.near { if std.bytes.eq(one.path, name) { near = one.spans.clone(); break } }
+    let a_own: Vec<u8> = []
+    let b_own: Vec<u8> = []
+    let a_at = load_version(mut t.reader, st, x.old_mode, x.old, mut a_own)?
+    let b_at = load_version(mut t.reader, st, x.new_mode, x.new, mut b_own)?
+    let a: [u8] = if a_at.there { t.reader.data[a_at.slot].view_of() } else { a_own.view_of() }
+    let b: [u8] = if b_at.there { t.reader.data[b_at.slot].view_of() } else { b_own.view_of() }
+    if a.len() > XDIFF_MAX_SIZE || b.len() > XDIFF_MAX_SIZE { fail NeedsGit { why: "a very large file" } }
+    let d = differs_of(mut t.hunker, a, b, near, q.drift, q.version)?
+    if d.whole && counts && !q.apart {
+        let compared = false
+        // Where that is not certain it will come up again.
+        if (try t.painter.is_hit(a, b, mut compared)) is .Ok(hit) {
+            x.known = OLD_COUNTED | NEW_COUNTED | (if is_binary(a) { OLD_BINARY } else { 0 }) | (if is_binary(b) { NEW_BINARY } else { 0 })
+            x.new_value = if hit { 1 } else { 0 }
+            s.rows[i] = x
         }
-        match move got { .Ok(list) => out.push(move list), .Err(e) => fail Handoff { why: e.why.clone() } }
-        r.tidy()
+    }
+    d
+}
+
+/// The same for all files of a sheet.
+priv fn Tracer.compare_files(mut t: Tracer, st: Store, mut s: Sheet, q: Quest, counts: bool) -> Vec<Differs> needs { std.sys.Fs } fails { Handoff } {
+    let out: Vec<Differs> = []
+    for i in 0..s.rows.len() {
+        match try t.compare_file(st, mut s, i, q, counts) { .Ok(d) => out.push(d), .Err(e) => fail Handoff { why: e.why.clone() } }
+        t.reader.tidy()
     }
     out
 }
 
 /// Compares a commit with one of its parents.
-priv fn Tracer.compare(mut t: Tracer, st: Store, s: LazyCommits, limits: PathSpec, x: Pair, renames: bool, version: u32) -> Compared needs { std.sys.Fs } fails { Handoff } {
+priv fn Tracer.compare(mut t: Tracer, st: Store, s: LazyCommits, x: Pair, q: Quest) -> Compared needs { std.sys.Fs } fails { Handoff } {
     let new = s.tree(x.commit.to_u64())
     let some = s.parent_count(x.commit.to_u64()) > 0
     let old: Option<[u8]> = if some { .Some(s.tree(s.parent(x.commit.to_u64(), x.n.to_u64()).to_u64())) } else { .None }
-    if old is .Some(o) { if std.bytes.eq(o, new) { return Compared { sheet: Sheet.new(), changes: [], came: false } } }
-    t.found = TreeDiffs.new()
-    diff_trees(mut t.reader, st, mut t.walker, old, new, limits, mut t.found)?
+    if old is .Some(o) { if std.bytes.eq(o, new) { return Compared { sheet: Sheet.new(), files: [], came: false } } }
+    t.found.pairs.clear()
+    t.found.ends.clear()
+    diff_trees(mut t.reader, st, mut t.walker, old, new, q.limits, mut t.found)?
     t.reader.tidy()
+    if t.found.pairs.len() == 0 { return Compared { sheet: Sheet.new(), files: [], came: false } }
     let sheet = sheet_of_list(t.found)
-    let came = some && renames && sheet.came > 0
-    Compared { changes: if came { [] } else { changes_of(mut t.reader, mut t.hunker, st, sheet, version)? }, sheet, came }
+    let came = (some || q.apart) && q.renames && sheet.came > 0
+    let files: Vec<Differs> = if came { [] } else { t.compare_files(st, mut sheet, q, s.parent_count(x.commit.to_u64()) < 2)? }
+    Compared { files: move files, sheet: move sheet, came }
 }
 
 /// Compares a commit with its first parent, or whichever is asked for, and a merge with the others as well, up to one with the same files.
-priv fn Tracer.look_at(mut t: Tracer, st: Store, s: LazyCommits, limits: PathSpec, x: Pair, first_parent: bool, renames: bool, version: u32) needs { std.sys.Fs } fails { Handoff } {
+priv fn Tracer.look_at(mut t: Tracer, st: Store, s: LazyCommits, x: Pair, q: Quest) needs { std.sys.Fs } fails { Handoff } {
     let count = s.parent_count(x.commit.to_u64()).to_u32()
     let n = x.n
     while true {
-        let got = t.compare(st, s, limits, Pair { commit: x.commit, n }, renames, version)?
-        let more = n + 1 < count && !first_parent && got.sheet.rows.len() > 0
+        let got = t.compare(st, s, Pair { commit: x.commit, n }, q)?
+        let more = n + 1 < count && !q.first_parent && got.sheet.rows.len() > 0
         t.done.push((Pair { commit: x.commit, n }, move got))
         if !more { return }
         n += 1
@@ -101,52 +180,65 @@ priv fn Tracer.look_at(mut t: Tracer, st: Store, s: LazyCommits, limits: PathSpe
 }
 
 /// The number of the set with these names, which is made if it is new.
-priv fn Trace.set_of(mut t: Trace, list: [Traced]) -> u64 {
+priv fn Trace.set_of(mut t: Trace, list: [Traced]) -> u64 fails { Handoff } {
     for k in 0..t.sets.len() {
         let names = t.sets[k].names
         if names.len() == list.len() && (for i in 0..list.len() { if !std.bytes.eq(names[i], list[i].path) { break false } } else { true }) { return k }
     }
+    // git reads the names as path limits, and behind a colon those have a meaning of their own.
+    if list.any({ x => x.path[0] == ':' }) { fail Handoff { why: "the name of a file begins with a colon" } }
     let limits = PathSpec.none()
     for x in list { limits.items.push(PathItem { text: x.path.clone(), plain: x.path.len(), prefix: 0, exclude: false, fold: false, glob: false, one_star: false }) }
     t.sets.push(Names1 { names: [x.path.clone() for x in list], filter: t.commits.filter_for(limits), limits })
     t.sets.len() - 1
 }
 
+priv fn unpacked(list: [Tracer]) -> u64 { let sum: u64 = 0; for x in list { sum += x.reader.work }; sum }
+
 /// What is known of a commit and a parent. If that is nothing yet, they are compared, and as many more as are likely to be asked for next.
-priv fn Trace.look(mut t: Trace, st: Store, x: Pair, set: u64) -> Compared needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+priv fn Trace.look(mut t: Trace, st: Store, mut r: Reader, x: Pair, set: u64, near: [Traced]) -> Compared needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     if t.known.remove((x.commit, x.n, set.to_u32())) is .Some(got) { return got }
     let list: Vec<Pair> = [x]
-    let c = x.commit.to_u64()
-    let n = x.n.to_u64()
-    let filter = t.sets[set].filter.clone()
-    while list.len() < t.ahead && n < t.commits.parent_count(c) {
-        let .Some(next) = t.commits.next_on_line(t.commits.parent(c, n).to_u64(), filter)? else { break }
-        for k in 0..t.commits.parent_count(next) { t.commits.read(t.commits.parent(next, k).to_u64())? }
-        // Another line has led here before.
-        if t.known.contains((next.to_u32(), 0, set.to_u32())) { break }
-        c = next
-        n = 0
-        list.push(Pair { commit: c.to_u32(), n: 0 })
+    // One core does the first few alone, as it takes about as long to wake the others. Then each stage is as long as all before it.
+    let ahead = if t.spent < st.sizes.canvas { 1 } else { std.num.min(std.num.max(t.compared, 16), st.sizes.ahead * 4) }
+    if ahead > 1 {
+        let c = x.commit.to_u64()
+        let n = x.n.to_u64()
+        let filter = t.sets[set].filter.clone()
+        if t.reads && ahead > 64 { t.commits.hire(std.tasks.Tasks.width()); t.reads = t.commits.read_on(c, ahead * 2) }
+        while list.len() < ahead && n < t.commits.parent_count(c) {
+            let .Some(next) = t.commits.next_on_line(t.commits.parent(c, n).to_u64(), filter)? else { break }
+            for k in 0..t.commits.parent_count(next) { t.commits.read(t.commits.parent(next, k).to_u64())? }
+            // Another line has led here before.
+            if t.known.contains((next.to_u32(), 0, set.to_u32())) { break }
+            c = next
+            n = 0
+            list.push(Pair { commit: c.to_u32(), n: 0 })
+        }
     }
-    // With filters most of them have files to compare, and without there are trees at least.
-    let many = filter is .Some(_)
-    t.ahead = std.num.min(t.ahead * 2, if many { 512 } else { 4096 })
-    if list.len() >= (if many { 8 } else { WORTH_WAKING }) && t.workers == 1 { t.workers = std.tasks.Tasks.width() }
-    let share: u64 = if many { 4 } else { TRACKED }
-    let busy = if list.len() < (if many { 8 } else { WORTH_WAKING }) { 1 } else { std.num.min(t.workers, list.len() / share) }
-    while t.tracers.len() < busy { t.tracers.push(Tracer.new(st.sizes.share(std.num.max(busy, 2)))) }
+    let busy: u64 = 1
+    if list.len() > 1 {
+        if t.workers == 0 { t.workers = std.tasks.Tasks.width() }
+        busy = std.num.clamp(t.spent / std.num.max(t.compared, 1) * list.len() / std.num.max(st.sizes.canvas / 2, 1), 1, std.num.max(t.workers, 1))
+    }
+    // Versions of a file are described by others close to them, so neighbours should stay together.
+    let share = std.num.clamp(list.len() / (busy * 3), 1, 128)
+    let alone = busy == 1
+    while t.tracers.len() < busy { t.tracers.push(Tracer.new(st.sizes.share(std.num.max(busy, 2)), t.painter.like())) }
+    // What is unpacked here is wanted once more for what is shown.
+    if alone { std.mem.swap(mut t.tracers[0].reader, mut r) }
+    let before = unpacked(t.tracers)
     let next = std.sync.Atomic.new(0u64)
     let tracers = std.mem.take(mut t.tracers)
     let s = t.commits
-    let limits = t.sets[set].limits
-    let (first_parent, renames, version) = (t.first_parent, t.renames, t.version)
+    let q = Quest { limits: t.sets[set].limits, near, first_parent: t.first_parent, renames: t.renames, apart: t.apart, drift: st.sizes.drift.to_i64(), version: t.version }
     std.tasks.par_for_chunks_mut(mut tracers[0..busy], 1) { _, mut one =>
         while one[0].trouble is .None {
             let from = next.fetch_add(share, .Relaxed)
             if from >= list.len() || st.halt.load(.Relaxed) { break }
             for i in from..std.num.min(from + share, list.len()) {
                 // What is wrong with a commit that nobody gets to does not matter.
-                if (try one[0].look_at(st, s, limits, list[i], first_parent, renames, version)) is .Err(e) { if i == 0 { one[0].trouble = .Some(e) }; break }
+                if (try one[0].look_at(st, s, list[i], q)) is .Err(e) { if i == 0 { one[0].trouble = .Some(e) }; break }
             }
         }
     }
@@ -159,6 +251,9 @@ priv fn Trace.look(mut t: Trace, st: Store, x: Pair, set: u64) -> Compared needs
             if y.commit == x.commit && y.n == x.n { mine = .Some(move what) } else { t.known.insert((y.commit, y.n, set.to_u32()), move what) }
         }
     }
+    t.spent += unpacked(tracers) - before
+    t.compared += list.len()
+    if alone { std.mem.swap(mut tracers[0].reader, mut r) }
     t.tracers = move tracers
     if st.halt.load(.Relaxed) { fail Handoff { why: HALTED } }
     if trouble is .Some(e) { fail Handoff { why: e.why.clone() } }
@@ -171,7 +266,8 @@ priv fn Trace.rename(mut t: Trace, st: Store, mut r: Reader, x: Pair, set: u64) 
     let all = TreeDiffs.new()
     let w = TreeWalker.new()
     let c = x.commit.to_u64()
-    diff_trees(mut r, st, mut w, .Some(t.commits.tree(t.commits.parent(c, x.n.to_u64()).to_u64())), t.commits.tree(c), PathSpec.none(), mut all)?
+    let old: Option<[u8]> = if t.commits.parent_count(c) > 0 { .Some(t.commits.tree(t.commits.parent(c, x.n.to_u64()).to_u64())) } else { .None }
+    diff_trees(mut r, st, mut w, old, t.commits.tree(c), PathSpec.none(), mut all)?
     r.tidy()
     let every = sheet_of_list(all)
     let s = Sheet.new()
@@ -179,10 +275,26 @@ priv fn Trace.rename(mut t: Trace, st: Store, mut r: Reader, x: Pair, set: u64) 
         let name = every.name(row)
         if row.state == 'D' || t.sets[set].names.any({ n => std.bytes.eq(n, name) }) { s.add(name, row.old_mode, row.old, row.new_mode, row.new) }
     }
-    if (try t.painter.pair_up(mut r, st, mut s)) is .Err(e) { fail Handoff { why: e.why.clone() } }
+    let limit = t.painter.options.rename_limit
+    if t.apart && limit > 0 && s.came * s.went > (limit * limit).to_u64() { fail Handoff { why: "there are too many files to look for renames" } }
+    let done = try { t.painter.pair_up(mut r, st, mut s)?; if t.apart { t.painter.leave_hits(mut r, st, mut s)? } }
+    if done is .Err(e) { fail Handoff { why: e.why.clone() } }
     s.rows.retain { row => row.new_mode != 0 }
-    let h = Hunker.new()
-    Compared { changes: changes_of(mut r, mut h, st, s, t.version)?, sheet: s, came: false }
+    Compared { files: [], sheet: s, came: false }
+}
+
+/// Leaves on a sheet what -S or -G and `--diff-filter` let through.
+priv fn Painter.leave_hits(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) needs { std.sys.Fs } fails { NeedsGit } {
+    let all = p.shape.all
+    p.shape.all = false
+    let hits: Vec<bool> = []
+    let done = try { for x in s.rows { hits.push(p.is_shown(mut r, st, s, x)?) } }
+    p.shape.all = all
+    done?
+    let some = hits.any { x => x }
+    let kept: Vec<Row> = []
+    for i in 0..s.rows.len() { if (hits[i] || (all && some)) && p.shape.takes(s.rows[i].state) { kept.push(s.rows[i]) } }
+    s.rows = move kept
 }
 
 priv fn has_lines(list: [Traced]) -> bool { list.any { x => x.spans.len() > 0 } }
@@ -206,42 +318,61 @@ priv fn Trace.tell(mut t: Trace, c: u32, move list: Vec<Traced>) {
     t.told.insert(c, move all)
 }
 
-/// Where the lines were in a parent, and for which files the commit has changed some of them: the numbers of their rows on the sheet.
-struct Answer { before: Vec<Traced>, rows: Vec<Option<u64>>, sheet: Sheet, touched: bool }
+/// Where the lines were in a parent, and for which files the commit has changed some of them: the numbers of their rows on the sheet, and the
+/// changes that count.
+struct Answer { before: Vec<Traced>, rows: Vec<Option<(u64, Vec<Change>)>>, sheet: Sheet, touched: bool }
 
 /// git's `process_all_files`.
 priv fn Trace.ask(mut t: Trace, st: Store, mut r: Reader, x: Pair, set: u64, list: [Traced]) -> Answer needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
-    let got = t.look(st, x, set)?
-    if got.came { got = t.rename(st, mut r, x, set)? }
+    let got = t.look(st, mut r, x, set, list)?
+    let came = got.came
+    if came { got = t.rename(st, mut r, x, set)? }
     let a = Answer { before: list.to_vec(), rows: Vec.filled(list.len(), .None), sheet: Sheet.new(), touched: false }
     let touched: Vec<Change> = []
     for i in 0..got.sheet.rows.len() {
         let row = got.sheet.rows[i]
-        let name = got.sheet.name(row)
+        let name = got.sheet.name(row).to_vec()
         // The first with this name, and one that another file has just handed on counts as well.
         let .Some(k) = a.before.find_index({ x => std.bytes.eq(x.path, name) }) else { continue }
         if a.before[k].spans.len() == 0 { continue }
         if row.new_mode == 0 { fail Handoff { why: GONE_FILE } }
         if row.old_mode == 0o160000 || row.new_mode == 0o160000 { fail Handoff { why: "the lines of a submodule" } }
-        a.before[k].spans = trace_spans(a.before[k].spans, got.changes[i], t.rules, mut touched)?
+        if came || !got.files[i].settles(a.before[k].spans) {
+            // Nobody knew where the lines would be when the files were compared, or under which names.
+            let nowhere: Vec<Traced> = []
+            let tracers = std.mem.take(mut t.tracers)
+            std.mem.swap(mut tracers[0].reader, mut r)
+            let found = try tracers[0].compare_file(st, mut got.sheet, i, Quest { limits: t.sets[set].limits, near: nowhere.view_of(), first_parent: t.first_parent, renames: t.renames, apart: t.apart, drift: 0, version: t.version }, true)
+            std.mem.swap(mut tracers[0].reader, mut r)
+            t.tracers = move tracers
+            while got.files.len() <= i { got.files.push(Differs { list: [], whole: true, still: true }) }
+            match move found { .Ok(d) => { got.files[i] = move d }, .Err(e) => fail Handoff { why: e.why.clone() } }
+            r.tidy()
+        }
+        a.before[k].spans = trace_spans(a.before[k].spans, got.files[i].list, t.rules, mut touched)?
         a.before[k].path = got.sheet.old_name(row).to_vec()
         if touched.len() == 0 { continue }
         a.touched = true
-        if list.find_index({ x => std.bytes.eq(x.path, name) }) is .Some(n) { a.rows[n] = .Some(i) }
+        if list.find_index({ x => std.bytes.eq(x.path, name) }) is .Some(n) { a.rows[n] = .Some((i, std.mem.take(mut touched))) }
     }
     a.sheet = move got.sheet
     a
 }
 
 /// What is shown of a commit: the files with lines that it has changed, in the order in which they were named.
-priv fn sheet_of_lines(a: Answer, list: [Traced]) -> Sheet {
+priv fn doing_of(commit: u32, move a: Answer, list: [Traced]) -> Doing {
     let s = Sheet.new()
+    let touched: Vec<Vec<Change>> = []
     for k in 0..list.len() {
-        let .Some(i) = a.rows[k] else { continue }
+        let .Some((i, changes)) = std.mem.replace(mut a.rows[k], .None) else { continue }
+        touched.push(move changes)
         let row = a.sheet.rows[i]
         s.add(a.sheet.name(row), row.old_mode, row.old, row.new_mode, row.new)
         let last = s.rows.len() - 1
         let mine = s.rows[last]
+        mine.known = row.known
+        mine.new_value = row.new_value
+        s.rows[last] = mine
         for one in list[k].spans { s.spans.push((mine.from, one)) }
         if std.bytes.eq(a.sheet.old_name(row), a.sheet.name(row)) { continue }
         // git has forgotten by now that it was moved, and takes it for one that was changed.
@@ -252,7 +383,7 @@ priv fn sheet_of_lines(a: Answer, list: [Traced]) -> Sheet {
     }
     s.paired = true
     s.came = 0
-    s
+    Doing { commit, sheet: move s, touched: move touched, merge: false }
 }
 
 /// A commit with something told about it. Whether it has changed any of the lines (`line_log_process_ranges_arbitrary_commit`); what it has
@@ -262,14 +393,14 @@ priv fn Trace.step(mut t: Trace, st: Store, mut r: Reader, c: u32, move list: Ve
     for n in 0..count { t.commits.read(t.commits.parent(c.to_u64(), n).to_u64())? }
     if !has_lines(list) { if count > 0 { let p = t.commits.parent(c.to_u64(), 0); t.tell(p, move list) }; return false }
     t.live -= 1
-    let set = t.set_of(list)
+    let set = t.set_of(list)?
     if count > 0 && !t.commits.may_touch(c.to_u64(), t.sets[set].filter) { let p = t.commits.parent(c.to_u64(), 0); t.tell(p, move list); return false }
     if count < 2 {
         let a = t.ask(st, mut r, Pair { commit: c, n: 0 }, set, list)?
-        if a.touched { t.changed.push((c, .Some(sheet_of_lines(a, list)))) }
-        let touched = a.touched
-        if count > 0 { let p = t.commits.parent(c.to_u64(), 0); t.tell(p, move a.before) }
-        return touched
+        if count > 0 { let p = t.commits.parent(c.to_u64(), 0); t.tell(p, std.mem.take(mut a.before)) }
+        if !a.touched { return false }
+        t.changed.push(doing_of(c, move a, list))
+        return true
     }
     let all: Vec<Vec<Traced>> = []
     for n in 0..(if t.first_parent { 1 } else { count }) {
@@ -280,7 +411,7 @@ priv fn Trace.step(mut t: Trace, st: Store, mut r: Reader, c: u32, move list: Ve
     }
     let n: u64 = 0
     for one in move all { let p = t.commits.parent(c.to_u64(), n); t.tell(p, move one); n += 1 }
-    t.changed.push((c, .None))
+    t.changed.push(Doing { commit: c, sheet: Sheet.new(), touched: [], merge: true })
     true
 }
 
@@ -345,9 +476,10 @@ priv fn first_lines(q: Query, place: Place, st: Store, mut r: Reader, mut p: Pai
 pub fn Query.settle_lines(mut q: Query) fails { Handoff } {
     if q.lines.len() == 0 { return }
     let s = q.shape
-    // From 2.54 on git prints these patches like all others, and since 2.55 -S and -G have a say in which commits are shown. Before that
-    // they only had one in which files were moved.
-    if s.version < 2_055 { fail Handoff { why: "this git shows a range of lines in another way" } }
+    // From 2.54 on git prints these patches like all others, and since 2.55 -S and -G have a say in which commits are shown.
+    let apart = shows_ranges_apart(s.version)
+    if !apart && s.version < 2_055 { fail Handoff { why: "this git shows a range of lines in another way" } }
+    if apart && (s.raw || s.names || s.states || s.summary) { fail Handoff { why: "-L with something that git does not take together with it" } }
     if !s.shows() && !s.silent { q.shape.patch = true }
     let s = q.shape
     if s.counts() || s.more.dirs || q.full_diff || q.paths.len() > 0 { fail Handoff { why: "-L with something that git does not take together with it" } }
@@ -386,77 +518,140 @@ pub fn trace_lines(q: Query, question: Question, style: Style, place: Place, st:
     watch.lap("lines")
     let shower: Option<Shower> = .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?)
     if q.max_count == 0 { return 0 }
-    let walk = Walk.start(commits, tips, read, o)
-    commits.begin(walk, o)
-    if question.is_listed(walk, o) && graph.len() == 0 { commits.read_packs(o.order == .Written)? }
     let other = painter.like()
-    // For this git takes nothing but the setting, and it has no say in what is shown.
-    other.options.rename_limit = place.config.rename_limit()?
-    other.shape.all = true
+    let apart = shows_ranges_apart(place.config.version)
+    // For this git takes nothing but the setting, and no filter has a say in it.
+    if !apart { other.options.rename_limit = place.config.rename_limit()?; other.shape.all = true }
+    if graph.len() == 0 { for k in 0..names.len() { commits.packs.push("${st.dirs[from[k]]}/pack/${names[k]}") } }
     let press = Press.new(move painter)
     let finder = Finder.new(q, place, Records.new(), std.u64.MAX, st.sizes, "", false)?
     let t = Trace {
-        commits: move commits, tracers: [], workers: 1, ahead: 16, sets: [], known: Map.new(), told: Map.new(), live: 0, renames: q.shape.pairing != .None, painter: move other, first_parent: o.first_parent,
-        rules: .of(place.config.version), version: place.config.version.to_u32(), changed: [],
+        commits: move commits, tracers: [], workers: 0, compared: 0, spent: 0, sets: [], known: Map.new(), told: Map.new(), live: 0, renames: q.shape.pairing != .None, painter: move other, first_parent: o.first_parent,
+        rules: .of(place.config.version), version: place.config.version.to_u32(), apart, reads: graph.len() == 0, changed: [], likely: 0,
     }
     t.tell(tips[first].commit, move list)
-    watch.lap("commits")
-    let used: u64 = 0
+    // Of one commit alone all others are ancestors, and nothing is left out on the way.
+    let alone = o.order == .Lines && question.tip_flags.len() == 1 && o.max_age == -1
+    let order: Option<TraceOrder> = .None
     let counted: i64 = 0
-    // The first few commits, then more and more.
-    let size: u64 = 64
-    // So many of those that changed something are looked into at once.
+    // So many that may be hits are looked into at once: the first one alone, and then more and more.
     let enough: u64 = if q.reverse { std.u64.MAX } else { 1 }
-    let more = true
+    // A git that shows ranges apart prints nothing before it is done, or has a few thousand bytes. And it may stop at a file that -S has lost
+    // track of.
+    let held: Vec<Doing> = []
     let done = false
-    while !done && (more || used < walk.out.len()) {
-        st.is_heard()?
-        while more && walk.out.len() - used < size {
-            let c = t.commits.next(mut walk, o)?
-            if c != NONE { t.commits.prepare(mut walk, o, c.to_u64(), .None)? }
-            more = walk.step(t.commits, o)
-            if walk.is_unsure() { fail Handoff { why: UNSURE_WALK } }
-        }
-        size = std.num.min(size * 4, 16_384)
-        while used < walk.out.len() && t.live > 0 && t.changed.len() < enough {
-            let c = walk.out[used]
-            used += 1
-            let .Some(mine) = t.told.remove(c) else { continue }
+    while !done {
+        while !done && t.live > 0 && t.likely < enough {
+            let c = NONE
+            if alone && order is .None && t.told.len() == 1 { c = t.told.keys_view()[0] } else {
+                let w = if std.mem.replace(mut order, .None) is .Some(known) { known } else {
+                    let walk = Walk.start(t.commits, tips, read, o)
+                    t.commits.begin(walk, o)
+                    if question.is_listed(walk, o) && graph.len() == 0 { t.commits.read_packs(o.order == .Written)? }
+                    TraceOrder { walk: move walk, used: 0, size: 64, more: true }
+                }
+                c = t.next_told(mut w, st, o)?
+                order = .Some(move w)
+            }
+            let .Some(mine) = t.told.remove(c) else { done = true; break }
             if !t.step(st, mut r, c, move mine)? { continue }
             // What else has a say in whether a commit counts comes after that.
             let n = t.commits.parent_count(c.to_u64())
-            if (o.min_age != -1 && t.commits.date(c.to_u64()) > o.min_age) || n < o.min_parents || n > o.max_parents { t.changed.truncate(t.changed.len() - 1) }
+            if (o.min_age != -1 && t.commits.date(c.to_u64()) > o.min_age) || n < o.min_parents || n > o.max_parents { t.changed.truncate(t.changed.len() - 1); continue }
+            // What is known to be no hit is not shown, but it counts for --skip.
+            if apart || t.changed[t.changed.len() - 1].sheet.may_hit() { t.likely += 1 }
         }
-        done = t.live == 0
-        if t.changed.len() == 0 || (q.reverse && !done && (more || used < walk.out.len())) { continue }
+        t.likely = 0
         watch.lap("lines")
+        done = done || t.live == 0
+        if t.changed.len() == 0 { continue }
         enough = std.num.min(enough.saturating_mul(4), 256)
         let found = t.to_show(q, st, mut counted)?
         finder.mind_rules(st, t.commits.files, place.repo)?
-        if show_found(mut t.commits, everything, move found, q, place, st, mut press, mut shower, mut r, mut sink)? { break }
+        if apart { for x in move found { held.push(move x) }; done = done || (q.max_count >= 0 && !q.reverse && held.len() >= q.max_count.to_u64()) }
+        else {
+            let some: Vec<(u32, Sheet)> = []
+            // One that is known to be no hit need not be looked at again.
+            for x in move found { if x.sheet.may_hit() { let Doing { commit, sheet, .. } = move x; some.push((commit, move sheet)) } }
+            done = show_found(mut t.commits, everything, move some, q, place, st, mut press, mut shower, mut r, mut sink)? || done
+        }
         watch.lap("searching")
     }
+    if held.len() > 0 { let _ = t.show_apart(move held, q, place, st, mut shower, mut r, mut sink)? }
     sink.failed
 }
 
-/// Those of the commits with changed lines that count, in the order in which they are shown. Of merges git shows nothing, but it counts them.
-priv fn Trace.to_show(mut t: Trace, q: Query, st: Store, mut counted: i64) -> Vec<(u32, Sheet)> needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+/// Whether any of these files may be a hit.
+priv fn Sheet.may_hit(s: Sheet) -> bool { s.rows.any { x => (x.known & (OLD_COUNTED | NEW_COUNTED)) != (OLD_COUNTED | NEW_COUNTED) || x.old_value != x.new_value } }
+
+/// How far the walk has come that says in which order the commits are shown: which of them have been asked about, and how many it goes on by
+/// the next time.
+struct TraceOrder { walk: Walk, used: u64, size: u64, more: bool }
+
+/// The next commit in that order that one of its children has told something, or `NONE`.
+priv fn Trace.next_told(mut t: Trace, mut w: TraceOrder, st: Store, o: WalkOptions) -> u32 needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    while true {
+        while w.used < w.walk.out.len() {
+            let c = w.walk.out[w.used]
+            w.used += 1
+            if t.told.contains(c) { return c }
+        }
+        if !w.more { return NONE }
+        st.is_heard()?
+        while w.more && w.walk.out.len() - w.used < w.size {
+            let c = t.commits.next(mut w.walk, o)?
+            if c != NONE { t.commits.prepare(mut w.walk, o, c.to_u64(), .None)? }
+            w.more = w.walk.step(t.commits, o)
+            if w.walk.is_unsure() { fail Handoff { why: UNSURE_WALK } }
+        }
+        w.size = std.num.min(w.size * 4, 16_384)
+    }
+    NONE
+}
+
+/// Those of the commits with changed lines that count, in the order in which they are shown. git counts merges as well, whether it shows
+/// them or not.
+priv fn Trace.to_show(mut t: Trace, q: Query, st: Store, mut counted: i64) -> Vec<Doing> needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let list = std.mem.take(mut t.changed)
-    let all = [x.0 for x in list]
+    let all = [x.commit for x in list]
     t.commits.hear(all, .None)
     st.is_heard()?
     t.commits.clear_doubts(all)?
-    let found: Vec<(u32, Sheet)> = []
+    let found: Vec<Doing> = []
     for x in move list {
-        let (c, sheet) = move x
-        let heard = t.commits.heard(c)
+        let heard = t.commits.heard(x.commit)
         if heard == LEFT_OUT { continue }
         if heard != COUNTS { fail Handoff { why: OBJECT_MISSING } }
         counted += 1
         if counted <= q.skip { continue }
         if q.reverse && q.max_count >= 0 && counted > std.num.max(q.skip, 0) + q.max_count { break }
-        if move sheet is .Some(s) { found.push((c, move s)) }
+        found.push(move x)
     }
     if q.reverse { found.reverse() }
     found
+}
+
+/// Shows these commits as git did up to 2.52. True once no more is wanted.
+priv fn Trace.show_apart(mut t: Trace, move found: Vec<Doing>, q: Query, place: Place, st: Store, mut shower: Option<Shower>, mut r: Reader, mut sink: Sink) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    // All of it is made before any of it is shown, as this is what git may stop at.
+    let ready: Vec<Option<Painted>> = []
+    for x in found {
+        st.is_heard()?
+        ready.push(match try paint_ranges(mut r, st, x.sheet, x.touched, t.rules == .Wrong, q.shape.colours) { .Ok(p) => .Some(p), .Err(e) => fail Handoff { why: e.why.clone() } })
+    }
+    for i in 0..found.len() {
+        st.is_heard()?
+        let c = found[i].commit
+        for n in 0..t.commits.parent_count(c.to_u64()) { t.commits.read(t.commits.parent(c.to_u64(), n).to_u64())? }
+        t.commits.show_only([c], false)?
+        let painted: Vec<Option<Painted>> = []
+        painted.push(std.mem.replace(mut ready[i], .None))
+        let none = PathSpec.none()
+        let done = show_batch(mut shower, q, place, st, t.commits.files, [0], Facts { limits: none, case: .None, known: .None, keeps: false }, mut painted, mut r, mut sink)?
+        sink.flush()
+        st.talking.store(true, .Relaxed)
+        if done || sink.closed { return true }
+    }
+    false
 }

@@ -42,7 +42,8 @@ pub fn Press.paint(mut p: Press, st: Store, mut sheets: Vec<Sheet>, mut r: Reade
     }
     r.tidy()
     let out: Vec<Painted> = []
-    let workers = std.num.min(std.tasks.Tasks.width(), all / st.sizes.canvas + 1)
+    // To ask how many cores there are takes a quarter of a millisecond on Linux.
+    let workers = if all < st.sizes.canvas { 1 } else { std.num.min(std.tasks.Tasks.width(), all / st.sizes.canvas + 1) }
     if workers == 1 {
         for i in 0..sheets.len() { out.push(p.easels[0].painter.paint_whole(mut r, st, mut sheets[i])) }
         return out

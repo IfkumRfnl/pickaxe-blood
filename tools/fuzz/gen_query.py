@@ -270,6 +270,16 @@ class Maker:
                 "top": rng.choice([b":(top)", b":/", b":(top,icase)"]), "glob": b":(glob)", "literal": b":(literal)", "attr": b":(attr:diff)",
                 "bad": rng.choice([b":(nope)", b":(glob,literal)", b":(icase"])}[k] + (p.swapcase() if k == "icase" and rng.random() < 0.6 else p)
 
+    def lines(self, rng, below):
+        """-L: some lines of a file, or a function. Where the file is not that long git says so. lines.py asks far more about it."""
+        out = []
+        for _ in range(rng.choice([1, 1, 1, 2])):
+            p = rng.choice(self.repo.present or self.repo.paths or [b"foo"])
+            word = re.sub(rb"[^\w]", b".", rng.choice(self.repo.words or [b"foo"])) or b"a"
+            what = rng.choice([b"1,5", b"1,20", b",3", b"2,+4", b"1", b"4,-3", b"/%s/,+3" % word, b"^/%s/" % word, b":%s" % word, b":."])
+            out.append(b"-L" + what + b":" + (b"../" * (below.count(b"/") + 1) if below else b"") + p)
+        return out
+
     # -- the rest -----------------------------------------------------------------------------------------------
 
     def format(self):
@@ -361,7 +371,7 @@ class Maker:
         maybe(0.02, b"--color=always", b"--color", b"--no-color", b"--graph", b"--log-size", b"--encoding=ISO-8859-1", b"--encoding=UTF-8", b"--encoding=none", b"--notes",
               b"--no-notes", b"--show-notes", b"--standard-notes", b"--no-standard-notes", b"--show-signature", b"--no-mailmap", b"--use-mailmap", b"--expand-tabs=4", b"--no-expand-tabs", b"--relative-date", b"--show-notes=other",
               b"--no-show-signature", b"--ignore-missing", b"--no-indent-heuristic", b"--end-of-options")
-        maybe(0.006, b"--nonsense", b"-q", b"-X", b"--max-count=x", b"--skip=-1", b"-n", b"--since", b"--al", b"--onelin", b"--name", b"-L1,3:main.c", b"--no-all",
+        maybe(0.006, b"--nonsense", b"-q", b"-X", b"--max-count=x", b"--skip=-1", b"-n", b"--since", b"--al", b"--onelin", b"--name", b"--no-all",
               b"--stdin", b"--help-me", b"--count", b"--objects", b"--bisect", b"--format=%h --oneline", b"-Mx", b"--stat=x", b"--diff-filter=q", b"--exclude", b"-", b"--maxcount=3",
               [b"--name-only", b"--name-status"], [b"-p", b"-s"], [b"--reverse", b"-g"], [b"--graph", b"--reverse"], b"--unpacked", b"--name-only=x", b"--pickaxe-regex")
         return out
@@ -414,6 +424,9 @@ class Maker:
             args += paths
         args = [a.replace(b"\0", b"") for a in args]
         # Drawn on its own, so that the rest of the question is the same as without it.
+        own = random.Random("lines %r" % args)
+        if not paths and own.random() < 0.05:
+            args = self.lines(own, cwd) + args
         own = random.Random("orders %r" % args)
         more, lines = orders.some(own, self.version, bool(paths)) if own.random() < self.ordered else ([], [])
         args = [a.encode() for g in more for a in g] + [a for a in args if not (more and a == b"--reverse" and own.random() < 0.8)]

@@ -118,6 +118,8 @@ SETTINGS = {
     # What is printed of the files: how much one core unpacks for a hit, or a part of one, before another core is worth it. With
     # little every hit is painted by many. PICKAXE_LOOK has a say in that as well. More sizes for the printing go here.
     "PICKAXE_CANVAS": _some("1", "300", "5000", "100000"),
+    # How far away from the lines that -L follows a change has to be for a rough look.
+    "PICKAXE_DRIFT": _some("1", "1", "3", "10"),
 }
 
 

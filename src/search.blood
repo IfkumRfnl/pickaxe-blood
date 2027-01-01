@@ -1923,6 +1923,8 @@ priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, c
 priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History, hits: [u32], painted: [Painted], mut r: Reader, mut sink: Sink) -> bool
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Handoff } {
     let want = s.format.wants()
+    // Then what is shown of the files has its own empty line in front of it.
+    let apart = q.lines.len() > 0 && shows_ranges_apart(q.shape.version)
     let parents: Vec<u8> = []
     let shorts: Vec<u8> = []
     // Those that git has to print, as many as stand next to each other.
@@ -2004,7 +2006,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             continue
         }
         let why = try {
-            s.printer.commit(s.format, one, s.people, painted.len() > 0 && q.shape.shows(), q.shape.stat && q.shape.patch, mut sink.out)?
+            s.printer.commit(s.format, one, s.people, painted.len() > 0 && q.shape.shows() && !apart, q.shape.stat && q.shape.patch, mut sink.out)?
             ""
         } catch { NeedsGit { why } => why.clone() }
         if !why.is_empty() {

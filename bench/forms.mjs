@@ -108,7 +108,10 @@ function formsOf(w, x) {
     [w, "-n3", "-p", `--relative=${x.folder}`], [w, "-n3", "--stat", `--relative=${x.small}`], [w, "-n3", "--no-diff-merges"], [w, "-n3", "--diff-merges=first-parent", "--stat"], [w, "-n20", "-m", "--stat"], [w, "-n20", "--cc"], [w, o, "-m", "HEAD~30.."], [w, o, "--cc", "HEAD~30.."],
     // The order, and other walks.
     [w, "-n3", "--graph"], [w, "-n3", "--graph", o], [w, o, "--graph", "|head -5"], [w, o, "--graph", "--all", "-n5"], [w, "-n3", "--topo-order"], [w, "-n3", "--date-order"], [w, "-n3", "--author-date-order"], [w, "-n3", "-g"], [w, "-n3", "--simplify-by-decoration"],
-    [w, "-n3", "--follow", "--", x.file], [w, "-n3", "--full-history", "--", x.file], [w, "-n3", "--simplify-merges", "--", x.file], [w, "-n3", "--ancestry-path", "HEAD~30.."], [w, "-n3", `-L1,5:${x.file}`], [w, "-n3", "--full-diff", "--", x.file], [w, "-n3", "--", ":!docs"], [w, "-n3", "--", `*${x.ext}`], [w, "-n3", "--", ":(glob)**/*.md"],
+    // Some lines of a file, or a function.
+    [w, "-n3", `-L1,5:${x.file}`], [w, "-n1", `-L1,40:${x.file}`], [w, o, `-L1,40:${x.file}`], [w, o, "-s", `-L1,40:${x.file}`], [w, "-n3", `-L/./,+60:${x.file}`], [w, "-n3", `-L:.:${x.file}`], [w, o, "-s", `-L:.:${x.file}`], [w, o, `-L1,40:${x.file}`, "|head -5"],
+    [w, o, `-L1,40:${x.file}`, "HEAD~30.."], [w, o, `-L1,40:${x.file}`, `--since=${day(100)}`], [w, "-n3", `-L1,40:${x.file}`, `--author=${x.author}`], [w, o, "--reverse", "-s", `-L1,40:${x.file}`], [w, "-n3", "--name-only", `-L1,40:${x.file}`], [w, o, "-s", "--first-parent", `-L1,40:${x.file}`], [w, "-n3", "--word-diff", `-L1,40:${x.file}`],
+    [w, "-n3", "--follow", "--", x.file], [w, "-n3", "--full-history", "--", x.file], [w, "-n3", "--simplify-merges", "--", x.file], [w, "-n3", "--ancestry-path", "HEAD~30.."], [w, "-n3", "--full-diff", "--", x.file], [w, "-n3", "--", ":!docs"], [w, "-n3", "--", `*${x.ext}`], [w, "-n3", "--", ":(glob)**/*.md"],
   ];
   if (x.merge) list.push([w, "-p", `${x.merge}^!`], [w, o, `${x.merge}^1..${x.merge}`], [w, o, `${x.merge}^1...${x.merge}^2`]);
   return list;

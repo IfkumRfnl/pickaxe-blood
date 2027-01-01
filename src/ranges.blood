@@ -91,7 +91,7 @@ pub fn LineTable.of(d: [u8]) -> LineTable {
 pub fn LineTable.count(t: LineTable) -> i64 { (t.starts.len() - 1).to_i64() }
 
 /// A line with its end, if it has one.
-priv fn LineTable.line(t: LineTable, d: [u8], i: i64) -> [u8] from { d } { d[t.starts[i.to_u64()]..t.starts[i.to_u64() + 1]] }
+pub fn LineTable.line(t: LineTable, d: [u8], i: i64) -> [u8] from { d } { d[t.starts[i.to_u64()]..t.starts[i.to_u64() + 1]] }
 
 priv fn without_end(line: [u8]) -> [u8] from { line } { if line.len() > 0 && line[line.len() - 1] == '\n' { line[0..line.len() - 1] } else { line } }
 
@@ -111,9 +111,16 @@ priv fn LineFinder.fits(mut f: LineFinder, line: [u8]) -> bool fails { Handoff }
     v == .Yes
 }
 
-/// The first line from number `from` on that matches, counted from 0. Without one git stops, or finds something behind the last line.
+/// The first line from number `from` on that matches, counted from 0. Without one git stops.
 priv fn LineFinder.first(mut f: LineFinder, d: [u8], t: LineTable, from: i64) -> i64 fails { Handoff } {
     for i in from.to_u64()..t.count().to_u64() { if f.fits(t.line(d, i.to_i64()))? { return i.to_i64() } }
+    fail Handoff { why: "a pattern for a range matches nowhere" }
+}
+
+/// The same for the end of a range. A pattern like `^$` fits behind the last line as well, and the range goes on to the end of the file.
+priv fn LineFinder.last(mut f: LineFinder, d: [u8], t: LineTable, from: i64) -> i64 fails { Handoff } {
+    for i in from.to_u64()..t.count().to_u64() { if f.fits(t.line(d, i.to_i64()))? { return i.to_i64() } }
+    if (from == t.count() || d[d.len() - 1] == '\n') && f.fits(b"")? { return t.count() }
     fail Handoff { why: "a pattern for a range matches nowhere" }
 }
 
@@ -145,7 +152,12 @@ pub fn LineArg.resolve(x: LineArg, d: [u8], anchor: i64, sizes: Sizes, mut heads
     let (begin, end): (i64, i64) = (0, 0)
     match x.start {
         .Number { n } => { begin = n },
-        .Match { text, top } => { let f = LineFinder.new(text, sizes)?; begin = f.first(d, t, if top { 0 } else { near - 1 })? + 1 },
+        .Match { text, top } => {
+            let f = LineFinder.new(text, sizes)?
+            begin = f.first(d, t, if top { 0 } else { near - 1 })? + 1
+            // What matches at the very end is behind the last line for git, if that has no line break.
+            if begin == lines && d[d.len() - 1] != '\n' && f.re.facts.can_match_empty { fail Handoff { why: "a pattern for a range that matches at the end of a file" } }
+        },
         _ => {},
     }
     if begin > lines { fail Handoff { why: "a file has not so many lines" } }
@@ -153,7 +165,7 @@ pub fn LineArg.resolve(x: LineArg, d: [u8], anchor: i64, sizes: Sizes, mut heads
         .Number { n } => { end = n },
         .Plus { n } => { end = begin + n - 1 },
         .Minus { n } => { end = std.num.max(begin + 1 - n, 1) },
-        .Match { text, .. } => { let f = LineFinder.new(text, sizes)?; end = f.first(d, t, begin)? + 1 },
+        .Match { text, .. } => { let f = LineFinder.new(text, sizes)?; end = f.last(d, t, begin)? + 1 },
         .Open => {},
     }
     if begin > 0 && end > 0 && end < begin { std.mem.swap(mut begin, mut end) }
