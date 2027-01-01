@@ -289,14 +289,16 @@ priv fn Block.hand_over(mut k: Block, probe: Probe, mut done: BlockDone, desk: D
 }
 
 /// Reads the planned blobs on all cores, searches every block of differences, and hands it to the
-/// writer if there is to be an index.
+/// writer if there is to be an index. `passes`: what git takes for binary does not count. Without an index nobody wants to know what is in a
+/// large one of those, unless an attribute says that it is text after all, and then git is asked.
 pub fn build_records(
-    h: History, st: Store, plan: Plan, bases: Table, workers: u64, probe: Probe, mut writer: Writer,
+    h: History, st: Store, plan: Plan, bases: Table, workers: u64, probe: Probe, passes: bool, mut writer: Writer,
 ) -> Vec<BlockDone> needs { std.sys.Clock, std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let next = std.sync.Atomic.new(0u64)
     let groups = plan.ends.len()
     let budget = st.sizes.share(workers)
     let z = st.sizes
+    let peeks = passes && !writer.is_on()
     writer.during() { desk => {
         let parts: Vec<Result<BlockDone, Handoff>> = std.tasks.run_workers(std.num.min(workers, groups)) { _ =>
             let done = BlockDone.new()
@@ -313,6 +315,11 @@ pub fn build_records(
                     let from: u64 = if g == 0 { 0 } else { plan.ends[g - 1].to_u64() }
                     for i in from..plan.ends[g].to_u64() {
                         let blob = plan.order[i]
+                        if peeks && h.links.byte(blob.to_u64()) != 1 && r.is_large_binary(st, h.blobs.id(blob.to_u64()), z.big) {
+                            done.flags.push((blob, BINARY.to_u8()))
+                            done.hits.push(Hit { blob, count: 0, sum: 0, unsure: true })
+                            continue
+                        }
                         k.read(h, st, mut r, mut s, blob, bases.at(blob.to_u64()))?
                         let flags = (k.entries[k.entries.len() - 1] & (BINARY | WHOLE)).to_u8()
                         if flags != 0 { done.flags.push((blob, flags)) }

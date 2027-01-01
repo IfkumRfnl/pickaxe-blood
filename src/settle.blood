@@ -210,6 +210,7 @@ priv fn Looker.is_link(w: Looker, file: u32) -> bool { w.h.links.byte((file & BL
 priv fn Looker.note_kind(mut w: Looker, st: Store, file: u32) needs { std.sys.Fs } fails { Handoff } {
     let b = (file & BLOB_MASK).to_u64()
     if w.counted[b] || w.is_link(file) { return }
+    if !w.case.options.as_text && w.judge.reader.is_large_binary(st, w.h.blobs.id(b), st.sizes.big) { w.case.records.flags.d[b] = BINARY.to_u8(); return }
     let slot = w.judge.reader.load_oid(st, w.h.blobs.id(b))?
     if is_binary(w.judge.reader.data[slot]) { w.case.records.flags.d[b] = BINARY.to_u8() }
 }

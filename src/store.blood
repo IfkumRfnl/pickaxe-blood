@@ -408,6 +408,20 @@ pub fn Reader.load_oid(mut r: Reader, st: Store, oid: [u8]) -> u64 needs { std.s
     r.load(st, loc)?
 }
 
+/// Whether this is a file of `large` bytes or more with a NUL among its first 8000, which are all that is unpacked. That is when git takes it
+/// for binary, and then -G passes over it, which for a model or a film saves nearly all the time. No, when it cannot be told that easily.
+pub fn Reader.is_large_binary(mut r: Reader, st: Store, oid: [u8], large: u64) -> bool {
+    let loc = st.locate(oid)
+    if loc == 0 { return false }
+    let .Ok(e) = try st.entry(loc) else { return false }
+    if e.kind != KIND_BLOB || e.size < large { return false }
+    let start: Vec<u8> = []
+    let options = std.compress.deflate.Options { max_out: 8000, max_blocks: std.u64.MAX }
+    let there = (try std.compress.deflate.inflate_zlib_prefix_with_scratch_into(st.packs[(loc >> 48) - 1].data[e.body..], options, mut r.scratch, mut start)) is .Ok(_)
+    r.work += start.len()
+    there && begins_binary(start)
+}
+
 /// How long an object is. A large one is not unpacked for that.
 pub fn Reader.size_of(mut r: Reader, st: Store, oid: [u8]) -> u64 needs { std.sys.Fs } fails { Handoff } {
     let loc = st.locate(oid)

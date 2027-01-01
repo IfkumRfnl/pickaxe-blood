@@ -709,7 +709,8 @@ priv fn Finder.go(
             f.unkept = Vec.filled(if todo.any({ b => b.1.blob != NONE && b.1.len == 0 }) { h.blobs.len() } else { 0 }, false)
             for b in todo { if b.1.blob != NONE && b.1.len == 0 && b.1.blob.to_u64() < f.unkept.len() { f.unkept[b.1.blob.to_u64()] = true } }
             f.pending = move todo
-            each = much / std.num.max(commits.len(), 1)
+            // The index speaks for all of its commits, not only for the stretch or the author that is asked for.
+            each = much / std.num.max(std.num.max(commits.len(), index.have.commits), 1)
             // In nearly all blocks, and there are many of them.
             if f.known.weight is .Some(w) { long = much >= st.sizes.part && much >= w.total / 4 * 3 }
             watch.lap("asking the index")
@@ -1116,7 +1117,7 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
             f.read_on(mut h, index, st, these, first, workers)?
         } else if first < f.case.records.fresh.len() {
             let plan = Plan.new(h.paths.len(), f.case.records.fresh[first..], f.case.records.homes[first..], st.sizes.group)
-            let done = build_records(h, st, plan, f.case.records.base, workers, f.case.probe, mut f.writer)?
+            let done = build_records(h, st, plan, f.case.records.base, workers, f.case.probe, f.passes_over_binaries(), mut f.writer)?
             f.case.records.note(done)
             for d in done { f.work += d.work }
             f.case.counts.add(f.case.records.base, done)
@@ -1199,7 +1200,7 @@ priv fn Finder.read_on(mut f: Finder, mut h: History, index: Index, st: Store, c
     let found = index.search(h, f.case.records, st, f.case.probe, move now, workers)?
     if first < f.case.records.fresh.len() {
         let plan = Plan.new(h.paths.len(), f.case.records.fresh[first..], f.case.records.homes[first..], st.sizes.group)
-        let done = build_records(h, st, plan, f.case.records.base, workers, f.case.probe, mut f.writer)?
+        let done = build_records(h, st, plan, f.case.records.base, workers, f.case.probe, f.passes_over_binaries(), mut f.writer)?
         f.case.records.note(done)
         for d in move done { found.push(move d) }
         if f.writer.is_on() { f.keep = f.case.records.fresh.len() }
