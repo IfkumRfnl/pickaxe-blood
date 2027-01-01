@@ -151,12 +151,14 @@ def build(rng, root, git):
         s.write_loose(os.path.join(top, "objects"), list(s.objects))
     repo = gen_repo.Repo()
     repo.root, repo.cwd, repo.commits = root, "r", [c.encode() for c in commits]
-    repo.env = {"LC_ALL": rng.choice(["C", "C", "C.UTF-8", "en_US.UTF-8"]), "GNUPGHOME": PLACES.get("theirs", "/nonexistent")}
-    if "theirs" in PLACES and rng.random() < 0.2:
+    repo.env = {"LC_ALL": rng.choice(["C", "C", "C.UTF-8", "en_US.UTF-8"]), "GNUPGHOME": "/nonexistent"}
+    if "theirs" in PLACES:    # a folder of its own, for two gpg at once get in each other's way
         home = os.path.join(root, "home")
         shutil.copytree(PLACES["theirs"], home, ignore=lambda _, names: [n for n in names if n.startswith(("S.", ".#")) or n.endswith(".lock")])
         os.chmod(home, 0o700)
-        repo.env.update(GNUPGHOME=home, FUZZ_TABLE=os.path.join(home, "trustdb.gpg"))
+        repo.env["GNUPGHOME"] = home
+        if rng.random() < 0.2:
+            repo.env["FUZZ_TABLE"] = os.path.join(home, "trustdb.gpg")
     repo.features = ["signed %s" % often]
     return repo
 
