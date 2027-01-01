@@ -51,6 +51,10 @@ pub struct Query {
     reverse: bool = false
     /// `--cherry-pick`, `--cherry-mark` or `--cherry`: they do something where both sides of `A...B` have commits.
     cherry: bool = false
+    /// `--ancestry-path=COMMIT`: these names.
+    waypoints: Vec<str>
+    /// How many more commits git looks at, once enough hits are there, before it is done: for a graph with `--boundary`.
+    beyond: u64 = 0
     /// `--ignore-missing`: a name that leads nowhere is no path either.
     ignores_missing: bool = false
     /// `--abbrev=N`, once given; 0 stands for the full length.
@@ -137,7 +141,7 @@ priv fn only_shows(a: str) -> bool {
 
 /// Reads the arguments that follow `git log`. Everything not known here for certain is a `Handoff`.
 pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fails { Handoff } {
-    let q = Query { look: .None, text: "", revs: [], paths: [], walk: WalkOptions {}, ages: [], shape: move shape, wish: Wish.new(), git_does: "", show_args: [] }
+    let q = Query { look: .None, text: "", revs: [], paths: [], walk: WalkOptions {}, waypoints: [], ages: [], shape: move shape, wish: Wish.new(), git_does: "", show_args: [] }
     // Whether git could leave out some of the hits if it is to print them.
     let drops = false
     let negated = false

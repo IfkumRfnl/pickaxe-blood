@@ -1,0 +1,360 @@
+/// How commits hang together: `--ancestry-path`, `--simplify-merges`, `--simplify-by-decoration`, `--children` and `--boundary`, a port of
+/// what git's revision.c does for them.
+///
+/// The first four need the whole list of a walk, and change it or add to it before anything is shown. `--boundary` adds to the end: a
+/// parent of a commit that was shown, if it is not shown itself. git compares those as well, and shows them where they are hits. Which ones
+/// they are depends on where the walk ends, and with `-n` that is the last hit, so whoever looks for hits says when it is over.
+namespace pickaxe
+
+/// What a walk knows for these options.
+pub struct Sides {
+    /// Some commits were named for `--ancestry-path`, and which ones are known to be ancestors of theirs.
+    passes: bool
+    points: Vec<u32>
+    way: Vec<bool>
+    /// The list is made, and its merges are to be simplified.
+    due: bool
+    kids: Kids
+    /// What is on the side that nobody wants. git has marked them as shown.
+    dropped: Vec<bool>
+    /// The commits at the edge, where they are known, and their parents as a graph has them, see `Kin`.
+    closed: bool
+    tail: Vec<u32>
+    ends: Vec<u32>
+    parents: Vec<u32>
+    marks: Vec<u8>
+}
+
+pub fn Sides.new() -> Sides { Sides { passes: false, points: [], way: [], due: false, kids: Kids.new(), dropped: [], closed: false, tail: [], ends: [], parents: [], marks: [] } }
+
+/// The children of each commit, in the order in which git prints them. `ends`: where those of a commit end, by its number.
+pub struct Kids { ends: Vec<u32>, list: Vec<u32> }
+
+pub fn Kids.new() -> Kids { Kids { ends: [], list: [] } }
+
+pub fn Kids.of(k: Kids, c: u64) -> [u32] from { k } { if c >= k.ends.len() { k.list[0..0] } else { k.list[(if c == 0 { 0 } else { k.ends[c - 1].to_u64() })..k.ends[c].to_u64()] } }
+
+/// Names the commits of `--ancestry-path=COMMIT`. `direct`: whether that is the commit itself. When it is a tag git marks the tag, and nobody
+/// passes that on.
+pub fn Walk.go_by(mut w: Walk, points: [(u32, bool)], o: WalkOptions) {
+    if !o.onward { return }
+    if o.from_bottoms { for i in w.heap { if w.has(i.2.to_u64(), BOTTOM) { w.sides.points.push(i.2) } } }
+    for p in points {
+        w.sides.points.push(p.0)
+        if !p.1 { continue }
+        w.sides.passes = true
+        w.sides.mark_way(p.0.to_u64())
+    }
+}
+
+priv fn Sides.mark_way(mut s: Sides, c: u64) { while s.way.len() <= c { s.way.push(false) }; s.way[c] = true }
+
+/// The parent of an ancestor of a named commit is one, too.
+pub fn Walk.lead_on(mut w: Walk, c: u64, p: u64) { if c < w.sides.way.len() && w.sides.way[c] { w.sides.mark_way(p) } }
+
+/// `limit_to_ancestry`: leaves only what leads to one of these commits, or comes from there.
+pub fn Walk.keep_to_the_way<S: Commits>(mut w: Walk, s: S, o: WalkOptions) {
+    if !o.onward { return }
+    let leads: Vec<bool> = Vec.filled(w.flags.len(), false)
+    for c in w.sides.points { leads[c.to_u64()] = true }
+    let more = true
+    while more {
+        more = false
+        let i = w.list.len()
+        while i > 0 {
+            i -= 1
+            let c = w.list[i].to_u64()
+            if leads[c] || w.has(c, UNINTERESTING) { continue }
+            for n in 0..w.parent_count(s, c) { if leads[w.parent(s, c, n)] { leads[c] = true; more = true; break } }
+        }
+    }
+    for i in 0..w.list.len() {
+        let c = w.list[i].to_u64()
+        if !leads[c] && !(c < w.sides.way.len() && w.sides.way[c]) { w.set(c, UNINTERESTING) }
+    }
+}
+
+/// `set_children`: the last one of the list comes first.
+pub fn Walk.count_children<S: Commits>(w: Walk, s: S, list: [u32]) -> Kids {
+    let ends: Vec<u32> = Vec.filled(w.flags.len(), 0)
+    let all: u64 = 0
+    for c in list { for n in 0..w.parent_count(s, c.to_u64()) { ends[w.parent(s, c.to_u64(), n)] += 1; all += 1 } }
+    // First where the children of each begin, and then, when all are in their places, where they end.
+    let sum: u32 = 0
+    for c in 0..ends.len() { let n = ends[c]; ends[c] = sum; sum += n }
+    let out: Vec<u32> = Vec.filled(all, NONE)
+    let i = list.len()
+    while i > 0 {
+        i -= 1
+        for n in 0..w.parent_count(s, list[i].to_u64()) { let p = w.parent(s, list[i].to_u64(), n); out[ends[p].to_u64()] = list[i]; ends[p] += 1 }
+    }
+    Kids { ends, list: out }
+}
+
+/// `limit_left_right`
+pub fn Sides.drop_side(mut s: Sides, flags: [u8], list: [u32], o: WalkOptions) {
+    s.dropped = Vec.filled(flags.len(), false)
+    for c in list { if (flags[c.to_u64()] & LEFT) != 0 { if o.right_only { s.dropped[c.to_u64()] = true } } else if o.left_only { s.dropped[c.to_u64()] = true } }
+}
+
+priv const WAS_GIVEN: u8 = 1
+priv const HAS_CHILD: u8 = 2
+
+/// The walk ends behind the first `end` commits in `out`, or has ended earlier. Finds the commits at its edge. `given`: the places of those
+/// in `out` that git has looked at, without what was skipped or what a filter for messages has left out. This may be asked again for a place
+/// further up.
+pub fn Walk.close<S: Commits>(mut w: Walk, s: S, o: WalkOptions, given: [u32], end: u64) {
+    if end < w.out.len() {
+        for i in end..w.out.len() { if w.kin.on { w.kin.spot[w.out[i].to_u64()] = 0 } }
+        w.out.truncate(end)
+        if w.kin.on { w.kin.ends.truncate(end); let n = if end == 0 { 0 } else { w.kin.ends[end - 1].to_u64() }; w.kin.parents.truncate(n); w.kin.marks.truncate(n) }
+    }
+    if w.sides.closed && w.kin.on { for c in w.sides.tail { w.kin.spot[c.to_u64()] = 0 } }
+    w.sides.closed = true
+    let seen: Vec<u8> = Vec.filled(w.flags.len(), 0)
+    for c in 0..w.sides.dropped.len() { if w.sides.dropped[c] { seen[c] = WAS_GIVEN } }
+    let list: Vec<u32> = []
+    for i0 in given {
+        let i = i0.to_u64()
+        if i >= end || i >= w.out.len() { break }
+        let c = w.out[i].to_u64()
+        seen[c] |= WAS_GIVEN
+        let (from, to) = if w.kin.on { w.kin.run(i) } else { (0u64, w.parent_count(s, c)) }
+        for n in from..to {
+            let p = if w.kin.on { w.kin.parents[n].to_u64() } else { w.parent(s, c, n) }
+            if seen[p] != 0 { continue }
+            seen[p] = HAS_CHILD
+            list.push(p.to_u32())
+        }
+    }
+    list.retain { c => (seen[c.to_u64()] & WAS_GIVEN) == 0 }
+    list.reverse()
+    w.sides.tail = w.sort_down(s, if o.order == .Dates { .Lines } else { o.order }, list, true)
+    if !w.kin.on { return }
+    w.sides.ends.clear()
+    w.sides.parents.clear()
+    w.sides.marks.clear()
+    for i in 0..w.sides.tail.len() {
+        let c = w.sides.tail[i].to_u64()
+        w.kin.spot[c] = (w.out.len() + i + 1).to_u32()
+        if w.has(c, PARSED) {
+            for n in 0..w.parent_count(s, c) {
+                let p = w.parent(s, c, n)
+                let comes = (seen[p] & HAS_CHILD) != 0 || ((seen[p] & WAS_GIVEN) == 0 && w.may_come(s, o, p))
+                w.sides.parents.push(p.to_u32())
+                w.sides.marks.push(if comes { COMES | (COMES << 2) | (COMES << 4) } else { AWAY })
+            }
+        }
+        w.sides.ends.push(w.sides.parents.len().to_u32())
+    }
+}
+
+/// Goes on from where a walk with `WalkOptions.ties` has made its list: simplifies the merges in it, and leaves out what that makes superfluous.
+pub fn LazyCommits.tie(mut s: LazyCommits, mut w: Walk, o: WalkOptions) needs { std.sys.Fs } fails { Handoff } {
+    if !s.has_limits() { return }
+    let f = Fork.new(s, Frontier.of(o.version), o.dated)
+    f.free = true
+    f.make_room(s)
+    f.simplify_merges(mut s, mut w, o)?
+    w.make_room(s.size())
+}
+
+/// `simplify_merges`
+priv fn Fork.simplify_merges(mut f: Fork, mut s: LazyCommits, mut w: Walk, o: WalkOptions) needs { std.sys.Fs } fails { Handoff } {
+    // What takes the place of each commit, once that is known.
+    let heir: Vec<u32> = Vec.filled(s.size(), NONE)
+    let stack: Vec<u32> = []
+    let most = s.size() * 4 + 64
+    let i = w.list.len()
+    while i > 0 {
+        i -= 1
+        stack.push(w.list[i])
+        while stack.len() > 0 {
+            let c0 = stack[stack.len() - 1]
+            let c = c0.to_u64()
+            if heir[c] != NONE { let _ = stack.pop() ?? NONE; continue }
+            if w.has(c, UNINTERESTING) || s.parent_count(c) == 0 { heir[c] = c0; continue }
+            let open = false
+            for n in 0..(if o.first_parent { 1 } else { s.parent_count(c) }) { let p = s.parent(c, n); if heir[p.to_u64()] == NONE { stack.push(p); open = true } }
+            if stack.len() > most { fail Handoff { why: "the history leads in a circle" } }
+            if open { continue }
+            heir[c] = f.simplify(mut s, mut w, o, c0, heir)?
+        }
+    }
+    w.list.retain { c => heir[c.to_u64()] == c }
+}
+
+/// `simplify_one`, for a commit whose parents are done: gives it its new parents and answers what takes its place.
+priv fn Fork.simplify(mut f: Fork, mut s: LazyCommits, mut w: Walk, o: WalkOptions, c0: u32, heir: [u32]) -> u32 needs { std.sys.Fs } fails { Handoff } {
+    let c = c0.to_u64()
+    let count = s.parent_count(c)
+    let parents: Vec<u32> = []
+    // Whether it has the same files as each of them, which only matters for a merge.
+    let same: Vec<bool> = []
+    if o.first_parent {
+        for n in 0..count { let p = s.parent(c, n); parents.push(if n == 0 { heir[p.to_u64()] } else { p }) }
+    } else {
+        for n in 0..count {
+            let p = heir[s.parent(c, n).to_u64()]
+            if parents.contains(p) { continue }
+            parents.push(p)
+            same.push(count > 1 && s.same(c, n))
+        }
+        // A merge no longer. Then that one parent counts.
+        if count > 1 && parents.len() == 1 { w.put_same(c, same[0] && !o.sparse) }
+        if parents.len() > 1 { f.drop_parents(mut s, mut w, o, c, mut parents, mut same)? }
+    }
+    s.adopt(c, parents)
+    if parents.len() == 0 || !w.has(c, TREESAME) || (o.pulls && w.has(c, PULLED)) { return c0 }
+    if w.sole_parent(s, c) is .Some(p) { heir[p.to_u64()] } else { c0 }
+}
+
+/// Takes those parents from a merge that are ancestors of others, or beginnings of a history without these files. But it keeps one that it
+/// has the same files as.
+priv fn Fork.drop_parents(mut f: Fork, mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u64, mut parents: Vec<u32>, mut same: Vec<bool>) needs { std.sys.Fs } fails { Handoff } {
+    let tops = f.tops(mut s, parents)?
+    let gone = [!tops.contains(p) for p in parents]
+    let some = parents.len() - tops.len()
+    for n in 0..parents.len() { let p = parents[n].to_u64(); if s.parent_count(p) == 0 && w.has(p, TREESAME) { gone[n] = true; some += 1 } }
+    if some == 0 { return }
+    let keeps = false
+    let first = NONE
+    for n in 0..parents.len() { if !same[n] { continue }; if !gone[n] { keeps = true; break }; if first == NONE { first = n.to_u32() } }
+    if !keeps && first != NONE { gone[first.to_u64()] = false }
+    let left = [n for n in 0..parents.len() if !gone[n]]
+    if left.len() == parents.len() { return }
+    if left.len() == 0 { fail Handoff { why: "a merge that loses all of its parents" } }
+    parents = [parents[n] for n in left]
+    same = [same[n] for n in left]
+    if left.len() == 1 { w.put_same(c, same[0] && !o.sparse); return }
+    if w.has(c, TREESAME) { return }
+    // `update_treesame`
+    let (known, changed, changed_other) = (false, false, false)
+    for n in 0..parents.len() {
+        let r = w.relevant(parents[n].to_u64())
+        if r { known = true }
+        if !same[n] { if r { changed = true } else { changed_other = true } }
+    }
+    w.put_same(c, if known { !changed } else { !changed_other })
+}
+
+priv fn Walk.put_same(mut w: Walk, c: u64, yes: bool) { w.flags[c] = if yes { w.flags[c] | TREESAME } else { w.flags[c] & ~TREESAME } }
+
+/// Gives a commit other parents for good. Which files it changes against the first of them may be another question than before.
+priv fn LazyCommits.adopt(mut s: LazyCommits, c: u64, parents: [u32]) {
+    if s.parent_n[c] > 1 && !s.first_parent { let _ = s.changed.remove(c.to_u32()) }
+    s.parent_at[c] = s.parents.len().to_u32()
+    s.parent_n[c] = parents.len().to_u32()
+    for p in parents { s.parents.push(p) }
+}
+
+/// The commits at the edge of a walk that is over, see `Walk.close`, and all that has to be known to compare them.
+pub fn LazyCommits.close(mut s: LazyCommits, mut w: Walk, o: WalkOptions, given: [u32], end: u64) needs { std.sys.Fs } fails { Handoff } {
+    if o.order == .Written {
+        // Their order goes by their authors, and nobody has asked about those yet.
+        w.close(s, WalkOptions { order: .Lines, ..o }, given, end)
+        for c in w.sides.tail { s.ask_author(c.to_u64())? }
+    }
+    w.close(s, o, given, end)
+    for c0 in w.sides.tail {
+        let c = c0.to_u64()
+        s.read(c)?
+        for n in 0..s.parent_count(c) { s.read(s.parent(c, n).to_u64())? }
+    }
+    w.make_room(s.size())
+}
+
+/// Those at the edge that may change something: a merge only if merges are compared, and nothing that is known to be the same as its parent.
+pub fn LazyCommits.edge_to_compare(s: LazyCommits, w: Walk, o: WalkOptions) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c0 in w.sides.tail {
+        let c = c0.to_u64()
+        if w.only[c] != NONE || (s.parent_count(c) > 1 && !o.merges) || (s.has_limits() && s.parent_count(c) == 1 && !o.ties && s.same(c, 0)) { continue }
+        out.push(c0)
+    }
+    out
+}
+
+/// A walk over the history of an index, kept for the commits at its edge. `sums`: see `AllCommits.sums`, and `given`: see `Walk.close`.
+pub struct Rim { walk: Walk, sums: Vec<u64>, given: Vec<u32>, place: Vec<u32> }
+
+pub fn Rim.new(move walk: Walk, move sums: Vec<u64>) -> Rim {
+    let place: Vec<u32> = Vec.filled(walk.flags.len(), NONE)
+    for i in 0..walk.out.len() { place[walk.out[i].to_u64()] = i.to_u32() }
+    Rim { walk: move walk, sums: move sums, given: [], place: move place }
+}
+
+/// git has looked at these, in this order.
+pub fn Rim.note_given(mut x: Rim, commits: [u32]) { for c in commits { x.given.push(x.place[c.to_u64()]) } }
+
+pub fn Rim.close(mut x: Rim, h: History, o: WalkOptions, ranks: [u64], authors: [u64], end: u64, mut trail: Trail) {
+    x.walk.close(AllCommits.new(h, x.sums, ranks, authors), o, x.given, std.num.min(end, x.walk.out.len()))
+    trail.edge = Set.new()
+    for c in x.walk.sides.tail { trail.edge.insert(c) }
+    trail.end_rows(x.walk)
+}
+
+/// Once the last hit that was wanted is printed: the commits behind it that git still looks at, and those at the edge. All of these, if there
+/// were not enough hits.
+pub fn Rim.go_beyond(mut x: Rim, h: History, o: WalkOptions, ranks: [u64], authors: [u64], q: Query, mut shower: Option<Shower>) -> Vec<u32> {
+    let .Some(s) = std.mem.replace(mut shower, .None) else { return [] }
+    let from = x.walk.out.len()
+    if s.shown >= q.max_count && s.last != NONE { from = x.place[s.last.to_u64()].to_u64() + 1 }
+    let end = std.num.min(from + q.beyond, x.walk.out.len())
+    x.close(h, o, ranks, authors, end, mut s.trail)
+    let out = [x.walk.out[i] for i in from..end]
+    for c in x.walk.sides.tail { if x.walk.only[c.to_u64()] == NONE { out.push(c) } }
+    out.retain { c => s.trail.has_diff(h, c, o.merges) }
+    shower = .Some(move s)
+    out
+}
+
+/// The commits of `--ancestry-path=COMMIT`, for `Walk.go_by`.
+pub fn LazyCommits.points(mut s: LazyCommits, question: Question) -> Vec<(u32, bool)> needs { std.sys.Fs } fails { Handoff } {
+    let out: Vec<(u32, bool)> = []
+    for i in 0..question.direct.len() {
+        let c = s.name(question.waypoints, i * 20)
+        s.read(c.to_u64())?
+        out.push((c, question.direct[i]))
+    }
+    out
+}
+
+/// The end of an answer with `--boundary`: shows the hits among the commits in `Walk.out` from `from` up to `end`, which git still looks at
+/// although there are enough, and among those at the edge. Going backwards these are the first. `given`: see `Walk.close`.
+pub fn LazyCommits.show_edge(
+    mut s: LazyCommits, mut w: Walk, given: [u32], from: u64, end: u64, q: Query, question: Question, place: Place, st: Store,
+    mut finder: Finder, mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    let o = question.walk
+    s.close(mut w, o, given, end)?
+    let list: Vec<u32> = []
+    for i in from..end { let c = w.out[i]; if s.parents_shown(w, i) < 2 || o.merges { list.push(c) } }
+    let edge = s.edge_to_compare(w, o)
+    let at_edge: Set<u32> = Set.new()
+    for c in edge { list.push(c); at_edge.insert(c) }
+    if q.reverse { list.reverse() }
+    if o.kin { s.compare_heirs(list)? }
+    s.compare_all(list)?
+    // A merge may be the same as its first parent and differ from others.
+    list.retain { c => s.has_files(c) || (q.merges.is_wide() && s.parent_count(c.to_u64()) > 1) }
+    if list.len() == 0 { return }
+    s.show_only(list, true)?
+    if w.knows_ways() { tell_ways(mut shower, w, list, question.names) }
+    if std.mem.replace(mut shower, .None) is .Some(x) {
+        x.trail.follow(w, list)
+        x.trail.edge = Set.new()
+        for i in 0..list.len() { if at_edge.contains(list[i]) { x.trail.edge.insert(i.to_u32()) } }
+        if o.children { x.trail.name_kids(s, w, list) }
+        shower = .Some(move x)
+    }
+    let free = Query { max_count: -1, ..q.clone() }
+    let batch = [i.to_u32() for i in 0..list.len()]
+    let index = Index.none("", st.sizes)
+    let hits: Vec<u32> = []
+    let workers = if s.files.pairs.size() / 12 < 500 { 1 } else { std.tasks.Tasks.width() }
+    watch.lap("the edge")
+    let _ = finder.show_some(mut s.files, mut index, st, free, place, question.scope, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)?
+    // What comes next has other numbers.
+    if std.mem.replace(mut shower, .None) is .Some(x) { x.trail.edge = Set.new(); shower = .Some(move x) }
+}

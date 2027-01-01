@@ -203,8 +203,9 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
                 if !question.limits.is_empty() && !g.filters_are_sound() { fail Handoff { why: FILTERS_DAMAGED } }
                 if !g.dates_are_sound() { fail Handoff { why: GRAPH_DAMAGED } }
             }
-            let budget = if possible { Budget.of(way, again, known.slight, mut store) } else { Option<Budget>.None }
-            if possible && (again || !known.weighed) { answer = search_directly(q, question, style, place, st, names, from, mut store, graph, budget, again, mut r, mut sink, mut known, move looked, mut shows)? }
+            // What is left of merges that are simplified the index does not know.
+            let budget = if possible && !question.walk.ties { Budget.of(way, again, known.slight, mut store) } else { Option<Budget>.None }
+            if possible && (again || !known.weighed || question.walk.ties) { answer = search_directly(q, question, style, place, st, names, from, mut store, graph, budget, again, mut r, mut sink, mut known, move looked, mut shows)? }
         }
         .Ok(answer)
     } catch { e => .Err(e) }
@@ -225,6 +226,7 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
 pub fn LazyCommits.take_tips(mut commits: LazyCommits, question: Question) -> (Vec<Tip>, Vec<u32>) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     let tips: Vec<Tip> = []
     let read: Vec<u32> = []
+    if question.walk.labels { commits.label(question.labels) }
     commits.take_notes(question.notes)
     commits.read_ends(question.tip_ids)
     for i in 0..question.tip_flags.len() {
@@ -261,6 +263,8 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     // How many of the commits so far the filter for messages has let through.
     let counted: i64 = 0
     let needed: u64 = 0
+    // Those of them that were not skipped either, for `--boundary`.
+    let given: Vec<u32> = []
     let begun: Option<Walk> = .None
     let commits = LazyCommits.new(st, question.limits, o.first_parent, graph.to_vec(), question.sieve.clone(), most, workers)
     if move looked is .Begun { start: s } {
@@ -268,6 +272,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         used = s.used
         counted = s.counted
         needed = s.needed
+        given = s.given.clone()
         let Start { commits: kept, walk, shower: its, .. } = move s
         shower = move its
         begun = .Some(move walk)
@@ -307,7 +312,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     }
 
     let early = begun is .Some(_)
-    let walk = if move begun is .Some(w) { w } else { let w = Walk.start(commits, tips, read, o); commits.begin(w, o); if question.is_listed(w, o) && graph.len() == 0 { commits.read_packs(o.order == .Written)?; commits.hire(workers) }; w }
+    let walk = if move begun is .Some(w) { w } else { let points = commits.points(question)?; let w = Walk.start(commits, tips, read, o); w.go_by(points, o); commits.begin(w, o); if question.is_listed(w, o) && graph.len() == 0 { commits.read_packs(o.order == .Written)?; commits.hire(workers) }; w }
     // So many hits say how far away the last one is, and whoever wants them all wants the first few soon.
     let wanted: u64 = if !at_once { 0 } else if q.max_count >= 0 { q.max_count.to_u64() } else if again { 0 } else { ENDLESS / 4 }
     // A rare text is hardly in the next few commits, so either all of them or none. But the index speaks of all files, and most
@@ -353,6 +358,8 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let beyond: u64 = if o.draws { 2 } else { 0 }
     let before: u64 = 0
     let loose: u64 = 16
+    // Where the last hit is that was wanted, plus one.
+    let last: Option<u64> = .None
     while more || used < walk.out.len() {
         st.is_heard()?
         // Without a limit the reader may still want no more than a few. Whoever has got more than that wants them all, and where
@@ -443,11 +450,13 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             counted += 1
             if counted <= q.skip { continue }
             if q.reverse && q.max_count >= 0 && counted > std.num.max(q.skip, 0) + q.max_count { continue }
+            if o.edge { given.push((used - 1).to_u32()) }
             if o.kin { commits.compare_heirs([c])? }
             // With these options git shows some that change nothing.
             if (o.merges || parents < 2) && (!(o.kin || o.sparse) || commits.has_files(c)) { list.push(c); places.push(used - 1); ranks.push(counted - 1) }
         }
         if q.max_count == 0 && q.git_does.is_empty() { return .Some(0) }
+        if o.edge && q.reverse && !sink.closed { commits.show_edge(mut walk, given, used, used, q, question, place, st, mut finder, mut shower, mut r, mut sink, mut watch)? }
         if list.len() == 0 { continue }
         if q.reverse { list.reverse() }
         if q.shape.more.says { sink.told.looked = own_oid(commits.id(list[list.len() - 1].to_u64())) }
@@ -463,6 +472,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
                 if end < list.len() {
                     used = places[end]
                     counted = ranks[end]
+                    while given.len() > 0 && given[given.len() - 1].to_u64() >= used { given.truncate(given.len() - 1) }
                     list.truncate(end)
                     commits.show_only(list, true)?
                 }
@@ -472,8 +482,22 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         if budget is .Some(b) { if bytes > 0 && commits.files.blobs.len() > b.bytes / bytes { return .None } }
         if walk.knows_ways() { tell_ways(mut shower, walk, list, question.names) }
         let batch = [i.to_u32() for i in 0..list.len()]
+        // A graph has to know what comes behind the last commits.
+        if o.edge && o.draws && !more && places[list.len() - 1] + 2 >= walk.out.len() { commits.close(mut walk, o, given, walk.out.len())? }
+        if o.children { if std.mem.replace(mut shower, .None) is .Some(s) { s.trail.name_kids(commits, walk, list); shower = .Some(move s) } }
         if o.draws { if std.mem.replace(mut shower, .None) is .Some(s) { s.trail.follow(walk, list); shower = .Some(move s) } }
-        if finder.show_some(mut commits.files, mut index, st, q, place, question.scope, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)? { break }
+        if finder.show_some(mut commits.files, mut index, st, q, place, question.scope, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)? {
+            if o.edge { if shower is .Some(s) { if s.last != NONE { last = .Some(places[s.last.to_u64()] + 1) } } }
+            break
+        }
+    }
+    if o.edge && !q.reverse && !sink.closed {
+        let from = last ?? walk.out.len()
+        let end = std.num.min(from + q.beyond, walk.out.len())
+        while given.len() > 0 && given[given.len() - 1].to_u64() >= end { given.truncate(given.len() - 1) }
+        for i in (if given.len() == 0 { std.num.max(q.skip, 0).to_u64() } else { given[given.len() - 1].to_u64() + 1 })..end { if q.beyond > 0 { given.push(i.to_u32()) } }
+        commits.show_edge(mut walk, given, from, end, q, question, place, st, mut finder, mut shower, mut r, mut sink, mut watch)?
+        any = true
     }
     watch.lap("done")
     if !any {

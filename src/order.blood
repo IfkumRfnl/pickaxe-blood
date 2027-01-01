@@ -246,24 +246,24 @@ pub fn Walk.go_down<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
     false
 }
 
-/// `sort_in_topological_order`, for the list that a walk without generation numbers has made.
-pub fn Walk.sort_down<S: Commits>(mut w: Walk, s: S, order: Sorting) -> Vec<u32> {
-    let list = std.mem.take(mut w.list)
+/// `sort_in_topological_order`, for the list that a walk without generation numbers has made. `edge`: it is the one for `--boundary`, and
+/// git may not have read some of these commits. Then it knows no parents of theirs, and no date but that of the author, which it looks up.
+pub fn Walk.sort_down<S: Commits>(w: Walk, s: S, order: Sorting, list: [u32], edge: bool) -> Vec<u32> {
     let degree: Vec<i32> = Vec.filled(w.flags.len(), 0)
     for c in list { degree[c.to_u64()] = 1 }
-    for c in list { for n in 0..w.parent_count(s, c.to_u64()) { let p = w.parent(s, c.to_u64(), n); if degree[p] != 0 { degree[p] += 1 } } }
+    for c in list { if edge && !w.has(c.to_u64(), PARSED) { continue }; for n in 0..w.parent_count(s, c.to_u64()) { let p = w.parent(s, c.to_u64(), n); if degree[p] != 0 { degree[p] += 1 } } }
     let ready = Ready.new(order)
-    for c in list { if degree[c.to_u64()] == 1 { ready.put(c, sort_key(s, order, c.to_u64())) } }
+    for c in list { if degree[c.to_u64()] == 1 { ready.put(c, if edge && order == .Newest && !w.has(c.to_u64(), PARSED) { 0 } else { sort_key(s, order, c.to_u64()) }) } }
     if order == .Lines { ready.list.reverse() }
     let out: Vec<u32> = Vec.with_capacity(list.len())
     while true {
         let c = ready.take()
         if c == NONE { return out }
-        for n in 0..w.parent_count(s, c.to_u64()) {
+        for n in 0..(if edge && !w.has(c.to_u64(), PARSED) { 0 } else { w.parent_count(s, c.to_u64()) }) {
             let p = w.parent(s, c.to_u64(), n)
             if degree[p] == 0 { continue }
             degree[p] -= 1
-            if degree[p] == 1 { ready.put(p.to_u32(), sort_key(s, order, p)) }
+            if degree[p] == 1 { ready.put(p.to_u32(), if edge && order == .Newest && !w.has(p, PARSED) { 0 } else { sort_key(s, order, p) }) }
         }
         degree[c.to_u64()] = 0
         out.push(c)
@@ -336,16 +336,18 @@ pub fn LazyCommits.read_packs(mut s: LazyCommits, authors: bool) needs { std.sys
 }
 
 /// Whether a walk has to go through the whole history before it can show anything.
-pub fn Question.is_listed(x: Question, w: Walk, o: WalkOptions) -> bool { o.order != .Dates && w.limited && !x.is_stretch() }
+pub fn Question.is_listed(x: Question, w: Walk, o: WalkOptions) -> bool { (o.order != .Dates || o.lists()) && w.limited && !x.is_stretch() }
 
 /// Makes the whole list for such a walk. `there`: an index knows all commits. False if that index is the better way, or under path limits,
 /// where the direct way compares all commits at once.
 pub fn LazyCommits.list_all(mut s: LazyCommits, mut w: Walk, question: Question, o: WalkOptions, there: bool, forced: bool) -> bool needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     if !question.is_listed(w, o) || (forced && !question.limits.is_empty()) { return true }
-    if there || !question.limits.is_empty() { return false }
-    s.read_packs(o.order == .Written)?
+    // Of what `--simplify-by-decoration` leaves an index knows nothing.
+    if (there && !o.labels) || !question.limits.is_empty() { return false }
+    // With an option that needs the whole list this is so beside a commit-graph as well, and that has read them.
+    if s.total == 0 { s.read_packs(o.order == .Written)? }
     while true {
-        let c = w.upcoming()
+        let c = s.next(mut w, o)?
         if c != NONE { s.prepare(mut w, o, c.to_u64(), .None)? }
         if !w.step(s, o) { return true }
     }

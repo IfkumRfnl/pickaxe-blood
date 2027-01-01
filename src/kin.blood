@@ -85,7 +85,7 @@ pub fn Walk.go_on_with_kin<S: Commits>(mut w: Walk, s: S, o: WalkOptions) {
 }
 
 /// `one_relevant_parent`
-priv fn Walk.sole_parent<S: Commits>(w: Walk, s: S, c: u64) -> Option<u32> {
+pub fn Walk.sole_parent<S: Commits>(w: Walk, s: S, c: u64) -> Option<u32> {
     let count = w.parent_count(s, c)
     if w.first_parent || count == 1 { return .Some(w.parent(s, c, 0).to_u32()) }
     let sole: Option<u32> = .None
@@ -102,6 +102,8 @@ priv fn Walk.sole_parent<S: Commits>(w: Walk, s: S, c: u64) -> Option<u32> {
 priv fn Walk.take_in<S: Commits>(mut w: Walk, s: S, o: WalkOptions, c: u32) {
     w.give(c)
     for p in w.kin.now { w.kin.parents.push(p); w.kin.marks.push(AWAY) }
+    // Whether there is a line to one that was shown before then depends on who else has it as a parent.
+    if o.edge && w.kin.draws { for p in w.kin.now { if w.kin.spot[p.to_u64()] != 0 { w.kin.unsure = true } } }
     w.kin.ends.push(w.kin.parents.len().to_u32())
     w.kin.spot[c.to_u64()] = w.out.len().to_u32()
     if !w.kin.draws { return }
@@ -131,7 +133,11 @@ priv fn Walk.mark_of<S: Commits>(w: Walk, s: S, o: WalkOptions, i: u64, p: u64) 
     let spot = w.kin.spot[p].to_u64()
     if spot > i + 1 { return COMES }
     if spot > 0 { return EARLIER }
-    // Of a commit that git has not read it knows neither date nor parents.
-    let comes = if w.has(p, PARSED) { w.wanted(s, o, p) } else { !w.has(p, UNINTERESTING) && o.min_parents == 0 }
-    if comes { COMES } else { AWAY }
+    // With `--boundary` every parent is shown, unless git takes it for shown because of its side.
+    if o.edge { return if p < w.sides.dropped.len() && w.sides.dropped[p] { AWAY } else { COMES } }
+    if w.may_come(s, o, p) { COMES } else { AWAY }
 }
+
+/// Whether a commit that has not been shown is one to be shown. Of one that git has not read it knows neither date nor parents.
+@inline
+pub fn Walk.may_come<S: Commits>(w: Walk, s: S, o: WalkOptions, p: u64) -> bool { if w.has(p, PARSED) { w.wanted(s, o, p) } else { !w.has(p, UNINTERESTING) && o.min_parents == 0 } }
