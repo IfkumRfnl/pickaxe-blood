@@ -1952,7 +1952,7 @@ priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, c
 priv fn Shower.seals_of(mut s: Shower, place: Place, st: Store, h: History, hits: [u32], most: u64, raw: [u8]) -> Vec<Seal> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     if s.sealer is .None || !is_sealed(raw, s.format.shows_signatures()) { return [] }
     let .Some(x) = std.mem.replace(mut s.sealer, .None) else { return [] }
-    let one = x.take(place, st, h, hits[0..std.num.min(hits.len(), most)], std.tasks.Tasks.width())?
+    let one = x.take(place, st, h, hits[0..std.num.min(hits.len(), most)])?
     s.sealer = .Some(move x)
     [move one]
 }

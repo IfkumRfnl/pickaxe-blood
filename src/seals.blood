@@ -42,8 +42,9 @@ pub struct Sealer {
     /// Where temporary files go.
     priv folder: str
     priv ready: Vec<([u8; 20], Seal)>
-    /// How many to ask for at once.
+    /// How many to ask for at once, and how many cores there are, once that matters.
     priv step: u64
+    priv cores: u64
 }
 
 /// Whether a commit has something in its header that git looks into: a signature, or for the lines a tag.
@@ -58,7 +59,7 @@ pub fn is_sealed(raw: [u8], lines: bool) -> bool {
 
 /// `lines` and `fields`: what the format shows of signatures.
 pub fn Sealer.new(c: Config, k: Colours, lines: bool, fields: bool) -> Sealer needs { std.sys.Env } {
-    let s = Sealer { lines, fields, coloured: k.are_on(), good: k.frag.clone(), bad: k.blank.clone(), program: "gpg", signers: "", ssh: true, folder: env_or_empty("TMPDIR"), ready: [], step: 1 }
+    let s = Sealer { lines, fields, coloured: k.are_on(), good: k.frag.clone(), bad: k.blank.clone(), program: "gpg", signers: "", ssh: true, folder: env_or_empty("TMPDIR"), ready: [], step: 1, cores: 1 }
     let english = DateLocale.Messages.is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), "", env_or_empty("LANG"), env_or_empty("LANGUAGE"))
     let home = env_or_empty("GNUPGHOME")
     // git reads all of these when it comes to the first signature, and stops at one that it does not know.
@@ -357,7 +358,7 @@ priv fn time_for_ssh(raw: [u8]) -> str needs { std.sys.Clock } {
 
 /// The signature of the first of these commits. Some of those behind it are looked into as well: with more and more cores, as long as
 /// somebody goes on to read.
-pub fn Sealer.take(mut s: Sealer, place: Place, st: Store, h: History, hits: [u32], cores: u64) -> Seal needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+pub fn Sealer.take(mut s: Sealer, place: Place, st: Store, h: History, hits: [u32]) -> Seal needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let me = own_oid(h.commits.id(hits[0].to_u64()))
     if s.ready.find_index({ x => std.bytes.eq(x.0, me) }) is .Some(i) { let (_, seal) = s.ready.remove(i) ?? (me, Seal.none()); return move seal }
     s.ready.clear()
@@ -380,7 +381,8 @@ pub fn Sealer.take(mut s: Sealer, place: Place, st: Store, h: History, hits: [u3
         if shy || raws.len() == s.step { break }
     }
     let n = raws.len()
-    let few = std.num.min(n, cores)
+    if n > 1 && s.cores == 1 { s.cores = std.tasks.Tasks.width() }
+    let few = std.num.min(n, s.cores)
     let next = std.sync.Atomic.new(0u64)
     let view = s
     let parts: Vec<Vec<(u64, Result<Seal, Handoff>)>> = std.tasks.run_workers(few) { _ =>
@@ -402,6 +404,6 @@ pub fn Sealer.take(mut s: Sealer, place: Place, st: Store, h: History, hits: [u3
         }
     } }
     // The first one alone: where gpg has to make its files, it says so once.
-    s.step = std.num.min(std.num.max(s.step * 2, cores * 2), 64)
+    s.step = std.num.min(std.num.max(s.step * 2, 8), 64)
     match move first { .Some(x) => move x, .None => fail Handoff { why: "a signature is not there" } }
 }
