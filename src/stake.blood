@@ -219,3 +219,32 @@ pub fn Stake.ask(st: Store, weight: Option<Weight>, all: bool, wanted: u64, limi
         } else { Stake { base: packs / 16, most: packs / 2 + st.sizes.bet, gap: std.num.min(packs / 200, st.sizes.bet) } },
     }
 }
+
+/// Where there is no index, or one that lacks many of the commits, the other way first lists the whole history, and nothing is found in that time.
+/// git goes on finding, so this look does not give up before it is so far ahead of git that it is still ahead after that. On all cores it is
+/// five times as fast as git or more, and on a single one not much faster, but then the other way takes longer as well.
+pub fn Known.head_start(mut k: Known, mut store: IndexFiles, st: Store, mut r: Reader, question: Question, slow: bool) -> u64 needs { std.sys.Fs } {
+    if store.is_there() && !k.slight {
+        let n = k.count_missing(mut store, st, mut r, question)
+        if n < MANY_MISSING { return n * EACH_MISSING }
+    }
+    st.objects() * (if slow { HEAD_START } else { HEAD_START / 3 })
+}
+
+/// How many commits behind those that the question begins with are not in the index, as far as `MANY_MISSING`.
+pub fn Known.count_missing(mut k: Known, mut store: IndexFiles, st: Store, mut r: Reader, question: Question) -> u64 needs { std.sys.Fs } {
+    if k.missing is .Some(n) { return n }
+    store.open(st.sizes)
+    let n = store.missing(st.sizes, st, mut r, question.tip_ids, question.tip_flags, MANY_MISSING)
+    k.missing = .Some(n)
+    n
+}
+
+/// For each object in the packs, in bytes unpacked.
+const HEAD_START: u64 = 700
+
+/// When more than that are missing all commits in the packs are read.
+pub const MANY_MISSING: u64 = 512
+
+/// For one commit that is missing: a fifth of what it takes to read and to search it.
+const EACH_MISSING: u64 = 30_000

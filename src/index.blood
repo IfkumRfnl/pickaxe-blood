@@ -154,11 +154,13 @@ pub linear struct IndexFiles {
     opened: bool
     names: Vec<str>
     maps: Vec<std.ReadMap>
+    /// Who writes down what a search finds out.
+    scribe: Scribe
 }
 
-pub fn IndexFiles.new(home: str, repo: Repo) -> IndexFiles {
+pub fn IndexFiles.new(home: str, repo: Repo, scribe: Scribe) -> IndexFiles {
     let real = repo.common_dir == repo.git_dir && repo.seen.any { x => x.0 == repo.git_dir && (x.1.kind is .Dir) }
-    IndexFiles { home: home.clone(), dir: "", common_dir: repo.common_dir.clone(), real, head: .None, opened: false, names: [], maps: Vec.new_linear<std.ReadMap>() }
+    IndexFiles { home: home.clone(), dir: "", common_dir: repo.common_dir.clone(), real, head: .None, opened: false, names: [], maps: Vec.new_linear<std.ReadMap>(), scribe }
 }
 
 /// Works out the folder: one for all worktrees of a repository.
@@ -177,6 +179,9 @@ pub fn IndexFiles.is_there(mut s: IndexFiles) -> bool needs { std.sys.Fs } {
     if s.head is .Some(d) { d.len() > 0 } else { false }
 }
 
+/// Forgets that there was none.
+pub fn IndexFiles.look_again(mut s: IndexFiles) { if !s.opened { s.head = .None } }
+
 /// Maps its files.
 pub fn IndexFiles.open(mut s: IndexFiles, z: Sizes) needs { std.sys.Fs } {
     if s.opened || !s.is_there() { return }
@@ -191,7 +196,7 @@ pub fn IndexFiles.forget(s: IndexFiles) needs { std.sys.Fs } { if !s.dir.is_empt
 
 /// The same index for somebody else, with nothing opened.
 pub fn IndexFiles.twin(s: IndexFiles) -> IndexFiles {
-    IndexFiles { home: s.home.clone(), dir: s.dir.clone(), common_dir: s.common_dir.clone(), real: s.real, head: s.head.clone(), opened: false, names: [], maps: Vec.new_linear<std.ReadMap>() }
+    IndexFiles { home: s.home.clone(), dir: s.dir.clone(), common_dir: s.common_dir.clone(), real: s.real, head: s.head.clone(), opened: false, names: [], maps: Vec.new_linear<std.ReadMap>(), scribe: s.scribe }
 }
 
 pub fn IndexFiles.release(move s: IndexFiles) {
@@ -561,6 +566,54 @@ pub fn Index.weigh(dir: str, sizes: Sizes, names: [str], files: [[u8]], texts: [
     .Some(Weight { some, total: all[0] + all[1], tables, commits, gaps: if limited { x.gaps() } else { 0 }, part: std.num.clamp(few[most] / 1024 * 100 / (seen[most] / 1024 + 1), 1, 100) })
 }
 
+/// A commit's place in the slots that a segment has for its own, or `NONE`. Only how long somebody tries another way depends on it, so nothing is checked.
+priv fn slot_with(slots: [u8], ids: [u8], oid: [u8]) -> bool {
+    let size = slots.len() / 4
+    if size == 0 { return false }
+    let i = slot_of(std.bytes.load_u32_le(oid, 4).to_u64(), size)
+    for _ in 0..size {
+        let t = nth(slots, i).to_u64()
+        if t == 0 || t > ids.len() / 20 { return false }
+        if same_oid(ids, (t - 1) * 20, oid, 0) { return true }
+        i += 1
+        if i == size { i = 0 }
+    }
+    false
+}
+
+/// How many commits behind these the index does not have, as far as `most`. `flags`: those that are excluded do not count.
+pub fn IndexFiles.missing(s: IndexFiles, z: Sizes, st: Store, mut r: Reader, tips: [u8], flags: [u8], most: u64) -> u64 needs { std.sys.Fs } {
+    let x = Index.none(s.dir, z)
+    if s.names.len() == 0 || !x.open_all(s.names, [m.view_of() for m in s.maps]) { return 0 }
+    let (ids, slots) = (x.segments[0].section(S_COMMITS), x.segments[0].section(S_COMMIT_SLOTS))
+    let others: Option<Oids> = .None
+    let met = Oids.new()
+    let todo: Vec<u8> = []
+    for i in 0..flags.len() { if (flags[i] & UNINTERESTING) == 0 { todo.push_bytes(tips[i * 20..i * 20 + 20]) } }
+    while todo.len() > 0 && met.len() < most {
+        let oid = own_oid(todo[todo.len() - 20..])
+        todo.truncate(todo.len() - 20)
+        if slot_with(slots, ids, oid) || met.find(oid, 0) != NONE { continue }
+        if others is .None {
+            let more = Oids.new()
+            for k in 1..x.segments.len() { more.raw.push_bytes(x.segments[k].section(S_COMMITS)) }
+            more.raw.truncate(more.raw.len() / 20 * 20)
+            more.stale = true
+            more.ready()
+            others = .Some(move more)
+        }
+        if others is .Some(o) { if o.find(oid, 0) != NONE { continue } }
+        let _ = met.add(oid, 0)
+        r.tidy()
+        let links: Vec<u8> = []
+        let read = try { let slot = r.load_oid(st, oid)?; let _ = commit_links(st, oid, r.data[slot], mut links)?; true } catch { Handoff { .. } => false }
+        if !read { break }
+        todo.push_bytes(links[20..])
+    }
+    r.tidy()
+    met.len()
+}
+
 /// How many commits have no list of files.
 priv fn Index.gaps(x: Index) -> u64 {
     let sum: u64 = 0
@@ -897,7 +950,7 @@ pub fn trim_home(home: str, mine: str, limit: u64) needs { std.sys.Fs } {
     for s in sizes {
         if total <= limit { break }
         for f in std.sys.Fs.list(s.2) ?? [] {
-            if f.name == "head" || f.name == "converted" || f.name.ends_with(".segment") || f.name.ends_with(".part") { std.sys.Fs.remove("${s.2}/${f.name}") ?? () }
+            if f.name == "head" || f.name == "converted" || f.name == TALLY || f.name == LOCK || f.name.ends_with(".segment") || f.name.ends_with(".part") { std.sys.Fs.remove("${s.2}/${f.name}") ?? () }
         }
         std.sys.Fs.remove(s.2) ?? ()
         total -= s.1

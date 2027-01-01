@@ -43,9 +43,9 @@ priv fn Apart.job(p: Apart, k: u64) -> Job {
 /// How many commits it has compared under the path limits, how many hits it has met, and how much it has unpacked for that.
 /// `weight`: what the index has said about the text, and `weighed`: the direct way has been given up because the index is the
 /// shorter one. `converted`: the texts of converted files that it has met.
-pub struct Known { ids: Oids, got: Vec<u8>, painted: Vec<([u8; 20], Painted)>, compared: u64, hits: u64, spent: u64, weight: Option<Weight>, slight: bool, weighed: bool, converted: Converted }
+pub struct Known { ids: Oids, got: Vec<u8>, painted: Vec<([u8; 20], Painted)>, compared: u64, hits: u64, spent: u64, weight: Option<Weight>, slight: bool, weighed: bool, converted: Converted, missing: Option<u64> }
 
-pub fn Known.new() -> Known { Known { ids: Oids.new(), got: [], painted: [], compared: 0, hits: 0, spent: 0, weight: .None, slight: false, weighed: false, converted: Converted.new() } }
+pub fn Known.new() -> Known { Known { ids: Oids.new(), got: [], painted: [], compared: 0, hits: 0, spent: 0, weight: .None, slight: false, weighed: false, converted: Converted.new(), missing: .None } }
 
 /// The files of a hit that was printed.
 pub fn Known.picture(k: Known, id: [u8]) -> Option<Painted> {
@@ -130,6 +130,11 @@ struct Newest {
     /// Since when the front has not moved, and when somebody last checked that anybody is listening.
     waits_since: u64
     asked_at: u64
+    /// The folder of an index that somebody is writing. This look goes on alone until it is there, so that the other one gets on. When it has last been looked for,
+    /// and how often.
+    awaits: str
+    looked_at: u64
+    looks: u64
 }
 
 /// How a step ended: nothing to tell yet, commits in front are settled, or it is not worth it any longer.
@@ -462,6 +467,11 @@ priv fn Newest.take_job(mut l: Newest, crew: Crew) -> Option<Job> {
 priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stake: Stake, limit: u64, found: u64, wanted: u64, skip: i64) -> Step needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let now = std.sys.Clock.now()
     if now - l.asked_at > 1_000_000 { l.asked_at = now; st.is_heard()? }
+    if !l.awaits.is_empty() && now - l.looked_at > 2_000_000 {
+        l.looked_at = now
+        l.looks += 1
+        if path_exists("${l.awaits}/head") || (l.looks % 16 == 0 && !is_at_work(l.awaits)) { return .GivesUp }
+    }
     l.take_notes(crew, st.sizes)
     let need = limit - found
     let from = l.front.at
@@ -548,14 +558,13 @@ priv fn may_look(q: Query, question: Question, way: str) -> bool {
 pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut store: IndexFiles, graph: [GraphLayer], goes_on: bool, mut r: Reader, mut sink: Sink, mut known: Known, mut shows: Shows) -> Looked
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let way = std.sys.Env.var("PICKAXE_WAY") ?? ""
-    if !may_look(q, question, way) { return .Nothing }
+    if store.scribe == .Keeper || !may_look(q, question, way) { return .Nothing }
     if q.max_count < 0 && (way != "" || (!q.git_does.is_empty() && !is_whole(q, question))) { return .Nothing }
     // When all hits are wanted the other way begins with the newest commits as well, if there is an index. A glance has the first hit of a
     // common text before that, but not that of a rare one, and not where there are many ends of branches to read for it.
     if q.max_count < 0 && question.limits.is_empty() && !question.is_stretch() && question.sieve is .None && st.packed() < st.sizes.vast && store.is_there() {
-        if question.tip_flags.len() > 100 && graph.len() == 0 { return .Nothing }
         let weight = known.weigh(mut store, make_probe(q, st.sizes)?, false, false, st.sizes)
-        if !known.slight { if weight is .Some(w) { if w.some < w.total / 2 { return .Nothing } } else { return .Nothing } }
+        if !known.slight && known.count_missing(mut store, st, mut r, question) < MANY_MISSING { if question.tip_flags.len() > 100 && graph.len() == 0 { return .Nothing }; if weight is .Some(w) { if w.some < w.total / 2 { return .Nothing } } else { return .Nothing } }
     }
     // A filter for messages and paths, and no graph: each commit has to be read, one after the other, and then the index would have to do the same
     // with the files of all merges. The direct way does both at once.
@@ -605,7 +614,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let l = Newest {
         commits: move commits, walk: move walk, options: o, queue: [], places: [], ranks: [], walked: false, cut_short: false, chunk: if question.limits.is_empty() { 8 } else { 1 }, refusal: .None, passed: 0, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
         front: Front { state: [], at: 0, hits: 0 }, told: 0, waiting: 0, hits: [], looker: move looker,
-        sent: 0, tried: [], hefts: [], shown: [], elsewhere: std.u64.MAX, sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0,
+        sent: 0, tried: [], hefts: [], shown: [], elsewhere: std.u64.MAX, sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0, awaits: "", looked_at: 0, looks: 0,
     }
     let shower: Option<Shower> = .None
     // Without a limit the reader may still want no more than a few: `| head`.
@@ -662,7 +671,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         if goes_on { if Budget.of(way, false, known.slight, mut store) is .Some(b) { within = files_within(mut r, st, l.commits, tips, question.limits, b.files)? } }
         let narrow = within is .Some(_)
         if weight is .Some(w) { l.elsewhere = w.worth() / 100 * st.sizes.price }
-        stake = if narrow { Stake.narrow(l.work(), graph.len() == 0, weight, st.packed(), st.sizes) } else { Stake.ask(st, weight, endless, wanted, !question.limits.is_empty() || (endless && question.sieve is .Some(_)), graph.len() == 0, !store.home.is_empty()) }
+        stake = if narrow { Stake.narrow(l.work(), graph.len() == 0, weight, st.packed(), st.sizes) } else { Stake.ask(st, weight, endless, wanted, !question.limits.is_empty() || (endless && question.sieve is .Some(_)), graph.len() == 0, store.keeps()) }
         // How much more the rest is likely to cost can be told from the hits so far, unless a filter for messages leaves some of them out.
         // Under paths that goes for a history without a graph alone. With one the direct way is weighed against the index all the time, and so it
         // is when the index has no files of merges yet. To read those takes it longer than most such searches.
@@ -681,7 +690,11 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
             let soon = w.price_of_batches() < st.sizes.soon && !q.shape.patch
             stake = Stake { base: if w.some >= w.total / 2 && !soon { l.work() + std.num.min(some, there / 6) } else { 0 }, most: 0, gap: 0 }
         } }
+        // The other way may have a lot to do before it finds anything. git does not wait for that.
+        let far = if question.limits.is_empty() { known.head_start(mut store, st, mut r, question, graph.len() == 0) } else { 0 }
+        if far > 0 { stake = stake.at_least(l.work() + far) }
         asked = true
+        if weight is .None && question.limits.is_empty() && store.is_being_written() { l.awaits = store.dir.clone(); stake = Stake { base: std.u64.MAX / 4, most: 0, gap: 0 }; break }
         // A stretch of the history whose commits are compared for less than the index costs. Where something is excluded, all of them are
         // known as soon as the first is.
         if stretch && !narrow && (endless || question.limits.is_empty()) {
@@ -725,8 +738,8 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     if !later && l.waiting == 0 && stake.now(l.found(finder, shower), wanted) <= l.work() { l.stuck = true }
     // With an index the other way takes over soon. All hits of -G take it several times as long as those of -S, so there
     // the look may go on for longer. And the direct way is quicker at many hits than this one.
-    let most_hits: u64 = if !endless || short { std.u64.MAX } else if !question.limits.is_empty() { ENDLESS / 4 } else if store.home.is_empty() { std.u64.MAX } else if q.look == .Lines { ENDLESS + 10 } else { ENDLESS / 2 }
-    let most_helpers = std.tasks.Tasks.width() - 1
+    let most_hits: u64 = if !endless || short { std.u64.MAX } else if !question.limits.is_empty() { ENDLESS / 4 } else if !store.keeps() { std.u64.MAX } else if q.look == .Lines { ENDLESS + 10 } else { ENDLESS / 2 }
+    let most_helpers = if l.awaits.is_empty() { std.tasks.Tasks.width() - 1 } else { 0 }
     // Where filters leave few commits to compare, what is done for them hangs together: one tree is unpacked from the one before. Others
     // would have to unpack the same again, and slow this one down, until there is a lot to do.
     let least = if within is .Some(_) && l.commits.filter is .Some(_) { 0 } else { std.num.min(most_helpers, 2) }
@@ -750,9 +763,10 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
             .Through => { crew.send_home(st); if l.end(false, q, question, style, place, st, names, from, finder, shower, mut shows, mut r, mut sink, mut watch)? is .Some(code) { return .Done { code } }; break },
         }
     }
+    if !l.awaits.is_empty() { store.look_again() }
     // With an index the search that follows writes down what it finds out, so it looks at everything itself. The direct way
     // writes nothing.
-    if store.home.is_empty() || goes_on { for i in 0..l.queue.len() { let s = l.front.state[i]; if s == MISS || s == HIT { known.note(l.commits.id(l.queue[i].to_u64()), s) } } }
+    if goes_on || !store.keeps() { for i in 0..l.queue.len() { let s = l.front.state[i]; if s == MISS || s == HIT { known.note(l.commits.id(l.queue[i].to_u64()), s) } } }
     if shower is .Some(s) { known.painted = s.past.clone() }
     known.compared = l.commits.compared
     std.mem.swap(mut known.converted, mut finder.case.converted)

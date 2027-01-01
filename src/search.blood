@@ -134,6 +134,8 @@ pub struct Sink {
     needed: u64
     /// For `--exit-code`.
     told: Told = Told {}
+    /// Much was found out that the index lacks, and nobody has written it down.
+    owes: bool = false
 }
 
 /// How many hits have been printed, the last of them, and the last commit that git would have looked at if they are not enough.
@@ -424,6 +426,9 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let read: Vec<u32> = []
     for i in 0..passed.len() / 20 { let c = h.commits.find(passed, i * 20); if c != NONE { read.push(c) } }
     let (ranks, authors) = h.numbers_for(mut walk, st, place.config, workers)?
+    // One that speaks for a few commits only gets the others from a process that does nothing else.
+    let writes = store.writes(st, h.len(), if known.slight { 0 } else { index.have.commits })
+    sink.owes = !writes
     let trail = Trail.new(DrawingStyle.of(q, place.config)?)
     let looked: Vec<u32> = []
     let flags: Vec<u8> = []
@@ -481,7 +486,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     // every commit looked at and otherwise only those shown.
     // The filter for messages comes before that. Without an index only what it leaves has to be searched. With one nearly everything is
     // known by the time the hits are, and there are fewer of those to ask about.
-    if sieve is .Some(s) { if store.home.is_empty() || q.skip > 0 || (q.reverse && q.max_count >= 0) {
+    if sieve is .Some(s) { if (!writes && index.have.commits == 0) || q.skip > 0 || (q.reverse && q.max_count >= 0) {
         looked = s.choose(st, h, looked, workers)?
         sieve = .None
         watch.lap("messages")
@@ -515,7 +520,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         s.trail = move trail
         shower = .Some(move s)
     }
-    let finder = Finder.new(q, place, move records, near, st.sizes, if store.home.is_empty() { "" } else { store.dir }, !store.home.is_empty())?
+    let finder = Finder.new(q, place, move records, near, st.sizes, if store.home.is_empty() { "" } else { store.dir }, writes)?
     std.mem.swap(mut finder.case.converted, mut known.converted)
     finder.known = move known
     finder.sieve = move sieve
@@ -526,11 +531,13 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let searched = try finder.go(mut h, mut index, st, q, place, limits, commits, workers, mut shower, mut r, mut sink, mut hits, mut watch)
     if searched is .Err(e) { finder.writer.drop_file(); fail e }
     let news = h.len() > index.have.commits || h.fresh.len() > 0 || finder.case.records.fresh.len() > 0
-    if news && !store.home.is_empty() {
+    if news && writes {
+        if store.scribe == .Keeper { h.need_pairs(st, [c.to_u32() for c in 0..h.len()], near, workers)? }
         let limit = st.sizes.limit
         let room = Room { limit, wanted: st.packed() / 100 * st.sizes.room }
         index.save(mut h, mut finder.case.records, mut finder.writer, finder.keep, room, workers)
         trim_home(store.home, store.dir, limit)
+        store.is_settled()
         watch.lap("saving")
     }
     finder.cut(q, mut hits)

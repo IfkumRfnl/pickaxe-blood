@@ -1,0 +1,141 @@
+/// An index takes longer to write than the answer that somebody waits for. So nobody waits for it: a search answers without one, and then
+/// starts this program once more, which writes it in the background. git does the same with `git gc --auto`.
+///
+/// Not every search is worth an index. What searches have taken without one is added up in a file, and when that is about as much as it
+/// costs, it is time. The same file says that somebody is at it.
+namespace pickaxe
+
+/// Who writes down what a search finds out: nobody else, or another process later on, unless it is next to nothing. Or this one is that process,
+/// and has nothing else to do.
+@derive(Copy, std.Eq)
+pub enum Scribe { Itself, Another, Keeper }
+
+/// The first argument of a process that has nothing else to do. The others say what was asked.
+pub const KEEPER: str = "--write-index"
+
+/// The file in the folder of an index.
+pub const TALLY: str = "later"
+
+/// What it holds while somebody writes an index. Whoever that is holds a lock on another file as well, which the system lets go when it ends.
+const AT_IT: str = "at it"
+pub const LOCK: str = "lock"
+
+/// With less than that many parts of what an index costs a search is not worth a note.
+const HARDLY: u64 = 50
+
+/// What the environment says. `PICKAXE_BACKGROUND=0` keeps everything in this process, and `wait` is for tests: the search ends when the index is there.
+pub fn Scribe.read() -> Scribe needs { std.sys.Env } {
+    if background() == "0" || std.sys.Env.var("PICKAXE_WAY") == .Some("index") { .Itself } else { .Another }
+}
+
+priv fn background() -> str needs { std.sys.Env } { std.sys.Env.var("PICKAXE_BACKGROUND") ?? "" }
+
+/// Whether this search may have to write down all that it finds out. Where there is no index yet another process does that, and a search that
+/// leaves nothing behind need not look a second time at what it has seen.
+pub fn IndexFiles.keeps(mut s: IndexFiles) -> bool needs { std.sys.Fs } { !s.home.is_empty() && (s.scribe != .Another || s.is_there()) }
+
+/// The same once it is known how many commits there are, and how many of them the index has. A few are written down at once: to start a
+/// process takes longer.
+pub fn IndexFiles.writes(s: IndexFiles, st: Store, all: u64, have: u64) -> bool {
+    !s.home.is_empty() && (s.scribe != .Another || (have > 0 && st.packed() / std.num.max(all, 1) * (all - std.num.min(have, all)) <= AT_ONCE))
+}
+
+/// So many bytes of packs are in an index after one or two milliseconds.
+const AT_ONCE: u64 = 200_000
+
+/// At the end of a search that has left nothing behind. `packed`: how many bytes there are in packs. `since`: when it began. `lacks`: there is an
+/// index, but much is missing in it. Starts whoever writes one, if that is worth it by now.
+pub fn IndexFiles.settle_up(mut s: IndexFiles, packed: u64, age: u64, since: u64, lacks: bool, args: [str]) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    if s.home.is_empty() || s.scribe != .Another { return }
+    // To write one takes a nanosecond for each byte of the packs at the very least, and up to thirty.
+    let price = std.num.max(packed, 1_000_000)
+    let spent = std.perf.now_ns() - since
+    if spent < price / HARDLY || (!lacks && s.is_there()) { return }
+    s.find()
+    let file = "${s.dir}/$TALLY"
+    let waits = background() == "wait"
+    if !waits {
+        if (try std.sys.Fs.stat_os(std.path.OsPath.from_str(file))) is .Ok(there) {
+            let said = lossy(read_file(file) ?? [])
+            if said == AT_IT {
+                // If that one is gone without an index, the next one shall not be gone as soon.
+                if std.sys.Clock.wall().ns - there.modified.ns < age.to_i64() * 1_000_000_000 { return }
+            } else { spent += std.num.parse_u64(said) ?? 0 }
+        }
+        let is_time = lacks || spent >= price
+        std.sys.Fs.make_dir_all(s.dir) ?? ()
+        // Without this note the next search would do the same again.
+        if (try place_file(s.dir, TALLY, if is_time { AT_IT.clone() } else { "$spent" })) is .Err(_) { return }
+        if !is_time { return }
+    }
+    let Ok(me) = try std.sys.Process.self_path() else { return }
+    let cmd = std.sys.command(me)
+    std.sys.arg(mut cmd, KEEPER)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: !waits }
+    match try std.sys.spawn_io(cmd, options) {
+        .Ok(child) => {
+            if waits { let _ = try std.sys.IoChild.close(move child); return }
+            if std.sys.IoChild.detach(move child) is .Err(e) { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child) }
+        },
+        .Err(_) => {},
+    }
+}
+
+/// Whether somebody is writing the index right now.
+pub fn IndexFiles.is_being_written(mut s: IndexFiles) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if s.home.is_empty() || s.scribe != .Another || s.is_there() { return false }
+    s.find()
+    is_at_work(s.dir)
+}
+
+/// The same for the folder of an index.
+pub fn is_at_work(dir: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if take_lock(dir, .SharedNonBlocking, false) is .Some(x) { let (fd, taken) = move x; std.sys.Fs.close_quiet(move fd); if !taken { return true } }
+    // It takes some milliseconds to get there.
+    let begun = try { std.sys.Fs.stat_os(std.path.OsPath.from_str("$dir/$TALLY"))?.modified.ns } catch { std.sys.IoError { .. } => return false }
+    std.sys.Clock.wall().ns - begun < 100_000_000 && lossy(read_file("$dir/$TALLY") ?? []) == AT_IT
+}
+
+/// Opens the file with the lock, and says whether that was to be had.
+priv fn take_lock(dir: str, how: std.os.FlockMode, makes: bool) -> Option<(std.os.Fd, bool)> needs { std.sys.Fs } {
+    let fd = try { std.sys.Fs.open("$dir/$LOCK", if makes { .ReadWriteCreate } else { .Read })? } catch { std.sys.IoError { .. } => return .None }
+    let taken = try { std.sys.Fs.lock(fd, how)?; true } catch { std.sys.IoError { .. } => false }
+    .Some((move fd, taken))
+}
+
+/// Takes the lock for as long as this process lives. `.None` when somebody else has it.
+pub fn IndexFiles.begin_writing(mut s: IndexFiles) -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Clock } {
+    if s.home.is_empty() { return .None }
+    s.find()
+    std.sys.Fs.make_dir_all(s.dir) ?? ()
+    for _ in 0..20 {
+        let .Some(x) = take_lock(s.dir, .ExclusiveNonBlocking, true) else { return .None }
+        let (fd, taken) = move x
+        if taken { return .Some(move fd) }
+        std.sys.Fs.close_quiet(move fd)
+        // Somebody may just have asked whether it is taken.
+        std.sys.Clock.sleep(std.time.nanos(500_000))
+    }
+    .None
+}
+
+/// What a keeper looks for: a word that nobody has written.
+pub fn Query.nothing(q: Query) -> Query fails { Handoff } {
+    let style = try { Style.new(PrettyConfig {})? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }
+    let own = Query.parse(["-Szzqqxjkw!vvzzq~jjxqz"], mut style, Shape.new(Config.none())?)?
+    own.textconv = q.textconv
+    own
+}
+
+/// Where it looks: all commits behind those that the question begins with, and all that can be known of them, whatever it was about.
+pub fn Question.of_all(move x: Question) -> Question {
+    let ids: Vec<u8> = []
+    for i in 0..x.tip_flags.len() { if (x.tip_flags[i] & UNINTERESTING) == 0 { ids.push_bytes(x.tip_ids[i * 20..i * 20 + 20]) } }
+    let n = ids.len() / 20
+    let Question { refs, passed, notes, .. } = move x
+    Question { refs: move refs, tip_ids: move ids, tip_flags: Vec.filled(n, 0), passed: move passed, notes: move notes, names: [], limits: PathSpec.none(), walk: WalkOptions {}, scope: PathSpec.none(), sieve: .None }
+}
+
+/// There is an index now, so nobody has to count any more.
+pub fn IndexFiles.is_settled(s: IndexFiles) needs { std.sys.Fs } { std.sys.Fs.remove("${s.dir}/$TALLY") ?? () }

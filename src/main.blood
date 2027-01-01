@@ -165,8 +165,9 @@ priv fn refuse_arguments(args: [str]) fails { Handoff } {
 }
 
 /// Everything up to the search itself. `screen`: the terminal, if the answer goes to one.
-priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<view Screen>) -> u8
+priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<view Screen>, scribe: Scribe) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
+    let since = std.perf.now_ns()
     let watch = Stopwatch.start()
     let o = Opening.read(args)
     if !o.other.is_empty() { fail Handoff { why: "${o.other} stands before log" } }
@@ -219,7 +220,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
 
     let dirs = object_dirs(place.repo)?
     // An index knows commits by what they say, and where a shallow clone ends they say too much.
-    let store = IndexFiles.new(if place.repo.has("shallow") { "" } else { home }, place.repo)
+    let store = IndexFiles.new(if place.repo.has("shallow") { "" } else { home }, place.repo, scribe)
     let sizes = Sizes.read()
     let maps = Vec.new_linear<std.ReadMap>()
     let names: Vec<str> = []
@@ -227,23 +228,36 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
     let signals = std.sync.Shared.new(Signals.new())
     // To ask how many cores there are takes a quarter of a millisecond on Linux, where a container may have a say in it.
     let shows = Shows.new(if q.git_does.is_empty() { 1 } else { std.tasks.Tasks.width() })
+    let packed: u64 = 0
+    let locks = Vec.new_linear<std.os.Fd>()
     let answer: Result<u8, Handoff> = try {
         open_packs(mut dirs, mut maps, mut names, mut from)?
         let packs: Vec<PackView> = []
         for k in 0..names.len() { packs.push(PackView.open(maps[k * 2].view_of(), maps[k * 2 + 1].view_of())?) }
         let st = Store.new(move packs, dirs, sizes, signals)
+        packed = st.packed()
+        // There the index takes so long to write that the next search would mostly come before it is there. So this one does it, and the next one
+        // is quick.
+        if scribe == .Another && packed >= sizes.vast { store.scribe = .Itself }
         let r = Reader.new(sizes.reader(16_000_000))
         watch.lap("packs")
         let question = Question.read(mut q, place, st, mut r)?
         question.listen(q, style, place, st, mut r)?
+        // To print for somebody who is gone must not end this process before it has said what is still to be done.
+        if store.scribe == .Another && !store.home.is_empty() { sink.wary = true }
         let known = Known.new()
+        if scribe == .Keeper { question = question.of_all(); q = Query.nothing(q)? }
         if run_direct(false, q, question, style, place, st, names, from, mut store, mut r, mut sink, mut known, mut shows)? is .Some(code) { .Ok(code) } else {
             store.find()
+            if scribe == .Keeper { match store.begin_writing() { .Some(f) => locks.push_linear(move f), .None => fail Handoff { why: "somebody else writes this index" } } }
             if !fresh_index { store.open(sizes) }
             let files = [store.maps[k].view_of() for k in 0..(if fresh_index { 0 } else { store.names.len() })]
             .Ok(run_search(q, move question, style, place, st, names, from, store, files, mut r, mut sink, move known, mut shows)?)
         }
     } catch { e => .Err(e) }
+    Vec.drain_with(move locks) { move f => std.sys.Fs.close_quiet(move f) }
+    let over = match answer { .Ok(_) => true, .Err(e) => e.why == HALTED }
+    if over { store.settle_up(packed, sizes.age, since, sink.owes, args) }
     // Hits are printed already, so git has to end this answer. Without this it would have to end the next ones as well.
     if answer is .Err(e) { if e.why == INDEX_DAMAGED && sink.started { store.forget() } }
     Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
@@ -253,15 +267,25 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
     match answer { .Ok(code) => if q.shape.more.says && code == 0 { sink.told.exit_code(q.max_count) } else { code }, .Err(e) => fail e }
 }
 
+/// Writes the index and says nothing. `args`: what was asked when it was missing.
+priv fn write_index_for(args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } {
+    let sink = Sink.new()
+    let first = try search(args, false, mut sink, .None, .Keeper)
+    if first is .Err(e) { if e.why == INDEX_DAMAGED { first = try search(args, true, mut sink, .None, .Keeper) } }
+    if first is .Ok(_) { 0 } else { 1 }
+}
+
 /// Answers, or says why git has to. Then nothing has been printed.
 pub fn respond(args: [str], screen: Option<view Screen>) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let sink = Sink.new()
-    let first = try search(args, false, mut sink, screen)
+    let scribe = Scribe.read()
+    let first = try search(args, false, mut sink, screen, scribe)
     if first is .Err(e) { if (e.why == INDEX_DAMAGED || e.why == OBJECT_MISSING) && !sink.started {
         // What git has shown of the first hits may wait there to be printed.
         sink.start_over()
-        first = try search(args, true, mut sink, screen)
+        first = try search(args, true, mut sink, screen, scribe)
     } }
     // Whoever was reading has had enough.
     if first is .Err(e) { if e.why == HALTED { sink.speak(); return sink.failed } }
@@ -274,6 +298,7 @@ pub fn respond(args: [str], screen: Option<view Screen>) -> u8
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, std.sys.Threads.Live } {
+        if std.sys.Env.arg(0) == .Some(KEEPER) { return write_index_for(std.os.args()[1..]) }
         if on_terminal() { return run_on_terminal(std.os.args(), std.os.args_bytes()) }
         try { respond(std.os.args(), .None)? } catch {
             Handoff { why } => if std.sys.Env.var("PICKAXE_NO_GIT") is .Some(_) { say_why(why) } else { run_git(std.os.args_bytes()) },
