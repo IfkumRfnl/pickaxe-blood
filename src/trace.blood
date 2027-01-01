@@ -205,7 +205,7 @@ priv fn Trace.look(mut t: Trace, st: Store, mut r: Reader, x: Pair, set: u64, ne
         let c = x.commit.to_u64()
         let n = x.n.to_u64()
         let filter = t.sets[set].filter.clone()
-        if t.reads && ahead > 64 { t.commits.hire(std.tasks.Tasks.width()); t.reads = t.commits.read_on(c, ahead * 2) }
+        if t.reads && ahead > 64 { t.commits.hire(std.tasks.Tasks.width()); t.reads = t.commits.read_on(c, ahead * 2, true) }
         while list.len() < ahead && n < t.commits.parent_count(c) {
             let .Some(next) = t.commits.next_on_line(t.commits.parent(c, n).to_u64(), filter)? else { break }
             for k in 0..t.commits.parent_count(next) { t.commits.read(t.commits.parent(next, k).to_u64())? }

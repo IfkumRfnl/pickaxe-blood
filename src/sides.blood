@@ -224,7 +224,7 @@ priv fn Fork.simplify_merges(mut f: Fork, mut s: LazyCommits, mut w: Walk, o: Wa
             let got = try f.simplify(mut s, mut w, o, c0, heir)
             if got is .Err(e) { if e.why == READS_ON {
                 // Nothing has changed yet, so it can begin with this one again.
-                f.most = if s.read_on(f.wanted.to_u64(), f.unread * 4) { f.unread * 2 } else { std.u64.MAX }
+                f.most = if s.read_on(f.wanted.to_u64(), f.unread * 4, true) { f.unread * 2 } else { std.u64.MAX }
                 f.make_room(s)
                 continue
             } }

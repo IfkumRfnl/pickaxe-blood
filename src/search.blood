@@ -270,7 +270,7 @@ pub struct Question {
     tip_flags: Vec<u8>
     /// Commits that were read on the way to these, and what some of them hold, see [[Named]].
     passed: Vec<u8>
-    notes: Vec<u8>
+    notes: Notes
     /// What git calls the commits to start from; empty when nobody wants to know.
     names: Vec<str>
     limits: PathSpec
@@ -300,6 +300,7 @@ pub fn Question.listen(mut x: Question, q: Query, mut style: Style, place: Place
     let s = Sieve.new(q.wish, place, move people, style.maps_people(), st.sizes)?
     let faults = s.let_git_read(cache_home() ?? "")?
     if style.finds is .Some(_) { style.know_faults(faults) }
+    x.notes.hear(s)
     x.sieve = .Some(move s)
 }
 
@@ -340,6 +341,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     // Names to commits, and bare words to paths.
     let paths: Vec<str> = q.paths.clone()
     let named = Named.new()
+    named.notes.keeps = !q.wish.is_empty()
     named.keeps_names = q.walk.sources
     // For `-g`: the names of reflogs, as git has them.
     let logs: Vec<LogName> = []

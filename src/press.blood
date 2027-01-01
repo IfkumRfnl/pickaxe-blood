@@ -20,7 +20,8 @@ priv fn weight_of(mut r: Reader, st: Store, s: Shape, lines: bool, x: Row) -> u6
     let known = (x.known & (OLD_COUNTED | NEW_COUNTED)) == (OLD_COUNTED | NEW_COUNTED)
     // One that is no hit is only passed over.
     if !s.all && known && x.old_value == x.new_value && (x.old_value == 0 || !lines) { return 0 }
-    if known && !s.compares() { return 0 }
+    // Nor is one opened to print its name, where it need not be a hit.
+    if (known || s.all) && !s.compares() { return 0 }
     let sum: u64 = 0
     if is_regular(x.old_mode) { sum += r.heft(st, x.old) }
     if is_regular(x.new_mode) { sum += r.heft(st, x.new) }

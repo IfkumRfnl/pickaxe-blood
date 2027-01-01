@@ -15,6 +15,7 @@
 // Each form runs once with both programs. Where git is ahead, or nearly, it runs again, in turns, and the median counts: until the
 // last byte and until the first one. Outputs and exit codes are compared, except where git was stopped because it took far longer.
 // Only what is more than noise is printed: a tenth and a millisecond. With the reason, where the program hands the search to git.
+// A form that makes git stop with an error here, as it names a revision that this repository has not, is no search and does not count.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -153,6 +154,7 @@ const record = json && existsSync(json) ? JSON.parse(readFileSync(json, "utf8"))
 const done = new Set(record.map((r) => `${r.repo} ${r.form}`));
 const began = Date.now();
 let wrong = 0, left = 0;
+const stopped = new Set();
 const other = against ? which(against) : "";
 for (const dir of argv.map((d) => path.resolve(d))) {
   const x = about(dir);
@@ -197,6 +199,7 @@ for (const dir of argv.map((d) => path.resolve(d))) {
     // Whoever takes three times as long has lost, and need not be waited for.
     const limit = Math.max(slowest * 3, 400);
     for (const s of other ? states : [""]) await run(rival, s, limit);
+    if (!other && answer.startsWith("128 ")) { stopped.add(label); record.push({ repo: name, form: label, stops: true }); continue; }
     const key = (s) => (other ? `other${s}` : "git");
     const close = (s) => times["ours" + s].all[0] > times[key(s)].all[0] * 0.9 || times["ours" + s].first[0] > times[key(s)].first[0] * 0.9;
     if (states.some(close)) for (let k = 1; k < rounds; k++) {
@@ -215,7 +218,7 @@ for (const dir of argv.map((d) => path.resolve(d))) {
       record.push(row);
     }
   }
-  if (json) { for (const r of record) if (r.repo === name && !rows.includes(r) && only.test(r.form)) rows.push(r); }
+  if (json) { for (const r of record) if (r.repo === name && r.git && !rows.includes(r) && only.test(r.form)) rows.push(r); }
   const shown = rows.filter((r) => r.behind || all).sort((a, b) => b.ours[0] / b.git[0] - a.ours[0] / a.git[0]);
   const behind = rows.filter((r) => r.behind).length;
   console.log(`\n${path.basename(dir)}: ${other ? "the other" : "git"} is ahead in ${behind} of ${rows.length}   (medium ${x.medium}, rare ${x.rare}, ${x.author}, ${x.quiet}, ${x.file}, ${x.small})`);
@@ -223,5 +226,6 @@ for (const dir of argv.map((d) => path.resolve(d))) {
   if (!keep) rmSync(temp, { recursive: true, force: true });
 }
 if (json) writeFileSync(json, JSON.stringify(record, null, 1));
+if (stopped.size) console.log(`${stopped.size} forms are no search here, as git stops with an error: ${[...stopped].join("; ")}`);
 if (left) console.log(`${left} forms are left: run it again with the same --json FILE`);
 process.exit(wrong ? 1 : 0);

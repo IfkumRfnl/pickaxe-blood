@@ -299,6 +299,12 @@ pub const COUNTS: u8 = 2
 pub const DOUBTED: u8 = 3
 pub const UNREAD: u8 = 4
 
+/// What the filter says of a raw commit.
+pub fn Sieve.verdict(s: Sieve, mut x: SieveScratch, d: [u8]) -> u8 { match s.says(mut x, d) { .Yes => COUNTS, .No => LEFT_OUT, .Unsure => DOUBTED } }
+
+/// Whether only git can tell, of any commit.
+pub fn Sieve.is_foreign(s: Sieve) -> bool { s.foreign }
+
 /// Reads the messages of these commits, 20 bytes each, and appends what is to be said of each.
 pub fn Sieve.hear(s: Sieve, mut x: SieveScratch, mut r: Reader, st: Store, ids: [u8], mut out: Vec<u8>) needs { std.sys.Fs } {
     for i in 0..ids.len() / 20 {
@@ -306,7 +312,7 @@ pub fn Sieve.hear(s: Sieve, mut x: SieveScratch, mut r: Reader, st: Store, ids: 
         match try r.load_oid(st, ids[i * 20..i * 20 + 20]) {
             .Ok(slot) => {
                 if r.kinds[slot] != KIND_COMMIT { out.push(UNREAD) }
-                else { out.push(match s.says(mut x, r.data[slot]) { .Yes => COUNTS, .No => LEFT_OUT, .Unsure => DOUBTED }) }
+                else { out.push(s.verdict(mut x, r.data[slot])) }
             },
             .Err(_) => out.push(UNREAD),
         }
@@ -349,7 +355,7 @@ pub fn Ear.take(mut e: Ear, c: u32, said: u8) { if e.heard(c) == UNHEARD { e.not
 /// Hears a commit that somebody has unpacked for another reason.
 pub fn Ear.listen(mut e: Ear, c: u32, raw: [u8]) {
     if e.sieve.foreign || e.heard(c) != UNHEARD { return }
-    e.note(c, match e.sieve.says(mut e.scratch, raw) { .Yes => COUNTS, .No => LEFT_OUT, .Unsure => DOUBTED })
+    e.note(c, e.sieve.verdict(mut e.scratch, raw))
 }
 
 /// What it costs to find a commit and to unpack it, beside its few bytes.

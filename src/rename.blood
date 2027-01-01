@@ -116,6 +116,14 @@ pub struct RenameScratch {
 
 /// git's HASHBASE: chunk hashes are smaller than this.
 priv const RENAME_HASHES: u64 = 107927
+
+/// A table with a zero for each of them, all of them written. Of one that is only promised to be zero each page would be read here before it is
+/// written, and then the system takes it in twice and stops all other cores for a moment.
+pub fn hash_table() -> Vec<u32> {
+    let t: Vec<u32> = Vec.with_capacity(RENAME_HASHES)
+    for _ in 0..RENAME_HASHES { t.push(0) }
+    t
+}
 priv const RENAME_CANDIDATES: u64 = 4
 /// Marks a base name that several files share.
 priv const RENAME_MANY: u32 = 0xfffffffe
@@ -310,7 +318,7 @@ priv fn rename_reset(mut s: RenameScratch, files: u64) {
         for _ in 0..RENAME_HASHES { s.target.push(0) }
         s.target_file = RENAME_NO_TARGET
     }
-    if s.counts.len() == 0 { for _ in 0..RENAME_HASHES { s.counts.push(0) } }
+    if s.counts.len() == 0 { s.counts = hash_table() }
 }
 
 /// Fills `names` with every base name among the files without a match, and the one deleted and the one added file

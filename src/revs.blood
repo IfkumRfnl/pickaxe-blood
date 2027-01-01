@@ -106,7 +106,7 @@ const PLACES: [str; 6] = ["", "refs/", "refs/tags/", "refs/heads/", "refs/remote
 /// about, look for in the reflog or fail on is a `Handoff`. `passed` gets the commits on the way there:
 /// git has read them, and that shows in histories with odd dates. `notes` gets what is in them, see `LazyCommits.take_notes`. `graph`: the commit-graph, or nothing. `behind`: gets `BEHIND_TAG` if
 /// the name is that of a tag, and 0 if not.
-pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, settings: Config, graph: [GraphLayer], name: str, mut passed: Vec<u8>, mut notes: Vec<u8>, mut behind: u8) -> Vec<u8> needs { std.sys.Fs } fails { Handoff } {
+pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, settings: Config, graph: [GraphLayer], name: str, mut passed: Vec<u8>, mut notes: Notes, mut behind: u8) -> Vec<u8> needs { std.sys.Fs } fails { Handoff } {
     behind = 0
     let cut = name.len()
     for i in 0..name.len() { if name.byte(i) == '^' || name.byte(i) == '~' { cut = i; break } }
@@ -184,7 +184,7 @@ pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, settings: Config, gr
             links.clear()
             let date = commit_links(st, oid, r.data[slot], mut links)?
             // Without a graph the walk needs the same once more.
-            if graph.len() == 0 { note_commit(mut notes, oid, date, UNHEARD, links) }
+            if graph.len() == 0 { notes.add(oid, date, links, r.data[slot]) }
             r.tidy()
             let k: u64 = if op == '^' { n } else { 1 }
             if links.len() < (k + 1) * 20 { fail Handoff { why: "there is no revision $name" } }
