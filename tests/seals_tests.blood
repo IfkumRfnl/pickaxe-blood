@@ -78,7 +78,7 @@ test "seals: a complaint stands where git's output had got to" {
 }
 
 test "seals: when git complains" {
-    let s = Sealer { lines: true, fields: false, coloured: false, good: "", bad: "", program: "gpg", signers: "", ssh: true, folder: "", ready: [], step: 1, cores: 1 }
+    let s = Sealer { lines: true, fields: false, coloured: false, good: "", bad: "", program: "gpg", signers: "", ssh: true, folder: "", home: "", ready: [], step: 1, cores: 1 }
     assert s.when_said(std.bytes.of_str(SIGNED)) == .Started && s.when_said(b"tree 1\ngpgsig -----BEGIN SSH SIGNATURE-----\n x\n\nm\n") == .Before
     assert s.when_said(b"tree 1\nmergetag object 2\n\nm\n") == .Unknown && s.when_said(b"tree 1\ngpgsig x\ngpgsig y\n\nm\n") == .Unknown
     s.signers = "/a"

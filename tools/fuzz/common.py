@@ -209,10 +209,11 @@ def base_env(git, extra=None):
 
 
 class Result:
-    __slots__ = ("code", "out", "err", "gits")
+    __slots__ = ("code", "out", "err", "gits", "halfway")
 
-    def __init__(self, code, out, err, gits=0):
-        self.code, self.out, self.err, self.gits = code, out, err, gits
+    def __init__(self, code, out, err, gits=0, halfway=False):
+        """halfway: a git has answered the whole question again, and what was missing came from that."""
+        self.code, self.out, self.err, self.gits, self.halfway = code, out, err, gits, halfway
 
     def same(self, other):
         return self.code == other.code and self.out == other.out and self.err == other.err
@@ -240,7 +241,9 @@ def run_program(argv, env, cwd, timeout, **kw):
     r = run(argv, {**env, "GIT_TRACE2_EVENT": trace}, cwd, timeout, **kw)
     try:
         with open(trace, "rb") as f:
-            r.gits = sum(b'"event":"start"' in line and b'"--no-walk' in line for line in f)
+            starts = [line for line in f if b'"event":"start"' in line]
+        r.gits = sum(b'"--no-walk' in line for line in starts)
+        r.halfway = any(b'"log"' in line and b'"--no-walk' not in line for line in starts)
         os.remove(trace)
     except OSError:
         pass
@@ -269,6 +272,10 @@ def memory_file(name):
 def run(argv, env, cwd, timeout=30, full_disk=False, obey_modes=False):
     """Runs to the end. code is None when it did not finish in time, negative when a signal ended it. With FUZZ_STREAMS among the variables
     its stdout and stderr are one, so what it says on both stands in `out` in the order in which it came."""
+    if "FUZZ_TABLE" in env:    # gpg goes through this one with the next signature and says so, as after a new key
+        with open(env["FUZZ_TABLE"], "r+b") as f:
+            f.seek(16)
+            f.write(b"\0\0\0\1")
     if "FUZZ_STREAMS" in env:
         return _run_joined(argv, env, cwd, timeout, env["FUZZ_STREAMS"])
     if full_disk or obey_modes:

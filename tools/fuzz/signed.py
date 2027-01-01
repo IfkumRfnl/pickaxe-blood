@@ -8,7 +8,7 @@ text. With ssh-keygen there are such of ssh, too. All others are made up: of ssh
 begin like one, and tags that a merge has
 brought along. The settings name another gpg, one that is not there or does not work, or an odd value. For a third of the questions stdout and
 stderr are the same pipe, file or terminal, for git says at a certain place what it has to say of a signature. Saved differences: compare.py
-replay, as long as the folder with the keys is there.
+replay, as long as the folder with the keys is there. In some gpg has something to do with its table of whom to trust each time.
 """
 import os
 import random
@@ -152,6 +152,11 @@ def build(rng, root, git):
     repo = gen_repo.Repo()
     repo.root, repo.cwd, repo.commits = root, "r", [c.encode() for c in commits]
     repo.env = {"LC_ALL": rng.choice(["C", "C", "C.UTF-8", "en_US.UTF-8"]), "GNUPGHOME": PLACES.get("theirs", "/nonexistent")}
+    if "theirs" in PLACES and rng.random() < 0.2:
+        home = os.path.join(root, "home")
+        shutil.copytree(PLACES["theirs"], home, ignore=lambda _, names: [n for n in names if n.startswith(("S.", ".#")) or n.endswith(".lock")])
+        os.chmod(home, 0o700)
+        repo.env.update(GNUPGHOME=home, FUZZ_TABLE=os.path.join(home, "trustdb.gpg"))
     repo.features = ["signed %s" % often]
     return repo
 

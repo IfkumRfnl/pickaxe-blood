@@ -23,6 +23,10 @@ pub struct Seal {
     pub errors: Vec<u8>
     pub more: Vec<u8>
     pub said_when: SaidWhen
+    /// Several ran at once, and that got into what this one says. So it is to be asked again, alone.
+    priv again: bool = false
+    /// Lines that gpg says only this time.
+    pub once: Vec<str> = []
 }
 
 /// How much git has written out when it complains: before it starts a program, it writes out all that it has.
@@ -54,6 +58,8 @@ pub struct Sealer {
     priv ssh: bool
     /// Where temporary files go.
     priv folder: str
+    /// Where gpg keeps its keys and whom to trust.
+    priv home: str
     priv ready: Vec<([u8; 20], Seal)>
     /// How many to ask for at once, and how many cores there are, once that matters.
     priv step: u64
@@ -72,9 +78,10 @@ pub fn is_sealed(raw: [u8], lines: bool) -> bool {
 
 /// `lines` and `fields`: what the format shows of signatures.
 pub fn Sealer.new(c: Config, k: Colours, lines: bool, fields: bool) -> Sealer needs { std.sys.Env } {
-    let s = Sealer { lines, fields, coloured: k.are_on(), good: k.frag.clone(), bad: k.blank.clone(), program: "gpg", signers: "", ssh: true, folder: env_or_empty("TMPDIR"), ready: [], step: 1, cores: 1 }
+    let s = Sealer { lines, fields, coloured: k.are_on(), good: k.frag.clone(), bad: k.blank.clone(), program: "gpg", signers: "", ssh: true, folder: env_or_empty("TMPDIR"), home: "", ready: [], step: 1, cores: 1 }
     let english = DateLocale.Messages.is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), "", env_or_empty("LANG"), env_or_empty("LANGUAGE"))
     let home = env_or_empty("GNUPGHOME")
+    s.home = if home.is_empty() { "${env_or_empty("HOME")}/.gnupg" } else { home.clone() }
     // git reads all of these when it comes to the first signature, and stops at one that it does not know.
     let odd = std.os.target() is .Windows || !english || !home.is_empty() && !home.starts_with("/")
     for i in 0..c.keys.len() {
@@ -131,8 +138,17 @@ priv fn Sealer.paint(s: Sealer, text: [u8], good: bool) -> Vec<u8> {
     out
 }
 
+/// How many signatures are checked at once.
+@derive(Copy, Eq)
+priv enum Hurry {
+    One
+    Some
+    /// And gpg has to go through its table of whom to trust, after a key has come or run out. It says so to whoever asks first.
+    SomeAndDue
+}
+
 /// What is to be said of this commit without asking git. Nothing when only git knows. `when`: for a signature of ssh, its time.
-priv fn Sealer.look(s: Sealer, raw: [u8], when: str) -> Option<Seal> needs { std.sys.Process, std.sys.Fs } {
+priv fn Sealer.look(s: Sealer, raw: [u8], when: str, hurry: Hurry) -> Option<Seal> needs { std.sys.Process, std.sys.Fs } {
     let .Some((payload, signature)) = taken_apart(raw) else { return .None }
     let sort = signature.view_of()
     let ssh = sort.starts_with(b"-----BEGIN SSH SIGNATURE-----")
@@ -151,7 +167,7 @@ priv fn Sealer.look(s: Sealer, raw: [u8], when: str) -> Option<Seal> needs { std
         std.sys.Fs.close_quiet(move fd)
         wrote
     } catch { std.sys.IoError { .. } => return .None }
-    let got = if !there { Option<Seal>.None } else if ssh { s.run_ssh(file, payload, when) } else { s.run(file, payload, Seal.none()) }
+    let got = if !there { Option<Seal>.None } else if ssh { s.run_ssh(file, payload, when) } else { s.run(file, payload, Seal.none(), hurry) }
     std.sys.Fs.remove(file) ?? ()
     got
 }
@@ -171,8 +187,9 @@ priv fn hear_all(cmd: std.sys.Command, input: [u8]) -> Result<Said, bool> needs 
 }
 
 /// Runs gpg as git's `verify_gpg_signed_buffer` does.
-priv fn Sealer.run(s: Sealer, file: str, payload: [u8], move out: Seal) -> Option<Seal> needs { std.sys.Process } {
+priv fn Sealer.run(s: Sealer, file: str, payload: [u8], move out: Seal, hurry: Hurry) -> Option<Seal> needs { std.sys.Process } {
     let cmd = std.sys.command(s.program)
+    if hurry == .SomeAndDue { std.sys.arg(mut cmd, "--no-auto-check-trustdb") }
     for a in ["--keyid-format=long", "--status-fd=1", "--verify"] { std.sys.arg(mut cmd, a) }
     std.sys.arg(mut cmd, file)
     std.sys.arg(mut cmd, "-")
@@ -187,6 +204,8 @@ priv fn Sealer.run(s: Sealer, file: str, payload: [u8], move out: Seal) -> Optio
     }
     let told = pretty_message(said.out)
     out.said = pretty_message(said.err).to_vec()
+    // `lockfile disappeared`, `please do a --check-trustdb`
+    out.again = hurry != .One && (has_text(out.said, b"lock") || has_text(out.said, b"--check-trustdb"))
     if !out.read_status(told) { return .None }
     // In 2.46 a key that has run out was a bad one, and later it was not.
     if s.coloured && out.result == 'Y' { return .None }
@@ -338,8 +357,9 @@ fn Sealer.when_said(s: Sealer, raw: [u8]) -> SaidWhen {
 }
 
 /// Has git say it, for one commit. It asks twice for two answers, as both may come with complaints.
-priv fn Sealer.ask(s: Sealer, place: Place, id: [u8], raw: [u8]) -> Seal needs { std.sys.Process } fails { Handoff } {
+priv fn Sealer.ask(s: Sealer, place: Place, id: [u8], raw: [u8], hurry: Hurry) -> Seal needs { std.sys.Process } fails { Handoff } {
     let out = Seal.none()
+    if hurry == .SomeAndDue { out.again = true; return out }
     out.said_when = s.when_said(raw)
     if s.lines {
         let (parts, errors) = s.have_git_say(place, id, "--show-signature", "%x00")?
@@ -359,6 +379,8 @@ priv fn Sealer.ask(s: Sealer, place: Place, id: [u8], raw: [u8]) -> Seal needs {
         out.print = std.mem.take(mut parts[6])
         out.primary = std.mem.take(mut parts[7])
     }
+    // In any language the first line has a date, and what gpg says of a lock has none.
+    out.again = hurry != .One && (starts_without_number(out.lines) || starts_without_number(out.said))
     out
 }
 
@@ -377,6 +399,32 @@ priv fn Sealer.have_git_say(s: Sealer, place: Place, id: [u8], option: str, form
     while at < d.len() { let end = std.bytes.find_byte(d, at, d.len(), 0); parts.push(d[at..end].to_vec()); at = end + 1 }
     (move parts, said.err.view_of().to_vec())
 }
+
+/// Whether there is no number in the first line, apart from its colours.
+priv fn starts_without_number(text: [u8]) -> bool {
+    let (at, end) = (0u64, std.bytes.find_byte(text, 0, text.len(), '\n'))
+    while at < end {
+        if text[at] == 27 { at = std.bytes.find_byte(text, at, end, 'm') }
+        else if text[at] >= '0' && text[at] <= '9' { return false }
+        at += 1
+    }
+    end > 0
+}
+
+/// Whether gpg has to go through its table of whom to trust. That is due from a time in the head of the table, which a new key sets.
+priv fn Sealer.is_due(s: Sealer) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let head = try {
+        let fd = std.sys.Fs.open("${s.home}/trustdb.gpg", .Read)?
+        let head = try std.sys.Fs.read_exact_at(fd, 0, 20)
+        std.sys.Fs.close_quiet(move fd)
+        (move head)?
+    } catch { std.sys.IoError { .. } => return false }
+    let due = std.bytes.load_u32_be(head, 16).to_i64()
+    head.view_of().starts_with(b"\x01gpg") && due > 0 && due <= std.sys.Clock.wall().ns / 1_000_000_000
+}
+
+/// Whether gpg has no keys at all yet, and has to make its files.
+priv fn Sealer.is_new(s: Sealer) -> bool needs { std.sys.Fs } { !["pubring.kbx", "pubring.gpg"].any({ name => (try std.sys.Fs.stat("${s.home}/$name")) is .Ok(_) }) }
 
 /// git asks gpg for the lines, and then once more for a format, with the same complaints.
 priv fn Sealer.said_again(s: Sealer, move x: Seal) -> Seal { if s.fields { x.more = x.errors.clone() }; if !s.lines { x.errors = [] }; x }
@@ -399,13 +447,19 @@ priv fn time_for_ssh(raw: [u8]) -> str needs { std.sys.Clock } {
 /// somebody goes on to read.
 pub fn Sealer.take(mut s: Sealer, place: Place, st: Store, h: History, hits: [u32]) -> Seal needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let me = own_oid(h.commits.id(hits[0].to_u64()))
-    if s.ready.find_index({ x => std.bytes.eq(x.0, me) }) is .Some(i) { let (_, seal) = s.ready.remove(i) ?? (me, Seal.none()); return move seal }
+    if s.ready.find_index({ x => std.bytes.eq(x.0, me) }) is .Some(i) {
+        let (_, seal) = s.ready.remove(i) ?? (me, Seal.none())
+        return if seal.again { s.take_alone(place, st, me)? } else { move seal }
+    }
     s.ready.clear()
+    let due = s.step > 1 && s.is_due()
+    // Only gpg itself can be told to leave that for later.
+    let most = if due && s.program != "gpg" { 1 } else { s.step }
     let ids: Vec<u8> = []
     let raws: Vec<Vec<u8>> = []
     let whens: Vec<str> = []
     let r = Reader.new(st.sizes.reader(1_000_000))
-    for c in hits[0..std.num.min(hits.len(), s.step * 8)] {
+    for c in hits[0..std.num.min(hits.len(), most * 8)] {
         let id = h.commits.id(c.to_u64())
         let slot = r.load_oid(st, id)?
         let shy = false
@@ -417,11 +471,15 @@ pub fn Sealer.take(mut s: Sealer, place: Place, st: Store, h: History, hits: [u3
             whens.push(if s.signers.is_empty() { "" } else { time_for_ssh(r.data[slot]) })
         }
         r.tidy()
-        if shy || raws.len() == s.step { break }
+        if shy || raws.len() == most { break }
     }
     let n = raws.len()
-    if n > 1 && s.cores == 1 { s.cores = std.tasks.Tasks.width() }
+    // The first one alone: where gpg has to make its files, it says so once.
+    s.step = std.num.min(std.num.max(s.step * 2, 8), 64)
+    if n == 1 { return s.take_alone(place, st, me)? }
+    if s.cores == 1 { s.cores = std.tasks.Tasks.width() }
     let few = std.num.min(n, s.cores)
+    let hurry: Hurry = if due { .SomeAndDue } else { .Some }
     let next = std.sync.Atomic.new(0u64)
     let view = s
     let parts: Vec<Vec<(u64, Result<Seal, Handoff>)>> = std.tasks.run_workers(few) { _ =>
@@ -429,7 +487,7 @@ pub fn Sealer.take(mut s: Sealer, place: Place, st: Store, h: History, hits: [u3
         while true {
             let i = next.fetch_add(1, .Relaxed)
             if i >= n { break }
-            out.push((i, match view.look(raws[i], whens[i]) { .Some(x) => .Ok(view.said_again(move x)), .None => try view.ask(place, ids.view_of()[i * 20..i * 20 + 20], raws[i]) }))
+            out.push((i, try view.look_or_ask(place, ids.view_of()[i * 20..i * 20 + 20], raws[i], whens[i], hurry)))
         }
         out
     }
@@ -442,7 +500,27 @@ pub fn Sealer.take(mut s: Sealer, place: Place, st: Store, h: History, hits: [u3
             .Err(e) => { if i == 0 { fail e } },
         }
     } }
-    // The first one alone: where gpg has to make its files, it says so once.
-    s.step = std.num.min(std.num.max(s.step * 2, 8), 64)
-    match move first { .Some(x) => move x, .None => fail Handoff { why: "a signature is not there" } }
+    match move first { .Some(x) => if x.again { s.take_alone(place, st, me)? } else { move x }, .None => fail Handoff { why: "a signature is not there" } }
+}
+
+priv fn Sealer.look_or_ask(s: Sealer, place: Place, id: [u8], raw: [u8], when: str, hurry: Hurry) -> Seal needs { std.sys.Process, std.sys.Fs } fails { Handoff } {
+    match s.look(raw, when, hurry) { .Some(x) => s.said_again(move x), .None => s.ask(place, id, raw, hurry)? }
+}
+
+/// The signature of one commit, while no other is checked. When gpg has something to do first it says so only once, and git may ask two
+/// times. So then git is asked.
+priv fn Sealer.take_alone(s: Sealer, place: Place, st: Store, id: [u8]) -> Seal needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Handoff } {
+    let r = Reader.new(st.sizes.reader(1_000_000))
+    let slot = r.load_oid(st, id)?
+    let when = if s.signers.is_empty() { "" } else { time_for_ssh(r.data[slot]) }
+    let (due, new) = (s.is_due(), s.is_new())
+    if !due && !new { return s.look_or_ask(place, id, r.data[slot], when, .One)? }
+    let one = s.ask(place, id, r.data[slot], .One)?
+    if due && s.is_due() || new && s.is_new() { return one }
+    let two = s.look_or_ask(place, id, r.data[slot], when, .One)?
+    for (now, later) in [(lossy(one.lines), lossy(two.lines)), (lossy(one.said), lossy(two.said))] {
+        let stays = later.split("\n")
+        for line in now.split("\n") { if !stays.contains(line) { one.once.push(line.clone()) } }
+    }
+    one
 }

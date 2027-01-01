@@ -141,6 +141,8 @@ pub struct Sink {
     bare: bool = false
     /// Up to where in `out` git has written out what it has: at the end of each commit at the latest.
     written: u64 = 0
+    /// Lines that nobody will say again: gpg has made its files.
+    once: Vec<str> = []
     /// For `--exit-code`.
     told: Told = Told {}
     /// Much was found out that the index lacks, and nobody has written it down.
@@ -166,14 +168,24 @@ pub fn add_to_sum(sum: u64, d: [u8]) -> u64 {
     s
 }
 
+/// Takes in what of `out` is printed from `from` on, as far as it would be printed again.
+priv fn Sink.count(mut s: Sink, from: u64) {
+    let d = s.out.view_of()
+    let at = from
+    while at < d.len() {
+        let end = if s.once.len() == 0 { d.len() } else { std.num.min(std.bytes.find_byte(d, at, d.len(), '\n') + 1, d.len()) }
+        if !s.once.any({ t => has_text(d[at..end], t) }) { s.sent += end - at; s.sum = add_to_sum(s.sum, d[at..end]) }
+        at = end
+    }
+}
+
 pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio } {
     let skip = std.num.min(s.known, s.out.len())
     s.known -= skip
     if s.out.len() == skip || s.closed { s.out.clear(); return }
     if !s.started { s.speak() }
     s.started = true
-    s.sent += s.out.len() - skip
-    s.sum = add_to_sum(s.sum, s.out.view_of()[skip..])
+    s.count(skip)
     try { if s.wary { std.sys.Stdio.write_out_no_sigpipe(s.out.view_of()[skip..])? } else { std.sys.Stdio.write_out(s.out.view_of()[skip..])? } } catch {
         std.sys.IoError { kind, .. } => {
             s.closed = true
@@ -215,7 +227,7 @@ pub fn write_failure(kind: std.sys.IoKind) -> str {
 /// for the fields. What git has printed by then is out if it has started a program. Else it is out up to `written`, and on a terminal
 /// every whole line is.
 pub fn Sink.complain(mut s: Sink, seal: Seal, at: (u64, u64)) needs { std.sys.Stdio } fails { Handoff } {
-    if s.joined && seal.said_when == .Unknown { fail Handoff { why: "where a complaint about a signature stands" } }
+    if (s.joined || s.bare) && seal.said_when == .Unknown { fail Handoff { why: "where a complaint about a signature stands" } }
     let out = std.mem.take(mut s.out)
     let all: [u8] = out
     let done = s.written
@@ -2192,6 +2204,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         let seals = s.seals_of(place, st, h, hits[n..], if q.max_count < 0 || q.reverse { std.u64.MAX } else { (q.max_count - s.shown + 1).to_u64() }, r.data[slot])?
         let complains = seals.len() > 0 && !(seals[0].errors.is_empty() && seals[0].more.is_empty())
         sink.written = sink.out.len()
+        if seals.len() > 0 { for line in seals[0].once { if !line.is_empty() { sink.once.push(line.clone()) } } }
         let parent = if n < painted.len() { painted[n].parent } else { 0 }
         let one = Commit {
             oid, raw: r.data[slot], parents, oid_short: if short == 40 { 0 } else { short }, tree_short: if tree_short == 40 { 0 } else { tree_short },
@@ -2232,12 +2245,15 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         } else if complains { sink.complain(seals[0], s.printer.places(s.format, seals[0]))?; if sink.closed { return true } }
         if why.is_empty() && n < painted.len() {
             painted[n].print(q.shape, table, mut sink.out)
+            // git checks the signature again for each parent, and then gpg does not say everything again.
+            let again = if seals.len() > 0 && seals[0].once.len() > 0 && painted[n].others.len() > 0 { s.seals_of(place, st, h, hits[n..n + 1], 1, r.data[slot])? } else { [] }
+            let seals: [Seal] = if again.len() > 0 { again } else { seals }
             for o in painted[n].others {
                 // The same merge once more, for the next parent.
                 table.clear()
                 try {
                     if q.shape.stat { o.stats.print(q.shape, s.columns, mut table)? }
-                    s.printer.commit(s.format, Commit { from: h.parent_id(k, o.parent - 1), from_short: s.short_of(st, h.parent_id(k, o.parent - 1)), joined: false, ..one }, s.people, q.shape.shows(), q.shape.stat && q.shape.patch, mut sink.out)?
+                    s.printer.commit(s.format, Commit { from: h.parent_id(k, o.parent - 1), from_short: s.short_of(st, h.parent_id(k, o.parent - 1)), joined: false, seals, ..one }, s.people, q.shape.shows(), q.shape.stat && q.shape.patch, mut sink.out)?
                 } catch { NeedsGit { why } => fail Handoff { why } }
                 if complains { sink.complain(seals[0], s.printer.places(s.format, seals[0]))?; if sink.closed { return true } }
                 o.print(q.shape, table, mut sink.out)

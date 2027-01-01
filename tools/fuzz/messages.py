@@ -43,9 +43,14 @@ PARTS = [b"helper", b"she", b"user", b"reuse", b"v2.00", b"1.20", b"release", b"
 KINDS = [b".", b"\\w", b"\\d", b"\\S", b"[a-z]", b"[0-9]", b"[^ ]", b"[a-z0-9]"]
 
 
-def everyday_pattern(rng):
+EVERYDAY = 0.3    # of the repositories are about nothing else
+
+
+def everyday_pattern(rng, forms=FORMS):
     """`(added|add).*[a-z]+`, `-?\\d+0`, `s?he\\w{2}` and their like."""
-    few = rng.sample(rng.choice(FORMS), 2)
+    few = rng.sample(rng.choice(forms), 2)
+    if rng.random() < 0.3:
+        return b"(" + b"|".join(few) + b")" + rng.choice([b"", b"", b" "]) + rng.choice(KINDS) + rng.choice([b"*", b"*", b"+", b"*?"]) + rng.choice(KINDS + [b"s", b"d", b"e"]) + rng.choice([b"", b"", b"+", b"$"])
     first, text = rng.choice([(b"(" + b"|".join(few) + b")", rng.choice([b"", b"", b"", b" "]))] * 3 + [(rng.choice(KINDS) + rng.choice([b"*", b"+", b"?", b"{2}"]), rng.choice([b"", b" ", b"-"])), (b"-?", b""), (b"v?", b""), (b"", b""), (b"s?", b"he"),
                               (b"(re)?", b"us"), (b"(back)?", b"port"), (b"c?", b"at"), (b"(GH-|#)", b""), (b"#?", b""), (b"", rng.choice(PARTS).replace(b".", b"\\."))])
     then = rng.choice(KINDS) + rng.choice([b"*", b"*", b"+", b"+", b"*?", b"{2}", b"{2,}", b"{1,3}", b"{0,2}", b""])
@@ -53,14 +58,16 @@ def everyday_pattern(rng):
     return first + text + then + last
 
 
-def everyday_line(rng):
-    return rng.choice([b" ", b" ", b" ", b": ", b""]).join(rng.choice([rng.choice(rng.choice(FORMS)), rng.choice(PARTS)]) for _ in range(rng.choice([1, 1, 2, 2, 3, 5])))
+def everyday_line(rng, forms=FORMS):
+    return rng.choice([b" ", b" ", b" ", b": ", b""]).join(rng.choice([rng.choice(rng.choice(forms)), rng.choice(PARTS)]) for _ in range(rng.choice([1, 1, 2, 2, 3, 5])))
 
 
 START = 1700000000
 
 
-def message(rng):
+def message(rng, everyday=None):
+    if everyday:
+        return b"\n".join(everyday_line(rng, everyday) for _ in range(rng.choice([1, 1, 1, 2, 4]))) + b"\n"
     if rng.random() < 0.05:
         return rng.choice([b"", b"\n", b"\n\n", b"x", b"fix"])
     lines = [everyday_line(rng) if rng.random() < 0.4 else b" ".join(rng.choice(WORDS) for _ in range(rng.randint(1, 6)))]
@@ -93,7 +100,7 @@ def head(rng, parents, tree, when):
 def build(rng, root, git, loose=False):
     s = gen_repo.Store("sha1")
     maker, count = settling.Maker(rng, s), rng.choice([rng.randrange(4, 40), rng.randrange(40, 120)])
-    states, commits, when = [], [], START
+    states, commits, when, everyday = [], [], START, rng.sample(FORMS, 3) if rng.random() < EVERYDAY else None
     for i in range(count):
         parents = [] if i == 0 else [i - 1] + ([rng.randrange(i - 1)] if i > 2 and rng.random() < 0.1 else [])
         files = maker.step(states[parents[0]] if parents else {})
@@ -101,7 +108,7 @@ def build(rng, root, git, loose=False):
         when += rng.choice([1, 1, 1, 1, 0, -3, 60])
         tree = s.tree({p: (m, s.put(b"blob", settling.content(m, x))) for p, (m, x) in files.items()})
         raw = head(rng, [commits[q] for q in parents], tree, when)
-        raw += rng.choice([b""] + [b"\n"] * 60) + message(rng)
+        raw += rng.choice([b""] + [b"\n"] * 60) + message(rng, everyday)
         commits.append(s.put(b"commit", raw))
     work = os.path.join(root, "r")
     top = os.path.join(work, ".git")
@@ -137,7 +144,8 @@ def build(rng, root, git, loose=False):
     repo.root, repo.cwd, repo.commits = root, "r", [c.encode() for c in commits]
     repo.env = {"LC_ALL": rng.choice(["C", "C.UTF-8", "en_US.UTF-8", "tr_TR.UTF-8", "ja_JP.SJIS"] if rng.random() < 0.3 else ["C", "C.UTF-8", "en_US.UTF-8"])}
     kind = rng.choice(["none", "none", "", "bloom"])
-    repo.features = ["messages", "graph " + (kind or "plain")]
+    repo.features = ["messages everyday" if everyday else "messages", "graph " + (kind or "plain")]
+    build.everyday = everyday    # a worker asks all about one repository before it makes the next
     if kind != "none":
         repo.features += write_graph(git, base_env(git), work, top, rng, commits, kind)
     return repo
@@ -159,7 +167,20 @@ def pattern(rng, people, perl=False):
     return rng.choice(some)
 
 
+def everyday_question(rng, n):
+    a = [rng.choice([b"-G.", b"-G.", b"-Sfoo", b"-Gfoo"]), rng.choice([b"-P", b"-P", b"-P", b"--perl-regexp"])]
+    a += [b"--grep=" + everyday_pattern(rng, build.everyday) for _ in range(rng.choice([1, 1, 1, 1, 2]))]
+    for chance, more in ((0.1, [b"-i"]), (0.1, [b"--invert-grep"]), (0.1, [b"--all-match"]), (0.3, [b"-n%d" % rng.choice([1, 2, 3, 9])]), (0.2, [b"--color=always"]), (0.1, [b"--reverse"])):
+        if rng.random() < chance:
+            a += more
+    a += rng.choice([[b"--format=%h %s"], [b"--oneline"], []])
+    rng.shuffle(a)
+    return Query(a)
+
+
 def question(rng, n, *_):
+    if build.everyday and rng.random() < 0.8:
+        return everyday_question(rng, n)
     perl = rng.random() < 0.3
     a = [rng.choice([b"-Sfoo", b"-Sfoo", b"-Gfoo", b"-G.", b"-G.", b"-Gfoo$", b"-Sbar", b"-G}"])]
     for _ in range(pick(rng, [(8, 1), (4, 2), (1, 3)]) if rng.random() < 0.93 else 0):

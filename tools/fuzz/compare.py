@@ -151,6 +151,11 @@ def difference(want, got, compare_stderr=True):
         difference.lacking += 1    # git died and what it had not written yet is lost. We had written it.
         return None
     if got.out != want.out:
+        # DESIGN.md, "Differences": both streams are one file or terminal. What git dies of stands in front of what it had not written yet,
+        # and when it has to take over halfway on a terminal its complaints come at the end.
+        if not want.err and not got.err and want.code == got.code and (want.code == 128 or got.halfway) and sorted(got.out) == sorted(want.out):
+            difference.lacking += 1
+            return None
         return "stdout"
     # A git that dies of a signal while it runs for the program is reported the way shells do.
     if got.code != want.code and not (want.code < 0 and got.code == 128 - want.code):
