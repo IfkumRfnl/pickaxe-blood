@@ -152,8 +152,7 @@ priv fn PerlProgram.nodes(mut out: PerlProgram, b: PerlSteps, begin: u32, accept
                     steps.push(x.0)
                     out.re.nodes.push(RxNode { end: s.what == .End, constraint: x.1, accepts: if s.what == .End { [0; 4] } else { accepts[s.arg.to_u64()] }, from: 0, to: 0, all_from: 0, all_to: 0, lead: 0 })
                 }
-                let there = false
-                for i in first..out.re.closure.len() { if out.re.closure[i] == id { out.ways[i] += 1; there = true; break } }
+                let there = for i in first..out.re.closure.len() { if out.re.closure[i] == id { out.ways[i] += 1; break true } } else { false }
                 if !there { out.re.closure.push(id); out.ways.push(1) }
             }
             lists.insert(from, (first, out.re.closure.len()))

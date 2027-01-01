@@ -1439,6 +1439,14 @@ Each new part got a generator of its own that asks for hardly anything else: `me
 
 And one run said "no difference" and had compared nothing: started without a path to a new git, `few.py` and `converters.py` found the old one of the system, to which this program leaves everything. That is a failure now.
 
+### Patterns of Perl and signatures, compared
+
+**`tools/perl_fuzz`** links the library itself and asks it about random patterns and lines in every way in which a git could: for bytes, for UTF-8 with and without the letters of Unicode, with five ends of a line, with and without machine code. Of our answers each must be that of all these, and where the library gives up there may be none. That was done with PCRE2 10.30, 10.34, 10.36, 10.39, 10.42, 10.44 and 10.47, as nobody knows which one a git has. It found four mistakes of the library in some of these ways (`\S` in machine code, `[[:print:]\s]`, `[\W[:digit:]]`, `[[:upper:]]` without regard to the case), and one of ours: `[:digit:]` with one bracket is an error and no set of letters.
+
+**`messages.py`** draws `-P` for a third of its questions and is run with a git that has the library and with others that lack it. It found what the library alone cannot show: git stops at a line that is too much for it behind a line that matches, when there is an `--author` as well.
+
+**`signed.py`** signs with gpg and ssh-keygen where they are there, by keys that are trusted, unknown, run out or gone, and makes up everything else: text that was changed, tags of merges, two signatures, commits without a committer, odd settings. It found a name that is no UTF-8 in what gpg says, complaints that were printed twice, the place of a signature in a graph, and two gpgsm that disturb each other.
+
 ### Why 2.3 million comparisons did not see a wrong answer
 
 The second version could miss a text that lies across the cut between two slices of a big record. The slices overlapped by two bytes, enough for a run of three, but a question asks *one* column for *all* runs of a text. 2,346,181 comparisons had passed. Three things hid it, and each had to go:

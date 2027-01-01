@@ -366,7 +366,8 @@ priv fn time_for_ssh(raw: [u8]) -> str needs { std.sys.Clock } {
     let who = pretty_ident(raw[from + 11..std.bytes.find_byte(raw, from + 1, raw.len(), '\n')])
     if !who.valid || who.date.len() == 0 || who.date == b"0" { return "" }
     let out = std.bytes.Bytes.new()
-    try { DateMode.parse(b"format-local:%Y%m%d%H%M%S")?.push(mut out, who.date, who.zone, 0)?; lossy(out) } catch { _ => "" }
+    let made = try { DateMode.parse(b"format-local:%Y%m%d%H%M%S")?.push(mut out, who.date, who.zone, 0)?; true } catch { Unsupported { .. } => false, NeedsGit { .. } => false }
+    if made { lossy(out) } else { "" }
 }
 
 /// The signature of the first of these commits. Some of those behind it are looked into as well: with more and more cores, as long as
