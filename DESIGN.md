@@ -1134,7 +1134,7 @@ git's repository, `-Serror`, three hits, without an index, on a quiet machine wi
 - **Filters do not count at the edge.** A merge that `--no-merges` leaves out is shown there, and so is a commit of somebody else than `--author` asks for, or one from before `--since`.
 - **Beside a graph git is two commits ahead** since 2.56. When it asks for the next one and as many commits as are wanted are on their way already, it takes that for the end, hits or no hits, and does not go on when it turns out that they are none. So with `-n5` the walk ends two commits behind the third hit, and what is shown there can be more or less than five. With `-n1` and `-n2` only the first one or two commits are looked at, and that is left to git.
 
-**What is left to git:** `--children` beside a graph, `--parents` or simplified merges, which git refuses. `--boundary` with `--source`, `--exit-code`, options that git prints for us, and `--full-diff` under paths. Merges against all parents (`-m`, `-c`) in a simplified history. A merge that loses all of its parents. And `--ancestry-path` with nothing excluded, which is an error.
+**What is left to git:** `--children` beside a graph, `--parents` or simplified merges, which git refuses. `--boundary` with `--source`, `--exit-code`, options that git prints for us, and `--full-diff` under paths. Merges against all parents (`-m`, `-c`) in a simplified history. A merge that loses all of its parents. `--boundary` with `--first-parent` and replaced parents, where git reads a commit for the first time when it shows another one, as the order at the edge depends on that. And `--ancestry-path` with nothing excluded, which is an error.
 
 ### Copies
 

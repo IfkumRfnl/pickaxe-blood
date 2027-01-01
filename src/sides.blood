@@ -152,6 +152,27 @@ pub fn Walk.close<S: Commits>(mut w: Walk, s: S, o: WalkOptions, given: [u32], e
     }
 }
 
+/// git reads a commit when it compares another one with it, and with `--first-parent` that may be the first time that it does. From then on
+/// it knows its parents, and the order at the edge and the lines of a graph depend on that. It takes a first parent that another one has
+/// taken the place of, or beside a graph one commit at the edge that is the first parent of another. Notes that nobody knows then.
+pub fn Walk.doubt_the_edge<S: Commits>(mut w: Walk, s: S, o: WalkOptions, given: [u32]) {
+    if !w.first_parent || !w.kin.on { return }
+    for i in given {
+        if i.to_u64() >= w.out.len() { break }
+        let (from, to) = w.kin.run(i.to_u64())
+        if to > from { if !w.has(w.kin.parents[from].to_u64(), PARSED) { w.kin.unsure = true } }
+    }
+    if !o.draws { return }
+    let edge: Set<u32> = Set.new()
+    for c in w.sides.tail { edge.insert(c) }
+    for i in 0..w.sides.tail.len() {
+        let c = w.sides.tail[i].to_u64()
+        if w.parent_count(s, c) == 0 { continue }
+        let p = w.parent(s, c, 0)
+        if edge.contains(p.to_u32()) && !w.has(p, PARSED) { w.kin.unsure = true }
+    }
+}
+
 /// Goes on from where a walk with `WalkOptions.ties` has made its list: simplifies the merges in it, and leaves out what that makes superfluous.
 pub fn LazyCommits.tie(mut s: LazyCommits, mut w: Walk, o: WalkOptions) needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     if !s.has_limits() { return }
@@ -328,6 +349,8 @@ pub fn LazyCommits.close(mut s: LazyCommits, mut w: Walk, question: Question, gi
         for n in 0..s.parent_count(c) { s.read(s.parent(c, n).to_u64())? }
     }
     w.make_room(s.size())
+    w.doubt_the_edge(s, o, given)
+    if w.is_unsure() { fail Handoff { why: UNSURE_WALK } }
 }
 
 /// Those at the edge that may change something: a merge only if merges are compared, and nothing that is known to be the same as its parent.
@@ -376,6 +399,7 @@ pub fn Rim.close(mut x: Rim, h: History, ranks: [u64], authors: [u64], end: u64,
         x.walk = move w
     }
     x.walk.close(all, o, x.given, std.num.min(end, x.walk.out.len()))
+    x.walk.doubt_the_edge(all, o, x.given)
     trail.edge = Set.new()
     for c in x.walk.sides.tail { trail.edge.insert(c); let _ = trail.heirs.remove(c); let _ = trail.idle.remove(c) }
     trail.end_rows(x.walk)

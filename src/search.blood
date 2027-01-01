@@ -536,6 +536,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         // With `--reverse -n3` git goes to the third commit and no further.
         let stops = q.reverse && q.max_count >= 0 && x.given.len().to_i64() == q.max_count
         x.close(h, ranks, authors, if stops { x.given[x.given.len() - 1].to_u64() + 1 } else { std.u64.MAX }, stops, mut trail)
+        if x.walk.is_unsure() { fail Handoff { why: UNSURE_WALK } }
         if !ends_at_hit { for c in x.walk.sides.tail { if x.walk.only[c.to_u64()] == NONE { commits.push(c) } } }
         rim = .Some(move x)
         if q.reverse { commits.reverse() }
@@ -573,6 +574,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
             finder.go(mut h, mut index, st, if ends_at_hit || q.reverse { q } else { free }, place, limits, commits, workers, mut shower, mut r, mut sink, mut hits, mut watch)?
             if ends_at_hit && !sink.closed {
                 let rest = x.go_beyond(h, ranks, authors, q, mut shower)
+                if x.walk.is_unsure() { fail Handoff { why: UNSURE_WALK } }
                 finder.last = false
                 if walk.kin { finder.known.forget() }
                 if rest.len() > 0 { let _ = finder.show_some(mut h, mut index, st, free, place, limits, rest, workers, mut shower, mut r, mut sink, mut hits, mut watch)? }

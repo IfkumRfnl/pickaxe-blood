@@ -110,3 +110,16 @@ test "merges: one that took the older version is shown with both parents" {
         assert tied([[], [(0, false)], [(1, false)], [(1, true), (2, false)]])? == [3u8, 2, 1]
     }
 }
+
+test "edge: nobody guesses what git reads when it shows a commit" {
+    // 3 merges 2 into 0, which has none of the files and gives way to 2. With --first-parent git has not read that one when its walk is over,
+    // and does so to compare 3 with it.
+    let t = toy([[], [], [1], [0, 2]], [1, 2, 3, 4], [0, 5, 6, 7])
+    for first_parent in [true, false] {
+        let o = WalkOptions { limited: true, edge: true, kin: true, whole: true, first_parent }
+        let w = led(t, [Tip { commit: 3, flags: 0 }], [], o)
+        w.close(t, o, [0], 1)
+        w.doubt_the_edge(t, o, [0])
+        assert w.is_unsure() == first_parent
+    }
+}
