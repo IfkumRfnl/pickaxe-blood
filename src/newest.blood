@@ -40,12 +40,13 @@ priv fn Apart.job(p: Apart, k: u64) -> Job {
 
 /// What a first look has found out about commits before it gave up: which are hits for certain, and which are none. And the
 /// files of those that it has printed, as whoever goes on has to say all of it once more.
-/// How many commits it has compared under the path limits, how many hits it has met, and how much it has unpacked for that.
+/// How many commits it has compared under the path limits, how many hits it has met, how much it has unpacked for that, and how many commits
+/// it has settled.
 /// `weight`: what the index has said about the text, and `weighed`: the direct way has been given up because the index is the
 /// shorter one. `converted`: the texts of converted files that it has met.
-pub struct Known { ids: Oids, got: Vec<u8>, painted: Vec<([u8; 20], Painted)>, compared: u64, hits: u64, spent: u64, weight: Option<Weight>, slight: bool, weighed: bool, converted: Converted, missing: Option<u64> }
+pub struct Known { ids: Oids, got: Vec<u8>, painted: Vec<([u8; 20], Painted)>, compared: u64, hits: u64, spent: u64, weight: Option<Weight>, slight: bool, weighed: bool, converted: Converted, missing: Option<u64>, settled: u64 }
 
-pub fn Known.new() -> Known { Known { ids: Oids.new(), got: [], painted: [], compared: 0, hits: 0, spent: 0, weight: .None, slight: false, weighed: false, converted: Converted.new(), missing: .None } }
+pub fn Known.new() -> Known { Known { ids: Oids.new(), got: [], painted: [], compared: 0, hits: 0, spent: 0, weight: .None, slight: false, weighed: false, converted: Converted.new(), missing: .None, settled: 0 } }
 
 /// The files of a hit that was printed.
 pub fn Known.picture(k: Known, id: [u8]) -> Option<Painted> {
@@ -133,6 +134,9 @@ struct Newest {
     /// The folder of an index that somebody is writing. This look goes on alone until it is there, so that the other one gets on. When it has last been looked for,
     /// and how often.
     awaits: str
+    /// Whether to read commits ahead of the walk, and how far that has come.
+    reads_ahead: bool
+    ahead: u64
     looked_at: u64
     looks: u64
 }
@@ -196,6 +200,14 @@ priv fn Newest.go_a_step(mut l: Newest, crew: Option<view Crew>) -> bool needs {
     // Comparing ahead of the walk is a bet as well: a part of what it has done so far, and nothing where nobody helps.
     l.commits.reach = if l.commits.helpers == 0 { 1 } else { std.num.clamp(l.steps / 64, 1, l.commits.st.sizes.ahead) }
     let .Ok(c) = try l.commits.next(mut l.walk, l.options) else { return false }
+    // Where the messages leave hardly anything, to read the commits is all that there is to do, and without a graph one has to be unpacked before the
+    // next one is known. So all cores read those that are likely to come, as many as there were so far.
+    if l.reads_ahead && c != NONE && l.steps > l.ahead && l.queue.len() * 8 < l.steps {
+        let some = std.num.min(l.steps, 16_384)
+        l.ahead = l.steps + some
+        l.commits.hire(std.tasks.Tasks.width())
+        l.reads_ahead = l.commits.read_on(c.to_u64(), some)
+    }
     if c != NONE { if (try l.commits.prepare(mut l.walk, l.options, c.to_u64(), crew)) is .Err(_) { return false } }
     if !l.walk.step(l.commits, l.options) { l.walked = true }
     !l.walk.is_unsure()
@@ -595,6 +607,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     finder.case.options.attrs = (try Attributes.open(place.dir, place.repo, place.config, q.textconv)).ok()
     let walk = Walk.start(commits, tips, read, o)
     commits.begin(walk, o)
+    if graph.len() == 0 && question.sieve is .Some(_) { for k in 0..names.len() { commits.packs.push("${st.dirs[from[k]]}/pack/${names[k]}") } }
     commits.every_parent = q.merges.is_wide()
     commits.wide = q.full_diff && !question.limits.is_empty()
     if o.order != .Dates && !commits.list_all(mut walk, question, o, way.is_empty() && !store.home.is_empty() && store.is_there(), !way.is_empty())? { return .Nothing }
@@ -614,7 +627,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let l = Newest {
         commits: move commits, walk: move walk, options: o, queue: [], places: [], ranks: [], walked: false, cut_short: false, chunk: if question.limits.is_empty() { 8 } else { 1 }, refusal: .None, passed: 0, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
         front: Front { state: [], at: 0, hits: 0 }, told: 0, waiting: 0, hits: [], looker: move looker,
-        sent: 0, tried: [], hefts: [], shown: [], elsewhere: std.u64.MAX, sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0, awaits: "", looked_at: 0, looks: 0,
+        sent: 0, tried: [], hefts: [], shown: [], elsewhere: std.u64.MAX, sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0, awaits: "", reads_ahead: graph.len() == 0 && question.limits.is_empty() && question.sieve is .Some(_), ahead: 256, looked_at: 0, looks: 0,
     }
     let shower: Option<Shower> = .None
     // Without a limit the reader may still want no more than a few: `| head`.
@@ -771,6 +784,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     known.compared = l.commits.compared
     std.mem.swap(mut known.converted, mut finder.case.converted)
     known.spent = l.work()
+    known.settled = l.front.at
     if stake.price > 0 { known.weighed = true }
     known.hits = if shower is .Some(s) { s.shown.to_u64() } else { finder.sure }
     // Those hits that are certain can be shown while the others are looked for.

@@ -207,6 +207,19 @@ pub fn Finder.settle_merges(mut f: Finder, h: History, st: Store, q: Query, plac
     if list.len() == 0 { return }
     // Every file there ever was is in the lists of the commits. When the index knows them all and the text is in none, it is in no merge.
     let blank = !f.case.counts.any && !f.converts && !f.whole() && f.pending.len() == 0 && std.bytes.find_byte(h.done.d, 0, h.done.size(), 0) == h.done.size()
+    f.settle(h, st, q, place, limits, batch, list, blank, mut known, workers)?
+}
+
+/// Compares some commits as the first look does, from the packs, and leaves the index alone. Those that are not to be told that way stay open.
+pub fn Finder.settle_these(mut f: Finder, h: History, st: Store, q: Query, place: Place, limits: PathSpec, batch: [u32], mut known: Vec<u8>, workers: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
+    let list = [i for i in 0..batch.len() if known[i] == OPEN]
+    if list.len() == 0 { return }
+    f.settle(h, st, q, place, limits, batch, list, false, mut known, workers)?
+    for i in list { if known[i] != HIT && known[i] != MISS { known[i] = OPEN } }
+}
+
+/// `list`: the places in `batch`.
+priv fn Finder.settle(mut f: Finder, h: History, st: Store, q: Query, place: Place, limits: PathSpec, batch: [u32], list: [u64], blank: bool, mut known: Vec<u8>, workers: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let few = std.num.min(workers, list.len())
     if f.lookers.len() == 0 {
         let case = Finder.new(q, place, Records.new(), std.u64.MAX, st.sizes, "", false)?.case
@@ -219,7 +232,8 @@ pub fn Finder.settle_merges(mut f: Finder, h: History, st: Store, q: Query, plac
         while true {
             let k = next.fetch_add(1, .Relaxed)
             if k >= list.len() || st.halt.load(.Relaxed) { break }
-            one[0].merges.push((list[k], one[0].settle_merge(st, limits, h.trees_of(batch[list[k]].to_u64()), blank)))
+            let trees = h.trees_of(batch[list[k]].to_u64())
+            one[0].merges.push((list[k], if trees.len() > 40 { one[0].settle_merge(st, limits, trees, blank) } else { one[0].settle(st, limits, trees, .None, std.u64.MAX / 4) }))
         }
     }
     for k in 0..few { for x in f.lookers[k].merges { known[x.0] = x.1 }; f.lookers[k].merges.clear() }
