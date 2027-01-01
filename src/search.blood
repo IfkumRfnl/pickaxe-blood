@@ -427,6 +427,11 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     if named.sides.len() > 0 { named.part(st, graph, place.config.version, (place.config.get("commitgraph.generationversion") ?? "2") == "2")? }
     walk.limited = q.cherry || (place.config.version >= 2_050 && (walk.left_only || walk.right_only)) || walk.lists()
     if q.cherry && !named.is_one_sided() { fail Handoff { why: "both sides may have the same change" } }
+    // Nothing is excluded, so git passes on the side of a commit while it goes along, and stops at the last one that it wants. A commit before that
+    // may have been on the other side as well.
+    if q.reverse && q.max_count >= 0 && !walk.limited && walk.order == .Dates && named.flags.any({ f => (f & LEFT) != 0 }) && !named.flags.any({ f => (f & UNINTERESTING) != 0 }) {
+        fail Handoff { why: "the last commits of two histories that have nothing in common" }
+    }
     let waypoints: Vec<u8> = []
     let direct: Vec<bool> = []
     for name in q.waypoints {
@@ -643,6 +648,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
                 finder.last = false
                 if walk.kin { finder.known.forget() }
                 if rest.len() > 0 { let _ = finder.show_some(mut h, mut index, st, free, place, limits, rest, workers, mut shower, mut r, mut sink, mut hits, mut watch)? }
+                finder.warn(mut sink)
             }
         } else { finder.go(mut h, mut index, st, q, place, limits, commits, workers, mut shower, mut r, mut sink, mut hits, mut watch)? }
     }

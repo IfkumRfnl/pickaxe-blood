@@ -143,6 +143,8 @@ struct Newest {
     awaits: str
     /// Whether to read commits ahead of the walk, and how far that has come.
     reads_ahead: bool
+    /// What was unpacked for messages that every way has to read.
+    owed: u64
     ahead: u64
     looked_at: u64
     looks: u64
@@ -245,7 +247,10 @@ priv fn Newest.go_a_step(mut l: Newest, crew: Option<view Crew>) -> bool needs {
         let some = std.num.min(l.steps, 16_384)
         l.ahead = l.steps + some
         l.commits.hire(std.tasks.Tasks.width())
+        let before = l.commits.work()
         l.reads_ahead = l.commits.read_on(c.to_u64(), some)
+        // The messages have to be read on the way over the index as well.
+        if l.commits.ear is .Some(_) { l.owed += l.commits.work() - before }
     }
     if c != NONE { if (try l.commits.prepare(mut l.walk, l.options, c.to_u64(), crew)) is .Err(_) { return false } }
     if !l.walk.step(l.commits, l.options) { l.walked = true }
@@ -598,8 +603,8 @@ priv fn Newest.way_to_the_end(l: Newest, commits: u64) -> u64 {
     left * MESSAGE + left * (l.queue.len() + 1) / (l.used + 8) * EACH
 }
 
-/// How much has been unpacked.
-priv fn Newest.work(l: Newest) -> u64 { l.commits.work() + l.steps * 256 + l.lent + l.looker.judge.reader.work - l.looker.painting }
+/// How much has been unpacked that another way would not have to.
+priv fn Newest.work(l: Newest) -> u64 { l.commits.work() - l.owed + l.steps * 256 + l.lent + l.looker.judge.reader.work - l.looker.painting }
 
 /// Whether all hits in a stretch of the history are wanted, or all that there can be with `--simplify-by-decoration`.
 priv fn is_whole(q: Query, question: Question) -> bool { question.limits.is_empty() && ((q.max_count < 0 && question.is_stretch()) || question.walk.labels) }
@@ -694,7 +699,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let l = Newest {
         commits: move commits, walk: move walk, options: o, queue: [], places: [], ranks: [], walked: false, cut_short: false, chunk: if question.limits.is_empty() { 8 } else { 1 }, refusal: .None, passed: 0, given: [], last: std.u64.MAX, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
         front: Front { state: [], at: 0, hits: 0 }, told: 0, waiting: 0, hits: [], looker: move looker,
-        sent: 0, tried: [], hefts: [], shown: [], elsewhere: std.u64.MAX, sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0, awaits: "", reads_ahead: graph.len() == 0 && question.logs is .None && (excludes || (question.limits.is_empty() && question.sieve is .Some(_))), ahead: FIRST_AHEAD, looked_at: 0, looks: 0,
+        sent: 0, tried: [], hefts: [], shown: [], elsewhere: std.u64.MAX, sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0, awaits: "", owed: 0, reads_ahead: graph.len() == 0 && question.logs is .None && (excludes || (question.limits.is_empty() && question.sieve is .Some(_))), ahead: FIRST_AHEAD, looked_at: 0, looks: 0,
         ledger: if question.logs is .Some(x) { .Some(Ledger.open(x, question.refs, place.config.flag("core.warnambiguousrefs", true)?)?) } else { .None }, twins: [],
     }
     let shower: Option<Shower> = .None
