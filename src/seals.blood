@@ -19,12 +19,13 @@ pub struct Seal {
     pub key: Vec<u8>
     pub print: Vec<u8>
     pub primary: Vec<u8>
-    /// What git says on stderr.
+    /// What git says on stderr in front of the lines, and when it comes to the first of the fields.
     pub errors: Vec<u8>
+    pub more: Vec<u8>
 }
 
 /// That of a commit without one.
-pub fn Seal.none() -> Seal { Seal { lines: [], said: [], result: 'N', trust: "undefined", signer: [], key: [], print: [], primary: [], errors: [] } }
+pub fn Seal.none() -> Seal { Seal { lines: [], said: [], result: 'N', trust: "undefined", signer: [], key: [], print: [], primary: [], errors: [], more: [] } }
 
 /// What the commits to come have been asked for already.
 pub struct Sealer {
@@ -312,23 +313,19 @@ priv fn cut_word(line: [u8]) -> ([u8], [u8]) from { line } {
     (line[0..end], line[std.num.min(end + 1, line.len())..])
 }
 
-/// Has git say it, for one commit.
+/// Has git say it, for one commit. It asks twice for two answers, as both may come with complaints.
 priv fn Sealer.ask(s: Sealer, place: Place, id: [u8]) -> Seal needs { std.sys.Process } fails { Handoff } {
-    let input = std.bytes.Bytes.new()
-    push_hex(mut input, id, 40)
-    input.push_byte('\n')
-    let format = if s.fields { "%x00%GG%x00%G?%x00%GT%x00%GS%x00%GK%x00%GF%x00%GP%x00" } else { "%x00" }
-    let args = ["log", "--no-walk=unsorted", "--stdin", "-s", "--no-notes", "--no-graph", if s.coloured { "--color=always" } else { "--no-color" },
-        if s.lines { "--show-signature" } else { "--no-show-signature" }, "--format=format:$format"]
-    let .Ok(said) = hear_all(git_command(place.dir, args, place.vars), input) else { fail Handoff { why: "git does not run" } }
-    let parts: Vec<Vec<u8>> = []
-    let (d, at): ([u8], u64) = (said.out, 0)
-    while at < d.len() { let end = std.bytes.find_byte(d, at, d.len(), 0); parts.push(d[at..end].to_vec()); at = end + 1 }
-    if said.code != 0 || parts.len() != (if s.fields { 8 } else { 1 }) { fail Handoff { why: "git has something to say about a signature" } }
     let out = Seal.none()
-    out.errors = said.err.view_of().to_vec()
-    out.lines = std.mem.take(mut parts[0])
+    if s.lines {
+        let (parts, errors) = s.have_git_say(place, id, "--show-signature", "%x00")?
+        if parts.len() != 1 { fail Handoff { why: GIT_ON_SIGNATURES } }
+        out.lines = std.mem.take(mut parts[0])
+        out.errors = move errors
+    }
     if s.fields {
+        let (parts, errors) = s.have_git_say(place, id, "--no-show-signature", "%x00%GG%x00%G?%x00%GT%x00%GS%x00%GK%x00%GF%x00%GP%x00")?
+        if parts.len() != 8 { fail Handoff { why: GIT_ON_SIGNATURES } }
+        out.more = move errors
         out.said = std.mem.take(mut parts[1])
         out.result = if parts[2].len() == 1 { parts[2][0] } else { 0 }
         out.trust = lossy(parts[3])
@@ -340,8 +337,24 @@ priv fn Sealer.ask(s: Sealer, place: Place, id: [u8]) -> Seal needs { std.sys.Pr
     out
 }
 
+const GIT_ON_SIGNATURES: str = "git has something to say about a signature"
+
+/// What git prints in this format, up to each NUL, and what it says on stderr.
+priv fn Sealer.have_git_say(s: Sealer, place: Place, id: [u8], option: str, format: str) -> (Vec<Vec<u8>>, Vec<u8>) needs { std.sys.Process } fails { Handoff } {
+    let input = std.bytes.Bytes.new()
+    push_hex(mut input, id, 40)
+    input.push_byte('\n')
+    let args = ["log", "--no-walk=unsorted", "--stdin", "-s", "--no-notes", "--no-graph", if s.coloured { "--color=always" } else { "--no-color" }, option.clone(), "--format=format:$format"]
+    let .Ok(said) = hear_all(git_command(place.dir, args, place.vars), input) else { fail Handoff { why: "git does not run" } }
+    if said.code != 0 { fail Handoff { why: GIT_ON_SIGNATURES } }
+    let parts: Vec<Vec<u8>> = []
+    let (d, at): ([u8], u64) = (said.out, 0)
+    while at < d.len() { let end = std.bytes.find_byte(d, at, d.len(), 0); parts.push(d[at..end].to_vec()); at = end + 1 }
+    (move parts, said.err.view_of().to_vec())
+}
+
 /// git asks gpg for the lines, and then once more for a format, with the same complaints.
-priv fn Sealer.said_again(s: Sealer, move x: Seal) -> Seal { if s.lines && s.fields { let once = x.errors.clone(); x.errors.push_bytes(once) }; x }
+priv fn Sealer.said_again(s: Sealer, move x: Seal) -> Seal { if s.fields { x.more = x.errors.clone() }; if !s.lines { x.errors = [] }; x }
 
 /// Signatures of X.509 are checked by gpgsm, and two of those get in each other's way.
 priv fn is_shy(raw: [u8]) -> bool { has_text(raw, b"-----BEGIN SIGNED MESSAGE-----") }

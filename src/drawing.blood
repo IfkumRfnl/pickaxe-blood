@@ -99,13 +99,15 @@ pub struct Drawing {
     had_lane: bool
     /// Whether the last commit that was printed ended in the middle of a line.
     open: bool
+    /// Where in the output the signature of the last commit stands, and the message behind it.
+    sealed: (u64, u64)
 }
 
 pub fn Drawing.new(move style: DrawingStyle) -> Drawing {
     let (kinds, skip) = (style.kinds, style.skip)
     Drawing {
         style: move style, commit: NONE, parents: [], at: skip, width: 0, row: 0, stage: .Padding, before: .Padding, column: 0, column_before: 0, layout: 0, added: 0, added_before: 0,
-        lanes: [], next: [], mapping: [], old: [], mapped: 0, colour: kinds - 1, is_root: false, depth: 0, cascades: false, had_lane: false, open: false,
+        lanes: [], next: [], mapping: [], old: [], mapped: 0, colour: kinds - 1, is_root: false, depth: 0, cascades: false, had_lane: false, open: false, sealed: (0, 0),
     }
 }
 
@@ -452,6 +454,7 @@ pub fn Drawing.show(mut g: Drawing, p: Printed, first: bool, ends: bool, end: u8
     if g.stage == .Padding { g.padding_line(mut out) } else { while !g.next_line(mut out) { out.push_byte('\n') } }
     out.push_bytes(p.line)
     if p.lines { out.push_byte('\n'); let _ = g.next_line(mut out) }
+    g.sealed = (out.len(), 0)
     let at: u64 = 0
     while at < p.signature.len() {
         let to = std.num.min(std.bytes.find_byte(p.signature, at, p.signature.len(), '\n') + 1, p.signature.len())
@@ -459,6 +462,7 @@ pub fn Drawing.show(mut g: Drawing, p: Printed, first: bool, ends: bool, end: u8
         let _ = g.next_line(mut out)
         at = to
     }
+    g.sealed.1 = out.len()
     // `graph_show_commit_msg`
     let text: [u8] = p.text
     at = 0

@@ -135,7 +135,7 @@ pub struct Sink {
     /// How much of git's stderr has been printed while hits were, and how much of what comes next, see `start_over`.
     complained: u64 = 0
     hushed: u64 = 0
-    /// A pager reads both. Or nobody does, and the terminal gets every line of git as soon as it is there.
+    /// A pager reads both. Or a terminal does without one, and gets every line of git as soon as it is there.
     joined: bool = false
     bare: bool = false
     /// For `--exit-code`.
@@ -205,15 +205,22 @@ pub fn write_failure(kind: std.sys.IoKind) -> str {
     "fatal: write failure on 'stdout': $why"
 }
 
-/// Makes sure that what git would say on stderr about the next hit can stand behind all those before it. False when nobody reads any more.
-pub fn Sink.make_way(mut s: Sink) -> bool needs { std.sys.Stdio } fails { Handoff } {
-    if s.bare && !s.started { fail Handoff { why: "git has a complaint between two lines of a hit" } }
-    if !s.joined { s.flush() }
-    !s.closed
+/// Prints what git says on stderr about the signature of a hit. `at`: where in `out` that stands, and where the message begins.
+pub fn Sink.complain(mut s: Sink, seal: Seal, at: (u64, u64)) needs { std.sys.Stdio } {
+    if !s.bare { s.say(seal.errors); s.say(seal.more); return }
+    // git has printed all lines that were whole by then.
+    let out = std.mem.take(mut s.out)
+    let all: [u8] = out
+    let first = match std.bytes.rfind_byte(all[0..at.0], '\n') { .Some(i) => i + 1, .None => 0 }
+    let second = match std.bytes.rfind_byte(all[0..at.1], '\n') { .Some(i) => i + 1, .None => 0 }
+    s.out.push_bytes(all[0..first])
+    if !seal.errors.is_empty() { s.flush(); s.say(seal.errors) }
+    s.out.push_bytes(all[first..second])
+    if !seal.more.is_empty() { s.flush(); s.say(seal.more) }
+    s.out.push_bytes(all[second..])
 }
 
-/// Prints it.
-pub fn Sink.complain(mut s: Sink, text: [u8]) needs { std.sys.Stdio } {
+priv fn Sink.say(mut s: Sink, text: [u8]) needs { std.sys.Stdio } {
     let skip = std.num.min(s.hushed, text.len())
     s.hushed -= skip
     if s.closed || skip == text.len() { return }
@@ -2018,8 +2025,12 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         let mark: u8 = if k < s.flags.len() && (s.flags[k] & LEFT) != 0 { '<' } else { '>' }
         let nobody: [u8] = []
         let seals = s.seals_of(place, st, h, hits[n..], if q.max_count < 0 || q.reverse { std.u64.MAX } else { (q.max_count - s.shown + 1).to_u64() }, r.data[slot])?
-        let complains = seals.len() > 0 && !seals[0].errors.is_empty()
-        if complains { if !sink.make_way()? { return true }; if sink.joined { sink.out.push_bytes(seals[0].errors); complains = false } }
+        let complains = seals.len() > 0 && !(seals[0].errors.is_empty() && seals[0].more.is_empty())
+        // It stands behind all the hits before, and in front of this one.
+        if complains {
+            if sink.joined { sink.out.push_bytes(seals[0].errors); sink.out.push_bytes(seals[0].more); complains = false }
+            else { sink.flush(); if sink.closed { return true } }
+        }
         let parent = if n < painted.len() { painted[n].parent } else { 0 }
         let one = Commit {
             oid, raw: r.data[slot], parents, oid_short: if short == 40 { 0 } else { short }, tree_short: if tree_short == 40 { 0 } else { tree_short },
@@ -2032,10 +2043,10 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             s.trail.drawing.reach(s.trail.rows, row.to_u64(), if q.max_count < 0 { -1 } else { q.max_count - s.shown })
             let first = s.shown == 1
             let cut = try { s.printer.bare(s.format, one, s.people, mut text)? } catch { NeedsGit { why } => fail Handoff { why } }
-            if complains { sink.complain(seals[0].errors) }
             let signature: [u8] = nobody
             if seals.len() > 0 && s.format.shows_signatures() { signature = seals[0].lines }
             s.trail.weave(s.format, first, text, cut, signature, mut sink.out)
+            if complains { sink.complain(seals[0], s.trail.drawing.sealed) }
             if n < painted.len() && q.shape.shows() {
                 let margin = s.trail.drawing.margin()
                 try { if q.shape.stat { painted[n].stats.print(q.shape, s.columns - s.trail.drawing.margin_width(margin).to_i64(), mut table)? } } catch { NeedsGit { why } => fail Handoff { why } }
@@ -2055,17 +2066,19 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             // What is left over from the commits before cannot be had for one alone.
             if shows_leftovers(r.data[slot]) { fail Handoff { why } }
             s.show_foreign(q, place, h, [c], why, mut sink)?
-        } else if complains { sink.complain(seals[0].errors) }
+        } else if complains { sink.complain(seals[0], s.printer.places(s.format, seals[0])) }
         if why.is_empty() && n < painted.len() {
             painted[n].print(q.shape, table, mut sink.out)
             for o in painted[n].others {
                 // The same merge once more, for the next parent.
                 table.clear()
-                if sink.joined { if seals.len() > 0 { sink.out.push_bytes(seals[0].errors) } } else if complains { if !sink.make_way()? { return true }; sink.complain(seals[0].errors) }
+                if sink.joined { if seals.len() > 0 { sink.out.push_bytes(seals[0].errors); sink.out.push_bytes(seals[0].more) } }
+                else if complains { sink.flush(); if sink.closed { return true } }
                 try {
                     if q.shape.stat { o.stats.print(q.shape, s.columns, mut table)? }
                     s.printer.commit(s.format, Commit { from: h.parent_id(k, o.parent - 1), from_short: s.short_of(st, h.parent_id(k, o.parent - 1)), joined: false, ..one }, s.people, q.shape.shows(), q.shape.stat && q.shape.patch, mut sink.out)?
                 } catch { NeedsGit { why } => fail Handoff { why } }
+                if complains { sink.complain(seals[0], s.printer.places(s.format, seals[0])) }
                 o.print(q.shape, table, mut sink.out)
             }
         }

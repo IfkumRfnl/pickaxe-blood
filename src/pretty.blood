@@ -1012,10 +1012,12 @@ pub struct Printer {
     priv shown: bool
     priv field: std.bytes.Bytes
     priv spare: std.bytes.Bytes
+    /// Where the signature of the last commit stands, or would stand.
+    priv sealed: u64
 }
 
 pub fn Printer.new(now: i64) -> Printer {
-    Printer { now, shown: false, field: std.bytes.Bytes.new(), spare: std.bytes.Bytes.new() }
+    Printer { now, shown: false, field: std.bytes.Bytes.new(), spare: std.bytes.Bytes.new(), sealed: 0 }
 }
 
 /// Appends the whole header of a commit, with what git puts between it and the one before.
@@ -1035,7 +1037,7 @@ pub fn Printer.commit(mut p: Printer, f: Format, c: Commit, people: Mailmap, dif
     let start = out.len()
     if p.shown && !f.terminator { out.push_byte(f.end) }
     try {
-        if f.kind is .User { pretty_push_signature(mut out, f, c); p.user(f, c, people, mut out)? } else { let _ = p.named(f, c, people, mut out)? }
+        if f.kind is .User { p.signature(f, c, mut out); p.user(f, c, people, mut out)? } else { let _ = p.named(f, c, people, mut out)? }
     } catch {
         NeedsGit { why } => { out.truncate(start); fail NeedsGit { why } }
     }
@@ -1052,7 +1054,13 @@ pub fn Printer.bare(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut o
     p.named(f, Commit { seals: [], ..c }, people, mut out)?
 }
 
-priv fn pretty_push_signature(mut out: std.bytes.Bytes, f: Format, c: Commit) { if f.signatures && c.seals.len() > 0 { out.push_bytes(c.seals[0].lines) } }
+/// Where in the output that stands for the last commit, and where the message begins.
+pub fn Printer.places(p: Printer, f: Format, s: Seal) -> (u64, u64) { (p.sealed, p.sealed + if f.signatures { s.lines.len() } else { 0 }) }
+
+priv fn Printer.signature(mut p: Printer, f: Format, c: Commit, mut out: std.bytes.Bytes) {
+    p.sealed = out.len()
+    if f.signatures && c.seals.len() > 0 { out.push_bytes(c.seals[0].lines) }
+}
 
 /// The object as git's C strings see it: up to the first NUL.
 @inline
@@ -1097,7 +1105,7 @@ priv fn Printer.named(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut
     if f.sources { out.push_byte('\t'); out.push_bytes(c.source) }
     if !(f.refs is .Off) { pretty_push_refs(mut out, f, c, 0, f.coloured) }
     out.push_byte(if oneline { ' ' } else { '\n' })
-    pretty_push_signature(mut out, f, c)
+    p.signature(f, c, mut out)
 
     let msg = pretty_message(c.raw)
     let encoding = pretty_encoding(msg)?
