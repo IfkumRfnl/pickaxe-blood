@@ -51,26 +51,29 @@ pub fn PerlNote.find(home: str) -> PerlNote needs { std.sys.Env, std.sys.Fs, std
     for name in ["LD_LIBRARY_PATH", "LD_PRELOAD", "DYLD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "LOCPATH"] { n.around.push("\t"); n.around.push(std.sys.Env.var(name) ?? "") }
     // Linux writes this one anew with every library that is installed.
     if std.os.linux() { if file_print("/etc/ld.so.cache", true) is .Some((print, _)) { n.around.push("\t"); n.around.push(print) } }
-    if !n.can_be_kept(home) { return n }
-    let .Some(d) = read_file("$home/$PERL_NOTE") else { return n }
-    let .Ok(text) = try std.text.from_utf8_slice(d) else { return n }
+    if n.can_be_kept(home) { if read_file("$home/$PERL_NOTE") is .Some(d) { if (try std.text.from_utf8_slice(d)) is .Ok(text) { n.take_in(text) } } }
+    n
+}
+
+/// Takes what was noted before, unless it is about something else or too old.
+fn PerlNote.take_in(mut n: PerlNote, text: str) {
     let lines = text.split("\n")
-    if lines.len() != 8 || lines[6] != hex64(checksum(std.text.join(lines.slice(0, 6), "\n"), 5)) { return n }
-    if lines[0] != PERL_NOTE_HEAD || lines[1] != n.key || lines[2] != n.around { return n }
+    if lines.len() != 9 || lines[7] != hex64(checksum(std.text.join(lines.slice(0, 7), "\n"), 5)) { return }
+    if lines[0] != PERL_NOTE_HEAD || lines[1] != n.key || lines[2] != n.around || lines[6] != perl_probe_sum() { return }
     let age = n.now - (std.num.parse_i64(lines[3]) ?? 0)
-    if age < 0 || age >= PERL_NOTE_AGE { return n }
+    if age < 0 || age >= PERL_NOTE_AGE { return }
     n.known = .Some(lines[4] == "yes")
     n.faults = (std.num.parse_u64(lines[5]) ?? ALL_FAULTS.to_u64()).to_u32()
-    n
+}
+
+fn PerlNote.text(n: PerlNote) -> str {
+    let text = "$PERL_NOTE_HEAD\n${n.key}\n${n.around}\n${n.now}\n${if n.known ?? false { "yes" } else { "no" }}\n${n.faults}\n${perl_probe_sum()}"
+    "$text\n${hex64(checksum(text, 5))}\n"
 }
 
 priv fn PerlNote.can_be_kept(n: PerlNote, home: str) -> bool { !home.is_empty() && !n.key.is_empty() && !n.key.contains("\n") && !n.around.contains("\n") }
 
-priv fn PerlNote.keep(n: PerlNote, home: str) needs { std.sys.Fs } {
-    if !n.can_be_kept(home) { return }
-    let text = "$PERL_NOTE_HEAD\n${n.key}\n${n.around}\n${n.now}\n${if n.known ?? false { "yes" } else { "no" }}\n${n.faults}"
-    place_file(home, PERL_NOTE, "$text\n${hex64(checksum(text, 5))}\n") ?? ()
-}
+priv fn PerlNote.keep(n: PerlNote, home: str) needs { std.sys.Fs } { if n.can_be_kept(home) { place_file(home, PERL_NOTE, n.text()) ?? () } }
 
 /// Asks git. `dir` and `vars` are for a question about the repository itself, if it cannot be asked about the lines.
 pub fn PerlNote.ask(mut n: PerlNote, home: str, dir: str, vars: Option<Vec<str>>) needs { std.sys.Fs, std.sys.Process } fails { Handoff } {
@@ -87,6 +90,9 @@ pub fn PerlNote.ask(mut n: PerlNote, home: str, dir: str, vars: Option<Vec<str>>
 }
 
 priv fn lacks_perl(said: GitSaid) -> bool { said.err.contains("USE_LIBPCRE") }
+
+/// Stands for what was asked: another version of this program may ask more.
+priv fn perl_probe_sum() -> str { hex64(checksum("${std.text.join(perl_probe_args(), "\n")}\n${perl_probe_lines()}", 5)) }
 
 pub fn perl_probe_lines() -> str { let out = ""; for p in PERL_PROBES { out.push("${p.2}\n") }; out }
 

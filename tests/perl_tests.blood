@@ -125,3 +125,19 @@ test "perl: what git's answer to the probes says" {
     assert perl_probe_faults(b"1:control\n2:added\n3:fixes\n4:release 2.00\n5:abc xabak\n7:close #12\n8:yz\n9:uq\n") == .Some(FAULT_COUNT)
     for odd in ["", "2:added\n", "1:added\n", "1:control\n20:x\n", "control\n", "1:control\nwarning: x\n"] { assert perl_probe_faults(std.bytes.of_str(odd)) is .None }
 }
+
+/// What is known of a git by this note: whether it has the library, and its mistakes.
+priv fn perl_noted(text: str, key: str, around: str, now: i64) -> (Option<bool>, u32) {
+    let n = PerlNote { key: key.clone(), around: around.clone(), now, known: .None, faults: ALL_FAULTS }
+    n.take_in(text)
+    (n.known, n.faults)
+}
+
+test "perl: what is noted about git's library counts for a day, for this git and this locale" {
+    let n = PerlNote { key: "/a/git 1", around: "C", now: 1_000_000, known: .Some(true), faults: FAULT_RANGE }
+    let text = n.text()
+    for now in [1_000_000i64, 1_086_399] { assert perl_noted(text, "/a/git 1", "C", now) == (Option.Some(true), FAULT_RANGE) }
+    for now in [999_999i64, 1_086_400] { assert perl_noted(text, "/a/git 1", "C", now) == (Option.None, ALL_FAULTS) }
+    assert perl_noted(text, "/a/git 2", "C", 1_000_000) == (Option.None, ALL_FAULTS) && perl_noted(text, "/a/git 1", "C.UTF-8", 1_000_000) == (Option.None, ALL_FAULTS)
+    assert perl_noted(text.replace("\n2\n", "\n0\n"), "/a/git 1", "C", 1_000_000) == (Option.None, ALL_FAULTS) && perl_noted("", "/a/git 1", "C", 1_000_000) == (Option.None, ALL_FAULTS)
+}
