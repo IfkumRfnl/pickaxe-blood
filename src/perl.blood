@@ -1,0 +1,288 @@
+/// A pattern of Perl, and what git's library says of a line: see `compile_pcre2_pattern` and `pcre2match` in grep.c.
+///
+/// Nobody can see which library that is, how it was built, or whether the locale with a name for UTF-8 is there. A line of ASCII without a
+/// carriage return means the same to all of them. Any other is matched in each way that is possible, and only what they all say counts.
+///
+/// The library also gives up. It counts its steps, and translated to machine code it has 32 KB for what it may have to come back to. Then
+/// git stops, in the middle of its answer. So for a line that could be too much for it the answer is `Unsure` as well, and git is asked.
+namespace pickaxe
+
+/// As many ways into a pattern as the library certainly follows: it stops after ten million steps.
+priv const PERL_STEPS: u64 = 1_000_000
+/// As many bytes as it certainly has room for.
+priv const PERL_ROOM: u64 = 20_000
+/// Up to this length it is worth finding out beforehand that a line cannot be too much.
+priv const PERL_LINE: u64 = 400
+
+/// The ways to read a byte beyond ASCII that are possible in this locale.
+@derive(Copy, Eq, Show)
+pub struct PerlReadings { pub bytes: bool, pub utf8: bool }
+
+pub struct PerlPattern {
+    priv text: Vec<u8>
+    priv fold: bool
+    priv whole_fold: bool
+    priv readings: PerlReadings
+    /// The pattern is not ASCII, so even a line that is may mean something else in each reading.
+    priv wide: bool
+    /// It matters what ends a line, or whether a sign for kelvin is a `k`.
+    priv lines: bool
+    priv kelvin: bool
+    priv near_end: bool
+    priv slips: bool
+    /// A line without one of these needs only `plain`.
+    priv odd: std.bytes.ByteSet
+    priv plain: PerlProgram
+    /// Up to this length no line can be too much for the library.
+    priv safe: u64
+    /// What a repeated group leaves behind for each byte, and the pattern itself.
+    priv rate: u64
+    priv base: u64
+    priv cells: u64
+}
+
+/// The tables of `plain`, and the other ways to read the pattern as soon as a line needs them, by their number.
+pub struct PerlScratch { priv plain: RegexScratch, priv others: Vec<PerlOther> }
+
+priv struct PerlOther { number: u64, program: Option<PerlProgram>, tables: RegexScratch }
+
+/// Reads the pattern in one way.
+priv fn perl_read(text: [u8], fold: bool, reading: PerlReading, returns: bool, mut whole_fold: bool) -> (PerlParser, u32) fails { RegexError } {
+    let x = perl_parser(text, fold, reading, returns)?
+    let root = x.whole()?
+    // Nothing turns it off, so it counts for all.
+    whole_fold = fold && std.bytes.find(text, 0, text.len(), b"(?") == text.len()
+    x.p.icase = whole_fold
+    (move x, root)
+}
+
+pub fn PerlPattern.new(text: [u8], fold: bool, readings: PerlReadings, cells: u64) -> PerlPattern fails { RegexError } {
+    let whole_fold = false
+    let (x, root) = perl_read(text, fold, .Bytes, false, mut whole_fold)?
+    let plain = perl_program(x, root, whole_fold)?
+    plain.re.most_cells = cells
+    let wide = std.bytes.find_non_ascii(text, 0, text.len()) < text.len()
+    let odd = std.bytes.ByteSet.range(128, 255)
+    if x.lines { odd = odd.union(std.bytes.ByteSet.range(11, 13)) }
+    let (rate, base) = perl_room(x.p.tree, root)
+    let out = PerlPattern { text: text.to_vec(), fold, whole_fold, readings, wide, lines: x.lines, kelvin: x.kelvin, near_end: x.near_end, slips: x.slips, odd, plain: move plain, safe: 0, rate, base, cells }
+    if base > PERL_ROOM { rx_refuse("a pattern that expands too much")? }
+    out.safe = out.plain.longest_safe()
+    if rate > 0 { out.safe = std.num.min(out.safe, (PERL_ROOM - base) / rate) }
+    // In all ways or not at all.
+    if wide && readings.utf8 { for reading in [PerlReading.Characters, .Slips, .Letters] { let _ = out.program(reading, false)? } }
+    out
+}
+
+pub fn PerlPattern.scratch(p: PerlPattern) -> PerlScratch { PerlScratch { plain: p.plain.re.scratch(), others: [] } }
+
+priv fn PerlPattern.program(p: PerlPattern, reading: PerlReading, returns: bool) -> PerlProgram fails { RegexError } {
+    let whole_fold = false
+    let (x, root) = perl_read(p.text, p.fold, reading, returns, mut whole_fold)?
+    let out = perl_program(x, root, whole_fold)?
+    out.re.most_cells = p.cells
+    out
+}
+
+/// What the library has to remember for each byte of a line while it goes through repeated groups, and for the rest of the pattern.
+priv fn perl_room(tree: Vec<RxTree>, root: u32) -> (u64, u64) {
+    let (rate, base) = (0u64, 0u64)
+    for id in rx_postorder(tree, root) {
+        let t = tree[id.to_u64()]
+        if t.kind == .Group || t.kind == .Alt || t.kind == .Star { base += 32 }
+        if t.kind != .Star || tree[t.left.to_u64()].kind == .Set { continue }
+        let parts: u64 = 2
+        for k in rx_postorder(tree, t.left) { let one = tree[k.to_u64()]; if one.kind == .Group || one.kind == .Star || one.kind == .Alt && (one.left == RX_NONE || one.right == RX_NONE) { parts += 1 } }
+        rate += (parts * 16 + perl_least(tree, t.left) - 1) / perl_least(tree, t.left)
+    }
+    (rate, base)
+}
+
+/// The fewest characters that this can match; for something that may not be empty.
+priv fn perl_least(tree: Vec<RxTree>, root: u32) -> u64 {
+    let found: Vec<u64> = []
+    for id in rx_postorder(tree, root) {
+        let t = tree[id.to_u64()]
+        let right = if t.right != RX_NONE { found.pop() ?? 0 } else { 0 }
+        let left = if t.left != RX_NONE { found.pop() ?? 0 } else { 0 }
+        found.push(match t.kind { .Set => 1, .Cat => std.num.min(left + right, 1000), .Alt => std.num.min(left, right), .Group => left, _ => 0 })
+    }
+    std.num.max(found.pop() ?? 1, 1)
+}
+
+/// How many bytes a line may have for the library to get through it, whatever they are.
+priv fn PerlProgram.longest_safe(p: PerlProgram) -> u64 {
+    // To find that out has a price, too.
+    let most = std.num.min(PERL_LINE, 1 + 1_000_000 / (p.re.closure.len() + p.re.nodes.len() + 1))
+    let now: Vec<u64> = Vec.filled(p.re.nodes.len(), 0)
+    let next = now.clone()
+    let steps: u64 = 0
+    for n in 0..most {
+        p.step(mut now, mut next, mut steps, .None)
+        if steps > PERL_STEPS { return n }
+    }
+    most
+}
+
+/// One character further along all ways through the pattern at once: how many lead to each node. Each of them is a step for the library.
+@overflow(wrap)
+priv fn PerlProgram.step(p: PerlProgram, mut now: Vec<u64>, mut next: Vec<u64>, mut steps: u64, symbol: Option<u64>) {
+    for i in p.re.start_from..p.re.start_to { now[p.re.closure[i].to_u64()] += p.ways[i] }
+    for k in 0..next.len() { next[k] = 0 }
+    for k in 0..now.len() {
+        let n = now[k]
+        if n == 0 { continue }
+        steps += n
+        let node = p.re.nodes[k]
+        if node.end { continue }
+        if symbol is .Some(s) { if !rx_bit(node.accepts, s.to_u8()) { continue } }
+        for i in node.from..node.to { next[p.re.closure[i].to_u64()] += n * p.ways[i] }
+    }
+    // Far too many already, and far from too many for the number.
+    steps = std.num.min(steps, 1 << 40)
+    for k in 0..next.len() { now[k] = std.num.min(next[k], 1 << 40) }
+}
+
+/// Whether the library certainly gets through this line.
+priv fn PerlPattern.is_done(p: PerlPattern, program: PerlProgram, line: [u8]) -> bool {
+    if line.len() * p.rate + p.base > PERL_ROOM { return false }
+    let now: Vec<u64> = Vec.filled(program.re.nodes.len(), 0)
+    let next = now.clone()
+    let (steps, at) = (0u64, 0u64)
+    while at < line.len() {
+        let (column, len) = program.column(line, at)
+        if program.re.column_a[column] != program.re.column_b[column] || program.re.column_a[column] == RX_NO_SYMBOL { return false }
+        program.step(mut now, mut next, mut steps, .Some(program.re.column_a[column].to_u64()))
+        if steps > PERL_STEPS { return false }
+        at += len
+    }
+    true
+}
+
+/// The column of the character at `at`, and its length.
+@inline
+priv fn PerlProgram.column(p: PerlProgram, line: [u8], at: u64) -> (u64, u64) {
+    let column = p.re.byte_columns[line[at].to_u64()].to_u64()
+    if column == 0 { rx_wide_column(p.re, line, at) } else { (column, 1) }
+}
+
+/// Whether the line has a match.
+pub fn PerlPattern.matches(p: PerlPattern, mut x: PerlScratch, line: [u8]) -> RegexVerdict {
+    if p.wide || p.odd.find_first(line, 0) is .Some(_) { return p.settle(mut x, line) }
+    if line.len() > p.safe && !p.is_done(p.plain, line) { return .Unsure }
+    p.plain.re.matches(mut x.plain, line)
+}
+
+/// The ways in which this line has to be read, as numbers for `PerlOther`, or nothing when there may be more.
+priv fn PerlPattern.ways(p: PerlPattern, line: [u8]) -> Option<Vec<u64>> {
+    let wide = std.bytes.find_non_ascii(line, 0, line.len()) < line.len()
+    let returns = false
+    if p.lines {
+        // A library can be built to end a line at any of these, at the carriage return alone, or at none.
+        for b in line { if b == 11 || b == 12 || b == 0x85 { return .None }; if b == 13 { returns = true } }
+        if wide && (std.bytes.find(line, 0, line.len(), b"\xe2\x80\xa8") < line.len() || std.bytes.find(line, 0, line.len(), b"\xe2\x80\xa9") < line.len()) { return .None }
+        // A `^` is not behind the last of them, and `\Z` is in front of it.
+        if returns && p.near_end { return .None }
+    }
+    let out: Vec<u64> = []
+    for k in 0..4u64 {
+        if k == 2 && !p.slips { continue }
+        if (if k == 0 { !p.readings.bytes } else { !p.readings.utf8 }) && (wide || p.wide) { continue }
+        if k > 0 && !wide && !p.wide { continue }
+        out.push(k * 2)
+        if returns { out.push(k * 2 + 1) }
+    }
+    if wide && p.readings.utf8 {
+        if (try std.text.from_utf8_slice(line)) is .Err(_) { return .None }
+        if p.kelvin && (std.bytes.find(line, 0, line.len(), b"\xe2\x84\xaa") < line.len() || std.bytes.find(line, 0, line.len(), b"\xc5\xbf") < line.len()) { return .None }
+    }
+    .Some(move out)
+}
+
+priv fn perl_reading(number: u64) -> PerlReading { match number / 2 { 0 => .Bytes, 1 => .Characters, 2 => .Slips, _ => .Letters } }
+
+/// Makes sure that the program for this way is there; answers where.
+priv fn PerlPattern.other(p: PerlPattern, mut x: PerlScratch, number: u64) -> u64 {
+    if x.others.find_index({ o => o.number == number }) is .Some(i) { return i }
+    let made = (try p.program(perl_reading(number), number % 2 == 1)).ok()
+    // Behind the last carriage return of a line a `^` would be at the end, where there is none.
+    if number % 2 == 1 { if made is .Some(m) { if m.re.nodes.any({ n => n.end && n.constraint & RX_PREV_NEWLINE != 0 }) { made = .None } } }
+    let tables = if made is .Some(m) { m.re.scratch() } else { p.plain.re.scratch() }
+    x.others.push(PerlOther { number, program: move made, tables: move tables })
+    x.others.len() - 1
+}
+
+/// What all ways to read the line agree on.
+priv fn PerlPattern.settle(p: PerlPattern, mut x: PerlScratch, line: [u8]) -> RegexVerdict {
+    let .Some(ways) = p.ways(line) else { return .Unsure }
+    let first: RegexVerdict = .Unsure
+    for k in 0..ways.len() {
+        let i = p.other(mut x, ways[k])
+        let .Some(m) = x.others[i].program else { return .Unsure }
+        if line.len() > p.safe && !p.is_done(m, line) { return .Unsure }
+        let v = m.re.matches(mut x.others[i].tables, line)
+        if v == .Unsure || k > 0 && v != first { return .Unsure }
+        first = v
+    }
+    first
+}
+
+/// The first match in `line[from..]`, taken as a text of its own. `goes_on`: something stands in front of it, so `^` is not here.
+pub fn PerlPattern.find(p: PerlPattern, line: [u8], from: u64, goes_on: bool) -> RegexMatch {
+    let unsure = RegexMatch { verdict: .Unsure, start: from, end: from }
+    let rest = line[from..]
+    let .Some(ways) = p.ways(rest) else { return unsure }
+    let found = unsure
+    for k in 0..ways.len() {
+        let program = p.program(perl_reading(ways[k]), ways[k] % 2 == 1) catch { RegexError.Unsupported { .. } => return unsure }
+        if ways[k] % 2 == 1 && program.re.facts.can_match_empty || rest.len() > p.safe && !p.is_done(program, rest) { return unsure }
+        let one = program.find(rest, goes_on)
+        if one.verdict == .Unsure || k > 0 && one != found { return unsure }
+        found = one
+    }
+    RegexMatch { verdict: found.verdict, start: from + found.start, end: from + found.end }
+}
+
+/// Goes along all ways at once, in the order in which the library would try them: what stands behind one that ends here does not count.
+priv fn PerlProgram.find(p: PerlProgram, line: [u8], goes_on: bool) -> RegexMatch {
+    let none = RegexMatch { verdict: .No, start: line.len(), end: line.len() }
+    let best = none
+    let now: Vec<(u32, u64)> = []
+    let next: Vec<(u32, u64)> = []
+    let seen: Vec<u64> = Vec.filled(p.re.nodes.len(), 0)
+    let left = if goes_on { RX_AT_BEGBUF } else { RX_AT_BEGBUF | RX_AT_NEWLINE }
+    let at: u64 = 0
+    while true {
+        if best.verdict == .No { p.enter(p.re.start_from, p.re.start_to, at, left, at + 1, mut seen, mut now) }
+        let (symbol, len, right) = (0u64, 0u64, RX_AT_NEWLINE | RX_AT_ENDBUF)
+        if at < line.len() {
+            let (column, n) = p.column(line, at)
+            if p.re.column_a[column] != p.re.column_b[column] || p.re.column_a[column] == RX_NO_SYMBOL { return RegexMatch { verdict: .Unsure, start: 0, end: 0 } }
+            symbol = p.re.column_a[column].to_u64()
+            len = n
+            right = p.re.around[symbol]
+        }
+        next.clear()
+        for t in now {
+            let node = p.re.nodes[t.0.to_u64()]
+            if !rx_right_fits(node.constraint, right) { continue }
+            if node.end { best = RegexMatch { verdict: .Yes, start: t.1, end: at }; break }
+            if len > 0 && rx_bit(node.accepts, symbol.to_u8()) { p.enter(node.from, node.to, t.1, right, at + len + 1, mut seen, mut next) }
+        }
+        if len == 0 || next.is_empty() && best.verdict == .Yes { return best }
+        std.mem.swap(mut now, mut next)
+        left = right
+        at += len
+    }
+    none
+}
+
+/// Adds what comes next on a way, unless another one that goes first is there already. `round` is a number for the place.
+priv fn PerlProgram.enter(p: PerlProgram, from: u64, to: u64, start: u64, left: u32, round: u64, mut seen: Vec<u64>, mut out: Vec<(u32, u64)>) {
+    for i in from..to {
+        let id = p.re.closure[i]
+        if seen[id.to_u64()] == round || !rx_left_fits(p.re.nodes[id.to_u64()].constraint, left) { continue }
+        seen[id.to_u64()] = round
+        out.push((id, start))
+    }
+}

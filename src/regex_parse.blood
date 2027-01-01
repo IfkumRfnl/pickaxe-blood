@@ -89,7 +89,7 @@ priv fn rx_bit(bits: [u64; 4], b: u8) -> bool { bits[(b >> 6).to_u64()] >> (b & 
 @inline
 priv fn rx_set_bit(mut bits: [u64; 4], b: u8) { bits[(b >> 6).to_u64()] |= 1u64 << (b & 63).to_u32() }
 
-priv struct RxParser {
+struct RxParser {
     /// The pattern as REG_ICASE sees it, uppercased, and as written.
     text: Vec<u8>
     raw: Vec<u8>
@@ -178,7 +178,7 @@ priv fn rx_node(mut p: RxParser, kind: RxKind, left: u32, right: u32, arg: u32) 
     id
 }
 
-priv fn RxParser.set_node(mut p: RxParser, move set: RxSet) -> u32 fails { RegexError } {
+pub fn RxParser.set_node(mut p: RxParser, move set: RxSet) -> u32 fails { RegexError } {
     p.sets.push(move set)
     rx_node(mut p, .Set, RX_NONE, RX_NONE, (p.sets.len() - 1).to_u32())?
 }
@@ -199,7 +199,7 @@ priv fn rx_postorder(tree: Vec<RxTree>, root: u32) -> Vec<u32> {
 }
 
 /// A copy of the tree at `root`.
-priv fn RxParser.duplicate(mut p: RxParser, root: u32) -> u32 fails { RegexError } {
+pub fn RxParser.duplicate(mut p: RxParser, root: u32) -> u32 fails { RegexError } {
     let order = rx_postorder(p.tree, root)
     // Copies are made in the same order, so a child's copy is found from the back.
     let made: Vec<u32> = []
@@ -320,7 +320,7 @@ priv fn RxParser.anchor(mut p: RxParser, constraint: u32) -> RxTok {
 }
 
 /// The length of the character at `at`; when it isn't ASCII, `ch` becomes it.
-priv fn RxParser.width(mut p: RxParser) -> u64 {
+pub fn RxParser.width(mut p: RxParser) -> u64 {
     if !p.utf8 || p.text[p.at] < 0x80 { return 1 }
     let (cp, len) = rx_decode(p.text, p.at, false)
     p.ch = cp

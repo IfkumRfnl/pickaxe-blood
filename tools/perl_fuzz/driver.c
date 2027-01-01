@@ -1,0 +1,332 @@
+/*
+ * The reference for src/perl.blood: random patterns of Perl and random lines, and what the library says of them that git uses for
+ * `git log -P`, used the way grep.c does. Needs PCRE2, 10.40 or newer: cc -O2 driver.c -lpcre2-8
+ *
+ *   driver gen SEED PATTERNS > cases     random cases
+ *   driver check cases answers           compares those of run.blood with the library's
+ *   driver kinds answers                 the same for every character: `run.blood kinds` says what it takes them for
+ *
+ * The library is asked in every way in which a git could ask it: for bytes, for UTF-8 with and without the letters of Unicode, with any
+ * of five ends of a line, and with and without machine code. Each of our answers says yes or no only if all of those do that are possible.
+ *
+ * A case is: a byte that is 1 when the case does not matter, u16 length, pattern, u8 number of lines, and for each a u32 length, a u32
+ * place to go on from, and the line.
+ */
+#define PCRE2_CODE_UNIT_WIDTH 8
+#include <pcre2.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+
+static uint64_t state;
+static unsigned rnd(unsigned n)
+{
+	state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+	return (unsigned)((state >> 11) % n);
+}
+
+/* The first ones are common on purpose. */
+static const char *atoms[] = {
+	"a", "b", "c", "A", "k", "s", "K", "S", "_", "1", " ", "x", "a", "b", " ", "é", "É", "ß", "ж", "中", "ー", "€", "—", "“",
+	"\xc2\xa0", "\xe2\x80\x83", "😀", "✅", "⚠️", "\xcc\x81", "\xd9\xa0", "²", "ª", "K", "ſ", "\xff", "\xe9", "\xc3", "\xe2\x82",
+	"\x80", "\xed\xa0\x80", "\x85", "\xc2\x85", "\xe2\x80\xa8", "\t", ".", "-", "9", "{", "}", "\r", "\r", "\v", "\f", ":", "(", ")", "#", "/", "ǅ", "ⅷ", "\xe1\xa0\x8e",
+};
+#define NATOMS (sizeof(atoms) / sizeof(*atoms))
+
+static char out[1 << 17];
+static size_t len;
+static const char *pick[4];
+#define ONE(list) (list)[rnd(sizeof(list) / sizeof(*(list)))]
+
+static void add(const char *s) { size_t n = strlen(s); memcpy(out + len, s, n); len += n; }
+
+static int is_text(const char *s)
+{
+	pcre2_match_data *m = NULL;
+	(void)m;
+	for (; *s; s++) {
+		unsigned char c = *s;
+		int more = c < 0x80 ? 0 : c < 0xc2 ? -1 : c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
+		if (more < 0 || (c == 0xed && (unsigned char)s[1] >= 0xa0)) return 0;
+		while (more--) if (((unsigned char)*++s & 0xc0) != 0x80) return 0;
+	}
+	return 1;
+}
+
+static void literal(void)
+{
+	const char *s = pick[rnd(4)];
+	if (!is_text(s)) s = "a";
+	if (strchr(".*+?{}()[]|\\^$", *s) && rnd(9)) add("\\");
+	else if (!rnd(40) && strchr("_ :-#/", *s)) add("\\");
+	add(s);
+}
+
+static void bracket(void)
+{
+	static const char *classes[] = { "[:alpha:]", "[:digit:]", "[:space:]", "[:upper:]", "[:lower:]", "[:alnum:]", "[:punct:]", "[:word:]", "[:^alpha:]", "[:^space:]",
+		"[:print:]", "[:graph:]", "[:cntrl:]", "[:blank:]", "[:xdigit:]", "[:ascii:]", "[=a=]", "[.a.]" };
+	static const char *ranges[] = { "a-z", "A-Z", "0-9", "a-c", "a-b", " -~", "b-a", "A-z", "[-_", "\\t-\\r", "+--", "é-ê", "a-\\d", "--9" };
+	static const char *escapes[] = { "\\w", "\\d", "\\s", "\\W", "\\D", "\\S", "\\]", "\\-", "\\\\", "\\b", "\\x41", "\\n", "\\h", "\\." };
+	int n = 1 + rnd(3);
+	add(rnd(3) ? "[" : "[^");
+	if (!rnd(12)) add("]");
+	while (n--)
+		switch (rnd(10)) {
+		case 0: case 1: add(ranges[rnd(rnd(6) ? 6 : 14)]); break;
+		case 2: add(classes[rnd(rnd(8) ? 10 : 18)]); break;
+		case 3: case 4: add(escapes[rnd(rnd(6) ? 6 : 14)]); break;
+		case 5: add(rnd(4) ? "_" : "-"); break;
+		default: { const char *s = pick[rnd(4)]; add(is_text(s) && *s != '\\' && *s != ']' ? s : "b"); }
+		}
+	if (!rnd(12)) add("-");
+	add("]");
+}
+
+static void expression(int depth);
+
+static void times(void)
+{
+	static const char *counts[] = { "*", "+", "?", "*", "{2}", "{0,1}", "{1,3}", "{2,}", "{0}", "{1}", "{0,}", "{0,3}", "{3,1}", "{,2}", "{x", "{1,2", "{ 1}", "{12,30}" };
+	add(counts[rnd(rnd(3) ? 4 : 18)]);
+	if (!rnd(4)) add(rnd(3) ? "?" : "+");
+}
+
+static void atom(int depth)
+{
+	static const char *operators[] = { "\\w", "\\W", "\\s", "\\S", "\\d", "\\D", "\\b", "\\B", "^", "$", "^", "$", "\\b", "\\A", "\\z", "\\Z" };
+	static const char *rare[] = { "(?i)", "(?s)", "(?-i)", "(?i)", "(?m)", "(?x)", "(?=a)", "(?!b)", "(?<=a)", "(?<!b)", "\\1", "\\K", "\\R", "\\X", "\\p{L}", "\\h", "\\N", "\\v", "(?>a+)", "(?#x)", "(*FAIL)", "(*SKIP)",
+		"\\Qa.b\\E", "\\x{e9}", "\\x61", "\\xe9", "\\0", "\\e", "\\t", "\\r", "\\n", "\\cA", "\\G", "(?R)", "(?<n>a)", "(?P<m>b)", "\\_", "\\i", "{", "{2", "}", "]", "(?i-s:", "(?|a|b)", "\\E" };
+	switch (rnd(14)) {
+	case 0: case 1: add("."); break;
+	case 2: case 3: bracket(); break;
+	case 4: case 5: case 6: add(ONE(operators)); break;
+	case 7: case 8:
+		if (depth < 3) {
+			static const char *opens[] = { "(", "(?:", "(", "(?:", "(?i:", "(?s:", "(?-i:", "(?si:" };
+			add(opens[rnd(rnd(3) ? 4 : 8)]); expression(depth + 1); add(")");
+			break;
+		}
+		/* fallthrough */
+	case 9: if (!rnd(12)) { add(ONE(rare)); break; }
+		/* fallthrough */
+	default: literal();
+	}
+	if (!rnd(3)) times();
+}
+
+static void expression(int depth)
+{
+	int branches = rnd(4) ? 1 : 2 + rnd(2);
+	while (branches--) {
+		int n = rnd(12) ? 1 + rnd(4) : 0;
+		while (n--) atom(depth);
+		if (branches) add("|");
+	}
+}
+
+/* Patterns that people give to --grep, and some that are hard for the library. */
+static const char *usual[] = {
+	"\\bfix(es|ed)?\\b", "fix.*crash", "^(feat|fix)(\\(.+\\))?!?:", "#\\d+", "(?i)wip", "\\[(ui|core)\\]", "(close|fix|resolve)[sd]? #\\d+", "^Merge (branch|pull request)", "a.*b.*c", "\\w+@\\w+\\.\\w{2,}", "^\\s*$",
+	"^[a-z]+(\\([a-z ]+\\))?: [A-Z]", "(a|b)*c", "(?:a|b)*[xk]", "((a|b)(a|b))*x", "(\\w+\\s?)*$", "(a+)+b", "(?:\\w+ )*k", "(?:a+|b+)*?x", "(((a)|(b))c?)*x", "(a|ab|b)*[xk]", "\\w*\\w*\\w*\\w*x", ".*.*.*[xk]", "(.)+k", "(?:[ab] ?)+$",
+	"(a|b)*", "(a|b)+$", "(?:(?:(?:a|b)|x)|k)*s", "(a(b(c(k)?)?)?)*x", "\\d++", "a*+b", "[^b]++b", "\\w++ ", "(?:\\w++ )+k", "a|b|c|ab|abc", "(a|ab)(c|bcd)", "a??b", "a+?", ".*?b", "^.*?$", "(a|b|)x", "(?:ab?|b)+?k",
+	"^Signed-off-by: .* <.*@example\\.com>$", "a{1,3}?b", "(ab){2,}", "(?:a|b){3,20}k", "[[:alpha:]]+ [[:digit:]]", "\\S+\\s+\\S+\\s+x", "(?:x|y|z|a|b|c|k)*s", "(?:(a)|(b)|(c))*(x|k)", "([ab]{1,3})*[xk]", "(a?b){0,40}x",
+};
+
+static void put(const void *p, size_t n) { fwrite(p, 1, n, stdout); }
+
+static void generate(uint64_t seed, long patterns)
+{
+	state = seed * 0x9e3779b97f4a7c15u + 1;
+	while (patterns--) {
+		int i, lines = 8, known;
+		uint8_t flag = rnd(4) == 0, count = lines;
+		uint16_t n;
+		/* Mostly ASCII, or nothing would be matched often. */
+		for (i = 0; i < 4; i++) pick[i] = atoms[rnd(rnd(3) ? 15 : flag && rnd(3) ? 15 : NATOMS)];
+		len = 0;
+		known = !rnd(4);
+		if (known) { add(ONE(usual)); for (i = 0; i < 4; i++) if (rnd(3)) pick[i] = atoms[rnd(12)]; }
+		else if (rnd(8)) expression(0);
+		else for (i = rnd(10); i >= 0; i--) {
+			static const char soup[] = "ab()[]{}*+?|\\^$.-,1:=]a";
+			char c[2] = { soup[rnd(sizeof(soup) - 1)], 0 };
+			add(c);
+		}
+		if (!len) add("a");
+		if (len > 900) len = 1, out[0] = 'a';
+		n = len;
+		put(&flag, 1); put(&n, 2); put(out, n); put(&count, 1);
+		while (lines--) {
+			uint32_t m, from;
+			int few = rnd(4);
+			len = 0;
+			i = rnd(30) ? rnd(rnd(8) ? 14 : 60) : known || !rnd(3) ? rnd(3000) : 300;
+			while (i-- > 0) {
+				const char *s = rnd(4) ? pick[rnd(4)] : atoms[rnd(rnd(3) ? 15 : NATOMS)];
+				if (few && (unsigned char)*s >= 0x80) s = "b";
+				if (few > 1 && (*s == '\r' || *s == '\v' || *s == '\f')) s = " ";
+				add(s);
+			}
+			if (!rnd(20)) add("\r");
+			m = len;
+			from = m ? rnd(m) : 0;
+			while (from < m && ((unsigned char)out[from] & 0xc0) == 0x80) from++;
+			put(&m, 4); put(&from, 4); put(out, m);
+		}
+	}
+}
+
+#define READINGS 3
+#define ENDS 5
+static pcre2_code *codes[READINGS][ENDS];
+static pcre2_match_data *data;
+
+typedef struct { int yes; long from, to; } Answer;   /* yes: 0, 1, or 2 when the library gives up */
+
+static int same(Answer a, Answer b) { return a.yes == b.yes && (a.yes != 1 || (a.from == b.from && a.to == b.to)); }
+
+static Answer ask(pcre2_code *re, const char *s, size_t n, size_t from, int flags)
+{
+	Answer a[2];
+	int k;
+	for (k = 0; k < 2; k++) {
+		int r = k ? pcre2_match(re, (PCRE2_SPTR)s + from, n - from, 0, flags, data, NULL) : pcre2_jit_match(re, (PCRE2_SPTR)s + from, n - from, 0, flags, data, NULL);
+		PCRE2_SIZE *at = pcre2_get_ovector_pointer(data);
+		a[k].yes = r == PCRE2_ERROR_NOMATCH ? 0 : r < 0 ? 2 : 1;
+		a[k].from = a[k].yes == 1 ? (long)(at[0] + from) : 0;
+		a[k].to = a[k].yes == 1 ? (long)(at[1] + from) : 0;
+	}
+	if (!same(a[0], a[1])) a[0].yes = 2;
+	return a[0];
+}
+
+static int get(FILE *f, void *p, size_t n) { return fread(p, 1, n, f) == n; }
+
+static void show(const char *s, size_t n)
+{
+	while (n--) {
+		unsigned char c = *s++;
+		if (c < 32 || c == 127) printf("\\x%02x", c); else putchar(c);
+	}
+}
+
+static const int ends[ENDS] = { PCRE2_NEWLINE_LF, PCRE2_NEWLINE_ANY, PCRE2_NEWLINE_ANYCRLF, PCRE2_NEWLINE_CR, PCRE2_NEWLINE_CRLF };
+
+/* 1 if it is a pattern for the library in every way. */
+static int compile(const char *pattern, size_t n, int fold)
+{
+	int r, e, good = 1;
+	for (r = 0; r < READINGS; r++)
+		for (e = 0; e < ENDS; e++) {
+			int error;
+			PCRE2_SIZE place;
+			pcre2_compile_context *c = pcre2_compile_context_create(NULL);
+			pcre2_set_newline(c, ends[e]);
+			if (codes[r][e]) pcre2_code_free(codes[r][e]);
+			codes[r][e] = pcre2_compile((PCRE2_SPTR)pattern, n, PCRE2_MULTILINE | (fold ? PCRE2_CASELESS : 0) | (r ? PCRE2_UTF | PCRE2_MATCH_INVALID_UTF : 0) | (r == 2 ? PCRE2_UCP : 0), &error, &place, c);
+			if (!codes[r][e]) good = 0;
+			else if (pcre2_jit_compile(codes[r][e], PCRE2_JIT_COMPLETE)) { fprintf(stderr, "no machine code\n"); exit(1); }
+			pcre2_compile_context_free(c);
+		}
+	return good;
+}
+
+static int check(const char *cases, const char *answers)
+{
+	FILE *f = fopen(cases, "rb"), *g = fopen(answers, "rb");
+	uint8_t flag, count;
+	long patterns = 0, refused = 0, lines = 0, sure = 0, needless = 0, wrong = 0, yes = 0, gave_up = 0;
+	data = pcre2_match_data_create(200, NULL);
+	while (get(f, &flag, 1)) {
+		char pattern[65536], word[64];
+		uint16_t n;
+		int good, ours;
+		get(f, &n, 2); get(f, pattern, n); get(f, &count, 1);
+		good = compile(pattern, n, flag);
+		patterns++;
+		if (fscanf(g, "%63s", word) != 1) { printf("the answers end too soon\n"); return 1; }
+		ours = *word == 'P';
+		if (!ours) refused++;
+		if (ours && !good) { wrong++; printf("no pattern: "); show(pattern, n); printf(" %d\n", flag); }
+		while (count--) {
+			uint32_t m, from;
+			char *text;
+			int k, part;
+			Answer theirs[3][READINGS][ENDS];
+			get(f, &m, 4); get(f, &from, 4);
+			text = malloc(m + 1);
+			get(f, text, m);
+			if (!ours) { free(text); continue; }
+			if (good) for (k = 0; k < READINGS * ENDS; k++) {
+				theirs[0][k / ENDS][k % ENDS] = theirs[1][k / ENDS][k % ENDS] = ask(codes[k / ENDS][k % ENDS], text, m, 0, 0);
+				theirs[2][k / ENDS][k % ENDS] = ask(codes[k / ENDS][k % ENDS], text, m, from, PCRE2_NOTBOL);
+			}
+			/* For bytes alone, UTF-8 alone, and for both: whether there is a match, where it is, and where the next one is. */
+			for (k = 0; k < 3; k++) for (part = 0; part < 3; part++) {
+				Answer a = { 0, 0, 0 };
+				int r, e, all = 1, first = k == 1, last = k == 0 ? 1 : 3, unsure = 0;
+				if (fscanf(g, "%63s", word) != 1) { printf("the answers end too soon\n"); return 1; }
+				if (*word == '?') unsure = 1;
+				else if (*word == '1') { a.yes = 1; if (part && fscanf(g, "%ld %ld", &a.from, &a.to) != 2) return 1; }
+				if (!good) continue;
+				for (r = first; r < last; r++) for (e = 0; e < ENDS; e++) {
+					Answer b = theirs[part][r][e];
+					if (b.yes == 2) gave_up++;
+					if (unsure) { if (!same(b, theirs[part][first][0]) || b.yes == 2) all = 0; }
+					else if (b.yes != a.yes || (part && !same(a, b))) {
+						wrong++;
+						if (wrong < 40) { printf("WRONG %s, %s, end %d: ", k == 0 ? "bytes" : k == 1 ? "utf-8" : "both", r == 0 ? "bytes" : r == 1 ? "characters" : "letters", e); show(pattern, n); printf(" %s on '", flag ? "-i" : ""); show(text, m > 300 ? 300 : m);
+							printf("' (%u), from %u: ours %d %ld %ld, theirs %d %ld %ld\n", m, part == 2 ? from : 0, a.yes, a.from, a.to, b.yes, b.from, b.to); }
+						r = last; break;
+					}
+				}
+				lines++;
+				if (!unsure) { sure++; yes += a.yes; } else if (all) needless++;
+				if (unsure && all && part < 2 && getenv("SHOW") && !rnd(100)) { printf("needless %d %d: ", k, part); show(pattern, n); printf(" %s on '", flag ? "-i" : ""); show(text, m > 300 ? 300 : m); printf("' (%u)\n", m); }
+			}
+			free(text);
+		}
+	}
+	printf("%ld patterns, %ld refused, %ld answers, %ld sure, %ld of them yes, %ld unsure for nothing, the library gave up %ld times, %ld wrong\n", patterns, refused, lines, sure, yes, needless, gave_up, wrong);
+	return wrong != 0;
+}
+
+/* `\w`, `\d`, `\s` and `[[:alpha:]]` of every character, against a line "NUMBER KIND" for each that is known. */
+static int kinds(const char *answers)
+{
+	static const char *classes[] = { "\\w", "\\d", "\\s", "[[:alpha:]]" };
+	FILE *g = fopen(answers, "rb");
+	pcre2_code *re[4];
+	unsigned cp;
+	int kind, k, error, wrong = 0, known = 0;
+	PCRE2_SIZE place;
+	data = pcre2_match_data_create(4, NULL);
+	for (k = 0; k < 4; k++) re[k] = pcre2_compile((PCRE2_SPTR)classes[k], PCRE2_ZERO_TERMINATED, PCRE2_UTF | PCRE2_UCP, &error, &place, NULL);
+	while (fscanf(g, "%u %d", &cp, &kind) == 2) {
+		static const int want[4][4] = { { 1, 0, 0, 1 }, { 0, 0, 0, 0 }, { 0, 0, 1, 0 }, { 1, 1, 0, 0 } };
+		unsigned char s[4];
+		int n = cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4, i;
+		for (i = n - 1; i > 0; i--) s[i] = 0x80 | ((cp >> 6 * (n - 1 - i)) & 0x3f);
+		s[0] = (n == 2 ? 0xc0 : n == 3 ? 0xe0 : 0xf0) | cp >> 6 * (n - 1);
+		if (kind >= 135) continue;
+		known++;
+		for (k = 0; k < 4; k++) {
+			int yes = pcre2_match(re[k], s, n, 0, 0, data, NULL) > 0;
+			if (kind == 134 ? k > 0 && yes : yes != want[kind - 130][k]) { printf("U+%04X is %s %s, and not of kind %d\n", cp, yes ? "a" : "no", classes[k], kind); wrong++; }
+		}
+	}
+	printf("%d characters, %d wrong\n", known, wrong);
+	return wrong != 0;
+}
+
+int main(int argc, char **argv)
+{
+	if (argc == 4 && !strcmp(argv[1], "gen")) { generate(strtoull(argv[2], NULL, 10), atol(argv[3])); return 0; }
+	state = 1;
+	if (argc == 4 && !strcmp(argv[1], "check")) return check(argv[2], argv[3]);
+	if (argc == 3 && !strcmp(argv[1], "kinds")) return kinds(argv[2]);
+	fprintf(stderr, "driver gen SEED PATTERNS | check CASES ANSWERS | kinds ANSWERS\n");
+	return 2;
+}

@@ -1,0 +1,247 @@
+/// From the tree of a pattern of Perl to the tables of regex.blood. They tell whether there is a match in a line, for which the order in
+/// which the library tries things does not matter. `PerlProgram.find` tells where the match is, and there it does.
+namespace pickaxe
+
+@derive(Copy, Eq)
+priv enum PerlDo { Take, Fork, Ask, End }
+
+/// `arg` is the set of a `Take` and what an `Ask` asks of both sides. A `Fork` tries `next` before `other`.
+@derive(Copy)
+priv struct PerlStep { what: PerlDo, arg: u32, next: u32, other: u32 }
+
+priv struct PerlSteps {
+    steps: Vec<PerlStep>
+    /// What gives nothing back: its set, and where it goes on.
+    kept: Vec<(u32, u32)>
+}
+
+priv const PERL_MOST_NODES: u64 = 3000
+priv const PERL_MOST_WAYS: u64 = 100_000
+
+priv fn PerlSteps.add(mut b: PerlSteps, what: PerlDo, arg: u32, next: u32, other: u32) -> u32 {
+    b.steps.push(PerlStep { what, arg, next, other })
+    (b.steps.len() - 1).to_u32()
+}
+
+/// Lays out a part of the tree in front of `next`; answers where it begins.
+priv fn PerlSteps.lay(mut b: PerlSteps, p: RxParser, tree: u32, behind: u32, depth: u64) -> u32 fails { RegexError } {
+    if depth > 1500 { rx_refuse("a pattern that expands too much")? }
+    let (id, next) = (tree, behind)
+    while id != RX_NONE {
+        let t = p.tree[id.to_u64()]
+        match t.kind {
+            .Cat => { next = b.lay(p, t.right, next, depth + 1)?; id = t.left }
+            .Group => {
+                if t.arg == PERL_KEEPS {
+                    let only = t.left
+                    while p.tree[only.to_u64()].kind != .Set { only = if p.tree[only.to_u64()].left != RX_NONE { p.tree[only.to_u64()].left } else { p.tree[only.to_u64()].right } }
+                    b.kept.push((p.tree[only.to_u64()].arg, next))
+                }
+                id = t.left
+            }
+            .Set => return b.add(.Take, t.arg, next, RX_NONE),
+            .Anchor => return b.add(.Ask, t.arg, next, RX_NONE),
+            .Alt => {
+                let left = b.lay(p, t.left, next, depth + 1)?
+                let right = b.lay(p, t.right, next, depth + 1)?
+                return b.add(.Fork, 0, left, right)
+            }
+            .Star => {
+                let fork = b.add(.Fork, 0, RX_NONE, RX_NONE)
+                let body = b.lay(p, t.left, fork, depth + 1)?
+                b.steps[fork.to_u64()].next = if t.arg == PERL_LAZY { next } else { body }
+                b.steps[fork.to_u64()].other = if t.arg == PERL_LAZY { body } else { next }
+                return fork
+            }
+            _ => return b.add(.End, 0, RX_NONE, RX_NONE),
+        }
+    }
+    next
+}
+
+/// All that can come next, in the order in which it is tried, with what it asks of both sides. Nothing empty is repeated, so this ends.
+priv fn PerlSteps.reach(b: PerlSteps, from: u32, mut ways: u64) -> Vec<(u32, u32)> fails { RegexError } {
+    let out: Vec<(u32, u32)> = []
+    let stack: Vec<(u32, u32)> = [(from, 0)]
+    while stack.try_pop() is .Some(x) {
+        ways += 1
+        if ways > PERL_MOST_WAYS { rx_refuse("a pattern that expands too much")? }
+        let s = b.steps[x.0.to_u64()]
+        match s.what {
+            .Fork => { stack.push((s.other, x.1)); stack.push((s.next, x.1)) }
+            .Ask => {
+                let asks = x.1 | s.arg
+                if asks & (RX_PREV_WORD | RX_PREV_NOTWORD) != RX_PREV_WORD | RX_PREV_NOTWORD && asks & (RX_NEXT_WORD | RX_NEXT_NOTWORD) != RX_NEXT_WORD | RX_NEXT_NOTWORD { stack.push((s.next, asks)) }
+            }
+            _ => out.push(x),
+        }
+    }
+    out
+}
+
+/// A pattern of Perl for one way to read bytes.
+pub struct PerlProgram {
+    pub re: Regex
+    /// In how many ways each entry of `re.closure` is reached.
+    priv ways: Vec<u64>
+}
+
+/// `whole_fold`: the case matters nowhere, so that the search for a literal can pass over it.
+priv fn perl_program(x: PerlParser, root: u32, whole_fold: bool) -> PerlProgram fails { RegexError } {
+    let b = PerlSteps { steps: [], kept: [] }
+    let begin = b.lay(x.p, root, RX_NONE, 0)?
+    let chars: Vec<u32> = []
+    for s in x.p.sets { for cp in s.chars { rx_insert(mut chars, cp) } }
+    if chars.len() > 100 { rx_refuse("many different non-ASCII characters")? }
+    if x.reading == .Letters && x.p.uses != 0 { for cp in chars { if perl_kind(cp) >= PERL_MARK { rx_refuse("a character whose class is uncertain")? } } }
+    let accepts = [perl_accepts(s, chars, x.reading) for s in x.p.sets]
+    let out = PerlProgram {
+        re: Regex {
+            facts: RegexFacts { can_match_newline: false, can_match_empty: false, line_local: false, literals: [], literals_ignore_case: false, odd_case: false, mode_matters: false, ctype_matters: false }
+            nodes: [], closure: [], start_from: 0, start_to: 0, whole: [], whole_start_from: 0, whole_start_to: 0, constrained: []
+            byte_columns: [0; 256], symbol_columns: [0; 256], column_a: [], column_b: [], columns: 0
+            chars: move chars
+            lax: false, icase: false, basic: false, most_cells: 1 << 18, ctype: false
+            scan: rx_scan([], false), scan_is_match: false, plain: false
+            walk: rx_no_walk(), doubt: .Any, twin: [], around: []
+        }
+        ways: []
+    }
+    perl_literals(x, root, whole_fold, mut out.re)
+    out.nodes(b, begin, accepts)?
+    for k in b.kept { b.is_kept_alike(accepts, k.0, k.1)? }
+    perl_columns(x, accepts, mut out.re)
+    for i in out.re.start_from..out.re.start_to { if out.re.nodes[out.re.closure[i].to_u64()].end { out.re.facts.can_match_empty = true } }
+    out
+}
+
+/// `x*+y` is `x*y` when nothing that comes next begins with an `x`.
+priv fn PerlSteps.is_kept_alike(b: PerlSteps, accepts: Vec<[u64; 4]>, set: u32, next: u32) fails { RegexError } {
+    let ways: u64 = 0
+    for n in b.reach(next, mut ways)? {
+        let s = b.steps[n.0.to_u64()]
+        let apart = n.1 == 0
+        if s.what == .Take { for i in 0..4 { if accepts[s.arg.to_u64()][i] & accepts[set.to_u64()][i] != 0 { apart = false } } }
+        if !apart { rx_refuse("a repetition that gives nothing back")? }
+    }
+}
+
+/// The nodes that take a character or end a match, one for each thing that is asked of their sides.
+priv fn PerlProgram.nodes(mut out: PerlProgram, b: PerlSteps, begin: u32, accepts: Vec<[u64; 4]>) fails { RegexError } {
+    let ids = Map.new<u64, u32>()
+    // The step of each node, and where the lists begin and end that are there already.
+    let steps: Vec<u32> = []
+    let lists = Map.new<u32, (u64, u64)>()
+    let ways: u64 = 0
+    let k: u64 = 0
+    let from = begin
+    while true {
+        if !(lists.contains(from)) {
+            let list = b.reach(from, mut ways)?
+            let first = out.re.closure.len()
+            for x in list {
+                let key = x.0.to_u64() << 32 | x.1.to_u64()
+                let id = ids.get_cloned(key) ?? out.re.nodes.len().to_u32()
+                if id.to_u64() == out.re.nodes.len() {
+                    if id.to_u64() >= PERL_MOST_NODES { rx_refuse("a pattern that expands too much")? }
+                    ids.insert(key, id)
+                    let s = b.steps[x.0.to_u64()]
+                    steps.push(x.0)
+                    out.re.nodes.push(RxNode { end: s.what == .End, constraint: x.1, accepts: if s.what == .End { [0; 4] } else { accepts[s.arg.to_u64()] }, from: 0, to: 0, all_from: 0, all_to: 0, lead: 0 })
+                }
+                let there = false
+                for i in first..out.re.closure.len() { if out.re.closure[i] == id { out.ways[i] += 1; there = true; break } }
+                if !there { out.re.closure.push(id); out.ways.push(1) }
+            }
+            lists.insert(from, (first, out.re.closure.len()))
+            if from == begin { out.re.start_to = out.re.closure.len() }
+        }
+        if k > 0 { let place = lists.get_cloned(from) ?? (0, 0); out.re.nodes[k - 1].from = place.0; out.re.nodes[k - 1].to = place.1 }
+        while k < steps.len() && b.steps[steps[k].to_u64()].what == .End { k += 1 }
+        if k >= steps.len() { return }
+        from = b.steps[steps[k].to_u64()].next
+        k += 1
+    }
+}
+
+/// A set as a set of symbols.
+priv fn perl_accepts(s: RxSet, chars: Vec<u32>, reading: PerlReading) -> [u64; 4] {
+    let out = s.bits
+    if reading == .Bytes { return out }
+    for k in 0..4u32 { if (s.classes >> k & 1 == 1) != s.negated { rx_set_bit(mut out, PERL_LETTER.to_u8() + k.to_u8()) } }
+    for i in 0..chars.len() {
+        let kind = perl_kind(chars[i])
+        // If that is not known, no class is asked for, or all of them are the same to this reading.
+        let member = s.classes >> (if kind <= PERL_DIGIT { kind - PERL_LETTER } else { PERL_SIGN - PERL_LETTER }).to_u32() & 1 == 1 || s.chars.contains(chars[i])
+        if member != s.negated { rx_set_bit(mut out, (RX_FIRST_CHAR + i).to_u8()) }
+    }
+    out
+}
+
+/// Groups the symbols that nothing in the pattern can tell apart, see `rx_columns`.
+priv fn perl_columns(x: PerlParser, accepts: Vec<[u64; 4]>, mut re: Regex) {
+    let utf = x.reading != .Bytes
+    let symbols = if utf { RX_FIRST_CHAR + re.chars.len() } else { 256 }
+    re.around = Vec.filled(256, 0)
+    re.around[10] = RX_AT_NEWLINE
+    if x.returns { re.around[13] = RX_AT_NEWLINE }
+    if x.borders { for s in 0..symbols {
+        let kind = if s >= RX_FIRST_CHAR && utf { perl_kind(re.chars[s - RX_FIRST_CHAR]) } else { s }
+        let word = if s < 128 { s >= '0' && s <= '9' || s >= 'A' && s <= 'Z' || s >= 'a' && s <= 'z' || s == '_' } else { x.reading == .Letters && (kind == PERL_LETTER || kind == PERL_DIGIT) }
+        if word { re.around[s] |= RX_AT_WORD }
+    } }
+    let groups: Vec<u32> = Vec.filled(symbols, 0)
+    let count: u32 = 1
+    for pass in 0..accepts.len() + 2 {
+        let renamed: Vec<u32> = Vec.filled(count.to_u64() * 2, RX_NONE)
+        count = 0
+        for s in 0..symbols {
+            let bit = if pass < accepts.len() { rx_bit(accepts[pass], s.to_u8()) } else if pass == accepts.len() { re.around[s] & RX_AT_WORD != 0 } else { re.around[s] & RX_AT_NEWLINE != 0 }
+            let key = groups[s].to_u64() * 2 + if bit { 1 } else { 0 }
+            if renamed[key] == RX_NONE { renamed[key] = count; count += 1 }
+            groups[s] = renamed[key]
+        }
+    }
+    // Column 0 is never used, so a byte that has to be decoded runs into an empty cell.
+    re.column_a = Vec.filled(count.to_u64() + 1, 0)
+    re.column_b = Vec.filled(count.to_u64() + 1, 0)
+    for s in 0..symbols {
+        let column = groups[s].to_u64() + 1
+        re.symbol_columns[s] = column.to_u16()
+        re.column_a[column] = s.to_u16()
+        re.column_b[column] = s.to_u16()
+    }
+    if utf {
+        rx_odd_column(mut re, RX_UNSURE_SYMBOL, RX_NO_SYMBOL, RX_NO_SYMBOL)
+        for kind in [PERL_MARK, PERL_ODD] {
+            // Either this or that, if it is one question that has two answers.
+            let other = perl_other(x, kind)
+            if other == PERL_SIGN { re.symbol_columns[kind] = re.symbol_columns[PERL_SIGN] }
+            else if other == RX_UNSURE_SYMBOL { re.symbol_columns[kind] = re.symbol_columns[RX_UNSURE_SYMBOL] }
+            else { rx_odd_column(mut re, kind, PERL_SIGN.to_u16(), other.to_u16()) }
+        }
+        if x.reading == .Letters && x.p.uses & PERL_ASKS_MORE != 0 { for kind in PERL_LETTER..=PERL_ODD { re.symbol_columns[kind] = re.symbol_columns[RX_UNSURE_SYMBOL] } }
+    }
+    re.columns = re.column_a.len() + 1
+    for b in 0..256 { if b < 128 || !utf { re.byte_columns[b] = re.symbol_columns[b] } }
+}
+
+/// What a character of this kind may be to the pattern, if it is not like `PERL_SIGN`.
+priv fn perl_other(x: PerlParser, kind: u64) -> u64 {
+    let asks = x.p.uses
+    if x.reading != .Letters || asks == 0 { return PERL_SIGN }
+    if asks & (PERL_ASKS_ALPHA | PERL_ASKS_MORE) != 0 { return RX_UNSURE_SYMBOL }
+    if asks == PERL_ASKS_WORD || kind == PERL_MARK { return PERL_LETTER }
+    if asks == PERL_ASKS_DIGIT { PERL_DIGIT } else if asks == PERL_ASKS_SPACE { PERL_SPACE } else { RX_UNSURE_SYMBOL }
+}
+
+/// What every match contains, see `rx_compile`.
+priv fn perl_literals(x: PerlParser, root: u32, whole_fold: bool, mut re: Regex) {
+    let text = rx_text_of(x.p, root, 0)
+    let best = rx_best(text)
+    let known = text.known && !best.is_empty() && !x.p.tree.any({ t => t.kind == .Anchor })
+    if !known && rx_score(best) < 9 { return }
+    re.scan = rx_scan(best, whole_fold)
+    re.scan_is_match = known
+    re.plain = known && !whole_fold && best.len() == 1
+}
