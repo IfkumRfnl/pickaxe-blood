@@ -14,9 +14,9 @@ priv fn filter(options: [str], people: str, stops: bool) -> Sieve fails { Handof
     let syntax = if w.syntax == .Usual { Syntax.Basic } else { w.syntax }
     let m = Mailmap.new()
     m.add(std.bytes.of_str(people))?
-    let s = Sieve { sought: [], inverted: w.inverted, all: w.all, people: move m, maps: !people.is_empty(), stops, foreign: false, args: w.args.clone(), dir: "", vars: .None }
+    let s = Sieve { sought: [], regexes: [], perls: [], inverted: w.inverted, all: w.all, people: move m, maps: !people.is_empty(), stops, foreign: false, args: w.args.clone(), dir: "", vars: .None }
     let vars = std.sys.EnvMap.from([("LC_ALL", "C.UTF-8")]) ?? std.sys.EnvMap.empty()
-    provide { std.sys.Env.Fixed(vars) } { for p in w.patterns { s.sought.push(Sought { field: p.0, re: seek(std.bytes.of_str(p.1), syntax, fold, Sizes.usual())?, folds: fold }) } }
+    provide { std.sys.Env.Fixed(vars) } { for p in w.patterns { s.seek(p.0, std.bytes.of_str(p.1), syntax, fold, Sizes.usual())? } }
     s
 }
 
@@ -56,7 +56,8 @@ test "messages: the four ways to read a pattern" {
     assert asked(["--grep=a+b", "-E"], raw)? == .No && asked(["--grep=x\\{2\\}$$", "-F"], raw)? == .No && asked(["--grep=x{2} x", "-F"], raw)? == .Yes
     // The last one that says how counts, and only for what has an operator.
     assert asked(["-F", "--grep=x{2}$$", "-E"], raw)? == .Yes
-    assert asked(["-P", "--grep=xx"], raw)? == .Yes && is_refused(["-P", "--grep=x+"])
+    assert asked(["-P", "--grep=xx"], raw)? == .Yes && asked(["-P", "--grep=\\bx{2} \\w+$$"], raw)? == .No && asked(["-P", "--grep=\\(c\\|d\\) x\\{2} \\w+$$"], raw)? == .Yes
+    assert is_refused(["-P", "--grep=x(?=x)"]) && is_refused(["-P", "--grep=(x)\\1"])
     assert is_refused(["--grep=["]) && is_refused(["--grep=a\nb"])
 }
 

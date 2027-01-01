@@ -43,7 +43,7 @@ priv const PERL_KEEPS: u32 = 1
 struct PerlParser {
     p: RxParser
     reading: PerlReading
-    /// Whether a carriage return ends a line as well. The library can be built that way.
+    /// Whether a carriage return ends a line as well, and whatever else may do so to Unicode. The library can be built that way.
     returns: bool
     /// The flags `i` and `s` at this place.
     fold: bool
@@ -270,9 +270,12 @@ priv fn PerlParser.byte(mut x: PerlParser, c: u8) -> u32 fails { RegexError } {
 priv fn PerlParser.dot(mut x: PerlParser) -> u32 fails { RegexError } {
     if !x.dots { x.lines = true }
     let set = rx_no_chars()
-    if x.returns && !x.dots { rx_set_bit(mut set.bits, '\r') }
+    if x.returns && !x.dots { for c in perl_ends(x.reading) { rx_set_bit(mut set.bits, c) } }
     x.add(move set, true, false)?
 }
+
+/// The bytes that may end a line, apart from the newline.
+priv fn perl_ends(reading: PerlReading) -> [u8; 4] { [11, 12, 13, if reading == .Bytes { 0x85 } else { 13 }] }
 
 priv fn PerlParser.border(mut x: PerlParser, inside: bool) -> u32 fails { RegexError } {
     x.borders = true
@@ -421,6 +424,8 @@ priv fn PerlParser.named_class(mut x: PerlParser, mut set: RxSet) fails { RegexE
     if std.bytes.eq(name, b"word") { x.add_class(mut set, if negated { 'W' } else { 'w' }); return }
     if std.bytes.eq(name, b"digit") { x.add_class(mut set, if negated { 'D' } else { 'd' }); return }
     if std.bytes.eq(name, b"space") { x.add_class(mut set, if negated { 'S' } else { 's' }); return }
+    // Next to `\s` or `\w` these three miss some characters of ASCII in UTF-8.
+    for odd in [b"graph", b"print", b"punct"] { if std.bytes.eq(name, odd) { rx_refuse("a class with mistakes of its own")? } }
     let bits: [u64; 4] = [0; 4]
     if rx_add_class(mut bits, name) == RX_NONE { rx_refuse("an unknown character class")? }
     let all = std.bytes.eq(name, b"alnum")

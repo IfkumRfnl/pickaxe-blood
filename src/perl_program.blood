@@ -115,13 +115,16 @@ priv fn perl_program(x: PerlParser, root: u32, whole_fold: bool) -> PerlProgram 
     out
 }
 
-/// `x*+y` is `x*y` when nothing that comes next begins with an `x`.
+/// `x*+y` is `x*y` when nothing that comes next begins with an `x`: with fewer of them the next character would be one. At the end of the
+/// pattern fewer are no better either, and the end of a line is no `x`.
 priv fn PerlSteps.is_kept_alike(b: PerlSteps, accepts: Vec<[u64; 4]>, set: u32, next: u32) fails { RegexError } {
+    let kept = accepts[set.to_u64()]
     let ways: u64 = 0
     for n in b.reach(next, mut ways)? {
         let s = b.steps[n.0.to_u64()]
-        let apart = n.1 == 0
-        if s.what == .Take { for i in 0..4 { if accepts[s.arg.to_u64()][i] & accepts[set.to_u64()][i] != 0 { apart = false } } }
+        let apart = true
+        if s.what == .Take { for i in 0..4 { if accepts[s.arg.to_u64()][i] & kept[i] != 0 { apart = false } } }
+        else if n.1 != 0 { apart = n.1 & ~(RX_NEXT_NEWLINE | RX_NEXT_ENDBUF) == 0 && ![10u8, 11, 12, 13, 0x85].any({ c => rx_bit(kept, c) }) }
         if !apart { rx_refuse("a repetition that gives nothing back")? }
     }
 }
@@ -184,7 +187,7 @@ priv fn perl_columns(x: PerlParser, accepts: Vec<[u64; 4]>, mut re: Regex) {
     let symbols = if utf { RX_FIRST_CHAR + re.chars.len() } else { 256 }
     re.around = Vec.filled(256, 0)
     re.around[10] = RX_AT_NEWLINE
-    if x.returns { re.around[13] = RX_AT_NEWLINE }
+    if x.returns { for c in perl_ends(x.reading) { re.around[c.to_u64()] = RX_AT_NEWLINE } }
     if x.borders { for s in 0..symbols {
         let kind = if s >= RX_FIRST_CHAR && utf { perl_kind(re.chars[s - RX_FIRST_CHAR]) } else { s }
         let word = if s < 128 { s >= '0' && s <= '9' || s >= 'A' && s <= 'Z' || s >= 'a' && s <= 'z' || s == '_' } else { x.reading == .Letters && (kind == PERL_LETTER || kind == PERL_DIGIT) }

@@ -1,0 +1,87 @@
+/// Patterns of Perl. The answers are those of PCRE2 10.42; tools/perl_fuzz compares many more with the library itself.
+namespace pickaxe
+
+const WHO_KNOWS: PerlReadings = PerlReadings { bytes: true, utf8: true }
+
+priv fn perl_says(pattern: [u8], line: [u8], fold: bool, readings: PerlReadings) -> RegexVerdict fails { RegexError } {
+    let p = PerlPattern.new(pattern, fold, readings, 1 << 14)?
+    let x = p.scratch()
+    let v = p.matches(mut x, line)
+    // Where the match is says the same about whether there is one.
+    let m = p.find(line, 0, false)
+    assert m.verdict == v || m.verdict == .Unsure
+    v
+}
+
+priv fn perl_yes(pattern: [u8], line: [u8]) -> bool { (try perl_says(pattern, line, false, WHO_KNOWS)) == .Ok(.Yes) }
+priv fn perl_no(pattern: [u8], line: [u8]) -> bool { (try perl_says(pattern, line, false, WHO_KNOWS)) == .Ok(.No) }
+priv fn perl_unsure(pattern: [u8], line: [u8]) -> bool { (try perl_says(pattern, line, false, WHO_KNOWS)) == .Ok(.Unsure) }
+priv fn perl_refused(pattern: str) -> bool { (try perl_says(pattern, "", false, WHO_KNOWS)) is .Err(_) }
+
+/// Where the matches of a line are, one behind the other, as git colours them.
+priv fn perl_spans(pattern: [u8], line: [u8]) -> str fails { RegexError } {
+    let p = PerlPattern.new(pattern, false, WHO_KNOWS, 1 << 14)?
+    let (out, at) = ("", 0u64)
+    while at < line.len() {
+        let m = p.find(line, at, at > 0)
+        if m.verdict == .Unsure { return "unsure" }
+        if m.verdict == .No || m.start == m.end { break }
+        out = if out.is_empty() { "${m.start}-${m.end}" } else { "$out ${m.start}-${m.end}" }
+        at = m.end
+    }
+    out
+}
+
+test "perl: escapes, classes and groups" {
+    assert perl_yes(b"\\bfix(es|ed)?\\b", b"it fixes that") && perl_no(b"\\bfix(es|ed)?\\b", b"prefix fixing")
+    assert perl_yes(b"^(feat|fix)(\\(.+\\))?!?: \\S", b"fix(ui): x") && perl_no(b"^(feat|fix)(\\(.+\\))?!?: \\S", b" fix(ui): x")
+    assert perl_yes(b"#\\d{2,}$", b"see #12") && perl_no(b"#\\d{2,}$", b"see #1")
+    assert perl_yes(b"[^\\W\\d_]+\\x2e[\\w.-]\\t", b"a.-\t") && perl_no(b"^[^\\W\\d_]+$", b"ab1")
+    assert perl_yes(b"[]a]b[^]a]", b"]b.") && perl_yes(b"[[:alpha:]][[:^alpha:]]", b"a1") && perl_yes(b"a{x}", b"a{x}") && perl_yes(b"\\Aa\\.b\\z", b"a.b")
+    assert perl_yes(b"(a|)b", b"b") && perl_yes(b"(^b){2}|c", b"c") && perl_no(b"(?:^b){2}", b"bb")
+}
+
+test "perl: flags count up to the end of their group" {
+    assert perl_yes(b"(?i)wip", b"WIP") && perl_yes(b"a(?i)b", b"aB") && perl_no(b"a(?i)b", b"AB") && perl_no(b"(?:(?i)a)b", b"AB") && perl_yes(b"(a(?i)b|c)", b"C") && perl_yes(b"(?i:a)b", b"Ab")
+    assert (try perl_says(b"(?-i)a|b", b"A", true, WHO_KNOWS)) == .Ok(.No) && (try perl_says(b"(?-i:a)|b", b"B", true, WHO_KNOWS)) == .Ok(.Yes)
+    // The other way round the library is not certain what a capital is.
+    assert (try perl_says(b"[[:upper:]]", b"A", true, WHO_KNOWS)) is .Err(_)
+}
+
+test "perl: what is for git" {
+    for p in ["a(?=b)", "(?<!a)", "(a)\\1", "\\Ka", "(?<n>a)", "(*FAIL)", "\\p{L}", "\\R", "(?x) a", "(?>a)", "a*+a", "(ab)++", "a\\", "(a", "a)", "[a", "*a", "a**", "a{2}{3}", "^*", "\\b+"] { assert perl_refused(p) }
+    for p in ["\\1", "\\08", "\\i", "\\xe9", "\\x{41}", "[a-\\d]", "[\\d-a]", "[b-a]", "[[.a.]]", "[[:foo:]]", "[[:graph:]]", "a{,3}", "a{3,1}", "{2}", "(a*)*", "(\\b)*", "(|a)+", "a\\E"] { assert perl_refused(p) }
+    // Nothing that comes next begins with what is kept.
+    assert perl_yes(b"\\d++ \\w++$", b"12 ab") && perl_no(b"[^b]++b$", b"aaab ")
+}
+
+test "perl: the first way that leads to a match, and not the longest" {
+    assert perl_spans(b"a|ab", b"abab")? == "0-1 2-3" && perl_spans(b"ab|a", b"abab")? == "0-2 2-4"
+    assert perl_spans(b"a.*?b", b"aabbab")? == "0-3 4-6" && perl_spans(b"a.*b", b"aabbab")? == "0-6" && perl_spans(b"a{1,3}?", b"aaa")? == "0-1 1-2 2-3"
+    assert perl_spans(b"(a|ab)(c|bcd)", b"abcd")? == "0-4" && perl_spans(b"^a", b"aa")? == "0-1" && perl_spans(b"\\ba", b"aa")? == "0-1 1-2"
+}
+
+test "perl: a line beyond ASCII counts when it is the same in every way to read it" {
+    assert perl_yes(b"\\bfix\\b", "Jörg: fix — it".clone()) && perl_no(b"\\bfix\\b", "Jörg fixes".clone())
+    // A letter for some, and the end of a word for others.
+    assert perl_unsure(b"\\bfix\\b", "fixö".clone()) && perl_unsure(b"^.$$", "ö".clone()) && perl_yes(b"[^k]$", "\u{212a}".clone())
+    assert (try perl_says(b"\\bfix\\b", "fixö".clone(), false, PerlReadings { bytes: true, utf8: false })) == .Ok(.Yes)
+    assert (try perl_says(b"^.$", "ö".clone(), false, PerlReadings { bytes: false, utf8: true })) == .Ok(.Yes)
+    assert (try perl_says(b"^kim", "\u{212a}im".clone(), true, WHO_KNOWS)) == .Ok(.Unsure)
+    // In machine code `\S` passes over it, and a dot does not.
+    assert perl_unsure(b"^\\S$", "€".clone()) && (try perl_says(b"^\\S$", "€".clone(), false, PerlReadings { bytes: false, utf8: true })) == .Ok(.Unsure)
+    assert perl_unsure(b"a.b", b"a\xffb") && perl_unsure(b"ab", b"ab \xff")
+}
+
+test "perl: a carriage return may be the end of a line" {
+    assert perl_yes(b"crash", b"a crash\r") && perl_unsure(b"crash$", b"a crash\r") && perl_no(b"crash$", b"a crash \r") && perl_yes(b"a.crash", b"a crash\r") && perl_unsure(b"h.", b"a crash\r")
+}
+
+test "perl: a line that is too much for the library" {
+    let long: Vec<u8> = Vec.filled(2000, 'a')
+    assert perl_yes(b"a.*a", long[0..900]) && perl_unsure(b"(a|b)*c", long) && perl_unsure(b"(a+)+b", long[0..40]) && perl_no(b"(a+)+b", long[0..9]) && perl_no(b"(?:a|b)*c", long[0..99])
+    // Words are short, even if the line is not.
+    let words: Vec<u8> = []
+    for _ in 0..200 { words.push_bytes(b"some words ") }
+    assert perl_no(b"\\w+@\\w+\\.\\w{2,}", words) && perl_unsure(b".*a.*b.*c.*d", words)
+}

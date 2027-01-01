@@ -243,7 +243,7 @@ pub fn Question.listen(mut x: Question, q: Query, style: Style, place: Place, st
         people = .Some(load_mailmap(place, st, x.refs, mut r)?)
     }
     let s = Sieve.new(q.wish, place, move people, style.maps_people(), st.sizes)?
-    s.let_git_read()?
+    s.let_git_read(cache_home() ?? "")?
     x.sieve = .Some(move s)
 }
 

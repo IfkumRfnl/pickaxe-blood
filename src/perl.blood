@@ -8,9 +8,9 @@
 namespace pickaxe
 
 /// As many ways into a pattern as the library certainly follows: it stops after ten million steps.
-priv const PERL_STEPS: u64 = 1_000_000
+priv const PERL_STEPS: u64 = 4_000_000
 /// As many bytes as it certainly has room for.
-priv const PERL_ROOM: u64 = 20_000
+priv const PERL_ROOM: u64 = 32_000
 /// Up to this length it is worth finding out beforehand that a line cannot be too much.
 priv const PERL_LINE: u64 = 400
 
@@ -35,6 +35,11 @@ pub struct PerlPattern {
     priv plain: PerlProgram
     /// Up to this length no line can be too much for the library.
     priv safe: u64
+    /// For a pattern without repeated groups: in how many ways it can be gone through when each repetition has one length. And how many
+    /// repetitions stay within a word, and how many may run on through the line.
+    priv routes: u64
+    priv words: u64
+    priv runs: u64
     /// What a repeated group leaves behind for each byte, and the pattern itself.
     priv rate: u64
     priv base: u64
@@ -65,10 +70,9 @@ pub fn PerlPattern.new(text: [u8], fold: bool, readings: PerlReadings, cells: u6
     let odd = std.bytes.ByteSet.range(128, 255)
     if x.lines { odd = odd.union(std.bytes.ByteSet.range(11, 13)) }
     let (rate, base) = perl_room(x.p.tree, root)
-    let out = PerlPattern { text: text.to_vec(), fold, whole_fold, readings, wide, lines: x.lines, kelvin: x.kelvin, near_end: x.near_end, slips: x.slips, odd, plain: move plain, safe: 0, rate, base, cells }
+    let out = PerlPattern { text: text.to_vec(), fold, whole_fold, readings, wide, lines: x.lines, kelvin: x.kelvin, near_end: x.near_end, slips: x.slips, odd, plain: move plain, safe: 0, routes: 0, words: 0, runs: 0, rate, base, cells }
     if base > PERL_ROOM { rx_refuse("a pattern that expands too much")? }
-    out.safe = out.plain.longest_safe()
-    if rate > 0 { out.safe = std.num.min(out.safe, (PERL_ROOM - base) / rate) }
+    if rate > 0 { out.safe = std.num.min(out.plain.longest_safe(), (PERL_ROOM - base) / rate) } else { out.find_routes() }
     // In all ways or not at all.
     if wide && readings.utf8 { for reading in [PerlReading.Characters, .Slips, .Letters] { let _ = out.program(reading, false)? } }
     out
@@ -110,25 +114,57 @@ priv fn perl_least(tree: Vec<RxTree>, root: u32) -> u64 {
     std.num.max(found.pop() ?? 1, 1)
 }
 
-/// How many bytes a line may have for the library to get through it, whatever they are.
+/// Counts the ways through a pattern whose only loops are single characters that repeat.
+priv fn PerlPattern.find_routes(mut p: PerlPattern) {
+    let now: Vec<u64> = Vec.filled(p.plain.re.nodes.len(), 0)
+    let next = now.clone()
+    let begin = true
+    // No way is longer than there are nodes.
+    for _ in 0..now.len() { if !p.plain.step(mut now, mut next, mut p.routes, begin, true, .None) { break }; begin = false }
+    for k in 0..p.plain.re.nodes.len() {
+        let node = p.plain.re.nodes[k]
+        if node.end || !p.plain.repeats(k) { continue }
+        if rx_bit(node.accepts, ' ') { p.runs += 1 } else { p.words += 1 }
+    }
+    while p.safe < PERL_LINE && p.most_steps(p.safe + 1, p.safe + 1) <= PERL_STEPS { p.safe += 1 }
+}
+
+/// Whether this node comes after itself.
+priv fn PerlProgram.repeats(p: PerlProgram, k: u64) -> bool {
+    for i in p.re.nodes[k].from..p.re.nodes[k].to { if p.re.closure[i].to_u64() == k { return true } }
+    false
+}
+
+/// What a line of this length may cost at most, without a repeated group, when no word in it is longer than `word`.
+@inline
+priv fn PerlPattern.most_steps(p: PerlPattern, len: u64, word: u64) -> u64 {
+    let n = std.num.min(p.routes, PERL_STEPS + 1) * std.num.min(len, PERL_STEPS + 1)
+    for _ in 0..p.words { n = std.num.min(n, PERL_STEPS + 1) * std.num.min(word + 1, PERL_STEPS + 1) }
+    for _ in 0..p.runs { n = std.num.min(n, PERL_STEPS + 1) * std.num.min(len + 1, PERL_STEPS + 1) }
+    n
+}
+
+/// How many bytes a line may have for the library to get through it, whatever they are, when groups are repeated.
 priv fn PerlProgram.longest_safe(p: PerlProgram) -> u64 {
     // To find that out has a price, too.
-    let most = std.num.min(PERL_LINE, 1 + 1_000_000 / (p.re.closure.len() + p.re.nodes.len() + 1))
+    let most = std.num.min(PERL_LINE, 1 + 300_000 / (p.re.closure.len() + p.re.nodes.len() + 1))
     let now: Vec<u64> = Vec.filled(p.re.nodes.len(), 0)
     let next = now.clone()
     let steps: u64 = 0
     for n in 0..most {
-        p.step(mut now, mut next, mut steps, .None)
+        let _ = p.step(mut now, mut next, mut steps, true, false, .None)
         if steps > PERL_STEPS { return n }
     }
     most
 }
 
 /// One character further along all ways through the pattern at once: how many lead to each node. Each of them is a step for the library.
+/// `begins`: one may begin here. `once`: nothing comes after itself. False when no way goes on.
 @overflow(wrap)
-priv fn PerlProgram.step(p: PerlProgram, mut now: Vec<u64>, mut next: Vec<u64>, mut steps: u64, symbol: Option<u64>) {
-    for i in p.re.start_from..p.re.start_to { now[p.re.closure[i].to_u64()] += p.ways[i] }
+priv fn PerlProgram.step(p: PerlProgram, mut now: Vec<u64>, mut next: Vec<u64>, mut steps: u64, begins: bool, once: bool, symbol: Option<u64>) -> bool {
+    if begins { for i in p.re.start_from..p.re.start_to { now[p.re.closure[i].to_u64()] += p.ways[i] } }
     for k in 0..next.len() { next[k] = 0 }
+    let goes_on = false
     for k in 0..now.len() {
         let n = now[k]
         if n == 0 { continue }
@@ -136,15 +172,28 @@ priv fn PerlProgram.step(p: PerlProgram, mut now: Vec<u64>, mut next: Vec<u64>, 
         let node = p.re.nodes[k]
         if node.end { continue }
         if symbol is .Some(s) { if !rx_bit(node.accepts, s.to_u8()) { continue } }
-        for i in node.from..node.to { next[p.re.closure[i].to_u64()] += n * p.ways[i] }
+        for i in node.from..node.to { if !once || p.re.closure[i].to_u64() != k { next[p.re.closure[i].to_u64()] += n * p.ways[i]; goes_on = true } }
     }
     // Far too many already, and far from too many for the number.
     steps = std.num.min(steps, 1 << 40)
     for k in 0..next.len() { now[k] = std.num.min(next[k], 1 << 40) }
+    goes_on
+}
+
+/// The length of the longest word.
+priv fn longest_word(line: [u8]) -> u64 {
+    let (at, most) = (0u64, 0u64)
+    while at < line.len() {
+        let end = std.bytes.find_byte(line, at, line.len(), ' ')
+        most = std.num.max(most, end - at)
+        at = end + 1
+    }
+    most
 }
 
 /// Whether the library certainly gets through this line.
 priv fn PerlPattern.is_done(p: PerlPattern, program: PerlProgram, line: [u8]) -> bool {
+    if p.rate == 0 && p.most_steps(line.len(), if p.words > 0 { longest_word(line) } else { 0 }) <= PERL_STEPS { return true }
     if line.len() * p.rate + p.base > PERL_ROOM { return false }
     let now: Vec<u64> = Vec.filled(program.re.nodes.len(), 0)
     let next = now.clone()
@@ -152,7 +201,7 @@ priv fn PerlPattern.is_done(p: PerlPattern, program: PerlProgram, line: [u8]) ->
     while at < line.len() {
         let (column, len) = program.column(line, at)
         if program.re.column_a[column] != program.re.column_b[column] || program.re.column_a[column] == RX_NO_SYMBOL { return false }
-        program.step(mut now, mut next, mut steps, .Some(program.re.column_a[column].to_u64()))
+        let _ = program.step(mut now, mut next, mut steps, true, false, .Some(program.re.column_a[column].to_u64()))
         if steps > PERL_STEPS { return false }
         at += len
     }
@@ -173,14 +222,18 @@ pub fn PerlPattern.matches(p: PerlPattern, mut x: PerlScratch, line: [u8]) -> Re
     p.plain.re.matches(mut x.plain, line)
 }
 
+priv fn has_text(line: [u8], text: [u8]) -> bool { std.bytes.find(line, 0, line.len(), text) < line.len() }
+
 /// The ways in which this line has to be read, as numbers for `PerlOther`, or nothing when there may be more.
 priv fn PerlPattern.ways(p: PerlPattern, line: [u8]) -> Option<Vec<u64>> {
     let wide = std.bytes.find_non_ascii(line, 0, line.len()) < line.len()
     let returns = false
     if p.lines {
         // A library can be built to end a line at any of these, at the carriage return alone, or at none.
-        for b in line { if b == 11 || b == 12 || b == 0x85 { return .None }; if b == 13 { returns = true } }
-        if wide && (std.bytes.find(line, 0, line.len(), b"\xe2\x80\xa8") < line.len() || std.bytes.find(line, 0, line.len(), b"\xe2\x80\xa9") < line.len()) { return .None }
+        let (carriage, others) = (false, false)
+        for b in line { if b == 13 { carriage = true } else if b == 11 || b == 12 || b == 0x85 && p.readings.bytes { others = true } }
+        returns = carriage || others
+        if carriage && others || wide && p.readings.utf8 && (has_text(line, b"\xe2\x80\xa8") || has_text(line, b"\xe2\x80\xa9") || has_text(line, b"\xc2\x85")) { return .None }
         // A `^` is not behind the last of them, and `\Z` is in front of it.
         if returns && p.near_end { return .None }
     }
@@ -194,7 +247,7 @@ priv fn PerlPattern.ways(p: PerlPattern, line: [u8]) -> Option<Vec<u64>> {
     }
     if wide && p.readings.utf8 {
         if (try std.text.from_utf8_slice(line)) is .Err(_) { return .None }
-        if p.kelvin && (std.bytes.find(line, 0, line.len(), b"\xe2\x84\xaa") < line.len() || std.bytes.find(line, 0, line.len(), b"\xc5\xbf") < line.len()) { return .None }
+        if p.kelvin && (has_text(line, b"\xe2\x84\xaa") || has_text(line, b"\xc5\xbf")) { return .None }
     }
     .Some(move out)
 }
