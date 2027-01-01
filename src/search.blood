@@ -132,6 +132,9 @@ pub struct Sink {
     word: str
     /// The limit that git would have taken for renames, if some commit had too many files, for the very end.
     needed: u64
+    /// How much of git's stderr has been printed while hits were, and how much of what comes next, see `start_over`.
+    complained: u64 = 0
+    hushed: u64 = 0
     /// For `--exit-code`.
     told: Told = Told {}
 }
@@ -199,10 +202,22 @@ pub fn write_failure(kind: std.sys.IoKind) -> str {
     "fatal: write failure on 'stdout': $why"
 }
 
+/// Prints what git would have said on stderr about the next hit, behind all those before it.
+pub fn Sink.complain(mut s: Sink, text: [u8]) needs { std.sys.Stdio } {
+    let skip = std.num.min(s.hushed, text.len())
+    s.hushed -= skip
+    if s.closed || skip == text.len() { return }
+    s.speak()
+    s.complained += text.len() - skip
+    std.sys.Stdio.write_err_bytes(text[skip..]) ?? ()
+}
+
 /// The same answer will be given again from its beginning: what is out already is left out.
 pub fn Sink.start_over(mut s: Sink) {
     s.out.clear()
     s.known = s.sent
+    s.hushed = s.complained
+    s.complained = 0
 }
 
 priv fn hex_lines(h: History, commits: [u32]) -> std.bytes.Bytes {
@@ -1552,6 +1567,7 @@ priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
     for a in q.show_args { args.push(a.clone()) }
     args.push("-s")
+    args.push("--no-show-signature")
     args.push("--format=%H")
     with_paths(q, mut args)
     let yes = Oids.new()
@@ -1714,6 +1730,8 @@ struct Shower {
     past: Vec<([u8; 20], Painted)>
     /// For a graph, and for parents that are not a commit's own.
     trail: Trail
+    /// For signatures, if they are shown.
+    sealer: Option<Sealer>
 }
 
 pub fn Shower.new(
@@ -1740,7 +1758,8 @@ pub fn Shower.new(
     let abbrev = Abbrev.new(st, names, from, place.config.flag("core.multipackindex", true)?)?
     let least: Option<u64> = if q.abbrev is .Some(n) { .Some(n) } else { place.config.abbrev()? }
     let printer = Printer.new(place.now)
-    Shower { format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, sources: [], names: [], shown: 0, last: NONE, press: .None, packs: names.to_vec(), homes: from.to_vec(), columns: if q.shape.stat { columns_wanted()? } else { 80 }, past: [], trail: Trail.new(DrawingStyle.of(q, place.config)?) }
+    let sealer: Option<Sealer> = if f.shows_signatures() || f.asks_for_seals() { .Some(Sealer.new(place.config, style.colours, f.shows_signatures(), f.asks_for_seals())) } else { .None }
+    Shower { sealer: move sealer, format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, sources: [], names: [], shown: 0, last: NONE, press: .None, packs: names.to_vec(), homes: from.to_vec(), columns: if q.shape.stat { columns_wanted()? } else { 80 }, past: [], trail: Trail.new(DrawingStyle.of(q, place.config)?) }
 }
 
 /// Tells it how the walk has reached the next commits: their number is their place in `list`. `names`: those of the tips.
@@ -1919,9 +1938,18 @@ priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, c
     s.printer.add_foreign(s.format, out.out, mut sink.out)
 }
 
+/// What is to be said of the signature of the first of these commits, if it has one and somebody asks.
+priv fn Shower.seals_of(mut s: Shower, place: Place, st: Store, h: History, hits: [u32], most: u64, raw: [u8]) -> Vec<Seal> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
+    if s.sealer is .None || !is_sealed(raw, s.format.shows_signatures()) { return [] }
+    let .Some(x) = std.mem.replace(mut s.sealer, .None) else { return [] }
+    let one = x.take(place, st, h, hits[0..std.num.min(hits.len(), most)], std.tasks.Tasks.width())?
+    s.sealer = .Some(move x)
+    [move one]
+}
+
 /// Prints commits. `painted` has the files of each, or nothing when they are not shown.
 priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History, hits: [u32], painted: [Painted], mut r: Reader, mut sink: Sink) -> bool
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let want = s.format.wants()
     let parents: Vec<u8> = []
     let shorts: Vec<u8> = []
@@ -1979,11 +2007,14 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         let slot = r.load_oid(st, oid)?
         let mark: u8 = if k < s.flags.len() && (s.flags[k] & LEFT) != 0 { '<' } else { '>' }
         let nobody: [u8] = []
+        let seals = s.seals_of(place, st, h, hits[n..], if q.max_count < 0 || q.reverse { std.u64.MAX } else { (q.max_count - s.shown + 1).to_u64() }, r.data[slot])?
+        let complaints: u64 = if seals.len() == 0 || seals[0].errors.is_empty() { 0 } else if s.format.shows_signatures() && s.format.asks_for_seals() { 2 } else { 1 }
+        if complaints > 0 { sink.flush(); if sink.closed { return true } }
         let parent = if n < painted.len() { painted[n].parent } else { 0 }
         let one = Commit {
             oid, raw: r.data[slot], parents, oid_short: if short == 40 { 0 } else { short }, tree_short: if tree_short == 40 { 0 } else { tree_short },
             parent_shorts: shorts, refs: here, mark, from: if parent == 0 { nobody } else { h.parent_id(k, parent - 1) }, from_short: if parent == 0 { 0 } else { s.short_of(st, h.parent_id(k, parent - 1)) },
-            joined: n < painted.len() && painted[n].bare && q.shape.shows(), source: if k < s.sources.len() && s.sources[k] != NONE { s.names[s.sources[k].to_u64()] } else { "" },
+            joined: n < painted.len() && painted[n].bare && q.shape.shows(), source: if k < s.sources.len() && s.sources[k] != NONE { s.names[s.sources[k].to_u64()] } else { "" }, seals,
         }
         if q.walk.draws {
             let text = std.bytes.Bytes.new()
@@ -1991,6 +2022,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             s.trail.drawing.reach(s.trail.rows, row.to_u64(), if q.max_count < 0 { -1 } else { q.max_count - s.shown })
             let first = s.shown == 1
             let cut = try { s.printer.bare(s.format, one, s.people, mut text)? } catch { NeedsGit { why } => fail Handoff { why } }
+            for _ in 0..complaints { sink.complain(seals[0].errors) }
             s.trail.weave(s.format, first, text, cut, mut sink.out)
             if n < painted.len() && q.shape.shows() {
                 let margin = s.trail.drawing.margin()
@@ -2011,11 +2043,13 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             // What is left over from the commits before cannot be had for one alone.
             if shows_leftovers(r.data[slot]) { fail Handoff { why } }
             s.show_foreign(q, place, h, [c], why, mut sink)?
-        } else if n < painted.len() {
+        } else { for _ in 0..complaints { sink.complain(seals[0].errors) } }
+        if why.is_empty() && n < painted.len() {
             painted[n].print(q.shape, table, mut sink.out)
             for o in painted[n].others {
                 // The same merge once more, for the next parent.
                 table.clear()
+                if complaints > 0 { sink.flush(); if sink.closed { return true }; for _ in 0..complaints { sink.complain(seals[0].errors) } }
                 try {
                     if q.shape.stat { o.stats.print(q.shape, s.columns, mut table)? }
                     s.printer.commit(s.format, Commit { from: h.parent_id(k, o.parent - 1), from_short: s.short_of(st, h.parent_id(k, o.parent - 1)), joined: false, ..one }, s.people, q.shape.shows(), q.shape.stat && q.shape.patch, mut sink.out)?

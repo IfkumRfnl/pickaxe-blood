@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Signatures: `--show-signature`, `%G?` and its like, and `log.showSignature`, on histories in which some commits have one.
+
+    signed.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N]
+
+With gpg there are good signatures, some by a key that nobody knows, by one that has run out or that the user trusts, and some of another
+text. All others are made up: of ssh, of X.509, in no known form, two in one commit, in lines that begin like one, and tags that a merge has
+brought along. The settings name another gpg, one that is not there, or an odd value. Saved differences: compare.py replay, as long as the
+folder with the keys is there.
+"""
+import os
+import random
+import shutil
+import subprocess
+import sys
+
+import gen_repo
+import settling
+import walks
+from common import new_scratch, pick
+from compare import options, run_seeds, summary
+from gen_query import Query
+
+START = 1700000000
+GPG = shutil.which("gpg")
+KEYS = ["Ann Bee <ann@example.com>", "Bob <bob@example.com>", "J\u00fcrgen <j@example.org>", "Late <late@example.com>", "Gone <gone@example.com>"]
+PLACES = {}
+
+
+def gpg(home, *args, data=None):
+    return subprocess.run([GPG, "--homedir", home, "--batch", "--quiet", "--pinentry-mode", "loopback", "--passphrase", "", *args], input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+
+def make_keys(root):
+    """A folder with all keys to sign with, and one for whoever reads the history, who does not have the last of them."""
+    ours, theirs = os.path.join(root, "s"), os.path.join(root, "k")
+    for d in (ours, theirs):
+        os.makedirs(d, 0o700)
+    for i, who in enumerate(KEYS):
+        early = ["--faked-system-time", "20230101T000000!"]
+        gpg(ours, *early, "--quick-gen-key", who, "ed25519", "sign", "20231201T000000" if i == 3 else "never")
+        if i < 4:
+            gpg(theirs, "--import", data=gpg(ours, "--export", "=" + who).stdout)
+    print_of = [l.split(":")[9] for l in gpg(theirs, "--with-colons", "--list-keys").stdout.decode().split("\n") if l.startswith("fpr")]
+    gpg(theirs, "--import-ownertrust", data=(print_of[0] + ":6:\n" + print_of[1] + ":4:\n").encode())
+    gpg(theirs, "--check-trustdb")
+    PLACES.update(ours=ours, theirs=theirs)
+
+
+def sign(rng, payload):
+    """A signature in the form in which a commit has it, without its name in front."""
+    kind = pick(rng, [(8 if GPG else 0, "good"), (1 if GPG else 0, "other text"), (3, "ssh"), (1, "x509"), (1, "broken"), (0.3, "odd")])
+    if kind in ("good", "other text"):
+        data = payload if kind == "good" else payload + b"x"
+        who = rng.choice(KEYS)
+        when = ["--faked-system-time", "20230601T000000!"] if who.startswith("Late") else []
+        made = gpg(PLACES["ours"], *when, "-bsau", "=" + who, data=data).stdout
+        if made:
+            return made
+        kind = "broken"
+    body = b"\n" + b"U1NIU0lHAAAAAQ" * 4 + b"\n"
+    name = {"ssh": b"SSH SIGNATURE", "x509": b"SIGNED MESSAGE", "broken": b"PGP SIGNATURE", "odd": rng.choice([b"NOTHING", b"PGP MESSAGE"])}[kind]
+    return b"-----BEGIN " + name + b"-----\n" + body + b"-----END " + name + b"-----\n"
+
+
+def header(name, text):
+    """A header of several lines, as git writes it."""
+    return name + b" " + text.rstrip(b"\n").replace(b"\n", b"\n ") + b"\n"
+
+
+def commit(rng, parents, tree, i, often):
+    who = rng.choice([b"Ann <ann@example.com>", b"Bob <bob@example.com>"]) + b" %d +0000\n" % (START + i)
+    lines = [b"tree " + tree.encode() + b"\n"] + [b"parent " + p.encode() + b"\n" for p in parents] + [b"author " + who, b"committer " + (who if rng.random() < 0.98 else b"Nobody\n")]
+    message = b"\n" + rng.choice([b"m%d\n", b"m%d\n\ngpgsig is no header here\n", b"m%d\n\nmore\n", b"m%d"]) % i
+    tags = []
+    if rng.random() < (0.3 if len(parents) > 1 else 0.02):
+        tag = b"object " + rng.choice(parents or [tree]).encode() + b"\ntype commit\ntag v%d\ntagger T <t@example.com> 1 +0000\n\nv%d\n" % (i, i)
+        tags = [header(b"mergetag", tag + (sign(rng, tag) if rng.random() < 0.6 else b"") if rng.random() < 0.95 else b"no tag")]
+    if rng.random() < 0.03:
+        tags.append(rng.choice([b"encoding UTF-8\n", b"gpgsigned yes\n", b"gpgsig-sha256 x\n y\n", b"other x\n gpgsig y\n", b"HG:extra x\n"]))
+    signature = b""
+    if rng.random() < often:
+        signature = header(b"gpgsig", sign(rng, b"".join(lines + tags) + message)) * rng.choice([1] * 30 + [2])
+    if tags and rng.random() < 0.2:
+        return b"".join(lines) + signature + b"".join(tags) + message
+    return b"".join(lines + tags) + signature + message
+
+
+def build(rng, root, git):
+    s = gen_repo.Store("sha1")
+    maker, count, often = settling.Maker(rng, s), rng.randrange(3, 24), rng.choice([0, 0.1, 0.3, 0.3, 1])
+    states, commits = [], []
+    for i in range(count):
+        parents = [] if i == 0 else [i - 1] + ([rng.randrange(i - 1)] if i > 2 and rng.random() < 0.2 else [])
+        files = maker.step(states[parents[0]] if parents else {})
+        states.append(files)
+        tree = s.tree({p: (m, s.put(b"blob", settling.content(m, x))) for p, (m, x) in files.items()})
+        commits.append(s.put(b"commit", commit(rng, [commits[q] for q in parents], tree, i, often)))
+    top = os.path.join(root, "r", ".git")
+    for d in ("objects/info", "objects/pack", "refs/heads"):
+        os.makedirs(os.path.join(top, d))
+    config = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n" + rng.choice([""] * 4 + ["[log]\n\tshowSignature = true\n", "[log]\n\tshowSignature\n", "[log]\n\tshowSignature = false\n"])
+    config += rng.choice([""] * 9 + ["[gpg]\n\tprogram = %s\n" % rng.choice([GPG or "gpg", "gpg", "no-such-gpg", "/no/such/gpg", "false", "echo", "~/gpg"]), "[gpg \"openpgp\"]\n\tprogram = no-such-gpg\n", "[gpg]\n\tformat = %s\n" % rng.choice(["ssh", "openpgp", "x509", "pgp"]),
+                                     "[gpg]\n\tminTrustLevel = %s\n" % rng.choice(["fully", "never", "Marginal", "some"]), "[gpg \"ssh\"]\n\tallowedSignersFile = %s\n" % rng.choice(["/dev/null", "/no/such/file"]), "[user]\n\tsigningKey = x\n"])
+    config += rng.choice([""] * 9 + ["[color \"diff\"]\n\tfrag = blue\n\twhitespace = red bold\n", "[color \"diff\"]\n\tfrag = normal\n", "[core]\n\tfsyncObjectFiles = true\n"])
+    for name, text in (("HEAD", "ref: refs/heads/t%d\n" % (count - 1)), ("config", config),
+                       ("packed-refs", "# pack-refs with: peeled fully-peeled sorted \n" + "".join(sorted(("%s refs/heads/t%d\n" % (c, i) for i, c in enumerate(commits)), key=lambda x: x[41:-1])))):
+        with open(os.path.join(top, name), "w") as f:
+            f.write(text)
+    if rng.random() < 0.8:
+        s.write_pack(os.path.join(top, "objects"), list(s.objects), rng, rng.choice(["none", "ofs"]))
+    else:
+        s.write_loose(os.path.join(top, "objects"), list(s.objects))
+    repo = gen_repo.Repo()
+    repo.root, repo.cwd, repo.commits = root, "r", [c.encode() for c in commits]
+    repo.env = {"LC_ALL": rng.choice(["C", "C", "C.UTF-8", "en_US.UTF-8"]), "GNUPGHOME": PLACES.get("theirs", "/nonexistent")}
+    repo.features = ["signed %s" % often]
+    return repo
+
+
+FORMATS = ["%h %G?", "%G?%n%GG", "%h [%GS] %GK %GF %GP %GT", "%h%n%w(40,2,2)%GG%w()", "%<(3)%G?|%s", "%+GG%-GS% GT", "%h %GX", "%G", "%Cgreen%G?%Creset", "%s%n%b%GT"]
+
+
+def question(rng, n, *_):
+    a = [rng.choice([b"-Sfoo", b"-G.", b"-G.", b"-G.", b"-Sbar", b"-G}"])]
+    if rng.random() < 0.75:
+        a.append(rng.choice([b"--show-signature", b"--show-signature", b"--show-signature", b"--no-show-signature"]))
+    if rng.random() < 0.45:
+        a.append(b"--format=" + rng.choice(FORMATS).encode())
+    else:
+        a += rng.choice([[], [], [b"--oneline"], [b"--pretty=full"], [b"--pretty=fuller"], [b"--pretty=raw"], [b"--format=%h"], [b"--format="], [b"--pretty=short"]])
+    for chance, more in ((0.3, [b"-n%d" % rng.choice([1, 1, 2, 3, 5])]), (0.1, [b"--skip=%d" % rng.randrange(4)]), (0.1, [b"--reverse"]), (0.25, [b"--color=always"]), (0.2, [b"-p"]), (0.15, [b"--stat"]), (0.1, [b"--name-only"]), (0.08, [b"-m"]), (0.06, [b"--cc"]),
+                         (0.1, [b"--graph"]), (0.05, [b"--abbrev-commit"]), (0.05, [b"--parents"]), (0.05, [b"--source"]), (0.05, [b"-z"]), (0.06, [b"--grep=m1"]), (0.05, [b"--author=Ann"]), (0.06, [b"--diff-filter=" + rng.choice([b"A", b"M", b"A*"])]),
+                         (0.04, [b"--color-moved"]), (0.04, [b"--no-show-signature"]), (0.04, [b"--word-diff"]), (0.03, [b"--merges", b"-m"]), (0.03, [b"--minimal", b"--no-renames"]), (0.03, [b"--notes"])):
+        if rng.random() < chance:
+            a += more
+    rng.shuffle(a)
+    return Query(a + rng.choice([[], [], [], [], [b"t%d" % rng.randrange(n)], [b"--all"], [b"t%d..HEAD" % rng.randrange(n)]]))
+
+
+def main():
+    sys.argv.insert(1, "walks")
+    if "--seed" in sys.argv:
+        at = sys.argv.index("--seed")
+        sys.argv[at:at + 2] = ["--seeds", "%s:1000000000000" % sys.argv[at + 1]]
+    o = options(__doc__, ("walks",))
+    if "--queries" not in sys.argv:
+        o.queries = 12
+    o.time = o.time or 60
+    walks.build, walks.question = build, question
+    o.job = walks.walk_seed
+    o.scratch = new_scratch("signed-")
+    try:
+        if GPG:
+            make_keys(os.path.join(o.scratch, "keys"))
+        return summary(o, run_seeds(o))
+    finally:
+        if GPG and PLACES:
+            subprocess.run(["gpgconf", "--homedir", PLACES["ours"], "--kill", "all"], stderr=subprocess.DEVNULL)
+        shutil.rmtree(o.scratch, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

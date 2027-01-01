@@ -122,7 +122,7 @@ pub fn Sieve.seek(mut s: Sieve, field: Field, text: [u8], syntax: Syntax, fold: 
 }
 
 /// How git's library of Perl may read a byte beyond ASCII here. On Windows and macOS nobody knows what git takes the locale for.
-priv fn perl_readings() -> PerlReadings needs { std.sys.Env } {
+pub fn perl_readings() -> PerlReadings needs { std.sys.Env } {
     let (characters, _) = head_locale()
     PerlReadings { bytes: characters != .Utf8, utf8: characters != .Bytes }
 }
@@ -396,7 +396,7 @@ pub fn Sieve.ask(s: Sieve, ids: [u8]) -> Vec<bool> needs { std.sys.Process } fai
     for i in 0..ids.len() / 20 { push_hex(mut lines, ids[i * 20..i * 20 + 20], 40); lines.push_byte('\n') }
     let args: Vec<str> = ["log"]
     for a in s.args { args.push(a.clone()) }
-    for a in ["-s", "--no-color", "--format=%H", "--no-walk=unsorted", "--stdin"] { args.push(a.clone()) }
+    for a in ["-s", "--no-show-signature", "--no-color", "--format=%H", "--no-walk=unsorted", "--stdin"] { args.push(a.clone()) }
     let said = run_and_read(s.dir, args, lines, s.vars)?
     if !said.ok || !said.quiet { fail Handoff { why: "git has something to say about the messages" } }
     let yes = Oids.new()

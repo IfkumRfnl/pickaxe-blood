@@ -22,6 +22,7 @@ log=[l.split("\0") for l in g("log","-n4000","--format=%an%x00%s").splitlines() 
 def drops():
     who,what=rng.choice(log); w=re.findall(r"\w{4,}",what) or ["fix"]
     return rng.choice([["--author="+re.escape(who)],["--grep="+rng.choice(w)],["--grep="+rng.choice(w),"--invert-grep"],["--grep",rng.choice(w),"-i"],["--committer="+who[:4]],
+        ["-P","--grep=\\b"+rng.choice(w)+"\\b"],["-P","--grep=(?i)"+rng.choice(w)+".*\\w$"],["-P","--author=^\\w+ "+"|".join(re.escape(x) for x in who.split()[-1:])],["--show-signature"],["--format=%h %G?"],
         ["--diff-filter="+rng.choice("AMDRad")],["--diff-filter=A","--stat"],["--author="+re.escape(who),"-p"]])
 # Starts far back: along first parents, and into what was merged.
 def back(): return "HEAD"+"".join(rng.choice(["~%d"%rng.choice([1,30,200,rng.randint(1,1500)]),"~%d"%rng.randint(1,40),"^2","^2~%d"%rng.randint(1,15),"^"]) for _ in range(rng.choice([1,1,2,3])))

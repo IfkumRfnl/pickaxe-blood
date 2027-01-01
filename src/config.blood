@@ -339,7 +339,6 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
     for v in c.values { if v.contains("\u{FFFD}") { fail Handoff { why: "a setting is not UTF-8" } } }
     if !c.local { fail Handoff { why: "git does not trust this repository" } }
     for k in c.keys { if !k.contains(".") { fail Handoff { why: "a setting stands outside any section" } } }
-    if c.flag("log.showsignature", false)? { fail Handoff { why: "log.showSignature is set" } }
     let _ = c.flag("log.follow", false)?
     if !c.flag("log.showroot", true)? { fail Handoff { why: "log.showRoot is off" } }
     let _ = c.pairing()?

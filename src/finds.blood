@@ -1,12 +1,16 @@
 /// In colours git marks what `--author`, `--committer` and `--grep` have found: the people, and the lines of the message. For texts
 /// without operators the places are easy to tell: the first one from the left, and the longest where two begin together, as in git's
-/// `append_line_with_color` and `grep_next_match`. Where a pattern has operators git prints the commits.
+/// `append_line_with_color` and `grep_next_match`. A pattern of Perl says itself where its match ends. Where any other pattern has
+/// operators git prints the commits.
 namespace pickaxe
 
 priv struct MarkedText { field: Field, text: Vec<u8> }
 
+priv struct MarkedPattern { field: Field, pattern: PerlPattern }
+
 pub struct Finds {
     priv texts: Vec<MarkedText>
+    priv patterns: Vec<MarkedPattern>
     priv fold: bool
     /// What a character is in this locale is known, so that no byte of ASCII is a part of another one.
     pub sure: bool
@@ -14,9 +18,14 @@ pub struct Finds {
 
 /// What a filter finds, or nothing when it has a pattern that is no plain text.
 pub fn Wish.finds(w: Wish) -> Option<Finds> {
-    let m = Finds { texts: [], fold: w.fold, sure: false }
+    let m = Finds { texts: [], patterns: [], fold: w.fold, sure: false }
     for p in w.patterns {
         let text = std.bytes.of_str(p.1)
+        if w.syntax == .Perl && text.any({ c => is_special(c) }) && !text.any({ c => c == '\n' }) && !(w.fold && follows_locale(text)) {
+            // Nobody has looked into the locale yet, so this is for all of them.
+            m.patterns.push(MarkedPattern { field: p.0, pattern: try { PerlPattern.new(text, w.fold, PerlReadings { bytes: true, utf8: true }, 1 << 14)? } catch { RegexError.Unsupported { .. } => return .None } })
+            continue
+        }
         if text.any({ c => c >= 128 || c == '\n' || (is_special(c) && w.syntax != .Fixed) }) { return .None }
         m.texts.push(MarkedText { field: p.0, text: move text })
     }
@@ -34,7 +43,7 @@ priv fn Finds.find(m: Finds, line: [u8], at: u64, text: [u8]) -> Option<u64> {
 }
 
 /// The next place in the line that a pattern for this field has found.
-priv fn Finds.next(m: Finds, line: [u8], at: u64, field: Field) -> Option<(u64, u64)> {
+priv fn Finds.next(m: Finds, line: [u8], at: u64, field: Field) -> Option<(u64, u64)> fails { NeedsGit } {
     if at >= line.len() { return .None }
     let best: Option<(u64, u64)> = .None
     for t in m.texts {
@@ -44,19 +53,33 @@ priv fn Finds.next(m: Finds, line: [u8], at: u64, field: Field) -> Option<(u64, 
         if best is .Some(b) { if i > b.0 || (i == b.0 && end < b.1) { continue } }
         best = .Some((i, end))
     }
+    for p in m.patterns {
+        if p.field != field { continue }
+        let found = p.pattern.find(line, at, at > 0)
+        if found.verdict == .Unsure { fail NeedsGit { why: "a mark in a line that locales read in different ways" } }
+        if found.verdict == .No { continue }
+        if best is .Some(b) { if found.start > b.0 || (found.start == b.0 && found.end < b.1) { continue } }
+        best = .Some((found.start, found.end))
+    }
     best
+}
+
+/// Takes in how this locale reads a byte beyond ASCII. `sure`: that is known for certain.
+pub fn Finds.know_letters(mut m: Finds, sure: bool, readings: PerlReadings) {
+    m.sure = sure
+    for p in mut m.patterns { p.pattern.readings = readings }
 }
 
 /// Appends a line, or a part of one that git looks at on its own.
 pub fn Finds.push(m: Finds, mut out: std.bytes.Bytes, line: [u8], field: Field, k: Colours) fails { NeedsGit } {
-    if line.any({ c => c >= 128 }) {
+    if m.texts.any({ t => t.field == field }) && line.any({ c => c >= 128 }) {
         // To some libraries the sign for kelvin is a `k` and the long s an `s`.
         let odd = !m.sure || (try std.text.from_utf8_slice(line)) is .Err(_)
             || (m.fold && (std.bytes.find(line, 0, line.len(), b"\xe2\x84\xaa") < line.len() || std.bytes.find(line, 0, line.len(), b"\xc5\xbf") < line.len()))
         if odd { fail NeedsGit { why: "a mark in a line that locales read in different ways" } }
     }
     let at: u64 = 0
-    while m.next(line, at, field) is .Some(x) {
+    while m.next(line, at, field)? is .Some(x) {
         // An empty one is no reason to go on.
         if x.0 == x.1 { break }
         push_coloured(mut out, k.around, line[at..x.0])
