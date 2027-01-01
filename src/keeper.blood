@@ -69,6 +69,7 @@ pub fn IndexFiles.settle_up(mut s: IndexFiles, packed: u64, age: u64, since: u64
     s.find()
     let file = "${s.dir}/$TALLY"
     let waits = background() == "wait"
+    std.sys.Fs.make_dir_all(s.dir) ?? ()
     if !waits {
         if (try std.sys.Fs.stat_os(std.path.OsPath.from_str(file))) is .Ok(there) {
             let said = lossy(read_file(file) ?? [])
@@ -78,7 +79,6 @@ pub fn IndexFiles.settle_up(mut s: IndexFiles, packed: u64, age: u64, since: u64
             spent += std.num.parse_u64(said) ?? 0
         }
         let is_time = lacks || spent >= price
-        std.sys.Fs.make_dir_all(s.dir) ?? ()
         // Without this note the next search would do the same again.
         if (try place_file(s.dir, TALLY, if is_time { AT_IT.clone() } else { "$spent" })) is .Err(_) { return }
         if !is_time { return }
