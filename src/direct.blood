@@ -351,7 +351,8 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let hits: Vec<u32> = []
     commits.stages = at_once
     if (at_once || o.ties) && graph.len() == 0 { for k in 0..names.len() { commits.packs.push("${st.dirs[from[k]]}/pack/${names[k]}") } }
-    let size: u64 = if !at_once { std.u64.MAX } else if early { std.num.min(st.sizes.first, 16) } else if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64(), 1, st.sizes.first) } else if budget is .Some(b) { std.num.min(st.sizes.first, b.commits / 2) } else { st.sizes.first }
+    // From one release to the next there is a lot to compare.
+    let size: u64 = if !at_once { std.u64.MAX } else if o.labels { 1 } else if early { std.num.min(st.sizes.first, 16) } else if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64(), 1, st.sizes.first) } else if budget is .Some(b) { std.num.min(st.sizes.first, b.commits / 2) } else { st.sizes.first }
     let more = true
     let any = false
     // A graph has to know the next two commits.
