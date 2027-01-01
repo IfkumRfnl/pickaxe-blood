@@ -25,8 +25,6 @@ pub struct Seal {
     pub said_when: SaidWhen
     /// Several ran at once, and that got into what this one says. So it is to be asked again, alone.
     priv again: bool = false
-    /// Lines that gpg says only this time.
-    pub once: Vec<str> = []
 }
 
 /// How much git has written out when it complains: before it starts a program, it writes out all that it has.
@@ -426,12 +424,6 @@ priv fn Sealer.is_due(s: Sealer) -> bool needs { std.sys.Fs, std.sys.Clock } {
 /// Whether gpg has something to do before it checks a signature, and will say so.
 pub fn Sealer.has_to_do(s: Sealer) -> bool needs { std.sys.Fs, std.sys.Clock } { s.is_due() || s.is_new() }
 
-/// Appends the lines that were said now and not a second time.
-pub fn push_once(mut out: Vec<str>, now: [u8], later: [u8]) {
-    let stays = lossy(later).split("\n")
-    for line in lossy(now).split("\n") { if !line.is_empty() && !stays.contains(line) { out.push(line.clone()) } }
-}
-
 /// Whether gpg has no keys at all yet, and has to make its files.
 priv fn Sealer.is_new(s: Sealer) -> bool needs { std.sys.Fs } { !["pubring.kbx", "pubring.gpg"].any({ name => (try std.sys.Fs.stat("${s.home}/$name")) is .Ok(_) }) }
 
@@ -483,7 +475,7 @@ pub fn Sealer.take(mut s: Sealer, place: Place, st: Store, h: History, hits: [u3
         if shy || raws.len() == most { break }
     }
     let n = raws.len()
-    // The first one alone: where gpg has to make its files, it says so once.
+    // The first one alone: gpg may have to make its files.
     s.step = std.num.min(std.num.max(s.step * 2, 8), 64)
     if n == 1 { return s.take_alone(place, st, me)? }
     if s.cores == 1 { s.cores = std.tasks.Tasks.width() }
@@ -516,17 +508,13 @@ priv fn Sealer.look_or_ask(s: Sealer, place: Place, id: [u8], raw: [u8], when: s
     match s.look(raw, when, hurry) { .Some(x) => s.said_again(move x), .None => s.ask(place, id, raw, hurry)? }
 }
 
-/// The signature of one commit, while no other is checked. When gpg has something to do first it says so only once, and git may ask two
-/// times. So then git is asked.
+/// The signature of one commit, while no other is checked. When gpg has something to do first it tells whoever asked, and only once. That is
+/// not about this commit, and a git that has to take over later would not hear it any more. So then the second answer counts.
 priv fn Sealer.take_alone(s: Sealer, place: Place, st: Store, id: [u8]) -> Seal needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Handoff } {
     let r = Reader.new(st.sizes.reader(1_000_000))
     let slot = r.load_oid(st, id)?
     let when = if s.signers.is_empty() { "" } else { time_for_ssh(r.data[slot]) }
-    if !s.has_to_do() { return s.look_or_ask(place, id, r.data[slot], when, .One)? }
-    let one = s.ask(place, id, r.data[slot], .One)?
-    if s.has_to_do() { return one }
-    let two = s.look_or_ask(place, id, r.data[slot], when, .One)?
-    push_once(mut one.once, one.lines, two.lines)
-    push_once(mut one.once, one.said, two.said)
-    one
+    let had_to = s.has_to_do()
+    let one = s.look_or_ask(place, id, r.data[slot], when, .One)?
+    if had_to && !s.has_to_do() { s.look_or_ask(place, id, r.data[slot], when, .One)? } else { one }
 }

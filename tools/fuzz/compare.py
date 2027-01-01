@@ -137,8 +137,9 @@ def difference(want, got, compare_stderr=True):
         return "timeout"
     if got.code < 0 and got.code != want.code:
         return "crash %d" % -got.code
-    if want.code == 128 and got.code == 0 and any(x in want.err for x in GIT_LACKS) and got.out.startswith(want.out):
-        # DESIGN.md, "Differences": git stopped at an object the repository lacks and the program never needed.
+    if want.code == 128 and got.code == 0 and any(x in want.err for x in GIT_LACKS + GIT_GIVES_UP) and got.out.startswith(want.out):
+        # DESIGN.md, "Differences": git stopped at an object the repository lacks or at a line that is too much for the library of Perl, and
+        # the program never needed it.
         difference.lacking += 1
         return None
     if stopped_halfway(got) and want.code == 128 and any(x in want.err for x in GIT_LACKS) and got.out.startswith(want.out):
@@ -175,6 +176,7 @@ def stopped_halfway(got):
 
 
 difference.lacking = 0
+GIT_GIVES_UP = (b"pcre2_jit_match failed with error code -4",)
 GIT_LACKS = (b"unable to read tree", b"unable to read ", b"Could not read ", b"Failed to traverse parents", b"Failed to read notes tree")
 
 

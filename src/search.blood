@@ -141,8 +141,6 @@ pub struct Sink {
     bare: bool = false
     /// Up to where in `out` git has written out what it has: at the end of each commit at the latest.
     written: u64 = 0
-    /// Lines that nobody will say again: gpg has made its files.
-    once: Vec<str> = []
     /// For `--exit-code`.
     told: Told = Told {}
     /// Much was found out that the index lacks, and nobody has written it down.
@@ -168,24 +166,14 @@ pub fn add_to_sum(sum: u64, d: [u8]) -> u64 {
     s
 }
 
-/// Takes in what of `out` is printed from `from` on, as far as it would be printed again.
-priv fn Sink.count(mut s: Sink, from: u64) {
-    let d = s.out.view_of()
-    let at = from
-    while at < d.len() {
-        let end = if s.once.len() == 0 { d.len() } else { std.num.min(std.bytes.find_byte(d, at, d.len(), '\n') + 1, d.len()) }
-        if !s.once.any({ t => has_text(d[at..end], t) }) { s.sent += end - at; s.sum = add_to_sum(s.sum, d[at..end]) }
-        at = end
-    }
-}
-
 pub fn Sink.flush(mut s: Sink) needs { std.sys.Stdio } {
     let skip = std.num.min(s.known, s.out.len())
     s.known -= skip
     if s.out.len() == skip || s.closed { s.out.clear(); return }
     if !s.started { s.speak() }
     s.started = true
-    s.count(skip)
+    s.sent += s.out.len() - skip
+    s.sum = add_to_sum(s.sum, s.out.view_of()[skip..])
     try { if s.wary { std.sys.Stdio.write_out_no_sigpipe(s.out.view_of()[skip..])? } else { std.sys.Stdio.write_out(s.out.view_of()[skip..])? } } catch {
         std.sys.IoError { kind, .. } => {
             s.closed = true
@@ -2081,9 +2069,8 @@ priv fn Shower.show_coloured(mut s: Shower, q: Query, place: Place, st: Store, h
     while at < left {
         let some = hits[at..std.num.min(at + size, left)]
         need_messages(q, st, h, some)?
-        let has_to_do = match s.sealer { .Some(x) => x.has_to_do(), .None => false }
-        let few = if some.len() == 1 || has_to_do { 1 } else { std.num.min(std.tasks.Tasks.width(), some.len()) }
-        let parts: Vec<Result<GitSaid, Handoff>> = if few == 1 { [try s.have_git_show(place, args, hex_lines(h, some), mut sink)] } else { std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, some[some.len() * w / few..some.len() * (w + 1) / few]), place.vars) } }
+        let few = if some.len() == 1 || s.is_due() { 1 } else { std.num.min(std.tasks.Tasks.width(), some.len()) }
+        let parts: Vec<Result<GitSaid, Handoff>> = if few == 1 { [try s.have_git_show(place, args, hex_lines(h, some))] } else { std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, some[some.len() * w / few..some.len() * (w + 1) / few]), place.vars) } }
         for part in move parts {
             let said = (move part)?
             if !said.ok || !said.quiet { fail Handoff { why: "git log did not take the commits" } }
@@ -2121,21 +2108,20 @@ priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, c
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
     for a in q.show_args { args.push(a.clone()) }
     with_paths(q, mut args)
-    let out = s.have_git_show(place, args, hex_lines(h, commits), mut sink)?
+    let out = s.have_git_show(place, args, hex_lines(h, commits))?
     if !out.ok || !out.quiet { fail Handoff { why: why.clone() } }
     s.printer.add_foreign(s.format, out.out, mut sink.out)
 }
 
-/// Runs a git that prints commits with their signatures. What gpg says only this once does not count when a git takes over later.
-priv fn Shower.have_git_show(s: Shower, place: Place, args: [str], input: [u8], mut sink: Sink) -> GitSaid needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Handoff } {
-    let has_to_do = match s.sealer { .Some(x) => x.has_to_do(), .None => false }
+/// Runs a git that prints commits with their signatures, if somebody asks for them. What gpg says only once is left out, see `take_alone`.
+priv fn Shower.have_git_show(s: Shower, place: Place, args: [str], input: [u8]) -> GitSaid needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Handoff } {
+    let had_to = s.is_due()
     let said = run_and_read(place.dir, args, input, place.vars)?
-    if has_to_do { if s.sealer is .Some(x) { if !x.has_to_do() {
-        let again = run_and_read(place.dir, args, input, place.vars)?
-        push_once(mut sink.once, said.out, again.out)
-    } } }
-    said
+    if had_to && !s.is_due() { run_and_read(place.dir, args, input, place.vars)? } else { said }
 }
+
+/// Whether gpg has something to do before it checks a signature.
+priv fn Shower.is_due(s: Shower) -> bool needs { std.sys.Fs, std.sys.Clock } { match s.sealer { .Some(x) => x.has_to_do(), .None => false } }
 
 /// What is to be said of the signature of the first of these commits, if it has one and somebody asks.
 priv fn Shower.seals_of(mut s: Shower, place: Place, st: Store, h: History, hits: [u32], most: u64, raw: [u8]) -> Vec<Seal> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
@@ -2222,7 +2208,6 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         let seals = s.seals_of(place, st, h, hits[n..], if q.max_count < 0 || q.reverse { std.u64.MAX } else { (q.max_count - s.shown + 1).to_u64() }, r.data[slot])?
         let complains = seals.len() > 0 && !(seals[0].errors.is_empty() && seals[0].more.is_empty())
         sink.written = sink.out.len()
-        if seals.len() > 0 { for line in seals[0].once { sink.once.push(line.clone()) } }
         let parent = if n < painted.len() { painted[n].parent } else { 0 }
         let one = Commit {
             oid, raw: r.data[slot], parents, oid_short: if short == 40 { 0 } else { short }, tree_short: if tree_short == 40 { 0 } else { tree_short },
@@ -2263,15 +2248,12 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         } else if complains { sink.complain(seals[0], s.printer.places(s.format, seals[0]))?; if sink.closed { return true } }
         if why.is_empty() && n < painted.len() {
             painted[n].print(q.shape, table, mut sink.out)
-            // git checks the signature again for each parent, and then gpg does not say everything again.
-            let again = if seals.len() > 0 && seals[0].once.len() > 0 && painted[n].others.len() > 0 { s.seals_of(place, st, h, hits[n..n + 1], 1, r.data[slot])? } else { [] }
-            let seals: [Seal] = if again.len() > 0 { again } else { seals }
             for o in painted[n].others {
                 // The same merge once more, for the next parent.
                 table.clear()
                 try {
                     if q.shape.stat { o.stats.print(q.shape, s.columns, mut table)? }
-                    s.printer.commit(s.format, Commit { from: h.parent_id(k, o.parent - 1), from_short: s.short_of(st, h.parent_id(k, o.parent - 1)), joined: false, seals, ..one }, s.people, q.shape.shows(), q.shape.stat && q.shape.patch, mut sink.out)?
+                    s.printer.commit(s.format, Commit { from: h.parent_id(k, o.parent - 1), from_short: s.short_of(st, h.parent_id(k, o.parent - 1)), joined: false, ..one }, s.people, q.shape.shows(), q.shape.stat && q.shape.patch, mut sink.out)?
                 } catch { NeedsGit { why } => fail Handoff { why } }
                 if complains { sink.complain(seals[0], s.printer.places(s.format, seals[0]))?; if sink.closed { return true } }
                 o.print(q.shape, table, mut sink.out)

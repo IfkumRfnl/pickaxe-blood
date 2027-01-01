@@ -94,14 +94,3 @@ test "seals: what has been said once is not said again, and counts when git take
         assert s.complained == 5 && s.hushed == 0
     }
 }
-
-test "seals: what gpg says only once does not count when a git takes over" {
-    provide { std.sys.Stdio.Null } {
-        let s = Sink.new()
-        push_once(mut s.once, b"gpg: Signature made\ngpg: checking the trustdb\n\ngpg: Good\n", b"gpg: Signature made\ngpg: Good\n")
-        assert s.once == ["gpg: checking the trustdb"]
-        s.out.push_str("commit 1\n| gpg: checking the trustdb\n| gpg: Good\n")
-        s.flush()
-        assert s.sent == 21 && s.sum == add_to_sum(0, b"commit 1\n| gpg: Good\n")
-    }
-}

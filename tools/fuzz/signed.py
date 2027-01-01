@@ -8,7 +8,8 @@ text. With ssh-keygen there are such of ssh, too. All others are made up: of ssh
 begin like one, and tags that a merge has
 brought along. The settings name another gpg, one that is not there or does not work, or an odd value. For a third of the questions stdout and
 stderr are the same pipe, file or terminal, for git says at a certain place what it has to say of a signature. Saved differences: compare.py
-replay, as long as the folder with the keys is there. In some gpg has something to do with its table of whom to trust each time.
+replay, as long as the folder with the keys is there. In some gpg has something to do with its table of whom to
+trust whenever the program comes.
 """
 import os
 import random

@@ -237,6 +237,10 @@ LAYOUTS = ({"MALLOC_PERTURB_": "85"}, {"MALLOC_PERTURB_": "170"}, {"GLIBC_TUNABL
 def run_program(argv, env, cwd, timeout, **kw):
     """`run` for the program, and how many gits it started for single commits. What those say is git's own answer, so a question that needs
     one tells less about the program."""
+    if "FUZZ_TABLE" in env:    # gpg goes through this one with the next signature, as after a new key. That it says so is left out, see DESIGN.md
+        with open(env["FUZZ_TABLE"], "r+b") as f:
+            f.seek(16)
+            f.write(b"\0\0\0\1")
     trace = os.path.join(tempfile.gettempdir(), "pickaxe-gits-%d-%d" % (os.getpid(), threading.get_ident()))
     r = run(argv, {**env, "GIT_TRACE2_EVENT": trace}, cwd, timeout, **kw)
     try:
@@ -272,10 +276,6 @@ def memory_file(name):
 def run(argv, env, cwd, timeout=30, full_disk=False, obey_modes=False):
     """Runs to the end. code is None when it did not finish in time, negative when a signal ended it. With FUZZ_STREAMS among the variables
     its stdout and stderr are one, so what it says on both stands in `out` in the order in which it came."""
-    if "FUZZ_TABLE" in env:    # gpg goes through this one with the next signature and says so, as after a new key
-        with open(env["FUZZ_TABLE"], "r+b") as f:
-            f.seek(16)
-            f.write(b"\0\0\0\1")
     if "FUZZ_STREAMS" in env:
         return _run_joined(argv, env, cwd, timeout, env["FUZZ_STREAMS"])
     if full_disk or obey_modes:
