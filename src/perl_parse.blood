@@ -80,16 +80,12 @@ priv fn PerlParser.ahead(x: PerlParser, by: u64) -> u8 { if x.p.at + by < x.p.te
 
 priv fn PerlParser.alternatives(mut x: PerlParser, nest: u64) -> u32 fails { RegexError } {
     if nest > RX_MAX_NEST { rx_refuse("deeply nested groups")? }
-    // Flags count up to the end of the group, in its other alternatives as well.
-    let (fold, dots) = (x.fold, x.dots)
     let tree = x.branch(nest)?
     while x.ahead(0) == '|' {
         x.p.at += 1
         let other = x.branch(nest)?
         tree = rx_node(mut x.p, .Alt, tree, other, 0)?
     }
-    x.fold = fold
-    x.dots = dots
     tree
 }
 
@@ -111,6 +107,7 @@ priv fn PerlParser.item(mut x: PerlParser, nest: u64) -> u32 fails { RegexError 
     if c == '(' {
         x.p.at += 1
         if x.ahead(0) == '*' { rx_refuse("a verb of Perl")? }
+        // Flags count up to the end of the group, in its other alternatives as well.
         let (fold, dots) = (x.fold, x.dots)
         if x.ahead(0) == '?' { if !x.flags()? { x.p.at += 1; return RX_NONE } }
         let body = x.alternatives(nest + 1)?
@@ -360,7 +357,10 @@ priv fn perl_join(mut to: [u64; 4], bits: [u64; 4], negated: bool, reading: Perl
 /// A bracket expression; `at` is after the `[`, and in the end after the `]`.
 priv fn PerlParser.bracket(mut x: PerlParser) -> u32 fails { RegexError } {
     let set = rx_no_chars()
-    let negated = x.ahead(0) == '^'
+    // `[:digit:]` with one bracket is a mistake, and not five letters.
+    let c = x.ahead(0)
+    if (c == ':' || c == '.' || c == '=') && has_text(x.p.text.view_of()[x.p.at + 1..], [c, ']']) { rx_refuse("a class outside of brackets")? }
+    let negated = c == '^'
     if negated { x.p.at += 1 }
     let first = true
     // Behind a range or a class a `-` has a meaning of its own, or is a mistake in some versions, unless it is the last of all.

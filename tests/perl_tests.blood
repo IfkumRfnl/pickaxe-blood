@@ -37,7 +37,7 @@ test "perl: escapes, classes and groups" {
     assert perl_yes(b"^(feat|fix)(\\(.+\\))?!?: \\S", b"fix(ui): x") && perl_no(b"^(feat|fix)(\\(.+\\))?!?: \\S", b" fix(ui): x")
     assert perl_yes(b"#\\d{2,}$", b"see #12") && perl_no(b"#\\d{2,}$", b"see #1")
     assert perl_yes(b"[^\\W\\d_]+\\x2e[\\w.-]\\t", b"a.-\t") && perl_no(b"^[^\\W\\d_]+$", b"ab1")
-    assert perl_yes(b"[]a]b[^]a]", b"]b.") && perl_yes(b"[[:alpha:]][[:^alpha:]]", b"a1") && perl_yes(b"a{x}", b"a{x}") && perl_yes(b"\\Aa\\.b\\z", b"a.b")
+    assert perl_yes(b"[]a]b[^]a]", b"]b.") && perl_yes(b"[[:alpha:]][[:^alpha:]]", b"a1") && perl_yes(b"a{x}", b"a{x}") && perl_yes(b"[.]b[:]", b".b:") && perl_yes(b"\\Aa\\.b\\z", b"a.b")
     assert perl_yes(b"(a|)b", b"b") && perl_yes(b"(^b){2}|c", b"c") && perl_no(b"(?:^b){2}", b"bb")
 }
 
@@ -50,7 +50,7 @@ test "perl: flags count up to the end of their group" {
 
 test "perl: what is for git" {
     for p in ["a(?=b)", "(?<!a)", "(a)\\1", "\\Ka", "(?<n>a)", "(*FAIL)", "\\p{L}", "\\R", "(?x) a", "(?>a)", "a*+a", "(ab)++", "a\\", "(a", "a)", "[a", "*a", "a**", "a{2}{3}", "^*", "\\b+"] { assert perl_refused(p) }
-    for p in ["\\1", "\\08", "\\i", "\\xe9", "\\x{41}", "[a-\\d]", "[\\d-a]", "[b-a]", "[[.a.]]", "[[:foo:]]", "[[:graph:]]", "a{,3}", "a{3,1}", "{2}", "(a*)*", "(\\b)*", "(|a)+", "a\\E"] { assert perl_refused(p) }
+    for p in ["\\1", "\\08", "\\i", "\\xe9", "\\x{41}", "[a-\\d]", "[\\d-a]", "[b-a]", "[[.a.]]", "[[:foo:]]", "[[:graph:]]", "[:digit:]", "[::]", "[.a.]", "a{,3}", "a{3,1}", "{2}", "(a*)*", "(\\b)*", "(|a)+", "a\\E"] { assert perl_refused(p) }
     // Nothing that comes next begins with what is kept.
     assert perl_yes(b"\\d++ \\w++$", b"12 ab") && perl_no(b"[^b]++b$", b"aaab ")
 }
