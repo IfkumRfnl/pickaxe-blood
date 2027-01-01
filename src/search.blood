@@ -231,6 +231,8 @@ pub struct Question {
     sieve: Option<Sieve>
     /// Which files of these commits are looked at: mostly those under the limits as well.
     scope: PathSpec
+    /// For `-g`: what is asked of the reflogs. Then there are no commits to start from.
+    logs: Option<LogAsked> = .None
 }
 
 /// Makes the filter for messages ready.
@@ -285,6 +287,8 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     let paths: Vec<str> = q.paths.clone()
     let named = Named.new()
     named.keeps_names = q.walk.sources
+    // For `-g`: the names of reflogs, as git has them.
+    let logs: Vec<LogName> = []
     for n in 0..q.revs.len() {
         let a = q.revs[n]
         let flags: u8 = if a.negated { UNINTERESTING | BOTTOM } else { 0 }
@@ -292,10 +296,17 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
             let text = a.text.clone()
             let word: str = if text.starts_with("^") { text[1..].clone() } else { text.clone() }
             let word_is_path = !q.dashdash && path_exists(join(place.dir, word))
+            if q.logs && text.contains("@{") {
+                let one = refs.log_name(place.config, text, place.now)?
+                if word_is_path { fail Handoff { why: "$text is both a revision and a file" } }
+                if one.by == .Date { logs.push(move one); continue }
+            }
             let no_file = ""
             let as_rev = try { no_file = r.name_tips(st, refs, place.config, graph, text, flags, mut named)?; "" } catch { Handoff { why } => why.clone() }
             if as_rev.is_empty() {
                 if word_is_path || (!q.dashdash && !no_file.is_empty() && no_file != word && path_exists(join(place.dir, no_file))) { fail Handoff { why: "$text is both a revision and a file" } }
+                // A tag that is an object of its own is no commit, and git walks no reflog for it.
+                if q.logs { let one = refs.log_name(place.config, text, place.now)?; if named.flags[named.flags.len() - 1] == 0 { logs.push(move one) } }
                 continue
             }
             // Without `--`, everything from the first word that is no revision on is a path.
@@ -318,11 +329,11 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
                 if st.locate(ref.oid) == 0 { let _ = r.load_oid(st, ref.oid)?; r.tidy() }
                 continue
             }
-            if peel_to_commit(mut r, st, ref.oid)? is .Some(c) { if named.keeps_names { named.call(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() }) }; named.add(c, if std.bytes.eq(c, ref.oid) { flags } else { flags | BEHIND_TAG }) }
+            if peel_to_commit(mut r, st, ref.oid)? is .Some(c) { if q.logs { if std.bytes.eq(c, ref.oid) { logs.push(LogName.plain(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() })) }; r.tidy(); continue }; if named.keeps_names { named.call(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() }) }; named.add(c, if std.bytes.eq(c, ref.oid) { flags } else { flags | BEHIND_TAG }) }
             r.tidy()
         }
         if a.kind == .All {
-            if !a.is_left_out("HEAD") { if refs.resolve("HEAD")? is .Some(o) { named.call("HEAD"); named.add(o, flags) } }
+            if !a.is_left_out("HEAD") { if refs.resolve("HEAD")? is .Some(o) { named.call("HEAD"); named.add(o, flags); logs.push(LogName.plain("HEAD")) } }
             let others = refs.other_heads()?
             others.retain { x => !a.is_left_out(x.name) }
             let dates: Vec<(i64, [u8; 20])> = []
@@ -331,6 +342,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
             let there = Oids.new()
             if others.len() > 0 { for k in first..named.flags.len() { let _ = there.add(named.ids, k * 20) } }
             for ref in others {
+                if q.logs { if (peel_to_commit(mut r, st, ref.oid)? ?? []) != ref.oid.to_vec() { fail Handoff { why: "a HEAD is not a commit" } }; r.tidy(); logs.push(LogName.plain(ref.name)); continue }
                 if there.find(ref.oid, 0) != NONE { continue }
                 let slot = r.load_oid(st, ref.oid)?
                 // Git takes them in the order of the disk, which shows when dates are equal.
@@ -351,6 +363,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
         let .Some(o) = refs.resolve("HEAD")? else { fail Handoff { why: "there are no commits yet" } }
         named.call("HEAD")
         named.add(o, 0)
+        logs.push(LogName.plain("HEAD"))
     }
 
     // The limits.
@@ -381,9 +394,18 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     // git goes by the files that --relative leaves out, and by all files where any may have been copied or be the older name of one that is
     // followed. One of them may be a submodule.
     if scope.within.len() > 0 || q.shape.harder || q.follows { st.note_link() }
+    let asked: Option<LogAsked> = .None
+    if q.logs {
+        if q.follows { fail Handoff { why: "-g together with --follow" } }
+        asked = .Some(LogAsked { names: move logs, max_age: walk.max_age, min_age: walk.min_age, patterns: q.wish.log_patterns(place.config, st.sizes)? })
+        // The time of an entry counts, and not that of its commit.
+        walk.max_age = -1
+        walk.min_age = -1
+        named = Named.new()
+    }
     watch.lap("question")
     let Named { ids: tip_ids, flags: tip_flags, passed, notes, names, .. } = move named
-    Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, passed: move passed, notes: move notes, names: move names, limits: move limits, walk, scope, sieve: .None }
+    Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, passed: move passed, notes: move notes, names: move names, limits: move limits, walk, scope, sieve: .None, logs: move asked }
 }
 
 /// Answers a question with the index, and with the history of the whole repository.
@@ -1714,6 +1736,8 @@ struct Shower {
     past: Vec<([u8; 20], Painted)>
     /// For a graph, and for parents that are not a commit's own.
     trail: Trail
+    /// For `-g`: the entry of a reflog for each commit of the history at hand.
+    entries: Vec<LogShown> = []
 }
 
 pub fn Shower.new(
@@ -1908,8 +1932,8 @@ priv fn Shower.short_of(mut s: Shower, st: Store, id: [u8]) -> u64 needs { std.s
 
 /// Has git print a few commits in a row that cannot be printed here as it would.
 priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, commits: [u32], why: str, mut sink: Sink) needs { std.sys.Process } fails { Handoff } {
-    // The file may have had another name by then.
-    if q.walk.kin || q.follows { fail Handoff { why: why.clone() } }
+    // The file may have had another name by then. And without `-g` git knows nothing of a reflog.
+    if q.walk.kin || q.follows || q.logs { fail Handoff { why: why.clone() } }
     if s.flags.len() > 0 || s.format.pluses || s.sources.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
     for a in q.show_args { args.push(a.clone()) }
@@ -1984,6 +2008,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             oid, raw: r.data[slot], parents, oid_short: if short == 40 { 0 } else { short }, tree_short: if tree_short == 40 { 0 } else { tree_short },
             parent_shorts: shorts, refs: here, mark, from: if parent == 0 { nobody } else { h.parent_id(k, parent - 1) }, from_short: if parent == 0 { 0 } else { s.short_of(st, h.parent_id(k, parent - 1)) },
             joined: n < painted.len() && painted[n].bare && q.shape.shows(), source: if k < s.sources.len() && s.sources[k] != NONE { s.names[s.sources[k].to_u64()] } else { "" },
+            entry: if k < s.entries.len() { .Some(s.entries[k].line()) } else { .None },
         }
         if q.walk.draws {
             let text = std.bytes.Bytes.new()

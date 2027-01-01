@@ -61,6 +61,8 @@ pub struct Style {
     priv source: bool
     /// `--parents`
     priv kin: bool
+    /// `-g`: what the entry of a reflog says is shown, and its placeholders mean something.
+    priv logs: bool = false
 }
 
 /// Whether git keeps in mind from which name it has reached a commit. A `%S` in the last user format is enough, even when a named
@@ -166,10 +168,10 @@ priv fn Style.date_mode(s: Style, value: [u8]) -> DateMode fails { Unsupported }
 }
 
 /// Options that change what a commit header looks like in ways not ported.
-priv const PRETTY_REFUSED: [str; 14] = [
+priv const PRETTY_REFUSED: [str; 13] = [
     "--notes", "--show-notes", "--show-signature", "--log-size",
     "--graph", "--parents", "--children", "--left-right", "--cherry", "--boundary",
-    "--show-linear-break", "--walk-reflogs", "--color", "--encode-email-headers",
+    "--show-linear-break", "--color", "--encode-email-headers",
 ]
 
 /// git's get_commit_format.
@@ -252,6 +254,11 @@ priv enum PrettyWhat {
     Wrap
     /// `%C(auto)`, which takes back the colours before it if there is any text yet.
     Reset
+    /// Which entry of which reflog it is, by its short or its full name; what the entry says; and a part of who made it.
+    Selector
+    LongSelector
+    LogMessage
+    LogPerson
 }
 
 /// One step of a user format.
@@ -352,6 +359,9 @@ pub struct Format {
     priv sources: bool
     /// The ids of the parents stand beside that of the commit.
     priv kin: bool
+    /// See `Style`. `dated`: where a reflog was not asked for by a number, a date says which entry it is.
+    priv logs: bool = false
+    priv dated: bool = false
 }
 
 /// What this format needs to know of each commit.
@@ -384,9 +394,10 @@ pub fn Format.read_trailers(mut f: Format, c: Config) needs { std.sys.Env } fail
 
 /// Which locale setting would change the dates.
 pub fn Format.locale(f: Format) -> DateLocale {
-    if !(f.kind is .User) { return if f.kind is .Medium | .Fuller { f.date.locale() } else { .None } }
+    if !(f.kind is .User) { return if f.kind is .Medium | .Fuller || f.logs { f.date.locale() } else { .None } }
     let found: DateLocale = .None
     for op in f.ops {
+        if op.what is .Selector | .LongSelector { if f.date.locale() is .Time { return .Time }; if f.date.needs_now() { found = .Messages } }
         if !(op.what is .Author | .Committer) { continue }
         if op.part == 'r' || op.part == 'h' { found = .Messages }
         if op.part == 'd' && f.date.needs_now() { found = .Messages }
@@ -407,7 +418,7 @@ pub fn Format.compile(s: Style) -> Format fails { Unsupported } {
         refs: s.refs, notes: false, has_notes: false, mailmap: false,
         wants: Wants { raw: false, oid_short: false, tree_short: false, parent_shorts: false, parents: false, refs: false },
         ops: [], pads: [], wraps: [], ref_texts: [], trailers: [], trailer_rules: TrailerRules.usual(), pool: std.bytes.Bytes.new(), colours: s.colours.clone(), coloured: s.colours.are_on(), auto: false,
-        header: false, message: false, body: false, blank: false, finds: if s.shows_finds() { s.finds.clone() } else { .None }, sides: s.sides, pluses: s.pluses, sources: s.asks_source(), kin: s.kin,
+        header: false, message: false, body: false, blank: false, finds: if s.shows_finds() { s.finds.clone() } else { .None }, sides: s.sides, pluses: s.pluses, sources: s.asks_source(), kin: s.kin, logs: s.logs, dated: s.date_given,
     }
     if s.date.needs_zone() && !(std.os.target() is .Linux | .MacOs) { fail Unsupported { what: "local dates on this system" } }
     // git looks for `%N` in the last user format, even when a named one is in use by now.
@@ -443,7 +454,9 @@ pub fn Format.compile(s: Style) -> Format fails { Unsupported } {
                 .Encoding | .RawBody => { f.wants.raw = true; f.header = true }
                 .Subject | .Slug | .Trailers => { f.wants.raw = true; f.header = true; f.message = true }
                 .Body => { f.wants.raw = true; f.header = true; f.message = true; f.body = true }
-                .Nothing | .Text | .Oid | .Mark | .Source | .Wrap | .Reset => {}
+                .LogPerson => { if op.part == 'N' || op.part == 'E' { f.mailmap = true } }
+                .Selector | .LongSelector => { if f.ops.any({ o => o.what is .Author | .Committer && (o.part == 'r' || o.part == 'h') }) && s.date.locale() is .Time { fail Unsupported { what: "relative dates beside strftime ones" } } }
+                .Nothing | .Text | .Oid | .Mark | .Source | .Wrap | .Reset | .LogMessage => {}
             }
         }
         // Refs are loaded only for a format that prints them, and then whatever --decorate says.
@@ -583,7 +596,7 @@ priv fn Format.item(mut f: Format, mut pad: PrettyPad, s: [u8], start: u64) -> u
 /// counts for nothing instead, and its letters come out as text.
 priv fn Format.push_op(mut f: Format, op: PrettyOp, used: u64, s: [u8], at: u64) {
     let o = op
-    if o.what is .Author | .Committer && !pretty_among("netdDri", o.part) {
+    if o.what is .Author | .Committer | .LogPerson && !pretty_among("netdDri", o.part) {
         let from = f.pool.len()
         if used == 2 { f.pool.push_byte('%') }
         f.pool.push_bytes(s[at..at + 2])
@@ -633,7 +646,10 @@ priv fn Format.one(mut f: Format, mut pad: PrettyPad, s: [u8], i: u64) -> Pretty
         'N' => return pretty_nothing(if f.has_notes { 1 } else { 0 }),
         'G' => { fail Unsupported { what: "signatures" } }
         // Reflog placeholders print nothing without --walk-reflogs.
-        'g' => return pretty_nothing(if pretty_among("dDsnNeE", c1) { 2 } else { 0 }),
+        'g' => {
+            if !f.logs || !pretty_among("dDsnNeE", c1) { return pretty_nothing(if pretty_among("dDsnNeE", c1) { 2 } else { 0 }) }
+            return PrettyOne { used: 2, op: PrettyOp { what: if c1 == 'd' { .Selector } else if c1 == 'D' { .LongSelector } else if c1 == 's' { .LogMessage } else { .LogPerson }, part: c1 } }
+        }
         'a' | 'c' => {
             if !pretty_among("nNeElLtdDrihIs", c1) { return pretty_nothing(0) }
             let what: PrettyWhat = if rest[0] == 'a' { .Author } else { .Committer }
@@ -983,6 +999,23 @@ pub struct Commit {
     pub joined: bool
     /// The name from which it was reached, for `%S` and `--source`.
     pub source: [u8]
+    /// The entry of a reflog that names it, for `-g`.
+    pub entry: Option<LogLine> = .None
+}
+
+/// An entry of a reflog, as `LogShown` has it.
+@derive(Copy)
+pub struct LogLine {
+    pub name: [u8]
+    pub short: [u8]
+    pub by: Selector
+    pub number: u64
+    /// `NAME <MAIL>`, and the time and the zone as they stand there.
+    pub person: [u8]
+    pub time: [u8]
+    pub zone: [u8]
+    /// With its line end.
+    pub message: [u8]
 }
 
 /// What a commit header needs to know of the ones before it. One per output.
@@ -1021,7 +1054,8 @@ pub fn Printer.commit(mut p: Printer, f: Format, c: Commit, people: Mailmap, dif
     }
     p.shown = true
     if f.blank { return }
-    if f.terminator { out.push_byte(f.end) }
+    // What a reflog says ends with its own line end, and nothing comes after it on that line.
+    if f.terminator && !(f.logs && f.kind is .Oneline) { out.push_byte(f.end) }
     if c.joined { out.push_byte(f.end) } else if diff && !(f.kind is .Oneline) { out.push_str(if dashes { "---\n" } else { "\n" }) }
 }
 
@@ -1076,6 +1110,14 @@ priv fn Printer.named(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut
     if f.sources { out.push_byte('\t'); out.push_bytes(c.source) }
     if !(f.refs is .Off) { pretty_push_refs(mut out, f, c, 0, f.coloured) }
     out.push_byte(if oneline { ' ' } else { '\n' })
+    if c.entry is .Some(e) {
+        if !oneline { out.push_str("Reflog: ") }
+        pretty_push_selector(mut out, f, e, e.name, p.now)?
+        out.push_str(if oneline { ": " } else { " (" })
+        if !oneline { out.push_bytes(e.person); out.push_str(")\nReflog message: ") }
+        out.push_bytes(e.message)
+        if oneline { return }
+    }
 
     let msg = pretty_message(c.raw)
     let encoding = pretty_encoding(msg)?
@@ -1107,6 +1149,14 @@ priv fn Printer.named(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut
     pretty_push_body(mut out, msg, at, f)?
     pretty_trim(mut out, base)
     out.push_byte('\n')
+}
+
+/// git's get_reflog_selector: `HEAD@{2}`, or with a date in the brackets.
+priv fn pretty_push_selector(mut out: std.bytes.Bytes, f: Format, e: LogLine, name: [u8], now: i64) needs { std.sys.Clock } fails { NeedsGit } {
+    out.push_bytes(name)
+    out.push_str("@{")
+    if e.by == .Date || (e.by == .Either && f.dated) { f.date.push(mut out, e.time, e.zone, now)? } else { out.push_u64(e.number) }
+    out.push_byte('}')
 }
 
 /// The empty line that ends the header, or the length.
@@ -1490,6 +1540,11 @@ priv fn pretty_push_field(
         .Slug => pretty_push_slug(mut out, parts.msg, parts.subject),
         .Body => out.push_bytes(parts.msg[parts.body..]),
         .Trailers => f.trailer_rules.push(f.trailers[op.from], parts.msg[parts.subject..], floor, mut out),
+        .Selector | .LongSelector | .LogMessage | .LogPerson => {
+            let .Some(e) = c.entry else { return true }
+            if op.what is .LogPerson { return pretty_push_person(mut out, f, pretty_ident(e.person), people, op.part, now)? }
+            if op.what is .LogMessage { out.push_bytes(e.message[0..e.message.len() - 1]) } else { pretty_push_selector(mut out, f, e, if op.what is .Selector { e.short } else { e.name }, now)? }
+        }
         .Nothing | .Wrap | .Reset => {}
     }
     true

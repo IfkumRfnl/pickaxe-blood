@@ -1049,6 +1049,26 @@ priv fn LazyCommits.look_ahead(mut s: LazyCommits, w: Walk, c: u64, crew: Option
     s.compare_merges(tasks, crew)?
 }
 
+/// Compares these commits in one go, if that has not been done. What goes wrong with one of them will come up again when somebody asks about it.
+pub fn LazyCommits.compare_some(mut s: LazyCommits, list: [u32], crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    let tasks: Vec<Task> = []
+    let trees: Vec<u8> = []
+    for x in list {
+        let c = x.to_u64()
+        if (s.state[c] & (FIRST_KNOWN | LISTED)) != 0 || (try s.read(c)) is .Err(_) { continue }
+        let count = s.parent_count(c)
+        if count > 0 { if (try s.read(s.parent(c, 0).to_u64())) is .Err(_) { continue } }
+        if !s.filter_is_sound(c) { continue }
+        s.state[c] |= LISTED
+        if !s.may_change(c) || (count > 0 && std.bytes.eq(s.tree(c), s.tree(s.parent(c, 0).to_u64()))) { s.state[c] |= FIRST_SAME; continue }
+        tasks.push(Task { commit: x, at: (trees.len() / 20).to_u32(), first: 0, end: std.num.min(count, 1).to_u32(), quick: s.is_quick(c) })
+        trees.push_bytes(s.tree(c))
+        if count > 0 { trees.push_bytes(s.tree(s.parent(c, 0).to_u64())) }
+    }
+    s.compare(tasks, trees, crew)?
+    s.compare_merges(tasks, crew)?
+}
+
 /// Merges that differ from their first parent often got the files from another. Compares those among
 /// the tasks that are done.
 priv fn LazyCommits.compare_merges(mut s: LazyCommits, tasks: [Task], crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {

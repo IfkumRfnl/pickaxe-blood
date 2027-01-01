@@ -18,7 +18,7 @@ struct Front { state: Vec<u8>, at: u64, hits: u64 }
 pub fn Front.move_on(mut f: Front, wanted: u64) {
     while f.at < f.state.len() && f.hits < wanted {
         let s = f.state[f.at]
-        if s == OPEN || s == HEAVY || s == UNSEEN { return }
+        if s == OPEN || s == HEAVY || s == UNSEEN || s == TWIN { return }
         if s != MISS { f.hits += 1 }
         f.at += 1
     }
@@ -130,6 +130,10 @@ struct Newest {
     /// Since when the front has not moved, and when somebody last checked that anybody is listening.
     waits_since: u64
     asked_at: u64
+    /// For `-g` the commits come from here and not from a walk. Then a commit may be in the queue several times, and `twins` says where it
+    /// was before, or `NONE`.
+    ledger: Option<Ledger>
+    twins: Vec<u32>
 }
 
 /// How a step ended: nothing to tell yet, commits in front are settled, or it is not worth it any longer.
@@ -152,7 +156,35 @@ priv fn Newest.fill(mut l: Newest, want: u64, most: u64, skip: i64, crew: Option
     let chunk = l.chunk
     // Where a filter leaves few of them, the first that it lets through is looked at before others are looked for.
     while l.queue.len() < want && !l.ended && !l.broken && l.work() <= most && (l.chunk == chunk || l.queue.len() <= l.front.at) { l.walk_on(skip, crew) }
-    while l.front.state.len() < l.queue.len() { l.front.state.push(OPEN) }
+    while l.front.state.len() < l.queue.len() { l.front.state.push(OPEN); l.look_for_twin() }
+}
+
+/// Whether the newest one in the queue has been there before. Nobody looks at it then until its turn comes.
+@inline
+priv fn Newest.look_for_twin(mut l: Newest) {
+    let .Some(g) = std.mem.replace(mut l.ledger, .None) else { return }
+    let i = l.front.state.len() - 1
+    let t = g.twin(l.queue[i], i)
+    l.twins.push(t)
+    if t != NONE { l.front.state[i] = TWIN }
+    l.ledger = .Some(move g)
+}
+
+/// Goes on past all that is settled. What is known about a commit holds for it as often as it comes.
+priv fn Newest.move_on(mut l: Newest, wanted: u64) {
+    while true {
+        l.front.move_on(wanted)
+        let i = l.front.at
+        if i >= l.front.state.len() || l.front.state[i] != TWIN { return }
+        let first = l.twins[i].to_u64()
+        let got = l.front.state[first]
+        if got == HIT && first < l.shown.len() {
+            let there: Option<Painted> = l.shown[first].clone()
+            if there is .None { if l.ledger is .Some(g) { there = g.kept.lookup(l.queue[i]) } }
+            l.keep(i, move there)
+        }
+        l.settled(i, got)
+    }
 }
 
 /// Goes on with the walk by one step.
@@ -188,6 +220,13 @@ priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs 
 /// One step of the walk itself; false when it has met something that git may have to say something about.
 priv fn Newest.go_a_step(mut l: Newest, crew: Option<view Crew>) -> bool needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } {
     l.steps += 1
+    if std.mem.replace(mut l.ledger, .None) is .Some(g) {
+        l.commits.reach = 1
+        let more = try g.step(mut l.commits, mut l.walk, l.options, crew)
+        l.ledger = .Some(move g)
+        if more is .Ok(yes) { if !yes { l.walked = true }; return true }
+        return false
+    }
     // Comparing ahead of the walk is a bet as well: a part of what it has done so far, and nothing where nobody helps.
     l.commits.reach = if l.commits.helpers == 0 { 1 } else { std.num.clamp(l.steps / 64, 1, l.commits.st.sizes.ahead) }
     let .Ok(c) = try l.commits.next(mut l.walk, l.options) else { return false }
@@ -465,7 +504,7 @@ priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stak
     l.take_notes(crew, st.sizes)
     let need = limit - found
     let from = l.front.at
-    l.front.move_on(need)
+    l.move_on(need)
     if l.front.at > from { l.waits_since = 0; return .Settled }
     if l.is_through() { return .Settled }
     // Once all that are wanted have been met, only the gaps before the last of them are left.
@@ -571,6 +610,17 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     match move answer { .Ok(x) => x, .Err(e) => fail e }
 }
 
+/// Answers a question about reflogs. There is no other way than this one, so it goes to the end, and no index has a say in it.
+pub fn look_through_logs(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut store: IndexFiles, graph: [GraphLayer], mut r: Reader, mut sink: Sink, mut known: Known, mut shows: Shows) -> u8
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
+    let crew = Crew.new(["${st.dirs[from[k]]}/pack/${names[k]}" for k in 0..names.len()])
+    let answer = try look_with(crew, "newest", q, question, style, place, st, names, from, mut store, graph, false, mut r, mut sink, mut known, mut shows)
+    crew.dismiss(st)
+    let looked = (move answer)?
+    if looked is .Done { code } { return code }
+    fail Handoff { why: "a reflog with something in it that only git can tell" }
+}
+
 priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut store: IndexFiles, graph: [GraphLayer], goes_on: bool, mut r: Reader, mut sink: Sink, mut known: Known, mut shows: Shows) -> Looked
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let watch = Stopwatch.start()
@@ -606,6 +656,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         commits: move commits, walk: move walk, options: o, queue: [], places: [], ranks: [], walked: false, cut_short: false, chunk: if question.limits.is_empty() { 8 } else { 1 }, refusal: .None, passed: 0, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
         front: Front { state: [], at: 0, hits: 0 }, told: 0, waiting: 0, hits: [], looker: move looker,
         sent: 0, tried: [], hefts: [], shown: [], elsewhere: std.u64.MAX, sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0,
+        ledger: if question.logs is .Some(x) { .Some(Ledger.open(x, question.refs, place.config.flag("core.warnambiguousrefs", true)?)?) } else { .None }, twins: [],
     }
     let shower: Option<Shower> = .None
     // Without a limit the reader may still want no more than a few: `| head`.
@@ -725,7 +776,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     if !later && l.waiting == 0 && stake.now(l.found(finder, shower), wanted) <= l.work() { l.stuck = true }
     // With an index the other way takes over soon. All hits of -G take it several times as long as those of -S, so there
     // the look may go on for longer. And the direct way is quicker at many hits than this one.
-    let most_hits: u64 = if !endless || short { std.u64.MAX } else if !question.limits.is_empty() { ENDLESS / 4 } else if store.home.is_empty() { std.u64.MAX } else if q.look == .Lines { ENDLESS + 10 } else { ENDLESS / 2 }
+    let most_hits: u64 = if !endless || short || question.logs is .Some(_) { std.u64.MAX } else if !question.limits.is_empty() { ENDLESS / 4 } else if store.home.is_empty() { std.u64.MAX } else if q.look == .Lines { ENDLESS + 10 } else { ENDLESS / 2 }
     let most_helpers = std.tasks.Tasks.width() - 1
     // Where filters leave few commits to compare, what is done for them hangs together: one tree is unpacked from the one before. Others
     // would have to unpack the same again, and slow this one down, until there is a lot to do.
@@ -809,6 +860,7 @@ priv fn Newest.begin(mut l: Newest, st: Store, limits: PathSpec, stake: Stake, a
         if spent >= alone { break }
         l.fill(l.front.at + 1, alone, skip, .None)
         if l.front.at >= l.queue.len() { break }
+        if l.front.state[l.front.at] == TWIN { l.move_on(need); continue }
         // It stopped at this one before, which is a hit that is still to be painted, or has too much in it.
         if l.front.state[l.front.at] != OPEN { break }
         let c = l.queue[l.front.at]
@@ -824,7 +876,7 @@ priv fn Newest.begin(mut l: Newest, st: Store, limits: PathSpec, stake: Stake, a
         l.settled(l.front.at, got)
         if got == HIT && l.looker.weighs { l.weigh(l.front.at, l.looker.heft(st)) }
         if l.front.state[l.front.at] == HEAVY || l.front.state[l.front.at] == UNSEEN { break }
-        l.front.move_on(need)
+        l.move_on(need)
     }
     l.sent = l.front.at
 }
@@ -869,6 +921,17 @@ priv fn Newest.end(
     if none { hits.push(any) }
     l.commits.show_only(hits, false)?
     .Some(finish(q, style, place, st, l.commits.files, 0, move found, mut shows, mut sink)?)
+}
+
+/// Tells whoever prints which entries of the reflogs have led to these commits, if that is where they come from.
+priv fn Newest.tell_entries(mut l: Newest, mut shower: Option<Shower>, refs: Refs, at: [u64]) needs { std.sys.Fs } fails { Handoff } {
+    let .Some(g) = std.mem.replace(mut l.ledger, .None) else { return }
+    let entries: Vec<LogShown> = []
+    for i in at { entries.push(g.shown(refs, g.given[l.places[i].to_u64()])?) }
+    l.ledger = .Some(move g)
+    let .Some(s) = std.mem.replace(mut shower, .None) else { return }
+    s.entries = move entries
+    shower = .Some(move s)
 }
 
 /// Whether there is nothing more to look at, or something that only the other way can deal with.
@@ -916,7 +979,7 @@ priv fn Newest.deliver(
             // To ask git takes longer than a small look may. And whether `--diff-filter` lets such a commit through is not known here, so
             // where git prints them nobody could say when there are enough.
             // The walk of `--full-diff` has met only some of the files that count.
-            if l.commits.wide || ((q.max_count < 0 || q.by_letter) && !is_whole(q, question)) {
+            if l.commits.wide || ((q.max_count < 0 || q.by_letter) && !is_whole(q, question) && question.logs is .None) {
                 l.stuck = true
                 // The hits before it are the end of the answer then, and the other way begins with its beginning.
                 if q.reverse { return false }
@@ -931,9 +994,29 @@ priv fn Newest.deliver(
     l.front.hits = 0
     if list.len() == 0 { return false }
     if q.reverse { list.reverse(); at.reverse() }
+    if l.ledger is .None { return l.show_list(list, at, hard, q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? }
+    // The tables that follow have a commit only once. So where the same one comes again, a new list begins.
+    let over = false
+    while list.len() > 0 && !over {
+        let n: u64 = 1
+        let there: Set<u32> = Set.new()
+        let _ = there.insert(list[0])
+        while n < list.len() { if !there.insert(list[n]) { break }; n += 1 }
+        over = l.show_list(list[0..n], at[0..n], hard, q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)?
+        list = list[n..].to_vec()
+        at = at[n..].to_vec()
+    }
+    over
+}
+
+/// Does that with these commits, which stand in the queue at the places `at`. `hard`: there are some among them that are not certain.
+priv fn Newest.show_list(
+    mut l: Newest, list: [u32], at: [u64], hard: bool, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut finder: Finder, mut shower: Option<Shower>, mut shows: Shows, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
+) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     if q.git_does.is_empty() && shower is .None { shower = .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?) }
     if l.walk.knows_ways() { tell_ways(mut shower, l.walk, list, question.names) }
     if q.walk.draws { if std.mem.replace(mut shower, .None) is .Some(s) { s.trail.follow(l.walk, list); shower = .Some(move s) } }
+    l.tell_entries(mut shower, question.refs, at)?
     let batch = [i.to_u32() for i in 0..list.len()]
     let over = false
     if hard {
@@ -956,6 +1039,10 @@ priv fn Newest.deliver(
     } else {
         let painted: Vec<Option<Painted>> = []
         for i in at { painted.push(if i < l.shown.len() { std.mem.replace(mut l.shown[i], .None) } else { .None }) }
+        if std.mem.replace(mut l.ledger, .None) is .Some(g) {
+            for k in 0..list.len() { if painted[k] is .Some(p) { g.keep(list[k], p) } }
+            l.ledger = .Some(move g)
+        }
         l.commits.show_only(list, false)?
         over = show_batch(mut shower, q, place, st, l.commits.files, batch, Facts { limits: question.scope, case: .None, known: .None, keeps: true }, mut painted, mut r, mut sink)?
         sink.flush()
