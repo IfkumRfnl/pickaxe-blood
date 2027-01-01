@@ -19,6 +19,8 @@ KINDS = {
         -p|--no-prefix -p|--src-prefix=x/ -p|--default-prefix -p|--inter-hunk-context=3 -p|-Ifoo -p|--ignore-space-at-eol -p|--ignore-cr-at-eol -p|--anchored=foo -p|--indent-heuristic -p|--no-indent-heuristic -p|--output-indicator-new=> -p|--line-prefix=| -p|-D -p|--irreversible-delete
         -p|--color-moved -p|--color-moved=zebra -p|--color-moved=blocks -p|--no-color-moved""",
     "merges": """-m -m|-p -c --cc --cc|-p --no-diff-merges --diff-merges=first-parent|-p --diff-merges=off --diff-merges=on|--stat --dd""",
+    "sides": """--boundary --boundary --boundary|HEAD~4.. --boundary|HEAD~7..HEAD~1|--all --children --children --children|HEAD~5.. --ancestry-path|HEAD~5.. --ancestry-path|HEAD~12.. --ancestry-path=HEAD~3 --ancestry-path=HEAD~2|HEAD~9..
+        --simplify-merges --simplify-by-decoration --simplify-by-decoration --simplify-by-decoration|HEAD~9.. --simplify-merges|HEAD~9..""",
     "walk": """--full-history --sparse --dense --show-pulls --full-history|--parents --cherry-pick|HEAD~4... --cherry-mark|HEAD~4... --right-only|HEAD~4...HEAD~1""",
     "format": """--oneline --oneline --pretty=short --pretty=fuller --pretty=raw --pretty=email --pretty=reference --format=%H --format=%h|--date=short --format=%h%x20%ad%x20%s --format=format:%h --format=%h%d --format=%h%n%b --format=%(trailers) --format=%h%n%N
         --format=%C(auto)%h%d --format=%C(red)%h%Creset --format=%aN|--date=relative --format= --format=%x00 -z -z|--format=%h -z|--name-only --format=%s%n%w(20,2,4)%b --format=%<(9,trunc)%s| --format=%m%h --format=%(describe) --format=%S|--all --notes --no-notes --date=iso --date=raw --date=human --date=format:%Y --expand-tabs=3

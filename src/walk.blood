@@ -431,6 +431,7 @@ pub fn Walk.start<S: Commits>(s: S, tips: [Tip], read: [u32], o: WalkOptions) ->
     // Both git's sort by date and this queue keep equal dates in the order given.
     for c in start { w.put(s, c) }
     if w.knows_ways() && !w.limited && !w.down.on && !o.backwards { w.shown = Vec.filled(n, false) }
+    w.sides.options = o
     if w.down.on { w.begin_down(s, o) }
     w
 }
@@ -470,8 +471,11 @@ pub fn Walk.step<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
             if o.ties { w.sides.due = true; return true }
         }
         let list = std.mem.take(mut w.list)
-        if o.edge && (o.left_only || o.right_only) { w.sides.drop_side(w.flags, list, o) }
-        if o.children { w.sides.kids = w.count_children(s, list) }
+        // Whoever does not know that the walk is over may ask for another step.
+        if list.len() > 0 {
+            if o.edge && (o.left_only || o.right_only) { w.sides.drop_side(w.flags, list, o) }
+            if o.children { w.sides.kids = w.count_children(s, list) }
+        }
         for c in list { w.show(s, o, c) }
         w.end_kin(s, o)
         return false

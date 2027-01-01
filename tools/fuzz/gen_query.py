@@ -345,6 +345,7 @@ class Maker:
         maybe(0.05, b"--topo-order", b"--date-order", b"--author-date-order")
         maybe(0.04, b"--full-history", b"--full-history", b"--simplify-merges", b"--simplify-by-decoration", b"--dense", b"--sparse", b"--show-pulls",
               b"--ancestry-path", b"--parents", b"--children", b"--remove-empty", b"--exclude-first-parent-only")
+        maybe(0.04, b"--boundary", b"--boundary", b"--children", b"--simplify-by-decoration", b"--simplify-merges", [b"--ancestry-path", b"^HEAD~4"], b"--ancestry-path=HEAD~2")
         maybe(0.05, b"--no-renames", b"-M", b"-C", b"-M50%", b"-M90%", b"-M100%", b"--find-renames=30", [b"-C", b"-C"], b"--find-copies-harder",
               b"--find-copies", b"-l1", b"-l0", b"--no-rename-empty", b"-B", [b"-B", b"-M"], b"-D", b"--rename-empty")
         maybe(0.04, b"-C", b"-C", b"-C70%", b"--find-copies=30%", [b"-C", b"--name-status"], [b"-C", b"-p"], [b"-C", b"--diff-filter=C"], [b"--find-copies", b"--stat"], [b"-M", b"-C20"])

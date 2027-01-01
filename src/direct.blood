@@ -456,7 +456,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             if (o.merges || parents < 2) && (!(o.kin || o.sparse) || commits.has_files(c)) { list.push(c); places.push(used - 1); ranks.push(counted - 1) }
         }
         if q.max_count == 0 && q.git_does.is_empty() { return .Some(0) }
-        if o.edge && q.reverse && !sink.closed { commits.show_edge(mut walk, given, used, used, q, question, place, st, mut finder, mut shower, mut r, mut sink, mut watch)? }
+        if o.edge && q.reverse && !sink.closed { let (end, stops) = end_backwards(q, given, walk.out.len()); commits.show_edge(mut walk, given, end, end, stops, q, question, place, st, mut finder, mut shower, mut r, mut sink, mut watch)? }
         if list.len() == 0 { continue }
         if q.reverse { list.reverse() }
         if q.shape.more.says { sink.told.looked = own_oid(commits.id(list[list.len() - 1].to_u64())) }
@@ -483,7 +483,10 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         if walk.knows_ways() { tell_ways(mut shower, walk, list, question.names) }
         let batch = [i.to_u32() for i in 0..list.len()]
         // A graph has to know what comes behind the last commits.
-        if o.edge && o.draws && !more && places[list.len() - 1] + 2 >= walk.out.len() { commits.close(mut walk, o, given, walk.out.len())? }
+        if o.edge && o.draws && !more && !walk.sides.closed && places[list.len() - 1] + 2 >= walk.out.len() {
+            // Some of them may not have had their turn yet. But beside a graph there is no filter, so all of them count.
+            commits.close(mut walk, question, [i.to_u32() for i in std.num.max(q.skip, 0).to_u64()..walk.out.len()], std.u64.MAX, false)?
+        }
         if o.children { if std.mem.replace(mut shower, .None) is .Some(s) { s.trail.name_kids(commits, walk, list); shower = .Some(move s) } }
         if o.draws { if std.mem.replace(mut shower, .None) is .Some(s) { s.trail.follow(walk, list); shower = .Some(move s) } }
         if finder.show_some(mut commits.files, mut index, st, q, place, question.scope, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)? {
@@ -496,7 +499,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         let end = std.num.min(from + q.beyond, walk.out.len())
         while given.len() > 0 && given[given.len() - 1].to_u64() >= end { given.truncate(given.len() - 1) }
         for i in (if given.len() == 0 { std.num.max(q.skip, 0).to_u64() } else { given[given.len() - 1].to_u64() + 1 })..end { if q.beyond > 0 { given.push(i.to_u32()) } }
-        commits.show_edge(mut walk, given, from, end, q, question, place, st, mut finder, mut shower, mut r, mut sink, mut watch)?
+        commits.show_edge(mut walk, given, from, end, last is .Some(_) && from + q.beyond == end, q, question, place, st, mut finder, mut shower, mut r, mut sink, mut watch)?
         any = true
     }
     watch.lap("done")

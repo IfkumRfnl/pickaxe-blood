@@ -874,7 +874,7 @@ priv fn Newest.end(
         if q.beyond > 0 { for i in std.num.max(l.used, std.num.max(q.skip, 0).to_u64())..end { l.given.push(i.to_u32()) } }
         if shower is .None { shower = .Some(Shower.new(q, style, place, st, names, from_packs, question.refs, [], mut r)?) }
         let given = std.mem.take(mut l.given)
-        l.commits.show_edge(mut l.walk, given, from, end, q, question, place, st, mut finder, mut shower, mut r, mut sink, mut watch)?
+        l.commits.show_edge(mut l.walk, given, from, end, over && from + q.beyond == end, q, question, place, st, mut finder, mut shower, mut r, mut sink, mut watch)?
     }
     // Nothing to show, but git should still get to complain about its options.
     let (none, any) = (l.hits.len() == 0, if l.queue.len() > 0 { l.queue[0] } else { NONE })
@@ -932,14 +932,14 @@ priv fn Newest.deliver(
     if q.reverse && (!l.is_through() || l.broken) { return false }
     if l.options.edge && q.reverse && !l.walk.sides.closed {
         if shower is .None { shower = .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?) }
-        let end = l.walk.out.len()
         let given = std.mem.take(mut l.given)
-        l.commits.show_edge(mut l.walk, given, end, end, q, question, place, st, mut finder, mut shower, mut r, mut sink, mut watch)?
+        let (end, stops) = end_backwards(q, given, l.walk.out.len())
+        l.commits.show_edge(mut l.walk, given, end, end, stops, q, question, place, st, mut finder, mut shower, mut r, mut sink, mut watch)?
         if sink.closed { return true }
     }
     // A graph has to know what comes behind the last commits.
     if l.options.edge && l.options.draws && l.ended && l.front.at > l.told && !l.walk.sides.closed {
-        if l.places[l.front.at - 1].to_u64() + 2 >= l.walk.out.len() { let given = l.given.clone(); l.commits.close(mut l.walk, l.options, given, std.u64.MAX)? }
+        if l.places[l.front.at - 1].to_u64() + 2 >= l.walk.out.len() { let given = l.given.clone(); l.commits.close(mut l.walk, question, given, std.u64.MAX, false)? }
     }
     // Those that are certain by now do not wait any more.
     l.waiting -= l.front.hits

@@ -25,6 +25,15 @@ def choice(rng):
     return pick(rng, [(3, ["--full-history"]), (1, ["--sparse"]), (0.3, ["--dense"]), (0.4, ["--full-history", "--sparse"]), (0.4, ["--show-pulls"]), (0.2, ["--show-pulls", "--full-history"]), (0.15, ["--simplify-merges"]), (0.15, ["--simplify-by-decoration"])])
 
 
+def sides(rng, ref):
+    """How commits hang together: mostly one of these options, now and then two or three. ref: draws the name of a commit."""
+    one = lambda: pick(rng, [(5, ["--boundary"]), (3, ["--children"]), (2, ["--ancestry-path"]), (2, ["--ancestry-path=" + ref()]), (3, ["--simplify-merges"]), (3, ["--simplify-by-decoration"])])
+    out = one()
+    while rng.random() < 0.35:
+        out += one()
+    return out
+
+
 def graph(rng, version):
     out = [["--graph"]]
     if version >= 2055 and rng.random() < 0.25:

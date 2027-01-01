@@ -23,9 +23,12 @@ pub struct Sides {
     ends: Vec<u32>
     parents: Vec<u32>
     marks: Vec<u8>
+    /// The options that the walk began with, and behind how many commits it is to stand still at once, see `LazyCommits.close`.
+    options: WalkOptions
+    stop: u64
 }
 
-pub fn Sides.new() -> Sides { Sides { passes: false, points: [], way: [], due: false, kids: Kids.new(), dropped: [], closed: false, tail: [], ends: [], parents: [], marks: [] } }
+pub fn Sides.new() -> Sides { Sides { passes: false, points: [], way: [], due: false, kids: Kids.new(), dropped: [], closed: false, tail: [], ends: [], parents: [], marks: [], options: WalkOptions {}, stop: std.u64.MAX } }
 
 /// The children of each commit, in the order in which git prints them. `ends`: where those of a commit end, by its number.
 pub struct Kids { ends: Vec<u32>, list: Vec<u32> }
@@ -142,7 +145,7 @@ pub fn Walk.close<S: Commits>(mut w: Walk, s: S, o: WalkOptions, given: [u32], e
                 let p = w.parent(s, c, n)
                 let comes = (seen[p] & HAS_CHILD) != 0 || ((seen[p] & WAS_GIVEN) == 0 && w.may_come(s, o, p))
                 w.sides.parents.push(p.to_u32())
-                w.sides.marks.push(if comes { COMES | (COMES << 2) | (COMES << 4) } else { AWAY })
+                w.sides.marks.push(if comes { ALWAYS } else { AWAY })
             }
         }
         w.sides.ends.push(w.sides.parents.len().to_u32())
@@ -242,14 +245,27 @@ priv fn Walk.put_same(mut w: Walk, c: u64, yes: bool) { w.flags[c] = if yes { w.
 
 /// Gives a commit other parents for good. Which files it changes against the first of them may be another question than before.
 priv fn LazyCommits.adopt(mut s: LazyCommits, c: u64, parents: [u32]) {
-    if s.parent_n[c] > 1 && !s.first_parent { let _ = s.changed.remove(c.to_u32()) }
+    if s.parent_n[c] > 1 && !s.first_parent { let _ = s.changed.remove(c.to_u32()); s.state[c] |= WAS_MERGE }
     s.parent_at[c] = s.parents.len().to_u32()
     s.parent_n[c] = parents.len().to_u32()
     for p in parents { s.parents.push(p) }
 }
 
-/// The commits at the edge of a walk that is over, see `Walk.close`, and all that has to be known to compare them.
-pub fn LazyCommits.close(mut s: LazyCommits, mut w: Walk, o: WalkOptions, given: [u32], end: u64) needs { std.sys.Fs } fails { Handoff } {
+/// The commits at the edge of a walk that is over, see `Walk.close`, and all that has to be known to compare them. `stops`: git goes no
+/// step further than to the last of the first `end` commits. Then it knows nothing yet of what comes behind it, and this walk may have gone
+/// there already, so it is gone once more up to that place.
+pub fn LazyCommits.close(mut s: LazyCommits, mut w: Walk, question: Question, given: [u32], end: u64, stops: bool) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    let o = w.sides.options
+    if stops && !w.limited {
+        let (tips, read) = s.take_tips(question)?
+        w = Walk.start(s, tips, read, o)
+        w.sides.stop = end
+        while w.out.len() < end {
+            let c = s.next(mut w, o)?
+            if c != NONE { s.prepare(mut w, o, c.to_u64(), .None)? }
+            if !w.step(s, o) { break }
+        }
+    }
     if o.order == .Written {
         // Their order goes by their authors, and nobody has asked about those yet.
         w.close(s, WalkOptions { order: .Lines, ..o }, given, end)
@@ -258,6 +274,8 @@ pub fn LazyCommits.close(mut s: LazyCommits, mut w: Walk, o: WalkOptions, given:
     w.close(s, o, given, end)
     for c0 in w.sides.tail {
         let c = c0.to_u64()
+        // Whoever stands at the edge has its own parents.
+        if w.kin.on { let _ = s.heirs.remove(c0) }
         s.read(c)?
         for n in 0..s.parent_count(c) { s.read(s.parent(c, n).to_u64())? }
     }
@@ -275,36 +293,47 @@ pub fn LazyCommits.edge_to_compare(s: LazyCommits, w: Walk, o: WalkOptions) -> V
     out
 }
 
-/// A walk over the history of an index, kept for the commits at its edge. `sums`: see `AllCommits.sums`, and `given`: see `Walk.close`.
-pub struct Rim { walk: Walk, sums: Vec<u64>, given: Vec<u32>, place: Vec<u32> }
+/// A walk over the history of an index, kept for the commits at its edge. `tips` and `read`: where it has begun, `sums`: see
+/// `AllCommits.sums`, and `given`: see `Walk.close`.
+pub struct Rim { walk: Walk, tips: Vec<Tip>, read: Vec<u32>, sums: Vec<u64>, given: Vec<u32>, place: Vec<u32> }
 
-pub fn Rim.new(move walk: Walk, move sums: Vec<u64>) -> Rim {
+pub fn Rim.new(move walk: Walk, tips: [Tip], read: [u32], move sums: Vec<u64>) -> Rim {
     let place: Vec<u32> = Vec.filled(walk.flags.len(), NONE)
     for i in 0..walk.out.len() { place[walk.out[i].to_u64()] = i.to_u32() }
-    Rim { walk: move walk, sums: move sums, given: [], place: move place }
+    Rim { walk: move walk, tips: tips.to_vec(), read: read.to_vec(), sums: move sums, given: [], place: move place }
 }
 
 /// git has looked at these, in this order.
 pub fn Rim.note_given(mut x: Rim, commits: [u32]) { for c in commits { x.given.push(x.place[c.to_u64()]) } }
 
-pub fn Rim.close(mut x: Rim, h: History, o: WalkOptions, ranks: [u64], authors: [u64], end: u64, mut trail: Trail) {
-    x.walk.close(AllCommits.new(h, x.sums, ranks, authors), o, x.given, std.num.min(end, x.walk.out.len()))
+/// `end` and `stops`: see `LazyCommits.close`.
+pub fn Rim.close(mut x: Rim, h: History, ranks: [u64], authors: [u64], end: u64, stops: bool, mut trail: Trail) {
+    let all = AllCommits.new(h, x.sums, ranks, authors)
+    let o = x.walk.sides.options
+    if stops && !x.walk.limited {
+        let w = Walk.start(all, x.tips, x.read, o)
+        w.sides.stop = end
+        while w.out.len() < end { if !w.step(all, o) { break } }
+        x.walk = move w
+    }
+    x.walk.close(all, o, x.given, std.num.min(end, x.walk.out.len()))
     trail.edge = Set.new()
-    for c in x.walk.sides.tail { trail.edge.insert(c) }
+    for c in x.walk.sides.tail { trail.edge.insert(c); let _ = trail.heirs.remove(c); let _ = trail.idle.remove(c) }
     trail.end_rows(x.walk)
 }
 
 /// Once the last hit that was wanted is printed: the commits behind it that git still looks at, and those at the edge. All of these, if there
 /// were not enough hits.
-pub fn Rim.go_beyond(mut x: Rim, h: History, o: WalkOptions, ranks: [u64], authors: [u64], q: Query, mut shower: Option<Shower>) -> Vec<u32> {
+pub fn Rim.go_beyond(mut x: Rim, h: History, ranks: [u64], authors: [u64], q: Query, mut shower: Option<Shower>) -> Vec<u32> {
     let .Some(s) = std.mem.replace(mut shower, .None) else { return [] }
     let from = x.walk.out.len()
-    if s.shown >= q.max_count && s.last != NONE { from = x.place[s.last.to_u64()].to_u64() + 1 }
+    let over = s.shown >= q.max_count && s.last != NONE
+    if over { from = x.place[s.last.to_u64()].to_u64() + 1 }
     let end = std.num.min(from + q.beyond, x.walk.out.len())
-    x.close(h, o, ranks, authors, end, mut s.trail)
+    x.close(h, ranks, authors, end, over && from + q.beyond == end, mut s.trail)
     let out = [x.walk.out[i] for i in from..end]
     for c in x.walk.sides.tail { if x.walk.only[c.to_u64()] == NONE { out.push(c) } }
-    out.retain { c => s.trail.has_diff(h, c, o.merges) }
+    out.retain { c => s.trail.has_diff(h, c, x.walk.sides.options.merges) }
     shower = .Some(move s)
     out
 }
@@ -323,11 +352,11 @@ pub fn LazyCommits.points(mut s: LazyCommits, question: Question) -> Vec<(u32, b
 /// The end of an answer with `--boundary`: shows the hits among the commits in `Walk.out` from `from` up to `end`, which git still looks at
 /// although there are enough, and among those at the edge. Going backwards these are the first. `given`: see `Walk.close`.
 pub fn LazyCommits.show_edge(
-    mut s: LazyCommits, mut w: Walk, given: [u32], from: u64, end: u64, q: Query, question: Question, place: Place, st: Store,
+    mut s: LazyCommits, mut w: Walk, given: [u32], from: u64, end: u64, stops: bool, q: Query, question: Question, place: Place, st: Store,
     mut finder: Finder, mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
 ) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let o = question.walk
-    s.close(mut w, o, given, end)?
+    s.close(mut w, question, given, end, stops)?
     let list: Vec<u32> = []
     for i in from..end { let c = w.out[i]; if s.parents_shown(w, i) < 2 || o.merges { list.push(c) } }
     let edge = s.edge_to_compare(w, o)
@@ -357,4 +386,9 @@ pub fn LazyCommits.show_edge(
     let _ = finder.show_some(mut s.files, mut index, st, free, place, question.scope, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)?
     // What comes next has other numbers.
     if std.mem.replace(mut shower, .None) is .Some(x) { x.trail.edge = Set.new(); shower = .Some(move x) }
+}
+
+/// Where the walk ends with `--reverse`, and whether git stops right there: `-n` counts the commits that it looks at then.
+pub fn end_backwards(q: Query, given: [u32], all: u64) -> (u64, bool) {
+    if q.max_count >= 0 && given.len().to_i64() == q.max_count && given.len() > 0 { (given[given.len() - 1].to_u64() + 1, true) } else { (all, false) }
 }
