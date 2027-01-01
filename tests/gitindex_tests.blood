@@ -99,3 +99,25 @@ test "index: the folders whose attributes are staged" {
         assert index_may_list("cut4", [b".gitattributes", b"z"]) == [true, true]
     }
 }
+
+test "index: what git gives up at is not read on" {
+    provide { std.sys.MemFs } {
+        // One entry of 72 bytes at 12, its flags at 72, and what may be left out behind it.
+        let good = index_with(["a/.gitattributes"], 2)[0..12 + 80].to_vec()
+        good.push_bytes(b"TREE\x00\x00\x00\x02ab")
+        for _ in 0u64..20 { good.push(0) }
+        std.sys.Fs.write("good", good)?
+        assert (index_rules("good") ?? []).len() == 1
+        // A flag without a name, a length that is not that of the name, one entry less than there are, and something behind them that has to be known.
+        for (at, x) in [(72u64, 0x40u8), (73u64, 0x11u8), (73u64, 0x0fu8), (11u64, 0u8), (92u64, 't'), (92u64, 0x01u8)] {
+            let bad = good.clone()
+            bad[at] = x
+            std.sys.Fs.write("bad", bad)?
+            assert index_rules("bad") is .None
+        }
+        let other = good.clone()
+        other[92] = 'X'
+        std.sys.Fs.write("other", other)?
+        assert index_rules("other") is .Some(_)
+    }
+}

@@ -255,10 +255,10 @@ The times are medians over the rounds, and a workload of several searches is the
 
 | Repository | git | First search | Later | Index | Packs | Memory, first search | git |
 |---|---|---|---|---|---|---|---|
-| express, 6,200 commits | 320 ms | 94 ms, 3.4x | 7.8 ms, 41x | 5.9 MB | 11 MB | 108 MB, 94 MB without mapped files | 84 MB |
-| git, 83,000 commits | 12.8 s | 2.2 s, 5.9x | 75 ms, 171x | 130 MB | 335 MB | 793 MB, 395 MB without mapped files | 2377 MB |
-| rust, 353,000 commits | 1 min 2 s | 8.8 s, 7.1x | 342 ms, 183x | 439 MB | 1226 MB | 1983 MB, 658 MB without mapped files | 3483 MB |
-| git and 3,000 snapshots, `--all` | 2 min 18 s | 3.3 s, 42x | 92 ms, 1,498x | 286 MB | 868 MB | 1304 MB, 865 MB without mapped files | not measured |
+| express, 6,200 commits | 318 ms | 97 ms, 3.3x | 7.9 ms, 40x | 5.9 MB | 11 MB | 113 MB, 98 MB without mapped files | 84 MB |
+| git, 83,000 commits | 12.7 s | 2.1 s, 6.0x | 75 ms, 170x | 130 MB | 335 MB | 754 MB, 394 MB without mapped files | 2376 MB |
+| rust, 353,000 commits | 1 min 2 s | 8.2 s, 7.6x | 329 ms, 190x | 439 MB | 1226 MB | 1980 MB, 655 MB without mapped files | 3476 MB |
+| git and 3,000 snapshots, `--all` | 2 min 18 s | 3.2 s, 42x | 91 ms, 1,509x | 286 MB | 868 MB | 1366 MB, 912 MB without mapped files | not measured |
 
 Memory is the largest resident size of the search for the absent word. A mapped pack counts in it as far as it has been read, though the system can take that back at any time.
 
@@ -267,73 +267,73 @@ One file or one small folder, without any index and with a large one beside it. 
 | Repository | Path | git | No index | With one |
 |---|---|---|---|---|
 | express | `lib/response.js` | 29 ms | 12 ms, 2.4x | 13 ms, 2.2x |
-| express | `examples` | 40 ms | 13 ms, 3.1x | 16 ms, 2.6x |
-| git | `odb/source-files.c` | 53 ms | 24 ms, 2.2x | 25 ms, 2.1x |
-| git | `odb` | 231 ms | 65 ms, 3.5x | 53 ms, 4.4x |
-| rust | `compiler/rustc_span/src/symbol.rs` | 386 ms | 133 ms, 2.9x | 131 ms, 2.9x |
-| rust | `compiler/rustc_trait_selection` | 1.8 s | 311 ms, 5.9x | 323 ms, 5.7x |
-| snapshots, `--all` | `odb/source-files.c` | 174 ms | 58 ms, 3.0x | 60 ms, 2.9x |
-| snapshots, `--all` | `odb` | 394 ms | 91 ms, 4.3x | 70 ms, 5.6x |
-| snapshots, main line | `odb/source-files.c` | 51 ms | 25 ms, 2.0x | 26 ms, 2.0x |
-| snapshots, main line | `odb` | 232 ms | 60 ms, 3.9x | 58 ms, 4.0x |
+| express | `examples` | 41 ms | 13 ms, 3.2x | 15 ms, 2.6x |
+| git | `odb/source-files.c` | 51 ms | 24 ms, 2.1x | 24 ms, 2.1x |
+| git | `odb` | 231 ms | 60 ms, 3.9x | 50 ms, 4.6x |
+| rust | `compiler/rustc_span/src/symbol.rs` | 391 ms | 118 ms, 3.3x | 123 ms, 3.2x |
+| rust | `compiler/rustc_trait_selection` | 1.8 s | 281 ms, 6.2x | 298 ms, 5.9x |
+| snapshots, `--all` | `odb/source-files.c` | 174 ms | 59 ms, 3.0x | 61 ms, 2.9x |
+| snapshots, `--all` | `odb` | 412 ms | 82 ms, 5.0x | 65 ms, 6.3x |
+| snapshots, main line | `odb/source-files.c` | 50 ms | 24 ms, 2.0x | 25 ms, 2.0x |
+| snapshots, main line | `odb` | 222 ms | 59 ms, 3.8x | 58 ms, 3.9x |
 
 The newest five hits of the common word, in the same two ways:
 
 | Repository | Search | git | No index | With one |
 |---|---|---|---|---|
-| express | `-S` | 8.2 ms | 4.5 ms, 1.8x | 4.6 ms, 1.8x |
-| express | `-G` | 8.2 ms | 4.5 ms, 1.8x | 4.7 ms, 1.8x |
-| git | `-S` | 48 ms | 17 ms, 2.8x | 19 ms, 2.6x |
-| git | `-G` | 60 ms | 22 ms, 2.7x | 21 ms, 2.9x |
-| rust | `-S` | 97 ms | 30 ms, 3.3x | 34 ms, 2.9x |
-| rust | `-G` | 94 ms | 31 ms, 3.0x | 33 ms, 2.9x |
-| snapshots, `--all` | `-S` | 826 ms | 22 ms, 37x | 23 ms, 36x |
-| snapshots, `--all` | `-G` | 1.5 s | 23 ms, 66x | 23 ms, 67x |
+| express | `-S` | 7.9 ms | 4.4 ms, 1.8x | 4.5 ms, 1.8x |
+| express | `-G` | 8.2 ms | 4.6 ms, 1.8x | 4.7 ms, 1.7x |
+| git | `-S` | 46 ms | 16 ms, 2.9x | 17 ms, 2.7x |
+| git | `-G` | 51 ms | 19 ms, 2.7x | 19 ms, 2.6x |
+| rust | `-S` | 94 ms | 29 ms, 3.3x | 32 ms, 3.0x |
+| rust | `-G` | 91 ms | 31 ms, 3.0x | 31 ms, 2.9x |
+| snapshots, `--all` | `-S` | 862 ms | 22 ms, 38x | 23 ms, 37x |
+| snapshots, `--all` | `-G` | 1.6 s | 23 ms, 72x | 24 ms, 68x |
 
 The common word in a part of the history: the last 200 commits, which are thousands in rust, where each is a merge, the last 30 days before the newest commit, and the newest five hits by one author or with a word in the message. With all snapshots none of this is a small part for git, which compares each of them:
 
 | Repository | Part | git | No index | With one |
 |---|---|---|---|---|
-| express | `HEAD~200..` | 27 ms | 5.9 ms, 4.5x | 8.6 ms, 3.1x |
-| express | `--since`, 30 days | 6.2 ms | 3.8 ms, 1.6x | 3.8 ms, 1.7x |
-| express | `-n5 --author` | 12 ms | 9.0 ms, 1.3x | 8.8 ms, 1.3x |
-| express | `-n5 --grep=fix` | 8.2 ms | 7.2 ms, 1.1x | 7.0 ms, 1.2x |
-| git | `HEAD~200..` | 303 ms | 56 ms, 5.5x | 56 ms, 5.4x |
-| git | `--since`, 30 days | 143 ms | 32 ms, 4.5x | 30 ms, 4.8x |
-| git | `-n5 --author` | 14 ms | 11 ms, 1.2x | 12 ms, 1.2x |
-| git | `-n5 --grep=fix` | 40 ms | 20 ms, 2.0x | 19 ms, 2.1x |
-| rust | `HEAD~200..` | 2.9 s | 101 ms, 29x | 515 ms, 5.7x |
-| rust | `--since`, 30 days | 1.3 s | 57 ms, 23x | 214 ms, 6.1x |
-| rust | `-n5 --author` | 72 ms | 117 ms, 0.6x | 51 ms, 1.4x |
-| rust | `-n5 --grep=fix` | 56 ms | 27 ms, 2.1x | 26 ms, 2.1x |
-| snapshots, `--all` | `HEAD~200..` | 3 min 27 s | 74 ms, 2,817x | 168 ms, 1,234x |
-| snapshots, `--all` | `--since`, 30 days | 3 min 30 s | 72 ms, 2,920x | 165 ms, 1,278x |
+| express | `HEAD~200..` | 30 ms | 6.2 ms, 4.9x | 8.7 ms, 3.5x |
+| express | `--since`, 30 days | 6.3 ms | 4.1 ms, 1.5x | 3.8 ms, 1.7x |
+| express | `-n5 --author` | 12 ms | 9.4 ms, 1.3x | 9.6 ms, 1.3x |
+| express | `-n5 --grep=fix` | 8.4 ms | 7.3 ms, 1.2x | 7.3 ms, 1.2x |
+| git | `HEAD~200..` | 300 ms | 54 ms, 5.5x | 53 ms, 5.6x |
+| git | `--since`, 30 days | 139 ms | 29 ms, 4.8x | 29 ms, 4.7x |
+| git | `-n5 --author` | 14 ms | 11 ms, 1.3x | 12 ms, 1.2x |
+| git | `-n5 --grep=fix` | 39 ms | 19 ms, 2.0x | 20 ms, 1.9x |
+| rust | `HEAD~200..` | 2.6 s | 133 ms, 19.8x | 458 ms, 5.7x |
+| rust | `--since`, 30 days | 1.2 s | 190 ms, 6.5x | 211 ms, 5.9x |
+| rust | `-n5 --author` | 65 ms | 42 ms, 1.5x | 44 ms, 1.5x |
+| rust | `-n5 --grep=fix` | 49 ms | 22 ms, 2.2x | 24 ms, 2.1x |
+| snapshots, `--all` | `HEAD~200..` | 3 min 27 s | 90 ms, 2,300x | 172 ms, 1,209x |
+| snapshots, `--all` | `--since`, 30 days | 3 min 30 s | 90 ms, 2,351x | 171 ms, 1,229x |
 | snapshots, `--all` | `-n5 --author` | 32 ms | 22 ms, 1.5x | 23 ms, 1.4x |
-| snapshots, `--all` | `-n5 --grep=fix` | 55 ms | 27 ms, 2.1x | 26 ms, 2.1x |
+| snapshots, `--all` | `-n5 --grep=fix` | 55 ms | 26 ms, 2.1x | 28 ms, 2.0x |
 
 Each search of the whole history on its own:
 
 | Repository | Contender | common | rare | absent | recent | `-G` | one large folder |
 |---|---|---|---|---|---|---|---|
-| express | git | 446 ms | 354 ms | 340 ms | 284 ms | 795 ms | 93 ms |
-|   | first | 130 ms | 117 ms | 115 ms | 118 ms | 115 ms | 30 ms |
-|   | later | 17 ms | 5.6 ms | 3.1 ms | 5.7 ms | 6.9 ms | 18 ms |
-|   | no index at all | 67 ms | 56 ms | 53 ms | 58 ms | 57 ms | 29 ms |
-| git | git | 14.0 s | 13.0 s | 12.3 s | 14.2 s | 26.8 s | 4.9 s |
-|   | first | 2.7 s | 2.6 s | 2.5 s | 2.5 s | 2.6 s | 840 ms |
-|   | later | 302 ms | 31 ms | 19 ms | 231 ms | 32 ms | 143 ms |
-|   | no index at all | 1.6 s | 1.6 s | 1.6 s | 1.6 s | 1.6 s | 713 ms |
+| express | git | 454 ms | 356 ms | 328 ms | 283 ms | 794 ms | 92 ms |
+|   | first | 127 ms | 121 ms | 119 ms | 118 ms | 119 ms | 33 ms |
+|   | later | 17 ms | 5.3 ms | 3.1 ms | 5.7 ms | 7.3 ms | 20 ms |
+|   | no index at all | 71 ms | 57 ms | 56 ms | 60 ms | 62 ms | 27 ms |
+| git | git | 14.3 s | 13.2 s | 12.2 s | 14.0 s | 26.9 s | 4.8 s |
+|   | first | 2.6 s | 2.5 s | 2.6 s | 2.5 s | 2.5 s | 821 ms |
+|   | later | 300 ms | 32 ms | 19 ms | 231 ms | 33 ms | 134 ms |
+|   | no index at all | 1.6 s | 1.5 s | 1.5 s | 1.5 s | 1.5 s | 693 ms |
 | rust | git | 1 min 34 s | 1 min 18 s | 1 min 23 s | 1 min 18 s | 2 min 53 s | 7.2 s |
-|   | first | 11.7 s | 11.3 s | 11.5 s | 11.7 s | 11.6 s | 2.2 s |
-|   | later | 683 ms | 159 ms | 92 ms | 198 ms | 219 ms | 3.8 s |
-|   | no index at all | 8.4 s | 8.1 s | 7.9 s | 8.1 s | 8.0 s | 2.1 s |
+|   | first | 11.1 s | 10.8 s | 10.8 s | 10.9 s | 10.8 s | 2.1 s |
+|   | later | 654 ms | 159 ms | 90 ms | 187 ms | 210 ms | 3.5 s |
+|   | no index at all | 7.9 s | 7.4 s | 7.2 s | 7.3 s | 7.3 s | 2.0 s |
 | snapshots | git | 3 min 47 s | 3 min 59 s | 3 min 41 s | 3 min 48 s | 6 min 47 s | 6.1 s |
-|   | first | 4.1 s | 4.0 s | 4.0 s | 4.0 s | 4.1 s | 1.2 s |
-|   | later | 223 ms | 43 ms | 27 ms | 295 ms | 53 ms | 151 ms |
-|   | no index at all | 2.5 s | 2.8 s | 2.7 s | 2.7 s | 2.7 s | 1.1 s |
+|   | first | 4.0 s | 4.0 s | 3.9 s | 4.0 s | 4.0 s | 1.2 s |
+|   | later | 222 ms | 42 ms | 26 ms | 296 ms | 52 ms | 149 ms |
+|   | no index at all | 2.5 s | 2.7 s | 2.6 s | 2.7 s | 2.6 s | 1.0 s |
 
 
-Five rounds each for pickaxe, 15 for the single files, the folders and the newest hits. git had five on express and three on git. On rust and with the snapshots, where a round takes it 9 and 23 minutes, it had one for the searches of the whole history, in the first of the three runs of the benchmark, of which the middle one is kept.
+Five rounds each for pickaxe, 15 for the single files, the folders and the newest hits. git had five on express and three on git. On rust and with the snapshots, where a round takes it 9 and 23 minutes, it had one for the searches of the whole history and for a part of the snapshots, on the same machine a few hours earlier. Everything else was measured in each of the three runs of the benchmark, of which the middle one is kept.
 
 Cloud machines differ, and so do the hours of a day on one of them. So this version and the last published one were also compared in turns, each with an index of its own. The time of this one, the published one being 1, for the whole history the geometric mean of five searches:
 
@@ -460,7 +460,24 @@ Each early end has its price, as the long commits wait for each other then inste
 
 **What was done for a reader that left is kept.** `| head -5` over all branches had its lines after a second, and the program had unpacked half a gigabyte for the index by then. It threw that away, and the next search began anew. Or worse: whoever prints for nobody is ended by a signal in the middle of the write, so nothing that removes the file ever ran, and it stayed behind, 533 MB each time. As long as such a file is being written, a closed pipe is an error of the write now and no signal. What is there gets its tables and its name, and the next search takes 36 ms instead of 444. Ctrl-C still ends the program at once, so files that nobody has written to for a minute are removed by the next search. And whoever pairs the moved files of one large commit asks before every eighth file whether anybody still reads. That alone took half a second in one commit, and a reader that left a millisecond after its last line had to wait for all of it.
 
-**A small index says nothing about the whole history** (`Index.is_slight`). A search of one branch, or one that ends after a hundred hits, leaves an index with the newest few hundred commits. The filter was asked all the same, answered for those few alone, and so everything looked cheap to do with the index, which then had to be made: `-Simport | head -5` took 511 ms in git's repository after `-Serror -n100`, 30 without any index, and git 82. So an index with the files of less than a fifth of its commits is not asked. The search begins as if there were none, and takes from it what it has. That goes for the direct way too, which may take more files under a path when there is no index: as long as it did not, `-Sprevious -- compiler/rustc_trait_selection` took 450 ms in rust after a search over the last 200 commits, and takes 270. Because of that such an index is no burden any more, and every reader that leaves may leave one. Before, `-Sreturn | head -5` took 260 ms there each time, where git takes 108 to 130, as the work was thrown away with each reader. Now that is so once, and the next time it is 58.
+**A small index says nothing about the whole history** (`Index.is_slight`). A search of one branch, or one that ends after a hundred hits, leaves an index with the newest few hundred commits. The filter was asked all the same, answered for those few alone, and so everything looked cheap to do with the index, which then had to be made: `-Simport | head -5` took 511 ms in git's repository after `-Serror -n100`, 30 without any index, and git 82. So an index with the files of less than a fifth of its commits is not asked. The search begins as if there were none, and takes from it what it has. That goes for the direct way too, which may take more files and more commits under a path when there is no index. As long as it did not, two searches in rust after one over the last 200 commits were slower than before: `-Sprevious -- compiler/rustc_trait_selection` with 450 ms instead of 270, and `-Sprevious -- tests` with 10.6 s instead of 1.9, where git takes 7.2. Because of that such an index is no burden any more, and every reader that leaves may leave one. Before, `-Sreturn | head -5` took 260 ms there each time, where git takes 108 to 130, as the work was thrown away with each reader. Now that is so once, and the next time it is 58.
+
+**One from a search in a folder says enough about that folder.** It has the files of few commits as well, but of the right ones, and to throw it away cost 215 ms instead of 42 when the same folder was searched again. The two can be told apart by their dates. Of the commits that are as young as the middle one of those in the index, or younger, an index of the newest commits has 57 to 100%, and one from a folder 0 to 26%, in five repositories after 28 searches. Only the folder that most commits of Homebrew change is an exception, and an index of that has most of all commits. So under paths an index is only left unasked when it has few commits, and 40% of the newest ones.
+
+**What a search leaves behind is part of the next one's time.** Each of these states had been quick when it was timed alone. `node bench/days.mjs REPO` plays days instead: eight random searches one after the other, whole history, folders and files, all hits and a few, in which each program lives with the index that it has made itself, and every output is compared. Time of this version, the published one being 1, and how often git was ahead by a tenth and a millisecond:
+
+| Repository | Searches | Time | First line | git ahead of this version | of the published one |
+|---|--:|--:|--:|--:|--:|
+| express | 520 | 0.96 | 0.92 | 41 | 71 |
+| Homebrew | 88 | 0.88 | 0.69 | 1 | 4 |
+| git | 96 | 0.82 | 0.61 | 6 | 10 |
+| rust | 120 | 0.89 | 0.87 | 5 | 10 |
+| a TypeScript project | 56 | 0.80 | 0.73 | 3 | 7 |
+
+It found two rules that were worse than those of the published version, and that no other tool had shown:
+
+- *An index that has never been asked about a path* lacks the files of all merges. To read those takes it 10 µs each and 28 in rust, 230 ms in git's repository, once. The first look counted on an index without that, and left `-Suse -n20 -- reftable` to it after 15 ms: 270 ms, where the direct way takes 55 and git 141. With more than 1,000 such commits the direct way is weighed against the index again, as it always was where there is a graph.
+- *A filter for messages under a path* made the look go on for as long as half of the index would take, and without a graph it reads one commit after the other. The direct way reads them on all cores. So now the look is for hits that are near, 2 MB of work, and `-n3 --author` in files and folders takes 1.1 to 1.2 times the published version's time in git's repository without a graph, where it took 1.7 to 1.9. That version left the author to git, which drops hits at the end; with a graph this one takes 0.8 to 0.9 of its time.
 
 Without an index the packs take the place of the records. Where there is no commit-graph either, the other way has to list the whole history before it prints anything, 170 ms in Homebrew, so there the look goes on for up to 20 MB.
 
@@ -837,7 +854,20 @@ Outside of these tables it wins more, see below.
 
 `node bench/forms.mjs REPO --program pickaxe` times 190 forms of the question against git: options, ranges, formats, paths and pairs of them, with a common, a medium and a rare word, few hits and all, until the first byte and the last one, both programs in turns, and the outputs compared. It prints only those in which git is ahead, by a tenth and a millisecond. Five repositories, with the finished index and as the first search of all:
 
-SWEEP_TABLE
+| Repository | Index | Last line, mean | First line, mean | git ends sooner, answered here | git ends sooner, left to git | git begins sooner |
+|---|---|--:|--:|--:|--:|--:|
+| a small one, 400 commits | finished | 2.1x | 1.4x | 0 | 2 | 12 |
+|   | none yet | 1.8x | 1.4x | 0 | 3 | 12 |
+| express, 6,500 | finished | 1.7x | 1.5x | 3 | 4 | 11 |
+|   | none yet | 1.5x | 1.4x | 3 | 4 | 11 |
+| Homebrew, 55,000 | finished | 3.3x | 2.2x | 0 | 2 | 8 |
+|   | none yet | 3.3x | 2.2x | 1 | 3 | 8 |
+| git, 87,000 | finished | 2.7x | 1.5x | 1 | 3 | 4 |
+|   | none yet | 2.6x | 1.5x | 0 | 3 | 5 |
+| a TypeScript project, 80,000 | finished | 2.5x | 2.1x | 0 | 1 | 4 |
+|   | none yet | 2.5x | 2.2x | 0 | 2 | 4 |
+
+That leaves four of 950 with the finished index: in express `--since=3.days --all` (7 ms against 11), `-n3 --pickaxe-all --name-only` (5 against 7) and `-n3 --dirstat` (11 against 12), and in git's repository `--all | head -5` (40 against 71). And four as the first search of all: `-n3 --pickaxe-all --name-only`, `--all | head -5` (15 against 20) and `-n3 --stat --relative=test/acceptance` (21 against 30) in express, and `-n3 --author` with somebody who has few commits in Homebrew (299 against 334).
 
 On a Windows laptop git was ahead of `8995852` in about half of ninety such forms in the TypeScript project, by up to a second.
 
@@ -848,14 +878,16 @@ What the sweep still shows, and what else is known:
 - **What git answers alone:** `-g`, `-L`, `--children`, `--boundary`, `--ancestry-path`, `--simplify-by-decoration`, `--simplify-merges` and `--show-signature`. That can be told from the arguments, so it costs the start of a second program, 1 to 3 ms on Linux and 5 to 10 on Windows. A revision that does not exist takes as much, as the repository has to be asked first.
 - **`--grep` with `-P`** is a question for git, commit by commit, if it was built with the library of Perl. Three hits in git's repository take 100 ms, git alone 75.
 - **A question with nothing to find in it,** as `--since=yesterday` after a quiet day: both programs are through as soon as they have started, and this one needs a millisecond more for that.
-- **The first line, in a few forms.** git prints while it walks. This program is through long before it, but where the first hit is among the newest two or three commits, or where a filter for messages or `--reverse` lets the first commit wait, git's first line may be out 1 to 5 ms sooner in a small repository. The largest gap is with `-n3 -F --grep='fix('` in Homebrew, 180 ms against 270, where the last line comes after 590 and 340.
+- **The first line, in a few forms.** git prints while it walks. This program is through long before it, but where the first hit is among the newest two or three commits, or where a filter for messages or `--reverse` lets the first commit wait, git's first line may be out 1 to 5 ms sooner in a small repository. The largest gaps are in a first search: `-n3 --committer=NAME` in git's repository, 74 ms against 266, where the last line comes after 829 and 553, and `-n3 -F --grep='fix('` in Homebrew, 124 against 319, last line 504 and 322.
 - **All hits of a common word** take 3 to 8% longer than in `8995852` where the newest commits get a glance first: 316 ms instead of 306 in Homebrew, 296 instead of 286 in git's repository. The first line comes sooner for it, after 15 ms instead of 34 there.
 - **A hit just beyond what the look may spend.** `-Shttps -p -- Library | head -5` in Homebrew finds its first hit with 6.41 of 6.42 MB spent. On a Windows laptop, where helpers come later, it often does not, and then takes 11 ms, git 10.
 - **The search that writes the index,** once. Where git is through after a few hits nearly at once, the work on the index comes on top: 20 ms in a history of some hundred commits on an M2, a second in one of ten thousand. The next search has it.
 - **A reader that takes its time.** `| head -5` leaves right after its fifth line, and then the search ends. A script that reads five lines and closes the pipe some milliseconds later gets hits for that long that nobody wants: 41 ms on an M2 where git takes 25.
 - **A rare word after a search of a few commits only.** An index that knows less than a fifth of the history is not asked what is rare, so the first look goes on as if there were none: `-n1` in Homebrew takes 20 ms on an M2, where it could be 8. git takes 734.
 - **A commit that moves thousands of files** is judged twice when the first look gives up at it and the index begins again. 9,000 files in a vendored folder of a TypeScript project: 985 ms on a Windows laptop for `-Sconst -n20` after a search of 200 commits, 529 with a whole index, 475 in `8995852`. git takes 4.6 s.
+- **The newest five of all branches,** `--all | head -5`. git begins with the newest commit of any branch, and so does this program, but it has to order the tips of all branches first and does not know that five hits are enough: 71 ms against 40 in git's repository.
 - **A search in a folder never writes an index,** however often it is asked. It is answered from what changed in that folder alone, which is quicker than making an index, and the next one finds as little as this one did: 326 ms each time for one folder in a history of 6,000 commits on an M2, where it would take 11 with an index. One that has taken more than some 50 ms could write it for the next.
+- **Where a whole index is the longer way.** For the largest folder of rust, 46,000 files, this program takes 3.5 s with an index and 2.0 without, and for its newest 200 commits 458 ms against 133. Both times the index is asked because it is there, and its walk over 353,000 commits costs more than comparing would. git takes 7.2 and 2.6 s.
 - **A file that only moved** cannot make a hit of `-S`, but a file that the index does not keep is searched for it all the same, once, if a hit behind that commit is wanted. git does that too. Nothing would have to be read where as many files went as came with the same content.
 - **A folder in a small repository without a commit-graph:** both programs read the same few trees one after the other there, and git is up to 3 ms ahead.
 - **`--stat` and `-p` of a huge commit under a path** that takes only a few of its files: 118 ms where the way over the index prints the same in one. The files that moved are paired for the whole commit there, and the few under the path would do.
@@ -1329,6 +1361,8 @@ Each new part got a generator of its own that asks for hardly anything else: `me
 **A patch for speed came from outside and was right in every row it was made for.** In every other repository it ended with a crash when a search with an index had no hits, because it asked for lists that are only loaded for hits. The script that timed it had looked at the output, which was empty either way, and not at the exit code. It does now. Another reader then found what no comparison shows, as the answers were right: the search that ended every batch early, and an index that was damaged and never written anew, because git ended the answer each time.
 
 **An index that is saved for a reader who left** could be wrong without anybody seeing it for weeks. So it is not only asked but read: `index_check.py` knows the files of the index, takes nothing from the program, and holds each claim in them against git, from the changed files of a commit to the lines that a version adds. `leaving.py` grows small histories, lets readers go away after a few bytes of a search, and does that with every index that comes of it. 2,861 indexes were read, more than half of them with commits still missing, and 31,300 answers that built on them compared: none wrong. That the last batch was judged to its end is one condition in one line. Without it the tool has a wrong index after 13 seconds. On a terminal there was a wrong answer all the same: the write that knows no signal is an operation of its own, and the layer that feeds the pager had only the usual one, so a search that wrote an index printed past the pager. `terminal.py` had it after a minute.
+
+**One bit in git's own index** came up after some three million comparisons. git reads `.git/index` as soon as it meets a submodule, and when that file is damaged it ends there, in the middle of a history. This program read the names in it, and did not mind a flag that nobody knows, a name of another length than the entry says, or a part that git has to understand. `staged.py` changes every byte of that file in turn, three times and in all three versions of the format, and asks both programs each time: 113 of 9,300 answers were different, and now none is, with three versions of git. The published version has that gap, too. And the first try of that tool had no differences at all, as its repository was one that the program leaves to git. It counts that as a failure now.
 
 And one run said "no difference" and had compared nothing: started without a path to a new git, `few.py` and `converters.py` found the old one of the system, to which this program leaves everything. That is a failure now.
 
