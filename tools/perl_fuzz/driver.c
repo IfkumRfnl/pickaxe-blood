@@ -1,6 +1,6 @@
 /*
  * The reference for src/perl.blood: random patterns of Perl and random lines, and what the library says of them that git uses for
- * `git log -P`, used the way grep.c does. Needs PCRE2, 10.40 or newer: cc -O2 driver.c -lpcre2-8
+ * `git log -P`, used the way grep.c does. Needs PCRE2 10.30 or newer: cc -O2 driver.c -lpcre2-8. Each version of it is another reference.
  *
  *   driver gen SEED PATTERNS > cases     random cases
  *   driver check cases answers           compares those of run.blood with the library's
@@ -14,6 +14,9 @@
  */
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include <pcre2.h>
+#ifndef PCRE2_MATCH_INVALID_UTF
+#define PCRE2_MATCH_INVALID_UTF 0
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -162,7 +165,8 @@ static void generate(uint64_t seed, long patterns)
 			uint32_t m, from;
 			int few = rnd(4);
 			len = 0;
-			i = rnd(30) ? rnd(rnd(8) ? 14 : 60) : known || !rnd(3) ? rnd(3000) : 300;
+			/* Long ones are what the library may give up at. */
+			i = rnd(known ? 6 : 30) ? rnd(rnd(8) ? 14 : 60) : known ? rnd(rnd(3) ? 400 : 3000) : rnd(3) ? 300 : rnd(3000);
 			while (i-- > 0) {
 				const char *s = rnd(4) ? pick[rnd(4)] : atoms[rnd(rnd(3) ? 15 : NATOMS)];
 				if (few && (unsigned char)*s >= 0x80) s = "b";
@@ -178,9 +182,11 @@ static void generate(uint64_t seed, long patterns)
 	}
 }
 
-#define READINGS 3
+/* git asks for the letters of Unicode only since 10.35, and up to there and in 10.35 it works around some mistakes. */
+#define READINGS (PCRE2_MAJOR == 10 && PCRE2_MINOR < 35 ? 2 : 3)
+#define WORKAROUND (PCRE2_MAJOR == 10 && PCRE2_MINOR < 36 ? PCRE2_NO_START_OPTIMIZE : 0)
 #define ENDS 5
-static pcre2_code *codes[READINGS][ENDS];
+static pcre2_code *codes[3][ENDS];
 static pcre2_match_data *data;
 
 typedef struct { int yes; long from, to; } Answer;   /* yes: 0, 1, or 2 when the library gives up */
@@ -225,7 +231,7 @@ static int compile(const char *pattern, size_t n, int fold)
 			pcre2_compile_context *c = pcre2_compile_context_create(NULL);
 			pcre2_set_newline(c, ends[e]);
 			if (codes[r][e]) pcre2_code_free(codes[r][e]);
-			codes[r][e] = pcre2_compile((PCRE2_SPTR)pattern, n, PCRE2_MULTILINE | (fold ? PCRE2_CASELESS : 0) | (r ? PCRE2_UTF | PCRE2_MATCH_INVALID_UTF : 0) | (r == 2 ? PCRE2_UCP : 0), &error, &place, c);
+			codes[r][e] = pcre2_compile((PCRE2_SPTR)pattern, n, PCRE2_MULTILINE | (fold ? PCRE2_CASELESS : 0) | (r ? PCRE2_UTF | PCRE2_MATCH_INVALID_UTF : 0) | (r || fold ? WORKAROUND : 0) | (r == 2 ? PCRE2_UCP : 0), &error, &place, c);
 			if (!codes[r][e]) good = 0;
 			else if (pcre2_jit_compile(codes[r][e], PCRE2_JIT_COMPLETE)) { fprintf(stderr, "no machine code\n"); exit(1); }
 			pcre2_compile_context_free(c);
@@ -254,7 +260,7 @@ static int check(const char *cases, const char *answers)
 			uint32_t m, from;
 			char *text;
 			int k, part;
-			Answer theirs[3][READINGS][ENDS];
+			Answer theirs[3][3][ENDS];
 			get(f, &m, 4); get(f, &from, 4);
 			text = malloc(m + 1);
 			get(f, text, m);
@@ -266,7 +272,7 @@ static int check(const char *cases, const char *answers)
 			/* For bytes alone, UTF-8 alone, and for both: whether there is a match, where it is, and where the next one is. */
 			for (k = 0; k < 3; k++) for (part = 0; part < 3; part++) {
 				Answer a = { 0, 0, 0 };
-				int r, e, all = 1, first = k == 1, last = k == 0 ? 1 : 3, unsure = 0;
+				int r, e, all = 1, first = k == 1, last = k == 0 ? 1 : READINGS, unsure = 0;
 				if (fscanf(g, "%63s", word) != 1) { printf("the answers end too soon\n"); return 1; }
 				if (*word == '?') unsure = 1;
 				else if (*word == '1') { a.yes = 1; if (part && fscanf(g, "%ld %ld", &a.from, &a.to) != 2) return 1; }

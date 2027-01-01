@@ -365,16 +365,29 @@ priv fn PerlParser.bracket(mut x: PerlParser) -> u32 fails { RegexError } {
     let first = true
     // Behind a range or a class a `-` has a meaning of its own, or is a mistake in some versions, unless it is the last of all.
     let closed = false
+    let (names, classes) = (0u64, 0u64)
     while true {
         if x.p.at >= x.p.text.len() { rx_refuse("an unmatched [")? }
         let c = x.ahead(0)
         if c == ']' && !first { break }
         first = false
         if c == '-' && closed && x.ahead(1) != ']' { rx_refuse("a - behind a range")? }
-        if c == '[' && (x.ahead(1) == ':' || x.ahead(1) == '.' || x.ahead(1) == '=') { x.named_class(mut set)?; closed = true; continue }
+        if c == '[' && (x.ahead(1) == ':' || x.ahead(1) == '.' || x.ahead(1) == '=') {
+            names += 1
+            classes += 1
+            x.named_class(mut set)?
+            closed = true
+            continue
+        }
         if c == '\\' {
             let e = x.ahead(1)
-            if e == 'd' || e == 'D' || e == 'w' || e == 'W' || e == 's' || e == 'S' { x.p.at += 2; x.add_class(mut set, e); closed = true; continue }
+            if e == 'd' || e == 'D' || e == 'w' || e == 'W' || e == 's' || e == 'S' {
+                classes += 1
+                x.p.at += 2
+                x.add_class(mut set, e)
+                closed = true
+                continue
+            }
         }
         closed = false
         let low = x.one()?
@@ -390,6 +403,8 @@ priv fn PerlParser.bracket(mut x: PerlParser) -> u32 fails { RegexError } {
         closed = true
     }
     x.p.at += 1
+    // Without the letters of Unicode the library forgets a `\W` when a class with a name comes after it, and who knows what else.
+    if names > 0 && classes > 1 { rx_refuse("a class with a name beside another")? }
     x.add(move set, negated, true)?
 }
 

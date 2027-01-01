@@ -34,8 +34,8 @@ MAPS = [b"Anna Bee <anna@example.com> <ann@example.com>", b"<robert@example.com>
 # For -P. Some are for git alone, some are none, and a few are too much for the library on a long line: then git stops.
 PERL = [b"\\bfix\\b", b"fix.*the", b"^fix", b"fix$", b"(fix|bug)(es)?\\b", b"\\d+", b"#\\d{2}", b"\\[x\\]", b"a\\.b", b"^(feat|fix)(\\(.+\\))?!?:", b"\\bbug\\(ui\\)", b"(?i)wip", b"(?i:fi)x", b"fi(?-i)X", b"\\w+\\s\\w+$", b"^\\S+$", b"[[:upper:]]{3}", b"[^\\x00-\\x7f]",
         b"M.ll", b"M..ll", b"M\\wll", b"^.$", b"^\\s*$", b"fix.*?the", b"fix++ ", b"fix(?=es)", b"(?<!F)IX", b"(f)ix.*\\1", b"\\Kfix", b"[a", b"(fix", b"*x", b"fix\\", b"\\p{Lu}IX", b"f{2,1}", b"fix\\r", b"fix.$", b"\\Afix\\z", b"fix\\Z", b"\\t", b"k.m", b"fix|", b"^author", b"(a|b)*c$", b"(\\w+\\s?)*;$", b"\\x66ix",
-        b"(?:a|ab)(?:c|bcd)", b"\\$5", b"(?s)fix.", b"[\\w.-]+@", b"the\\b.+\\bfix"]
-PERL_PEOPLE = [b"^Ann\\b", b"@example\\.(com|org)>$", b"(?i)ANN", b"\\w+@example", b"^[^<]+<", b"bot\\[bot\\]", b"J.rgen", b"J\\wrgen", b"^Bob|Kim", b"\\d+", b"Anna?\\s", b"k\\.m|isa", b"(?=Ann)", b"^<", b">.", b"(Ann|Bob"]
+        b"(?:a|ab)(?:c|bcd)", b"\\$5", b"(?s)fix.", b"[\\w.-]+@", b"the\\b.+\\bfix", b"^.", b"^\\w", b"(a|b)*", b"(a|b)*$", b"(\\w+ ?)+$", b"(?:ab)+;"]
+PERL_PEOPLE = [b"^Ann\\b", b"@example\\.(com|org)>$", b"(?i)ANN", b"\\w+@example", b"^[^<]+<", b"bot\\[bot\\]", b"J.rgen", b"J\\wrgen", b"^Bob|Kim", b"\\d+", b"Anna?\\s", b"k\\.m|isa", b"(?=Ann)", b"^<", b">.", b"(Ann|Bob", b"^.", b"^[^ ]+ ?"]
 START = 1700000000
 
 
@@ -43,8 +43,8 @@ def message(rng):
     if rng.random() < 0.05:
         return rng.choice([b"", b"\n", b"\n\n", b"x", b"fix"])
     lines = [b" ".join(rng.choice(WORDS) for _ in range(rng.randint(1, 6)))]
-    if rng.random() < 0.01:
-        lines.append(rng.choice([b"ab" * 900, b"some words and more of them " * 15, b"a b " * 200 + b"c"]))
+    if rng.random() < 0.03:
+        lines.append(rng.choice([b"ab" * 900, b"ab" * 700, b"some words and more of them " * 15, b"a b " * 200 + b"c"]))
     for _ in range(rng.choice([0, 0, 1, 2, 5])):
         lines.append(rng.choice(LINES) if rng.random() < 0.6 else b" ".join(rng.choice(WORDS) for _ in range(rng.randint(1, 4))))
     if rng.random() < 0.15:
@@ -153,7 +153,7 @@ def question(rng, n, *_):
     for chance, more in ((0.25, [b"-i"]), (0.03 if perl else 0.2, [rng.choice([b"-E", b"-F", b"-P", b"--basic-regexp", b"--extended-regexp", b"--fixed-strings"])]), (0.15, [b"--invert-grep"]), (0.15, [b"--all-match"]), (0.08, [rng.choice([b"--no-mailmap", b"--mailmap"])]),
                          (0.3, [b"--diff-filter=" + rng.choice([b"A", b"D", b"M", b"R", b"T", b"d", b"a", b"AM", b"AD", b"mr", b"Aa", b"A*", b"C", b"m", b"A*M", b"*D", b"acdmrtuxb", b"acdmrt"])]), (0.05, [b"--diff-filter=" + rng.choice([b"A", b"*M", b"acd", b"mrtuxb", b"M*"])]),
                          (0.7, [b"-n%d" % rng.choice([1, 1, 2, 3, 5, 9, 60])]), (0.15, [b"--skip=%d" % rng.randrange(6)]), (0.15, [b"--reverse"]), (0.05, [b"--first-parent"]), (0.04, [b"--no-merges"]), (0.04, [b"--merges", b"--first-parent"]),
-                         (0.05, [b"--pickaxe-all"]), (0.05, [b"--no-renames"]), (0.04, [b"-C"]), (0.04, [b"--word-diff"]), (0.2, [b"--color=always"]), (0.06, [rng.choice([b"--expand-tabs=4", b"--no-expand-tabs", b"--expand-tabs=1"])]), (0.03, [b"--since=@%d" % (START + rng.randrange(60))])):
+                         (0.05, [b"--pickaxe-all"]), (0.05, [b"--no-renames"]), (0.04, [b"-C"]), (0.04, [b"--word-diff"]), (0.35 if perl else 0.2, [b"--color=always"]), (0.06, [rng.choice([b"--expand-tabs=4", b"--no-expand-tabs", b"--expand-tabs=1"])]), (0.03, [b"--since=@%d" % (START + rng.randrange(60))])):
         if rng.random() < chance:
             a += more
     a += rng.choice([[b"--format=%h %an %cn"], [b"--format=%h %aN %cE"], [b"--oneline"], [], [b"--format=%H", b"--name-status"], [b"--oneline", b"-p"], [b"--stat"], [b"--format="], [b"--format=", b"--name-only"], [b"--raw"], [b"--pretty=full"], [b"--pretty=fuller"], [b"--pretty=short"], [b"--pretty=raw"], [b"--pretty=medium", b"-s"]])
