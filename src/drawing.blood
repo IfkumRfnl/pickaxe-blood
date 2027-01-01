@@ -620,12 +620,13 @@ pub fn Trail.has_diff(t: Trail, h: History, c: u32, first_parent: bool) -> bool 
     first_parent || (if t.heirs.get_view(c) is .Some(list) { list.len() } else { h.parent_count(c.to_u64()) }) < 2
 }
 
-/// Puts what `Printer.bare` and `Painted.print` have written beside the lines of the graph. `cut`: where the text beside the commit
-/// ends. `files`: whether something is shown of the files, and `table` how `--stat` is laid out for so many columns.
+/// Puts what `Printer.bare` and `Painted.print` have written beside the lines of the graph. `cut`: where the message
+/// begins. `signature`: what stands in front of that.
 pub fn Trail.weave(mut t: Trail, f: Format, first: bool, text: [u8], cut: u64, signature: [u8], mut out: std.bytes.Bytes) {
-    let lines = cut < text.len()
+    let lines = !(f.kind is .User | .Oneline)
     let p = Printed { line: std.bytes.Bytes.new(), signature: signature.to_vec(), text: std.bytes.Bytes.new(), lines }
-    if f.kind is .User { p.text.push_bytes(text) } else { p.line.push_bytes(text[0..cut]); if lines { p.text.push_bytes(text[cut + 1..]) } }
+    p.line.push_bytes(text[0..if lines { cut - 1 } else { cut }])
+    p.text.push_bytes(text[cut..])
     t.drawing.show(p, first, f.terminator, f.end, f.blank, mut out)
 }
 

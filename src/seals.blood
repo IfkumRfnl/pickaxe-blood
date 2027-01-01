@@ -164,8 +164,8 @@ priv fn Sealer.run(s: Sealer, file: str, payload: [u8], move out: Seal) -> Optio
     let said = match hear_all(cmd, payload) {
         .Ok(x) => move x,
         .Err(missing) => {
-            if !missing { return .None }
-            // git goes on without it, and has nothing to show.
+            // git goes on without it, and has nothing to show. What it says of a path depends on the version.
+            if !missing || s.program.contains("/") { return .None }
             out.errors = std.bytes.of_str("error: cannot run ${s.program}: No such file or directory\n")
             return .Some(move out)
         },

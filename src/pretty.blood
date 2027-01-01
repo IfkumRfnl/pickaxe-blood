@@ -1035,7 +1035,7 @@ pub fn Printer.commit(mut p: Printer, f: Format, c: Commit, people: Mailmap, dif
     let start = out.len()
     if p.shown && !f.terminator { out.push_byte(f.end) }
     try {
-        if f.kind is .User { pretty_push_signature(mut out, f, c); p.user(f, c, people, mut out)? } else { p.named(f, c, people, mut out)? }
+        if f.kind is .User { pretty_push_signature(mut out, f, c); p.user(f, c, people, mut out)? } else { let _ = p.named(f, c, people, mut out)? }
     } catch {
         NeedsGit { why } => { out.truncate(start); fail NeedsGit { why } }
     }
@@ -1045,12 +1045,11 @@ pub fn Printer.commit(mut p: Printer, f: Format, c: Commit, people: Mailmap, dif
     if c.joined { out.push_byte(f.end) } else if diff && !(f.kind is .Oneline) { out.push_str(if dashes { "---\n" } else { "\n" }) }
 }
 
-/// The same with nothing around it, for a graph, which draws its lines on the left of each line. Answers where the text ends that stands
-/// beside the commit itself, if there is more to come below, or `out.len()`. What is said of the signature comes between, and is left out.
+/// The same with nothing around it, for a graph, which draws its lines on the left of each line. Answers where the message begins, or what
+/// else stands behind the id. What is said of the signature comes in front of that, and is left out.
 pub fn Printer.bare(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut out: std.bytes.Bytes) -> u64 needs { std.sys.Clock } fails { NeedsGit } {
-    if f.kind is .User { p.user(f, c, people, mut out)?; return out.len() }
+    if f.kind is .User { p.user(f, c, people, mut out)?; return 0 }
     p.named(f, Commit { seals: [], ..c }, people, mut out)?
-    if f.kind is .Oneline { out.len() } else { std.bytes.find_byte(out, 0, out.len(), '\n') }
 }
 
 priv fn pretty_push_signature(mut out: std.bytes.Bytes, f: Format, c: Commit) { if f.signatures && c.seals.len() > 0 { out.push_bytes(c.seals[0].lines) } }
@@ -1079,8 +1078,8 @@ priv fn pretty_encoding(msg: [u8]) -> PrettyEncoding fails { NeedsGit } {
 
 priv fn pretty_is_utf8(name: [u8]) -> bool { pretty_same_lower(name, "utf-8") || pretty_same_lower(name, "utf8") }
 
-/// The medium format and its relatives.
-priv fn Printer.named(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut out: std.bytes.Bytes)
+/// The medium format and its relatives. Answers where the part behind the id begins.
+priv fn Printer.named(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut out: std.bytes.Bytes) -> u64
     needs { std.sys.Clock } fails { NeedsGit }
 {
     let oneline = f.kind is .Oneline
@@ -1125,11 +1124,12 @@ priv fn Printer.named(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut
     if oneline {
         let _ = pretty_push_subject(mut out, msg, at)
         pretty_trim(mut out, base)
-        return
+        return base
     }
     pretty_push_body(mut out, msg, at, f)?
     pretty_trim(mut out, base)
     out.push_byte('\n')
+    base
 }
 
 /// The empty line that ends the header, or the length.
