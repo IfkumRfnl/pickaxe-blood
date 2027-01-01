@@ -166,7 +166,7 @@ priv fn few_files(mut r: Reader, st: Store, tree: [u8], limits: PathSpec, few: u
 }
 
 /// How far this way may go for a search. `way`: see `run_direct`. `slight`: there is an index, but it says nothing.
-pub fn Budget.of(way: str, again: bool, slight: bool, mut store: IndexFiles) -> Option<Budget> needs { std.sys.Fs } {
+pub fn Budget.of(way: str, again: bool, slight: bool, mut store: IndexFiles) -> Option<Budget> needs { std.sys.Fs, std.sys.Clock } {
     if way == "direct" || way == "far" { return .None }
     .Some(if way == "short" { Budget { files: 4, part: 0, commits: 5, compared: 1000, bytes: 1000 } } else if !store.keeps() { NO_INDEX } else if again { INDEX_WAS_ASKED } else if !slight && store.is_there() { INDEX_IS_THERE } else { INDEX_TO_MAKE })
 }

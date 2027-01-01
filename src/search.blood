@@ -391,7 +391,8 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
 /// Answers a question with the index, and with the history of the whole repository.
 pub fn run_search(q: Query, move question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, files: [[u8]], mut r: Reader, mut sink: Sink, move known: Known, mut shows: Shows) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
-    let workers = std.tasks.Tasks.width()
+    // Nobody waits for the process that writes the index, and others want to get on. So it takes half of the cores.
+    let workers = if store.scribe == .Keeper { (std.tasks.Tasks.width() + 1) / 2 } else { std.tasks.Tasks.width() }
     let near = st.sizes.near
     let watch = Stopwatch.start()
     let loaded = Loaded { index: Index.none(store.dir, st.sizes), history: History.new(), records: Records.new() }

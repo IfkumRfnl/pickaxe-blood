@@ -55,6 +55,8 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
       { name: "", searches: pick(whole), modes: [
         { workload: "first", env: withIndex, before: forget, after: () => settled(cache) },
         { workload: "later", env: withIndex, prepare: writing },
+        // The same with everything in one process, and without any index.
+        { workload: "first, writing it itself", env: { ...withIndex, PICKAXE_BACKGROUND: "0" }, before: forget, aside: true },
         { workload: "no index", env: alone, aside: true },
         // git takes minutes per search in rust and with all the snapshots. One round of it is enough, and is kept for the runs after that.
       ], rounds: [5, repo.name === "express" ? 5 : repo.name === "git" ? 3 : 1], keep: (repo.snapshots || repo.name === "rust") && path.join(data, `git-${repo.name}.json`) },
@@ -65,7 +67,12 @@ for (const repo of REPOS.filter((r) => !only || only.includes(r.name))) {
       paths("small folder", pick(["small"])),
       ...(repo.snapshots ? [paths("one file, main line", pick(["file, main line"])), paths("small folder, main line", pick(["small, main line"]))] : []),
     ],
-    first: () => { forget(); return { args: all.absent, env: { ...env, PICKAXE_NO_INDEX: "1", PICKAXE_CACHE_DIR: cache }, writing: { ...withIndex, PICKAXE_BACKGROUND: "0" }, later: withIndex }; },
+    steps: () => ({
+      first: { args: all.absent, env: { ...alone, PICKAXE_CACHE_DIR: cache }, before: forget },
+      index: { args: ["--write-index", "-C", cwd, ...all.absent], env: withIndex },
+      both: { args: all.absent, env: { ...withIndex, PICKAXE_BACKGROUND: "0" }, before: forget },
+      later: { args: all.absent, env: withIndex },
+    }),
     gitMemory: !repo.snapshots,
     sizes: () => ({ repository: size(cwd), packs: size(path.join(cwd, "objects/pack")), index: size(cache) }),
   });
@@ -86,6 +93,7 @@ benchPrograms({
     "git runs with core.deltaBaseCacheLimit=2g, which makes it 18% faster on git/git than its default",
     "packed into one pack, with a commit-graph that has changed-path filters, everything in the page cache",
     "first: the index does not exist. Another process writes it once the answer is there, and the next search is not begun before that has ended. later: it exists",
+    "first, writing it itself: the same with PICKAXE_BACKGROUND=0, where the search ends when the index is there. With packs of a gigabyte and more, as in rust, that is how it is anyway",
     "a part of it, one file, small folder: with no more of an index than these searches leave themselves, which is none or a small one of the newest commits, and with the one that a search of the whole history has left",
     "newest five: the common word with -n5, once with -S and once with -G",
     "a part of it: the common word in the newest 200 commits, in the last 30 days, and its newest five hits by one author and with a word in the message",

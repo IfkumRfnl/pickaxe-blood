@@ -38,22 +38,25 @@ export function settled(cache) {
   while (existsSync(cache) && readdirSync(cache).some(busy)) Atomics.wait(nap, 0, 0, 5);
 }
 
-/** The most memory a program held, in MB: all of it, and without what is only mapped files. Linux only. */
+/** What a program takes: the most memory it held, in MB, all of it and without what is only mapped files, and its time and that of its cores, in ms. Linux only. */
 function memory(cmd, args, options) {
   if (process.platform !== "linux") return undefined;
   const script = `
 import os, re, subprocess, sys, time
+begun = time.perf_counter()
 p = subprocess.Popen(sys.argv[1:], stdout=subprocess.DEVNULL)
 own = 0
 while p.poll() is None:
     try: own = max(own, int(re.search(r"RssAnon:\\s*(\\d+)", open(f"/proc/{p.pid}/status").read()).group(1)))
     except (OSError, AttributeError): pass
     time.sleep(0.002)
+took = time.perf_counter() - begun
 import resource
-print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024, own // 1024)`;
+r = resource.getrusage(resource.RUSAGE_CHILDREN)
+print(r.ru_maxrss // 1024, own // 1024, round(took * 1000), round((r.ru_utime + r.ru_stime) * 1000))`;
   const r = spawnSync("python3", ["-c", script, cmd, ...args], { ...options, encoding: "utf8" });
-  const [all, own] = r.stdout.trim().split(" ").map(Number);
-  return { all, own };
+  const [all, own, ms, cores] = r.stdout.trim().split(" ").map(Number);
+  return { all, own, ms, cores };
 }
 
 /**
@@ -140,8 +143,11 @@ export function benchPrograms({ dir, title, contenders, groups, notes = [] }) {
       console.table(last.ms);
     }
     const [port, original] = g.contenders;
-    const { args, env, writing, later } = g.first();
-    const mb = { first: memory(port.cmd, args, { cwd: g.cwd, env }), index: memory(port.cmd, args, { cwd: g.cwd, env: writing }), later: memory(port.cmd, args, { cwd: g.cwd, env: later }) };
+    // A search without an index, the process that writes one, a search that does both, and one that finds it.
+    const steps = g.steps();
+    const mb = {};
+    for (const [name, { args, env, before }] of Object.entries(steps)) { before?.(); mb[name] = memory(port.cmd, args, { cwd: g.cwd, env }); }
+    const { args } = steps.first;
     if (g.gitMemory) mb.git = memory(original.cmd, [...original.args, ...args], { cwd: g.cwd, env: original.env });
     Object.assign(own[0], { sizes: g.sizes(), memory: mb });
     console.log(`  index ${(own[0].sizes.index / 1e6).toFixed(1)} MB, repository ${(own[0].sizes.repository / 1e6).toFixed(1)} MB; memory ${JSON.stringify(mb)}`);

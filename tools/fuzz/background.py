@@ -12,6 +12,9 @@ ones to ask as well. What may happen:
     killed      whoever writes the index is killed
     appears     a search is told that somebody writes the index, and it appears in the middle of it
     vanishes    the same, but the one who writes it ends without one
+    repacked    git packs the repository anew, again and again, while all of this goes on
+
+And at first, once: in a clone that lacks files and would have to fetch them, nobody asks the other side for anything, and nothing is left behind.
 """
 import argparse
 import collections
@@ -24,6 +27,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import common
@@ -151,20 +155,33 @@ class Place:
         shutil.rmtree(self.cache); os.makedirs(self.cache)
 
 
-def keeper_of(pid_of_nobody=None):
-    """The processes that write an index for this program."""
+def keepers():
+    """The processes that write an index for this program, and for which repository. None of them may run in that one: Windows would lock it."""
+    global bad
     out = []
     for d in glob.glob("/proc/[0-9]*"):
         try: c = open(d + "/cmdline", "rb").read().split(b"\0")
         except OSError: continue
-        if len(c) > 1 and c[0] == PROG.encode() and c[1] == b"--write-index": out.append((int(d[6:]), os.path.realpath(d + "/cwd")))
+        if len(c) < 4 or c[0] != PROG.encode() or c[1:3] != [b"--write-index", b"-C"]: continue
+        here, place = os.path.realpath(d + "/cwd"), os.path.realpath(c[3].decode())
+        if (here + "/").startswith(place + "/"): bad += 1; print("A KEEPER STANDS IN THE WAY", here, flush=True)
+        out.append((int(d[6:]), place))
     return out
 
 
 def scene(rng, x):
-    what = rng.choice(["alone", "alone", "together", "left", "killed", "appears", "appears", "vanishes"])
+    what = rng.choice(["alone", "alone", "together", "left", "killed", "appears", "appears", "vanishes"] + ([] if x.real else ["repacked"]))
     more = {} if rng.random() < .6 else {k: v for k, v in {"PICKAXE_LOOK": rng.choice(["", "1", "3000"]), "PICKAXE_GLANCE": rng.choice(["", "1"]), "PICKAXE_BATCH": rng.choice(["", "7", "100"]), "PICKAXE_PRINT": rng.choice(["", "1"])}.items() if v}
     x.forget()
+    if what == "repacked":
+        stop = threading.Event()
+        def packs():
+            while not stop.is_set():
+                subprocess.run([GIT, "-C", x.repo] + rng.choice([["repack", "-adfq"], ["repack", "-adq"], ["gc", "-q", "--prune=now"], ["repack", "-dq"]]), env=ENV, capture_output=True); count["packed anew"] += 1
+        t = threading.Thread(target=packs); t.start()
+        try: fine = all(x.ask(rng, what, more) for _ in range(6)) and x.rest()
+        finally: stop.set(); t.join()
+        return fine and x.is_sound(what) and x.ask(rng, "after that", more)
     if what in ("alone", "together", "left", "killed"):
         if what == "together":
             qs = [question(rng, x.real) for _ in range(3)]
@@ -176,14 +193,14 @@ def scene(rng, x):
         elif not x.ask(rng, what, more): return False
         if what == "killed":
             time.sleep(rng.random() ** 2 * .1)
-            for pid, cwd in keeper_of():
+            for pid, cwd in keepers():
                 if cwd == os.path.realpath(x.repo):
                     try: os.kill(pid, signal.SIGKILL); count["keepers killed"] += 1
                     except OSError: pass
             for _ in range(2):
                 if not x.ask(rng, what, more): return False
             for _ in range(1000):
-                if not any(cwd == os.path.realpath(x.repo) for _, cwd in keeper_of()): break
+                if not any(cwd == os.path.realpath(x.repo) for _, cwd in keepers()): break
                 time.sleep(.005)
             return x.is_sound(what)
         for _ in range(rng.choice([1, 3])):
@@ -215,6 +232,30 @@ def scene(rng, x):
     return x.rest() and x.ask(rng, "after that", more)
 
 
+def no_requests():
+    """A partial clone, whose other side notes each request."""
+    global bad
+    d = tempfile.mkdtemp(prefix="partial-", dir=TOP); asked = d + "/asked"
+    make(random.Random(1), d + "/from")
+    subprocess.run([GIT, "-C", d + "/from", "config", "uploadpack.allowFilter", "true"], env=ENV, check=True)
+    with open(d + "/serve", "w") as f: f.write("#!/bin/sh\necho asked >> '%s'\nexec '%s' upload-pack \"$@\"\n" % (asked, GIT))
+    os.chmod(d + "/serve", 0o755)
+    for k, how in enumerate((["--filter=blob:none"], ["--filter=tree:0"], [])):
+        to = "%s/to%d" % (d, k)
+        subprocess.run([GIT, "clone", "-q", "--no-checkout", "-u", d + "/serve", *how, "file://" + d + "/from", to], env=ENV, check=True)
+        if not how: subprocess.run([GIT, "-C", to, "config", "remote.origin.promisor", "true"], env=ENV, check=True)
+        for q in (["log", "-Sfoo"], ["log", "-Gu7", "-n3", "--all"], ["log", "-Sfoo", "--", "a"]):
+            open(asked, "w").close()
+            for way in ({}, {"PICKAXE_BACKGROUND": "wait"}, {"PICKAXE_BACKGROUND": "0"}):
+                cache = "%s/cache%d" % (d, k)
+                r = common.run([PROG, *q], {**ENV, **way, "PICKAXE_CACHE_DIR": cache}, to, 60)
+                count["asked in a partial clone"] += 1
+                time.sleep(.02)
+                if os.path.getsize(asked) or any(c == os.path.realpath(to) for _, c in keepers()) or glob.glob(cache + "/*/*"):
+                    bad += 1; print("IN A PARTIAL CLONE %s %s %s: %d requests, %s" % (how, q, way, open(asked).read().count("asked"), glob.glob(cache + "/*/*")), r.code, r.err[:200], flush=True)
+
+
+no_requests()
 end, n = time.time() + o.time, o.seed * 1000
 while time.time() < end and bad < 5:
     n += 1; rng = random.Random(n)
@@ -226,7 +267,7 @@ while time.time() < end and bad < 5:
         if time.time() > end or not fine: break
         fine = scene(rng, x)
     for _ in range(4000):
-        if not any(cwd == os.path.realpath(x.repo) for _, cwd in keeper_of()): break
+        if not any(cwd == os.path.realpath(x.repo) for _, cwd in keepers()): break
         time.sleep(.005)
     if fine: shutil.rmtree(top, ignore_errors=True)
     else: bad = max(bad, 1); print("   kept", top, flush=True)

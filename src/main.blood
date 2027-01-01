@@ -249,6 +249,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
         if scribe == .Keeper { question = question.of_all(); q = Query.nothing(q)? }
         if run_direct(false, q, question, style, place, st, names, from, mut store, mut r, mut sink, mut known, mut shows)? is .Some(code) { .Ok(code) } else {
             store.find()
+            let _ = store.keeps()
             if scribe == .Keeper { match store.begin_writing() { .Some(f) => locks.push_linear(move f), .None => fail Handoff { why: TAKEN } } }
             if !fresh_index { store.open(sizes) }
             let files = [store.maps[k].view_of() for k in 0..(if fresh_index { 0 } else { store.names.len() })]

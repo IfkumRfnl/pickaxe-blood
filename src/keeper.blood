@@ -36,8 +36,18 @@ pub fn Scribe.read() -> Scribe needs { std.sys.Env } {
 priv fn background() -> str needs { std.sys.Env } { std.sys.Env.var("PICKAXE_BACKGROUND") ?? "" }
 
 /// Whether this search may have to write down all that it finds out. Where there is no index yet another process does that, and a search that
-/// leaves nothing behind need not look a second time at what it has seen.
-pub fn IndexFiles.keeps(mut s: IndexFiles) -> bool needs { std.sys.Fs } { !s.home.is_empty() && (s.scribe != .Another || s.is_there()) }
+/// leaves nothing behind need not look a second time at what it has seen. But there are terminals and sandboxes that end whatever a command has
+/// left behind. If that has happened to the last one, this search does it itself.
+pub fn IndexFiles.keeps(mut s: IndexFiles) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if s.home.is_empty() { return false }
+    if s.scribe != .Another || s.is_there() { return true }
+    if s.asked { return false }
+    s.asked = true
+    if lossy(read_file("${s.dir}/$TALLY") ?? []) != AT_IT || is_at_work(s.dir) { return false }
+    s.scribe = .Itself
+    sweep(s.dir, 0)
+    true
+}
 
 /// The same once it is known how many commits there are, and how many of them the index has. A few are written down at once: to start a
 /// process takes longer.
@@ -76,6 +86,9 @@ pub fn IndexFiles.settle_up(mut s: IndexFiles, packed: u64, age: u64, since: u64
     let Ok(me) = try std.sys.Process.self_path() else { return }
     let cmd = std.sys.command(me)
     std.sys.arg(mut cmd, KEEPER)
+    // Windows lets nobody move or delete a folder in which a program runs, so this one runs in the folder of the index.
+    let here = std.sys.Fs.resolve(".") ?? ""
+    if is_absolute(s.dir) && !here.is_empty() { std.sys.in_dir(mut cmd, s.dir); std.sys.arg(mut cmd, "-C"); std.sys.arg(mut cmd, here) }
     for a in args { std.sys.arg(mut cmd, a) }
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: !waits }
     match try std.sys.spawn_io(cmd, options) {
