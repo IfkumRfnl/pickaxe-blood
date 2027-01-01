@@ -495,7 +495,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
 pub fn run_search(q: Query, move question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, files: [[u8]], mut r: Reader, mut sink: Sink, move known: Known, mut shows: Shows) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     // Nobody waits for the process that writes the index, and others want to get on. So it takes half of the cores.
-    let workers = if store.scribe == .Keeper { (std.tasks.Tasks.width() + 1) / 2 } else { std.tasks.Tasks.width() }
+    let workers = if store.scribe == .Keeper && std.os.target() is .Windows { (std.tasks.Tasks.width() + 1) / 2 } else { std.tasks.Tasks.width() }
     let near = st.sizes.near
     let watch = Stopwatch.start()
     let loaded = Loaded { index: Index.none(store.dir, st.sizes), history: History.new(), records: Records.new() }
@@ -786,6 +786,8 @@ struct Finder {
     unlinked: u64
     /// The filter for messages, if hits are still to go through it.
     sieve: Option<Sieve>
+    /// It is asked about the hits alone, and not about all commits before they are searched.
+    late: bool
     /// For merges that are compared with several parents: one for each core.
     lookers: Vec<Looker>
 }
@@ -809,7 +811,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
-        whole_records: Records.new(), keep: 0, pending: [], unkept: [], asked: [], reach: [], later: [], steady: false, covers: (0, 0, 0), last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, lookers: [],
+        whole_records: Records.new(), keep: 0, pending: [], unkept: [], asked: [], reach: [], later: [], steady: false, covers: (0, 0, 0), last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, late: false, lookers: [],
         writer: Writer.new(dir, if keeps { part_file(dir) } else { "" }, sizes),
     }
 }
@@ -894,7 +896,11 @@ priv fn Finder.go(
         f.last = at == commits.len() && limits.is_empty() && commits.len() >= index.have.commits / 2
         if at != early && cut == end { size *= 4 }
         // When the last hit that is wanted seems far away, or all are wanted, the rest of the index is read in one go.
-        if f.pending.len() > 0 && at > first * 4 && !(q.max_count >= 0 && at / (f.sure + 1) < commits.len() / 2 / std.num.max(q.max_count.to_u64(), 1)) { size = commits.len() }
+        if f.pending.len() > 0 && at > first * 4 && !(q.max_count >= 0 && at / (f.sure + 1) < commits.len() / 2 / std.num.max(q.max_count.to_u64(), 1)) {
+            if f.sieve is .Some(_) && !f.late { f.late = f.hears_longer(commits.len() - at) }
+            // A filter for messages may leave a few far apart, and whoever reads the first five wants no more.
+            if f.late || f.sieve is .None || has_plenty(shower) { size = commits.len() }
+        }
         // Blocks are best read for many commits at once. But whoever wants a few hits does not want to wait until all of these are judged,
         // and their files converted.
         if q.max_count < 0 || q.reverse || (f.pending.len() == 0 && f.asked.len() == 0) { step = batch.len() }
@@ -1046,17 +1052,19 @@ pub fn Finder.show_some(
     // so that it has no holes.
     let heard: Vec<u32> = []
     let sifts = f.sieve is .Some(_)
-    if sifts && f.pending.len() > 0 && !all.any({ c => h.done.byte(c.to_u64()) == 0 }) {
+    if sifts && !f.late && f.pending.len() > 0 && !all.any({ c => h.done.byte(c.to_u64()) == 0 }) {
         if std.mem.replace(mut f.sieve, .None) is .Some(s) { heard = s.choose(st, h, all, workers)?; f.sieve = .Some(move s) }
         sifts = false
         if heard.len() == 0 { return false }
+        // Nobody needs what is in the index for the others.
+        if heard.len() < all.len() / 2 { f.last = false }
         watch.lap("messages")
     }
     let batch: [u32] = if heard.len() > 0 { heard } else { all }
     let known = [f.known.of(h.commits.id(c.to_u64())) for c in batch]
     if q.merges.is_wide() { index.rest(mut h, mut f.case.records, workers)?; f.settle_merges(h, st, q, place, limits, batch, mut known, workers)? }
     if f.pending.len() > 0 { f.cover(h, limits)? }
-    if f.pending.len() > 0 && !f.case.options.loose && f.reads_more_than(h, st, batch) && !f.lacks_rules(place.repo) {
+    if f.pending.len() > 0 && !f.case.options.loose && f.reads_more_than(h, st, batch) {
         f.settle_these(h, st, q, place, limits, batch, mut known, workers)?
         watch.lap("compared from the packs")
     }
@@ -1314,13 +1322,31 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
     hits
 }
 
+/// What it takes to compare a commit from the packs, in bytes unpacked.
+priv fn Finder.each(f: Finder, h: History, st: Store) -> u64 {
+    let each = std.num.max(st.packed() / std.num.max(h.len(), 1) * UNPACKED, st.sizes.each)
+    // What the first look has met says more about those that are asked for.
+    if f.known.settled >= 4 { std.num.clamp(f.known.spent / f.known.settled, st.sizes.each, each) } else { each }
+}
+
+/// Whether it takes longer to read the messages of the commits that are left than to search all that the index has and to read those of the hits
+/// alone. All of them are judged then, and where most have the text that is what takes longest, so this is for one that is not that common.
+priv fn Finder.hears_longer(f: Finder, left: u64) -> bool {
+    let .Some(w) = f.known.weight else { return false }
+    if w.part > 90 { return false }
+    let price: u64 = 0
+    for b in f.pending { price += if b.1.len == 0 { b.1.text.to_u64() * AGAIN } else { b.1.text.to_u64() / QUICKER } }
+    left * HEARD > price
+}
+
+/// A message on its own, in the same unit, and a byte of a text that is too large for the index to keep.
+const HEARD: u64 = 4_000
+const AGAIN: u64 = 2
+
 /// Whether the blocks that these commits need take longer to read than the commits to compare. For a common word and the commits of one author
 /// that is most of the index, for some megabytes of files.
 priv fn Finder.reads_more_than(f: Finder, h: History, st: Store, batch: [u32]) -> bool {
-    let each = std.num.max(st.packed() / std.num.max(h.len(), 1) * UNPACKED, st.sizes.each)
-    // What the first look has met says more about those that are asked for.
-    if f.known.settled >= 4 { each = std.num.clamp(f.known.spent / f.known.settled, st.sizes.each, each) }
-    let price = batch.len() * each
+    let price = batch.len() * f.each(h, st)
     let all: u64 = 0
     for b in f.pending { all += b.1.text.to_u64() }
     if all / QUICKER <= price { return false }
@@ -1346,8 +1372,9 @@ priv fn Finder.reads_more_than(f: Finder, h: History, st: Store, batch: [u32]) -
     text / QUICKER > price
 }
 
-/// So much quicker is a byte of text from the index than one that has to be unpacked from the packs, with all that belongs to it.
-const QUICKER: u64 = 5
+/// So much quicker is a byte of text from the index than one that has to be unpacked from the packs, with all that belongs to it. Measured for
+/// authors with 60 to 2,700 commits in five repositories: 0.2 ns and 0.35 to 0.5 ns on four cores.
+const QUICKER: u64 = 2
 
 /// Searches those of the pending blocks that these commits need, and makes the records that are new.
 priv fn Finder.read_on(mut f: Finder, mut h: History, index: Index, st: Store, commits: [u32], first: u64, workers: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {

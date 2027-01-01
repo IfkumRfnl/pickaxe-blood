@@ -87,21 +87,26 @@ pub fn IndexFiles.settle_up(mut s: IndexFiles, packed: u64, age: u64, since: u64
         if (try place_file(s.dir, TALLY, if again { NO_USE.clone() } else if is_time { AT_IT.clone() } else { "$spent" })) is .Err(_) { return }
         if !is_time { return }
     }
-    let Ok(me) = try std.sys.Process.self_path() else { return }
-    let cmd = std.sys.command(me)
+    let .Ok(me) = try std.sys.Process.self_path() else { return }
+    // On all cores, but only as far as nobody else wants them. Windows has no such program, so there it is half of them.
+    if !waits && !(std.os.target() is .Windows) { if s.start(["nice", "-n", "10", me.clone()], args, false) { return } }
+    let _ = s.start([me], args, waits)
+}
+
+/// Starts this program once more to write the index, and waits for its end or leaves it alone. False when there is nothing to start.
+priv fn IndexFiles.start(s: IndexFiles, words: [str], args: [str], waits: bool) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let cmd = std.sys.command(words[0])
+    for a in words[1..] { std.sys.arg(mut cmd, a) }
     std.sys.arg(mut cmd, KEEPER)
     // Windows lets nobody move or delete a folder in which a program runs, so this one runs in the folder of the index.
     let here = std.sys.Fs.resolve(".") ?? ""
     if is_absolute(s.dir) && !here.is_empty() { std.sys.in_dir(mut cmd, s.dir); std.sys.arg(mut cmd, "-C"); std.sys.arg(mut cmd, here) }
     for a in args { std.sys.arg(mut cmd, a) }
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: !waits }
-    match try std.sys.spawn_io(cmd, options) {
-        .Ok(child) => {
-            if waits { let _ = try std.sys.IoChild.close(move child); return }
-            if std.sys.IoChild.detach(move child) is .Err(e) { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child) }
-        },
-        .Err(_) => {},
-    }
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return false }
+    if waits { let _ = try std.sys.IoChild.close(move child); return true }
+    if std.sys.IoChild.detach(move child) is .Err(e) { let std.sys.IoDetachError { child, .. } = move e; std.sys.IoChild.abort(move child); return false }
+    true
 }
 
 /// A shell may have given the search more open files than the usual three: a pipe of which somebody reads until nobody can write to it any more,

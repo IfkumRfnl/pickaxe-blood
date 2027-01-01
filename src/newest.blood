@@ -146,6 +146,8 @@ struct Newest {
     wants_all: bool
     /// What was unpacked for messages that every way has to read.
     owed: u64
+    /// The way with the index begins right away, so what this look reads counts all the same.
+    glances: bool
     ahead: u64
     looked_at: u64
     looks: u64
@@ -249,7 +251,7 @@ priv fn Newest.go_a_step(mut l: Newest, crew: Option<view Crew>) -> bool needs {
         let before = l.commits.work()
         l.reads_ahead = l.commits.read_on(c.to_u64(), some, !l.walk.limited)
         // The messages have to be read on the way over the index as well.
-        if l.commits.ear is .Some(_) { l.owed += l.commits.work() - before }
+        if l.commits.ear is .Some(_) && !l.glances { l.owed += l.commits.work() - before }
     }
     if c != NONE { if (try l.commits.prepare(mut l.walk, l.options, c.to_u64(), crew)) is .Err(_) { return false } }
     if !l.walk.step(l.commits, l.options) { l.walked = true }
@@ -279,7 +281,7 @@ priv fn Newest.listen(mut l: Newest, crew: Option<view Crew>) -> bool needs { st
     let before = l.commits.work()
     l.commits.hear(some, crew)
     // All commits are there, and every way has to read what they say.
-    if l.walked { l.owed += l.commits.work() - before }
+    if l.walked && !l.glances { l.owed += l.commits.work() - before }
     if (try l.commits.clear_doubts(some)) is .Err(e) { l.refusal = .Some(e) }
     l.chunk = std.num.min(l.chunk * 2, 4096)
     true
@@ -543,6 +545,8 @@ priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stak
         l.looks += 1
         if path_exists("${l.awaits}/head") || (l.looks % 16 == 0 && !is_at_work(l.awaits)) { return .GivesUp }
     }
+    // Where there was nothing near, the other one gets on faster without this one, and whatever there is comes sooner.
+    if !l.awaits.is_empty() && l.wants_all && found == 0 && l.work() > st.sizes.stretch { std.sys.Clock.sleep(std.time.nanos(2_000_000)); return .More }
     l.take_notes(crew, st.sizes)
     let need = limit - found
     let from = l.front.at
@@ -635,7 +639,7 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     if q.max_count < 0 && (way != "" || (!q.git_does.is_empty() && !is_whole(q, question))) { return .Nothing }
     // When all hits are wanted the other way begins with the newest commits as well, if there is an index. A glance has the first hit of a
     // common text before that, but not that of a rare one, and not where there are many ends of branches to read for it.
-    if q.max_count < 0 && question.limits.is_empty() && !question.is_stretch() && question.sieve is .None && !question.walk.labels && st.packed() < st.sizes.vast && store.is_there() {
+    if q.max_count < 0 && question.limits.is_empty() && !question.is_stretch() && !question.walk.labels && st.packed() < st.sizes.vast && store.is_there() {
         let weight = known.weigh(mut store, make_probe(q, st.sizes)?, false, false, st.sizes)
         if !known.slight && known.count_missing(mut store, st, mut r, question) < MANY_MISSING { if question.tip_flags.len() > 100 && graph.len() == 0 { return .Nothing }; if weight is .Some(w) { if w.some < w.total / 2 { return .Nothing } } else { return .Nothing } }
     }
@@ -703,7 +707,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let l = Newest {
         commits: move commits, walk: move walk, options: o, queue: [], places: [], ranks: [], walked: false, cut_short: false, chunk: if question.limits.is_empty() { 8 } else { 1 }, refusal: .None, passed: 0, given: [], last: std.u64.MAX, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
         front: Front { state: [], at: 0, hits: 0 }, told: 0, waiting: 0, hits: [], looker: move looker,
-        sent: 0, tried: [], hefts: [], shown: [], elsewhere: std.u64.MAX, sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0, awaits: "", owed: 0, wants_all: q.max_count < 0, reads_ahead: graph.len() == 0 && question.logs is .None && (excludes || (question.limits.is_empty() && question.sieve is .Some(_))), ahead: st.sizes.unread, looked_at: 0, looks: 0,
+        sent: 0, tried: [], hefts: [], shown: [], elsewhere: std.u64.MAX, sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0, awaits: "", owed: 0, glances: false, wants_all: q.max_count < 0, reads_ahead: graph.len() == 0 && question.logs is .None && (excludes || (question.limits.is_empty() && question.sieve is .Some(_))), ahead: st.sizes.unread, looked_at: 0, looks: 0,
         ledger: if question.logs is .Some(x) { .Some(Ledger.open(x, question.refs, place.config.flag("core.warnambiguousrefs", true)?)?) } else { .None }, twins: [],
     }
     let shower: Option<Shower> = .None
@@ -821,6 +825,14 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
             let near = goes_on && !question.limits.is_empty()
             if near { some = std.num.min(some, NEAR) }
             stake = Stake { base: std.num.max(stake.base, l.work() + some), most: std.num.max(stake.most, if near { some } else { there / 2 }), gap: stake.gap }
+            // With an index the other way hears them on all cores and begins with the newest as well. So this is a glance, and goes on only as
+            // long as one hit comes after the other.
+            if endless && question.limits.is_empty() && !stretch && weight is .Some(_) && st.packed() < st.sizes.vast && known.count_missing(mut store, st, mut r, question) < MANY_MISSING {
+                l.glances = true
+                l.owed = 0
+                stake = Stake { base: l.work() + std.num.min(there / 6, GLANCE), most: l.work() + there * 2, gap: there / 10 }
+                near = true
+            }
             if !near && l.way_to_the_end(if weight is .Some(w) { w.commits } else { st.packed() / 10_000 }) <= there { stake = stake.at_least(l.work() + there * 3) }
         }
         // All hits: where the history is short the direct way is through before this look has found the first few in one file. And with
@@ -892,6 +904,9 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
 
 /// So many commits without a list of files take the index some ten milliseconds.
 const MANY_GAPS: u64 = 1_000
+
+/// What is worth a look before an index is asked that knows all commits, for hits of a common text that a filter for messages lets through.
+const GLANCE: u64 = 6_000_000
 
 /// What is worth a look under paths when the messages have a say as well.
 const NEAR: u64 = 4_000_000
