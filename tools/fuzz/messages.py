@@ -161,7 +161,9 @@ def question(rng, n, *_):
     # A value that stands alone has to stay behind its option.
     if any(x in (b"--author", b"--committer", b"--grep") for x in a):
         return question(rng, n)
-    a += rng.choice([[], [], [], [b"t%d" % rng.randrange(n)], [b"--all"], [b"t%d..HEAD" % rng.randrange(n)], [b"HEAD", b"^t%d" % rng.randrange(n)]])
+    # On the way to `HEAD~9` each commit is read, and what it says should be known after that.
+    back = b"HEAD~%d" % (1 + int(rng.random() ** 2 * n))
+    a += rng.choice([[], [], [b"t%d" % rng.randrange(n)], [b"--all"], [b"t%d..HEAD" % rng.randrange(n)], [b"HEAD", b"^t%d" % rng.randrange(n)], [back + b".."], [back + b".."], [back + b"..HEAD~%d" % rng.randrange(3)], [back]])
     if rng.random() < 0.25:
         a += [b"--"] + rng.choice([[b"a"], [b"d", b"a/b"], [b"*.c"], [b":!a"], [b"n0", b"n1", b"a"], [b"*.x", b"*.t"]])
     return Query([x for x in a if b"\0" not in x])
