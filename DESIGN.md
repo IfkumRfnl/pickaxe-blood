@@ -86,7 +86,7 @@ One folder per repository in the user's cache folder, never inside the repositor
 - Which commits a search covers never comes from the index: refs, the walk and the path limits are read from the repository every time.
 - **It is opened in steps.** The files are mapped. Every search takes the small tables about commits into memory, a few megabytes. A question to the filter reads some rows of it. Of a common text each batch of commits reads only the blocks that it needs, newest first. The lists of files, names and versions are only taken in when something was found or a commit is new. Each table, group of rows and block has a checksum, looked at before what it covers is used. If one is wrong, the search starts again as if there were no index.
 - **A block says which versions it speaks of,** as the lowest and the highest of their numbers. Numbers are given as the history is read, from the newest commit on, so a few commits need few blocks.
-- **It is written while searching.** Every worker puts its finished blocks into the new file at once, at a place of its own. So the packed text never lies in memory.
+- **It is written by a search,** one that has nothing to print, see below. Every worker puts its finished blocks into the new file at once, at a place of its own. So the packed text never lies in memory.
 - **Big records can do without their text.** A record of 1 MB or more has a block to itself. From 8 MB on its text is never kept, and the others lose theirs, largest first, when the index would exceed 40% of the packs. The filter stays, in slices of 256 KB, and when it lets a search through, the two versions are read from the repository again. What comes out is the same record.
 - **A run of matches is one hit.** What a block says about a version is only ever added up, so a search keeps one number for each version in it and not one for each match. A space is in rust's index a billion times: `-S' '` needed more than 8 GB there and was stopped by the system, and now it takes 0.9.
 - **And not every one that the filter lets through has to be read.** With path limits it may be a file somewhere else, and `-G` does not look into a file that git takes for binary. When 4 MB or more of big records are left, the lists of files say which versions the search is about, and the others are left out. A version that another one is described against stays in, because the other's count builds on it. Attributes can make any file a text, so they are looked up first.
@@ -95,6 +95,27 @@ One folder per repository in the user's cache folder, never inside the repositor
 - All indexes together stay below 4 GB (`PICKAXE_CACHE_MB`). The ones used least recently go first.
 - `PICKAXE_NO_INDEX=1` neither reads nor writes one. The notes about git and about whom it trusts (below) are no index and are kept.
 - The index of another version is no index: its `head` begins with another line.
+
+### Nobody waits for the index
+
+An index takes longer to write than the answer that somebody waits for, and git, which writes none, is through at once where the hits are near. So the first search used to lose to git now and then, by 20 ms in a small history and by a second in a large one. Now it answers without an index, as `PICKAXE_NO_INDEX=1` does, and then starts the program once more, in a session of its own, which writes the index while the answer is read (`src/keeper.blood`). git does the same with `git gc --auto`.
+
+| `-Szqxjkw`, a word that is nowhere | git | First search before | Now | The index is there after |
+|---|--:|--:|--:|--:|
+| a small one, 400 commits | 119 ms | 94 ms | 35 ms | 93 ms more |
+| express | 461 ms | 137 ms | 94 ms | 135 ms |
+| Homebrew | 12.0 s | 1.6 s | 916 ms | 1.6 s |
+| git | 18.9 s | 2.8 s | 1.8 s | 2.9 s |
+
+- **When it is worth it.** What searches have taken without an index is added up in a file in the cache folder, and at a nanosecond for each byte of the packs it is time. One search of the whole history is enough for that. For searches in the same folder or the same stretch of the history it takes some of them, and then they have an index as well. Before, they never got one.
+- **All of it.** Whatever was asked, the index is about all commits behind the tips of the question, with the files of all merges, which a walk under a path needs.
+- **What the index lacks.** After a `git pull` the search itself adds the new commits, as that takes a millisecond or two. Where the packs would give more than 200 KB for them, or the tips are others than those that the index was made for, they are searched and not written, and the other process adds them.
+- **Somebody asks again at once.** Whoever writes holds a lock. A search that finds it taken goes on with the first look on one core, which is faster than git still, and changes over to the index the moment it is there. In express a second search that starts with the end of the first takes 160 ms, one that starts 100 ms later 22, and git 460 each time.
+- **If it comes to nothing.** A process that is ended from outside leaves no index and lets go of its lock, so the next search starts another one. If the disk is full or the index would be larger than `PICKAXE_CACHE_MB` allows, that is written down, and nobody tries again for a day.
+- **Packs of a gigabyte and more.** There the index takes so long that the next question would mostly come before it is there. So such a search still writes it itself, and the next one is quick.
+- `PICKAXE_BACKGROUND=0` keeps everything in one process, as before. With `wait` the search ends when the other process has, which the checks use.
+
+**The first look goes on for longer.** The way without an index compares commits up to twice as fast, but it lists the whole history first, 214 ms in git's own repository without a commit-graph, and nothing is found in that time. git goes on finding. So the look does not hand over before it is so far ahead of git that it is still ahead after that: 700 bytes unpacked for each object in the packs, and never less than 50 MB, which is most of a small history. What it has settled is not settled again. `| head -30` of a common word as the very first search takes 17 ms in express where it took 40, and git takes 46.
 
 ### The filter
 
