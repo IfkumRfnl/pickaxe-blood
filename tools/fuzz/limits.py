@@ -43,7 +43,7 @@ if o.seed % 2 or o.branches:   # every other seed: the same history without a co
         subprocess.run([git, "-C", o.repo, "commit-graph", "write", "--stdin-commits", "--no-changed-paths"], input=old + b"\n", env=plain, check=True, stderr=subprocess.DEVNULL)
 cache = os.path.abspath(o.cache) if o.cache else tempfile.mkdtemp(prefix="limits-")
 env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PICKAXE_", "LC_", "LANG"))}
-env.update(PATH=os.path.dirname(git) + ":" + env["PATH"], LC_ALL="C", TZ="UTC", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", PICKAXE_NO_GIT="1", PICKAXE_CACHE_DIR=cache)
+env.update(PATH=os.path.dirname(git) + ":" + env["PATH"], LC_ALL="C", TZ="UTC", GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", PICKAXE_NO_GIT="1", PICKAXE_BACKGROUND="0", PICKAXE_CACHE_DIR=cache)
 ways = {"direct": {"PICKAXE_WAY": "direct", "PICKAXE_NO_INDEX": "1"}, "far": {"PICKAXE_WAY": "far"}, "short": {"PICKAXE_WAY": "short", "PICKAXE_ROUNDS": "3", "PICKAXE_AHEAD": "4"},
         "small": {"PICKAXE_WAY": "direct", "PICKAXE_NO_INDEX": "1", "PICKAXE_ROUNDS": "2", "PICKAXE_AHEAD": "8", "PICKAXE_SAMPLES": "7", "PICKAXE_BATCH": "3", "PICKAXE_MANY": "5", "PICKAXE_PRINT": "100"}, "default": {}, "index": {"PICKAXE_WAY": "index"}, "noindex": {"PICKAXE_NO_INDEX": "1"},
         # The first look to the end, and one that gives up early, before and after the index is asked.

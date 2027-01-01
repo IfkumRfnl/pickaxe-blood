@@ -231,7 +231,7 @@ pub fn Known.head_start(mut k: Known, mut store: IndexFiles, st: Store, mut r: R
         let n = k.count_missing(mut store, st, mut r, question)
         if n < MANY_MISSING { return n * EACH_MISSING }
     }
-    st.objects() * (if slow { HEAD_START } else { HEAD_START / 3 })
+    std.num.max(st.objects() * (if slow { HEAD_START } else { HEAD_START / 3 }), st.sizes.stretch)
 }
 
 /// How many commits behind those that the question begins with are not in the index, as far as `MANY_MISSING`.

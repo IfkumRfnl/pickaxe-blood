@@ -537,7 +537,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         let room = Room { limit, wanted: st.packed() / 100 * st.sizes.room }
         index.save(mut h, mut finder.case.records, mut finder.writer, finder.keep, room, workers)
         trim_home(store.home, store.dir, limit)
-        store.is_settled()
+        if store.scribe == .Itself { store.is_settled() }
         watch.lap("saving")
     }
     finder.cut(q, mut hits)
@@ -1175,9 +1175,9 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
 /// Whether the blocks that these commits need take longer to read than the commits to compare. For a common word and the commits of one author
 /// that is most of the index, for some megabytes of files.
 priv fn Finder.reads_more_than(f: Finder, h: History, st: Store, batch: [u32]) -> bool {
-    let each = std.num.max(st.packed() / std.num.max(h.len(), 1) * UNPACKED, EACH)
+    let each = std.num.max(st.packed() / std.num.max(h.len(), 1) * UNPACKED, st.sizes.each)
     // What the first look has met says more about those that are asked for.
-    if f.known.settled >= 4 { each = std.num.clamp(f.known.spent / f.known.settled, EACH, each) }
+    if f.known.settled >= 4 { each = std.num.clamp(f.known.spent / f.known.settled, st.sizes.each, each) }
     let price = batch.len() * each
     let all: u64 = 0
     for b in f.pending { all += b.1.text.to_u64() }

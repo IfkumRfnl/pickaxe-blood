@@ -215,7 +215,8 @@ pub fn Finder.settle_these(mut f: Finder, h: History, st: Store, q: Query, place
     let list = [i for i in 0..batch.len() if known[i] == OPEN]
     if list.len() == 0 { return }
     f.settle(h, st, q, place, limits, batch, list, false, mut known, workers)?
-    for i in list { if known[i] != HIT && known[i] != MISS { known[i] = OPEN } }
+    // Whoever prints a hit has to know that nobody has counted what is in its files.
+    for i in list { if known[i] == HIT || known[i] == MISS { f.known.note(h.commits.id(batch[i].to_u64()), known[i]) } else { known[i] = OPEN } }
 }
 
 /// `list`: the places in `batch`.
@@ -226,6 +227,7 @@ priv fn Finder.settle(mut f: Finder, h: History, st: Store, q: Query, place: Pla
         case.options.attrs = .Some(Attributes.open(place.dir, place.repo, place.config, q.textconv)?)
         f.lookers.push(Looker.new(case, f.converts, st.sizes))
     }
+    let wide = q.merges.is_wide()
     while f.lookers.len() < few { let more = f.lookers[0].like(st.sizes); f.lookers.push(move more) }
     let next = std.sync.Atomic.new(0u64)
     std.tasks.par_for_chunks_mut(mut f.lookers[0..few], 1) { _, mut one =>
@@ -233,6 +235,8 @@ priv fn Finder.settle(mut f: Finder, h: History, st: Store, q: Query, place: Pla
             let k = next.fetch_add(1, .Relaxed)
             if k >= list.len() || st.halt.load(.Relaxed) { break }
             let trees = h.trees_of(batch[list[k]].to_u64())
+            // With --first-parent a merge is a commit like any other.
+            if !wide { trees.truncate(40) }
             one[0].merges.push((list[k], if trees.len() > 40 { one[0].settle_merge(st, limits, trees, blank) } else { one[0].settle(st, limits, trees, .None, std.u64.MAX / 4) }))
         }
     }

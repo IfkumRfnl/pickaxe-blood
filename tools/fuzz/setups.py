@@ -486,7 +486,7 @@ def main():
             continue
         top = tempfile.mkdtemp(prefix="setups-")
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PICKAXE_", "LC_", "LANG"))}
-        env.update(PATH=os.path.dirname(git) + ":" + env["PATH"], HOME=top, LC_ALL="C.UTF-8", TZ="UTC", PICKAXE_CACHE_DIR=top + "/cache", PK=program,
+        env.update(PATH=os.path.dirname(git) + ":" + env["PATH"], HOME=top, LC_ALL="C.UTF-8", TZ="UTC", PICKAXE_BACKGROUND="0", PICKAXE_CACHE_DIR=top + "/cache", PK=program,
                    GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@example.com", GIT_COMMITTER_NAME="C", GIT_COMMITTER_EMAIL="c@example.com")
         r = subprocess.run(["bash", "-c", HEAD + script], cwd=top, env=env, capture_output=True)
         if r.returncode:

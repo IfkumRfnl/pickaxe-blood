@@ -165,7 +165,7 @@ priv fn refuse_arguments(args: [str]) fails { Handoff } {
 }
 
 /// Everything up to the search itself. `screen`: the terminal, if the answer goes to one.
-priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<view Screen>, scribe: Scribe) -> u8
+priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<view Screen>, scribe: Scribe, doubt: Option<view std.sync.Shared<std.sync.Mutex<Doubt>>>) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let since = std.perf.now_ns()
     let watch = Stopwatch.start()
@@ -189,7 +189,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
     }
     let home = index_home() ?? ""
     // What is noted about git and about whom it trusts is no index.
-    let config = Config.open(full, repo, cache_home() ?? "", o.given)?
+    let config = Config.open(full, repo, cache_home() ?? "", o.given, doubt)?
     if o.given.len() > 0 && config.attributes is .None { fail Handoff { why: "-c stands before log, and the files with attributes are not known" } }
     config.refuse_special()?
     config.refuse_homeless()?
@@ -249,14 +249,15 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
         if scribe == .Keeper { question = question.of_all(); q = Query.nothing(q)? }
         if run_direct(false, q, question, style, place, st, names, from, mut store, mut r, mut sink, mut known, mut shows)? is .Some(code) { .Ok(code) } else {
             store.find()
-            if scribe == .Keeper { match store.begin_writing() { .Some(f) => locks.push_linear(move f), .None => fail Handoff { why: "somebody else writes this index" } } }
+            if scribe == .Keeper { match store.begin_writing() { .Some(f) => locks.push_linear(move f), .None => fail Handoff { why: TAKEN } } }
             if !fresh_index { store.open(sizes) }
             let files = [store.maps[k].view_of() for k in 0..(if fresh_index { 0 } else { store.names.len() })]
             .Ok(run_search(q, move question, style, place, st, names, from, store, files, mut r, mut sink, move known, mut shows)?)
         }
     } catch { e => .Err(e) }
-    Vec.drain_with(move locks) { move f => std.sys.Fs.close_quiet(move f) }
     let over = match answer { .Ok(_) => true, .Err(e) => e.why == HALTED }
+    if scribe == .Keeper && !store.dir.is_empty() && !(match answer { .Ok(_) => false, .Err(e) => e.why == INDEX_DAMAGED || e.why == TAKEN }) { store.has_written() }
+    Vec.drain_with(move locks) { move f => std.sys.Fs.close_quiet(move f) }
     if over { store.settle_up(packed, sizes.age, since, sink.owes, args) }
     // Hits are printed already, so git has to end this answer. Without this it would have to end the next ones as well.
     if answer is .Err(e) { if e.why == INDEX_DAMAGED && sink.started { store.forget() } }
@@ -271,21 +272,21 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
 priv fn write_index_for(args: [str]) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } {
     let sink = Sink.new()
-    let first = try search(args, false, mut sink, .None, .Keeper)
-    if first is .Err(e) { if e.why == INDEX_DAMAGED { first = try search(args, true, mut sink, .None, .Keeper) } }
+    let first = try search(args, false, mut sink, .None, .Keeper, .None)
+    if first is .Err(e) { if e.why == INDEX_DAMAGED { first = try search(args, true, mut sink, .None, .Keeper, .None) } }
     if first is .Ok(_) { 0 } else { 1 }
 }
 
 /// Answers, or says why git has to. Then nothing has been printed.
-pub fn respond(args: [str], screen: Option<view Screen>) -> u8
+pub fn respond(args: [str], screen: Option<view Screen>, doubt: Option<view std.sync.Shared<std.sync.Mutex<Doubt>>>) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let sink = Sink.new()
     let scribe = Scribe.read()
-    let first = try search(args, false, mut sink, screen, scribe)
+    let first = try search(args, false, mut sink, screen, scribe, doubt)
     if first is .Err(e) { if (e.why == INDEX_DAMAGED || e.why == OBJECT_MISSING) && !sink.started {
         // What git has shown of the first hits may wait there to be printed.
         sink.start_over()
-        first = try search(args, true, mut sink, screen, scribe)
+        first = try search(args, true, mut sink, screen, scribe, .None)
     } }
     // Whoever was reading has had enough.
     if first is .Err(e) { if e.why == HALTED { sink.speak(); return sink.failed } }
@@ -300,8 +301,15 @@ pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, std.sys.Threads.Live } {
         if std.sys.Env.arg(0) == .Some(KEEPER) { return write_index_for(std.os.args()[1..]) }
         if on_terminal() { return run_on_terminal(std.os.args(), std.os.args_bytes()) }
-        try { respond(std.os.args(), .None)? } catch {
-            Handoff { why } => if std.sys.Env.var("PICKAXE_NO_GIT") is .Some(_) { say_why(why) } else { run_git(std.os.args_bytes()) },
+        let gate = std.sync.Shared.new_mutex(Doubt.none())
+        let answer = provide { Held(gate) } { try respond(std.os.args(), .None, .Some(gate)) }
+        // Without a hit nobody has asked yet. If git does not see what we have seen nothing has been printed, and git is asked before anything else.
+        let fine = std.sync.Shared.with_mutex(gate) { mut d => d.settle() }
+        std.sync.Shared.release_mutex_with(move gate) { move d => d.release() }
+        if !fine { answer = try respond(std.os.args(), .None, .None) }
+        match answer {
+            .Ok(code) => code,
+            .Err(e) => if std.sys.Env.var("PICKAXE_NO_GIT") is .Some(_) { say_why(e.why) } else { run_git(std.os.args_bytes()) },
         }
     }
 }

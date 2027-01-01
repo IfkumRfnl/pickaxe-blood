@@ -351,7 +351,7 @@ layer Heard(halt: std.sync.Shared<std.sync.Atomic<bool>>): std.sys.Poll needs { 
 priv fn Search.run(move s: Search) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } {
     let vars = as_in_a_pager(s.screen.vars, s.screen.width) ?? s.screen.vars.clone()
     let answer: Result<u8, Handoff> = provide { Shown(s.screen.gate), Heard(s.halt), std.sys.Env.Fixed(move vars) } {
-        let got = try respond(s.args, .Some(s.screen))
+        let got = try respond(s.args, .Some(s.screen), .None)
         if got is .Ok(_) { say_warning(s.screen.gate) }
         got
     }

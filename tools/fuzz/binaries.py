@@ -22,7 +22,7 @@ p.add_argument("--program", default=os.environ.get("PICKAXE", "pickaxe")); p.add
 p.add_argument("--seconds", type=float, default=60); p.add_argument("--seed", type=int, default=1)
 a = p.parse_args(); rng = random.Random(a.seed)
 base = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "PICKAXE"))}
-base.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", LC_ALL="C", TZ="UTC", PICKAXE_NO_GIT="1",
+base.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", LC_ALL="C", TZ="UTC", PICKAXE_NO_GIT="1", PICKAXE_BACKGROUND="0",
             GIT_AUTHOR_NAME="A", GIT_AUTHOR_EMAIL="a@example.com", GIT_COMMITTER_NAME="A", GIT_COMMITTER_EMAIL="a@example.com")
 if os.path.isabs(a.git): base["PATH"] = os.path.dirname(a.git) + os.pathsep + base["PATH"]
 WORDS = ["apple", "stone", "river", "cloud", "x = 1", "end"]

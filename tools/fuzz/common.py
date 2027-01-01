@@ -53,6 +53,7 @@ SETTINGS = {
     # How much the direct way may cost: 1 gives up at once, and the last never does.
     "PICKAXE_PRICE": _some("1", "10", "50", "300", "3000", "1000000"),
     "PICKAXE_PART": _some("1", "1", "500", "5000"),
+    "PICKAXE_EACH": [(3, None), (4, "1"), (2, "100")],
     # Segments: how many are merged, and how large they are at most; when a file goes that none names; all indexes together.
     "PICKAXE_CHAIN": _some("1", "2", "3"),
     "PICKAXE_TAIL": _some("1", "5000", usual=4),
@@ -73,6 +74,8 @@ SETTINGS = {
     "PICKAXE_EVERY": _some("2", "10"),
     "PICKAXE_ALONE": _some("1"),
     # The way for searches with path limits.
+    # Another process writes the index, and the search ends when that has.
+    "PICKAXE_BACKGROUND": [(5, None), (4, "wait")],
     "PICKAXE_WAY": [(4, None), (2, "direct"), (2, "index"), (1, "far"), (1, "short"), (3, "newest")],
     "PICKAXE_AHEAD": _some("1", "4"),
     "PICKAXE_ROUNDS": _some("1", "4"),
@@ -95,6 +98,8 @@ SETTINGS = {
     "PICKAXE_BET": _some("1", "3000", "20000", "100000"),
     # How long the commit in front may be with a helper before it is settled twice, and how many helpers there are.
     "PICKAXE_PATIENCE": _some("1", "50000"),
+    # Without this the other ways would hardly ever get their turn in a small history.
+    "PICKAXE_STRETCH": [(2, None), (4, "1"), (2, "3000"), (2, "30000")],
     "BLOOD_THREADS": [(6, None), (1, "2"), (1, "9")],
     # From which size of the packs on a search for all hits looks at the newest first, and what is worth a git of its own.
     # And how much the index may cost until the first hits are there, for no more to be looked at than that.
@@ -191,7 +196,9 @@ def base_env(git, extra=None):
     env["PATH"] = os.path.dirname(git) + os.pathsep + env.get("PATH", "/usr/bin:/bin")
     env.update(HOME="/nonexistent-home", XDG_CACHE_HOME="/nonexistent-home/.cache",
                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
-               GIT_TERMINAL_PROMPT="0", LC_ALL="C.UTF-8", TZ="UTC")
+               GIT_TERMINAL_PROMPT="0", LC_ALL="C.UTF-8", TZ="UTC",
+               # No search leaves a process behind that writes into a folder which is about to go. See background.py for that.
+               PICKAXE_BACKGROUND="0")
     if extra:
         env.update(extra)
     return env
