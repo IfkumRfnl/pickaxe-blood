@@ -241,7 +241,8 @@ priv fn Newest.go_a_step(mut l: Newest, crew: Option<view Crew>) -> bool needs {
     let .Ok(c) = try l.commits.next(mut l.walk, l.options) else { return false }
     // Where the messages leave hardly anything, to read the commits is all that there is to do, and without a graph one has to be unpacked before the
     // next one is known. So all cores read those that are likely to come, as many as there were so far.
-    if l.reads_ahead && c != NONE && (l.steps > l.ahead || (l.ahead == l.commits.st.sizes.unread && l.steps >= a_few(l.commits.st.sizes) && l.commits.work() >= l.commits.st.sizes.unaided)) && l.queue.len() * 8 < l.steps {
+    // Under path limits about half of the work is to compare folders, which that is no help for.
+    if l.reads_ahead && c != NONE && (l.steps > l.ahead || (l.ahead == l.commits.st.sizes.unread && l.steps >= a_few(l.commits.st.sizes) && l.commits.work() >= l.commits.st.sizes.unaided * (if l.commits.has_limits() { 2 } else { 1 }))) && l.queue.len() * 8 < l.steps {
         let some = std.num.min(l.steps, 16_384)
         l.ahead = l.steps + some
         l.commits.hire(std.tasks.Tasks.width())
@@ -757,9 +758,9 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
             break
         }
         // Nor when there is next to nothing in a stretch, or the filter for messages has left no more of it.
-        if stretch && !heard && question.limits.is_empty() {
+        if stretch && !heard {
             heard = true
-            l.fill(l.front.at + 4, l.work() + LEAST, q.skip, .None)
+            l.fill(l.front.at + 4, l.work() + if question.limits.is_empty() { LEAST } else { LEAST / 4 }, q.skip, .None)
             if l.ended && !l.broken && l.queue.len() - l.front.at < 4 { stake = Stake { base: l.work() + LEAST, most: 0, gap: 0 }; continue }
         }
         // Is it worth a look? In a few files the direct way goes on from here, so nothing is lost. Otherwise the filter of
@@ -794,7 +795,10 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         if weight is .None && question.limits.is_empty() && store.is_being_written() { l.awaits = store.dir.clone(); stake = Stake { base: std.u64.MAX / 4, most: 0, gap: 0 }; break }
         // A stretch of the history whose commits are compared for less than the index costs. Where something is excluded, all of them are
         // known as soon as the first is.
-        if stretch && !narrow && (endless || question.limits.is_empty()) {
+        if stretch && narrow && endless {
+            // In a few files there is little to compare, so what counts is how far it is to the end. What has been listed is of use on the direct way.
+            if l.room_to_the_end(weight, unknown, st.sizes.price, q.skip) is .Some(room) { stake = stake.at_least(l.work() + room); short = true }
+        } else if stretch && !narrow && (endless || question.limits.is_empty()) {
             // Where nothing is excluded each commit has to be read for that, and the first few hits of a common text are found before.
             later = question.limits.is_empty() && !endless && !l.walk.limited && stake.now(0, wanted) >= LEAST
             if !later { if l.room_to_the_end(weight, unknown, st.sizes.price, q.skip) is .Some(room) {
