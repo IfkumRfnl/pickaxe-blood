@@ -26,6 +26,7 @@ import zlib
 
 import bodies
 import prints
+import reflogs
 from common import base_env, find_git, pick, side_job
 from graphs import NEVER, write_graph
 
@@ -322,6 +323,7 @@ class Repo:
         self.root = None
         self.window = 0            # real mode: keep ranges about this short
         self.focus = []            # real mode: the commits that texts and paths were taken from
+        self.logs, self.log_times = [], []   # refs with a reflog, and the times in those
 
     def save(self, path):
         def enc(v):
@@ -349,13 +351,13 @@ class Repo:
 
 
 class Builder:
-    def __init__(self, seed, commits=None, plain=False, variant=None, shapes=(), prints=False):
-        """prints: often with settings that change patches and --stat. shapes: any of SHAPES, whatever the variant is. plain: only what every git accepts, one pack or loose (for tests of the harness itself)."""
+    def __init__(self, seed, commits=None, plain=False, variant=None, shapes=(), prints=False, logs=False):
+        """logs: with reflogs (see reflogs.py), which others have now and then. prints: often with settings that change patches and --stat. shapes: any of SHAPES, whatever the variant is. plain: only what every git accepts, one pack or loose (for tests of the harness itself)."""
         rng = self.rng = random.Random(seed)
         named = (variant or "").split(",")   # several shapes at once: "saves,converts"
         if set(named) <= set(SHAPES):
             variant, shapes = None, tuple(shapes) + tuple(named)
-        self.prints = prints
+        self.prints, self.logs, self.seed = prints, logs, seed
         self.odd = 0 if plain else pick(rng, [(5, 0.0), (4, 0.05), (1, 0.3)])
         self.plain = plain
         self.variant, self.shapes = variant, shapes
@@ -1274,8 +1276,11 @@ class Builder:
 
         if variant == "worktree" and not bare:
             self.write_linked(root, gitdir, work)
-        if rng.random() < 0.1:
+        own = random.Random("reflogs %s" % self.seed)   # so that all else is the same with them
+        if rng.random() < 0.1 and not self.logs:
             self.write_reflog(gitdir, refs)
+        elif self.logs or not self.plain and own.random() < 0.15:
+            reflogs.write(own, self, root, gitdir, refs, head)
         self.finish(top, gitdir, variant, git)
 
         # What there is to ask about

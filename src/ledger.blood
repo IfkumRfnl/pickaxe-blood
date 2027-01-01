@@ -22,7 +22,7 @@ pub struct LogAsked { names: Vec<LogName>, max_age: i64, min_age: i64, patterns:
 
 /// One entry: where its parts are in the text of the reflog. `OLD NEW NAME <MAIL> SECONDS +0100<tab>MESSAGE`
 @derive(Copy)
-pub struct LogEntry { from: u64, mail_end: u64, time_end: u64, message: u64, end: u64, time: u64 }
+pub struct LogEntry { from: u64, mail_end: u64, time_from: u64, time_end: u64, message: u64, end: u64, time: u64 }
 
 /// A reflog, read from its end on, as far as somebody has asked. Entry 0 is the newest.
 pub struct Log { name: str, text: Vec<u8>, at: u64, entries: Vec<LogEntry> }
@@ -39,7 +39,9 @@ pub fn read_log_line(d: [u8], from: u64, end: u64) -> Option<LogEntry> fails { H
     if mail >= line.len() || line[mail] != ' ' { return .None }
     let at = mail + 1
     // strtoumax passes over blanks, and takes a sign.
-    if line[at] == '+' || line[at] == '-' || line[at] == ' ' || (line[at] >= 9 && line[at] <= 13) { fail Handoff { why: "a reflog with an odd time" } }
+    while line[at] == ' ' || (line[at] >= 9 && line[at] <= 13 && line[at] != '\n') { at += 1 }
+    if line[at] == '+' || line[at] == '-' { fail Handoff { why: "a reflog with an odd time" } }
+    let time_from = from + at
     let time: u64 = 0
     while line[at] >= '0' && line[at] <= '9' {
         time = time * 10 + (line[at] - '0').to_u64()
@@ -48,7 +50,7 @@ pub fn read_log_line(d: [u8], from: u64, end: u64) -> Option<LogEntry> fails { H
     }
     if time == 0 || at + 6 >= line.len() || line[at] != ' ' || (line[at + 1] != '+' && line[at + 1] != '-') || !line[at + 2..at + 6].all({ c => c >= '0' && c <= '9' }) { return .None }
     if line[at + 6] >= '0' && line[at + 6] <= '9' { fail Handoff { why: "a reflog with an odd time zone" } }
-    .Some(LogEntry { from, mail_end: from + mail, time_end: from + at, message: from + at + (if line[at + 6] == '\t' { 7 } else { 6 }), end, time })
+    .Some(LogEntry { from, mail_end: from + mail, time_from, time_end: from + at, message: from + at + (if line[at + 6] == '\t' { 7 } else { 6 }), end, time })
 }
 
 /// The entry before the last `n`.
@@ -63,13 +65,17 @@ pub fn Log.entry(mut l: Log, n: u64) -> Option<LogEntry> fails { Handoff } {
     if n < l.entries.len() { .Some(l.entries[n]) } else { .None }
 }
 
-/// The commit that an entry has led to.
-@inline
-pub fn Log.id(l: Log, e: LogEntry) -> [u8; 20] {
+priv fn Log.id_at(l: Log, at: u64) -> [u8; 20] {
     let id: Vec<u8> = []
-    let _ = push_unhex_oid(l.text, e.from + 41, mut id)
+    let _ = push_unhex_oid(l.text, at, mut id)
     own_oid(id)
 }
+
+/// What an entry has led to, and what was there before.
+@inline
+pub fn Log.id(l: Log, e: LogEntry) -> [u8; 20] { l.id_at(e.from + 41) }
+@inline
+pub fn Log.old_id(l: Log, e: LogEntry) -> [u8; 20] { l.id_at(e.from) }
 
 /// Whether each worktree has its own ref of this name.
 priv fn is_own_ref(name: str) -> bool {
@@ -162,9 +168,10 @@ const MOMENTS: [str; 5] = ["now", "yesterday", "noon", "midnight", "never"]
 /// The moment that stands in the brackets of `main@{2.days.ago}`, if a ref was somewhere then, and git would have nothing to say about that.
 priv fn Refs.moment(rs: Refs, c: Config, branch: str, text: str, now: i64) -> u64 needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Handoff } {
     let odd = "a date in the name of a reflog"
-    let plain = false
-    for i in 0..text.len() { if text.byte(i) >= '0' && text.byte(i) <= '9' { plain = true } }
-    if !plain && !MOMENTS.any({ m => m == text }) { fail Handoff { why: odd } }
+    let (digits, others) = (false, false)
+    for i in 0..text.len() { let c = text.byte(i); if c >= '0' && c <= '9' { digits = true } else if c != ' ' && c != '+' && c != '-' { others = true } }
+    // A bare number is a moment in the name of a commit when it is large, but the number of an entry for the reflog.
+    if !others || !digits && !MOMENTS.any({ m => m == text }) { fail Handoff { why: odd } }
     // For the name of a commit git reads what stands in the brackets, and for the reflog the last one as well.
     let (at, time) = try { (Ages.read(text, now, c.version)?, Ages.read("$text}", now, c.version)?) } catch { Unclear { .. } => fail Handoff { why: odd } }
     if at != time || at <= 0 { fail Handoff { why: odd } }
@@ -192,9 +199,7 @@ priv fn Refs.moment(rs: Refs, c: Config, branch: str, text: str, now: i64) -> u6
                 if !std.bytes.eq(id, after) { fail Handoff { why: "a reflog has a gap" } }
                 return time.to_u64()
             }
-            let old: Vec<u8> = []
-            let _ = push_unhex_oid(l.text, e.from, mut old)
-            after = own_oid(old)
+            after = l.old_id(e)
             n += 1
         }
     }
@@ -243,6 +248,8 @@ pub struct Ledger {
     reach: u64
     over: bool
     trouble: Option<Handoff>
+    /// Why it goes no further.
+    why: str = ""
     /// The entry for each commit that the walk has given, and the queue's first place for each commit plus one.
     given: Vec<Spot>
     first_at: Vec<u32>
@@ -422,6 +429,6 @@ pub fn Ledger.shown(mut g: Ledger, rs: Refs, x: Spot) -> LogShown needs { std.sy
     let d: [u8] = g.logs[log].text
     LogShown {
         name: g.logs[log].name.clone(), short: g.short[log].clone() ?? "", by: g.marks[m].by, number: x.entry.to_u64(), person: d[e.from + 82..e.mail_end].to_vec(),
-        time: d[e.mail_end + 1..e.time_end].to_vec(), zone: d[e.time_end + 1..e.time_end + 6].to_vec(), message: d[e.message..e.end].to_vec(),
+        time: d[e.time_from..e.time_end].to_vec(), zone: d[e.time_end + 1..e.time_end + 6].to_vec(), message: d[e.message..e.end].to_vec(),
     }
 }

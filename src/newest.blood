@@ -223,6 +223,7 @@ priv fn Newest.go_a_step(mut l: Newest, crew: Option<view Crew>) -> bool needs {
     if std.mem.replace(mut l.ledger, .None) is .Some(g) {
         l.commits.reach = 1
         let more = try g.step(mut l.commits, mut l.walk, l.options, crew)
+        if more is .Err(e) { g.why = e.why.clone() }
         l.ledger = .Some(move g)
         if more is .Ok(yes) { if !yes { l.walked = true }; return true }
         return false
@@ -531,7 +532,7 @@ priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stak
         l.hand_out(crew, most, st.sizes)
         l.window = std.num.min(l.window + l.window / 8 + 1, 256)
     }
-    if l.front.at >= l.queue.len() { return .More }
+    if l.front.at >= l.queue.len() || l.front.state[l.front.at] == TWIN { return .More }
     if painting { l.go_on_painting(crew, st, limits, now); return .More }
     let mine = l.take_job(crew)
     if last { if mine is .Some(j) { if j.at != l.front.at { l.hand = move mine; mine = .None } } }
@@ -906,7 +907,7 @@ priv fn Newest.go_on(
 priv fn Newest.end(
     mut l: Newest, over: bool, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], finder: Finder, shower: Option<Shower>, mut shows: Shows, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
 ) -> Option<u8> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
-    if !over && l.broken { return .None }
+    if !over && l.broken { if l.ledger is .Some(g) { if !g.why.is_empty() { fail Handoff { why: g.why.clone() } } }; return .None }
     // Nothing to show, but git should still get to complain about its options.
     let (none, any) = (l.hits.len() == 0, if l.queue.len() > 0 { l.queue[0] } else { NONE })
     if !q.git_does.is_empty() && none && any == NONE { return .None }

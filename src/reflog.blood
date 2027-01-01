@@ -2,33 +2,17 @@
 /// where git would warn, look at dates or fail, it is a `Handoff`.
 namespace pickaxe
 
-/// What a line in a reflog says: `OLD NEW NAME <MAIL> SECONDS +0100<tab>MESSAGE`.
+/// What a line in a reflog says, see `LogEntry`.
 struct Moved { from: [u8; 20], to: [u8; 20], message: str }
 
 priv fn is_no_id(id: [u8]) -> bool { id.all { b => b == 0 } }
 
-/// The lines of a reflog, the newest first, or nothing when there is none.
+/// The lines of a reflog, the newest first, or nothing when there is none. What is no line of one git passes over.
 priv fn Refs.log_of(rs: Refs, name: str) -> Option<Vec<Moved>> needs { std.sys.Fs } fails { Handoff } {
     let .Some(d) = read_if_there("${if is_per_worktree(name) { rs.git_dir } else { rs.common_dir }}/logs/$name")? else { return .None }
     let out: Vec<Moved> = []
-    let at = d.len()
-    if at > 0 && d[at - 1] != '\n' { fail Handoff { why: "a reflog is damaged" } }
-    while at > 0 {
-        let start = at - 1
-        while start > 0 && d[start - 1] != '\n' { start -= 1 }
-        let line: [u8] = d[start..at - 1]
-        at = start
-        let (from, to): (Vec<u8>, Vec<u8>) = ([], [])
-        let mail = std.bytes.find_byte(line, 0, line.len(), '>')
-        let time = mail + 2
-        let end = time
-        while end < line.len() && line[end] >= '0' && line[end] <= '9' { end += 1 }
-        let good = line.len() > 82 && push_unhex_oid(line, 0, mut from) && line[40] == ' ' && push_unhex_oid(line, 41, mut to) && line[81] == ' '
-            && time < line.len() && line[mail + 1] == ' ' && end > time && line[time] != '0' && end - time < 12 && end + 6 <= line.len() && line[end] == ' ' && (line[end + 1] == '+' || line[end + 1] == '-')
-            && line[end + 2..end + 6].all({ c => c >= '0' && c <= '9' })
-        if !good { fail Handoff { why: "a reflog is damaged" } }
-        out.push(Moved { from: own_oid(from), to: own_oid(to), message: lossy(line[std.num.min(end + 7, line.len())..]) })
-    }
+    let l = Log.new(name, move d)
+    while l.entry(out.len())? is .Some(e) { out.push(Moved { from: l.old_id(e), to: l.id(e), message: lossy(l.text[e.message..e.end - 1]) }) }
     .Some(out)
 }
 
