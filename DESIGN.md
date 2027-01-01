@@ -1186,7 +1186,23 @@ What is different here:
 - **All cores compare ahead,** along the line of first parents from the commit at hand, and find out on the way whether it is a hit. The first megabyte is for one core alone, as most questions are answered after that and waking the others takes as long. After that each stage is as long as all before it.
 - **Only hits are painted,** and they are out as soon as they are known.
 
-TABLE
+Medians of two or three runs in turns on the cloud machine, git 2.98.0, until the last byte and until the first one. "Filters" is a commit-graph with changed-path filters.
+
+| | git | here |
+|---|--:|--:|
+| git, filters, `-L1,20:wt-status.c -Sstruct --oneline` | 186 / 143 ms | 70 / 44 ms |
+| git, filters, `-L1,50:diff.c -Sreturn --oneline -s` | 429 / 129 ms | 177 / 75 ms |
+| git, filters, `-L1,50:diff.c -Sreturn -n1` | 135 / 133 ms | 88 / 79 ms |
+| git, filters, `-L:cmd_log:builtin/log.c -Sif -n3` | 62 / 8 ms | 33 / 5 ms |
+| git, filters, `-L100,200:Makefile -Gtest --oneline` | 448 / 45 ms | 192 / 21 ms |
+| git, no graph, `-L1,50:diff.c -Sreturn -n1` | 945 / 923 ms | 460 / 431 ms |
+| git, no graph, `-L:cmd_log:builtin/log.c -Sif -n3` | 896 / 802 ms | 111 / 7 ms |
+| git, no graph, `-L100,200:Makefile -Gtest --oneline` | 1,338 / 830 ms | 889 / 58 ms |
+| express, no graph, `-L1,40:package.json -S2 --oneline -s` | 71 / 33 ms | 60 / 2.6 ms |
+| a repository of 410 commits, `-L1,60:README.md -Sgit -n1` | 5.8 / 5.7 ms | 3.1 / 2.9 ms |
+| the same, git 2.56.1, `-Sreturn -L:GraphLayer:src/bloom.blood -L1,10:src/bloom.blood --skip=2 -n4` | 6.5 / 6.2 ms | 7.8 / 7.0 ms |
+
+The last one is a loss. In a small repository a few questions about a file that is not old take up to a millisecond longer than git. To hand them over would cost more than that. Several changes that touch a range in the old part of a large file are searched ahead along first parents, and what was compared beyond a merge that sends the lines elsewhere is lost.
 
 ### Files that a program converts
 
@@ -1414,6 +1430,12 @@ Eleven mistakes were planted, one at a time. Eight were found within 75 seconds 
 The scores were compared with git first, without any search: `tools/rename_fuzz.py` makes histories whose files move, are copied and change, and asks git for the pairs with `-M`, `-C` and `-C -C`, at several likenesses and limits. In 4,521 sets with files on both sides no pair was different. Then the searches: `settling.py --copies` for commits of any kind and `following.py` for files that move on branches that are merged again, both with git 2.98, 2.56.1 and 2.46.0, and `limits.py --follow` for the files of real repositories.
 
 Thirteen mistakes were planted, one at a time: a used source preferred, letters given before `-S` had its say, what a file held before the commit forgotten, the index trusted about copies, folders left closed, one name for all commits in git 2.56, the old filter kept under a new name, nothing compared again after a move, the most alike file taken before one that is gone, carriage returns without a look at the attributes, and three in the search among all files. Twelve were found within 50 seconds of asking. For the other one the questions had to become sharper: a copy without the text, of a file that changes in the same commit and keeps it.
+
+### Some lines of a file, compared
+
+`lines.py` builds files that look like programs, whose lines move, come, go and are doubled, on branches that are merged hunk by hunk. Files get other names, come back, become empty, lose their last line break or get carriage returns. It draws ranges that fit these files most of the time, together with other options, and asks git 2.98, 2.56.1 and 2.46.0, and also 2.55, 2.52 and 2.50.1, since what git shows has changed in between. More than half of the questions go to git, most of them because git itself stops at them. It found four faults that are mended: a path that begins with a colon after the file was moved, `-G` with a binary file, a patch that an old git does not get out because it stops at an assertion, and a warning of an old git about `diff.renameLimit`.
+
+Five mistakes were planted, one at a time: a change at the beginning of a range that does not move it, a change that is said never to reach into the lines behind it, ranges of two children that are not joined, lines that went and are kept for a later range, and a change in two ranges shown in one for an old git. Four were found within 1,000 comparisons. The second one came up once in 9,654, so a unit test holds the quick comparison of bytes against the diff now, for 4,000 pairs of files with every range in them, and finds it at once.
 
 ### On a terminal, compared
 
