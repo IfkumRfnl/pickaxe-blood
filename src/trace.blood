@@ -25,7 +25,7 @@ struct Compared { sheet: Sheet, files: Vec<Differs>, came: bool }
 struct Differs { list: Vec<Change>, whole: bool, still: bool }
 
 /// Whether this is enough to say what becomes of these lines.
-priv fn Differs.settles(d: Differs, list: [Span]) -> bool {
+pub fn Differs.settles(d: Differs, list: [Span]) -> bool {
     d.whole || list.all { s => s.to <= d.list[0].b || (d.still && s.from >= d.list[0].b + d.list[0].come) }
 }
 
@@ -199,9 +199,8 @@ priv fn unpacked(list: [Tracer]) -> u64 { let sum: u64 = 0; for x in list { sum 
 priv fn Trace.look(mut t: Trace, st: Store, mut r: Reader, x: Pair, set: u64, near: [Traced]) -> Compared needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     if t.known.remove((x.commit, x.n, set.to_u32())) is .Some(got) { return got }
     let list: Vec<Pair> = [x]
-    // One core does the first few alone, as it takes about as long to wake the others. Then each stage is as long as all before it. To get
-    // at a small object takes about as long as to unpack some thousand bytes.
-    let ahead = if t.spent + t.compared * 8192 < st.sizes.canvas { 1 } else { std.num.min(std.num.max(t.compared, 16), st.sizes.ahead * 4) }
+    // One core does the first few alone, as it takes about as long to wake the others. Then each stage is as long as all before it.
+    let ahead = if t.spent < st.sizes.canvas { 1 } else { std.num.min(std.num.max(t.compared, 16), st.sizes.ahead * 4) }
     if ahead > 1 {
         let c = x.commit.to_u64()
         let n = x.n.to_u64()
@@ -220,7 +219,7 @@ priv fn Trace.look(mut t: Trace, st: Store, mut r: Reader, x: Pair, set: u64, ne
     let busy: u64 = 1
     if list.len() > 1 {
         if t.workers == 0 { t.workers = std.tasks.Tasks.width() }
-        busy = std.num.clamp((t.spent / std.num.max(t.compared, 1) + 8192) * list.len() / std.num.max(st.sizes.canvas / 2, 1), 1, std.num.max(t.workers, 1))
+        busy = std.num.clamp(t.spent / std.num.max(t.compared, 1) * list.len() / std.num.max(st.sizes.canvas / 2, 1), 1, std.num.max(t.workers, 1))
     }
     // Versions of a file are described by others close to them, so neighbours should stay together.
     let share = std.num.clamp(list.len() / (busy * 3), 1, 128)

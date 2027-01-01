@@ -159,31 +159,43 @@ priv fn letters_drawn(mut seed: u64) -> std.bytes.Bytes {
     b
 }
 
-/// What is the same at both ends of two files is told without a diff. A change can slide into that, as in most of these.
-test "ranges: where a range has only moved, comparing bytes says the same as a diff" {
+/// For many files and all ranges in them: how many were asked about, and how many of those needed no diff. Both ways have to say the same.
+priv fn ranges_told_twice(mut all: u64, mut rough: u64) -> bool fails { NeedsGit, Handoff } {
     let h = Hunker.new()
     let seed: u64 = 7
-    let (rough, all): (u64, u64) = (0, 0)
-    let done = try {
-        for _ in 0..4000 {
-            let a = letters_drawn(mut seed)
-            let b = letters_drawn(mut seed)
-            let lines = (b.len() / 2).to_i64()
-            let full = h.changes(a, b, 2098)?
-            for from in 0..lines {
-                for to in from + 1..lines + 1 {
-                    let list = [Span { from, to }]
-                    let d = differs_of(mut h, a, b, list, 0, 2098)?
-                    all += 1
-                    if !d.settles(list) { continue }
-                    if !d.whole { rough += 1 }
-                    let (one, other): (Vec<Change>, Vec<Change>) = ([], [])
-                    let x = trace_spans(list, d.list, .Right, mut one)?
-                    let y = trace_spans(list, full, .Right, mut other)?
-                    assert spans_said(x) == spans_said(y) && one.len() == other.len()
-                }
+    for _ in 0u64..4000 {
+        let a = letters_drawn(mut seed)
+        // The same file with some of its lines replaced by others.
+        let new = letters_drawn(mut seed)
+        let count = a.len() / 2
+        let from = (seed >> 40) % (count + 1)
+        let to = from + (seed >> 50) % (count - from + 1)
+        let b = std.bytes.Bytes.new()
+        b.push_bytes(a.view_of()[0..from * 2])
+        b.push_bytes(new)
+        b.push_bytes(a.view_of()[to * 2..])
+        let lines = b.len() / 2
+        let full = h.changes(a, b, 2098)?
+        for from in 0..lines {
+            for to in from + 1..lines + 1 {
+                let list: Vec<Span> = [Span { from: from.to_i64(), to: to.to_i64() }]
+                let d = differs_of(mut h, a, b, list, 0, 2098)?
+                all += 1
+                if !d.settles(list) { continue }
+                if !d.whole { rough += 1 }
+                let one: Vec<Change> = []
+                let other: Vec<Change> = []
+                let x = trace_spans(list, d.list, .Right, mut one)?
+                let y = trace_spans(list, full, .Right, mut other)?
+                if spans_said(x) != spans_said(y) || one.len() != other.len() { return false }
             }
         }
     }
-    assert done is .Ok(_) && rough * 20 > all
+    true
+}
+
+test "ranges: where a range has only moved, comparing bytes says the same as a diff" {
+    let (all, rough): (u64, u64) = (0, 0)
+    let same = try { ranges_told_twice(mut all, mut rough)? } catch { NeedsGit { .. } => false, Handoff { .. } => false }
+    assert same && rough * 20 > all
 }
