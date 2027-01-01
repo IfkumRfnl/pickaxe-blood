@@ -438,7 +438,8 @@ pub fn Drawing.reach(mut g: Drawing, rows: Rows, i: u64, left: i64) {
 
 /// What a commit looks like in print: `line` is what stands beside it, `text` what follows on its own lines, if `lines`, or else on the
 /// same one. git adds what is missing at the end only if there is something to draw below.
-pub struct Printed { line: std.bytes.Bytes, text: std.bytes.Bytes, lines: bool }
+/// `signature`: what stands between them, each line of it on its own.
+pub struct Printed { line: std.bytes.Bytes, signature: Vec<u8>, text: std.bytes.Bytes, lines: bool }
 
 /// `show_log` in git's log-tree.c, as far as the graph has a say in it. `ends`: each commit has its line end behind it, else there is
 /// one between two.
@@ -451,9 +452,16 @@ pub fn Drawing.show(mut g: Drawing, p: Printed, first: bool, ends: bool, end: u8
     if g.stage == .Padding { g.padding_line(mut out) } else { while !g.next_line(mut out) { out.push_byte('\n') } }
     out.push_bytes(p.line)
     if p.lines { out.push_byte('\n'); let _ = g.next_line(mut out) }
+    let at: u64 = 0
+    while at < p.signature.len() {
+        let to = std.num.min(std.bytes.find_byte(p.signature, at, p.signature.len(), '\n') + 1, p.signature.len())
+        out.push_bytes(p.signature.view_of()[at..to])
+        let _ = g.next_line(mut out)
+        at = to
+    }
     // `graph_show_commit_msg`
     let text: [u8] = p.text
-    let at: u64 = 0
+    at = 0
     while at < text.len() {
         let end = std.bytes.find_byte(text, at, text.len(), '\n')
         // git looks for the end of a line up to a NUL, and prints the rest from there as it is.
@@ -614,9 +622,9 @@ pub fn Trail.has_diff(t: Trail, h: History, c: u32, first_parent: bool) -> bool 
 
 /// Puts what `Printer.bare` and `Painted.print` have written beside the lines of the graph. `cut`: where the text beside the commit
 /// ends. `files`: whether something is shown of the files, and `table` how `--stat` is laid out for so many columns.
-pub fn Trail.weave(mut t: Trail, f: Format, first: bool, text: [u8], cut: u64, mut out: std.bytes.Bytes) {
+pub fn Trail.weave(mut t: Trail, f: Format, first: bool, text: [u8], cut: u64, signature: [u8], mut out: std.bytes.Bytes) {
     let lines = cut < text.len()
-    let p = Printed { line: std.bytes.Bytes.new(), text: std.bytes.Bytes.new(), lines }
+    let p = Printed { line: std.bytes.Bytes.new(), signature: signature.to_vec(), text: std.bytes.Bytes.new(), lines }
     if f.kind is .User { p.text.push_bytes(text) } else { p.line.push_bytes(text[0..cut]); if lines { p.text.push_bytes(text[cut + 1..]) } }
     t.drawing.show(p, first, f.terminator, f.end, f.blank, mut out)
 }

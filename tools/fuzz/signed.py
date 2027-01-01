@@ -4,7 +4,7 @@
     signed.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N]
 
 With gpg there are good signatures, some by a key that nobody knows, by one that has run out or that the user trusts, and some of another
-text. All others are made up: of ssh, of X.509, in no known form, two in one commit, in lines that begin like one, and tags that a merge has
+text. With ssh-keygen there are such of ssh, too. All others are made up: of ssh, of X.509, in no known form, two in one commit, in lines that begin like one, and tags that a merge has
 brought along. The settings name another gpg, one that is not there, or an odd value. Saved differences: compare.py replay, as long as the
 folder with the keys is there.
 """
@@ -22,13 +22,31 @@ from compare import options, run_seeds, summary
 from gen_query import Query
 
 START = 1700000000
-GPG = shutil.which("gpg")
+GPG, SSH = shutil.which("gpg"), shutil.which("ssh-keygen")
 KEYS = ["Ann Bee <ann@example.com>", "Bob <bob@example.com>", "J\u00fcrgen <j@example.org>", "Late <late@example.com>", "Gone <gone@example.com>"]
 PLACES = {}
 
 
 def gpg(home, *args, data=None):
     return subprocess.run([GPG, "--homedir", home, "--batch", "--quiet", "--pinentry-mode", "loopback", "--passphrase", "", *args], input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+
+
+def make_ssh_keys(root):
+    """Three keys: one of somebody with two names, one that counted for a year, and one that no file names."""
+    lines = []
+    for i, who in enumerate(["ann@example.com", "bob with a name@example.com", "gone@example.com"]):
+        path = os.path.join(root, "ssh%d" % i)
+        subprocess.run([SSH, "-q", "-t", "ed25519", "-N", "", "-C", who, "-f", path], check=True)
+        with open(path + ".pub") as f:
+            key = " ".join(f.read().split()[:2])
+        if i < 2:
+            lines += ["%s %s%s\n" % (who.replace(" ", ""), ['namespaces="git" ', 'valid-after="20220101",valid-before="20231115120000" '][i], key)]
+        if i == 0:
+            lines.append("ann@example.org,*@example.net %s\n" % key)
+    PLACES["signers"] = os.path.join(root, "signers")
+    with open(PLACES["signers"], "w") as f:
+        f.write("# who may sign\n" + "".join(lines))
+    PLACES["ssh"] = root
 
 
 def make_keys(root):
@@ -49,7 +67,7 @@ def make_keys(root):
 
 def sign(rng, payload):
     """A signature in the form in which a commit has it, without its name in front."""
-    kind = pick(rng, [(8 if GPG else 0, "good"), (1 if GPG else 0, "other text"), (3, "ssh"), (1, "x509"), (1, "broken"), (0.3, "odd")])
+    kind = pick(rng, [(8 if GPG else 0, "good"), (1 if GPG else 0, "other text"), (5 if SSH else 0, "ssh-keygen"), (3, "ssh"), (1, "x509"), (1, "broken"), (0.3, "odd")])
     if kind in ("good", "other text"):
         data = payload if kind == "good" else payload + b"x"
         who = rng.choice(KEYS)
@@ -58,6 +76,8 @@ def sign(rng, payload):
         if made:
             return made
         kind = "broken"
+    if kind == "ssh-keygen":
+        return subprocess.run([SSH, "-q", "-Y", "sign", "-n", rng.choice(["git"] * 9 + ["file"]), "-f", os.path.join(PLACES["ssh"], "ssh%d" % rng.randrange(3))], input=payload + rng.choice([b""] * 9 + [b"x"]), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
     body = b"\n" + b"U1NIU0lHAAAAAQ" * 4 + b"\n"
     name = {"ssh": b"SSH SIGNATURE", "x509": b"SIGNED MESSAGE", "broken": b"PGP SIGNATURE", "odd": rng.choice([b"NOTHING", b"PGP MESSAGE"])}[kind]
     return b"-----BEGIN " + name + b"-----\n" + body + b"-----END " + name + b"-----\n"
@@ -102,6 +122,8 @@ def build(rng, root, git):
     config = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n" + rng.choice([""] * 4 + ["[log]\n\tshowSignature = true\n", "[log]\n\tshowSignature\n", "[log]\n\tshowSignature = false\n"])
     config += rng.choice([""] * 9 + ["[gpg]\n\tprogram = %s\n" % rng.choice([GPG or "gpg", "gpg", "no-such-gpg", "/no/such/gpg", "false", "echo", "~/gpg"]), "[gpg \"openpgp\"]\n\tprogram = no-such-gpg\n", "[gpg]\n\tformat = %s\n" % rng.choice(["ssh", "openpgp", "x509", "pgp"]),
                                      "[gpg]\n\tminTrustLevel = %s\n" % rng.choice(["fully", "never", "Marginal", "some"]), "[gpg \"ssh\"]\n\tallowedSignersFile = %s\n" % rng.choice(["/dev/null", "/no/such/file"]), "[user]\n\tsigningKey = x\n"])
+    if SSH and rng.random() < 0.4:
+        config += "[gpg \"ssh\"]\n\tallowedSignersFile = %s\n" % PLACES["signers"]
     config += rng.choice([""] * 9 + ["[color \"diff\"]\n\tfrag = blue\n\twhitespace = red bold\n", "[color \"diff\"]\n\tfrag = normal\n", "[core]\n\tfsyncObjectFiles = true\n"])
     for name, text in (("HEAD", "ref: refs/heads/t%d\n" % (count - 1)), ("config", config),
                        ("packed-refs", "# pack-refs with: peeled fully-peeled sorted \n" + "".join(sorted(("%s refs/heads/t%d\n" % (c, i) for i, c in enumerate(commits)), key=lambda x: x[41:-1])))):
@@ -151,11 +173,14 @@ def main():
     o.job = walks.walk_seed
     o.scratch = new_scratch("signed-")
     try:
+        os.makedirs(os.path.join(o.scratch, "keys"))
         if GPG:
             make_keys(os.path.join(o.scratch, "keys"))
+        if SSH:
+            make_ssh_keys(os.path.join(o.scratch, "keys"))
         return summary(o, run_seeds(o))
     finally:
-        if GPG and PLACES:
+        if GPG and "ours" in PLACES:
             subprocess.run(["gpgconf", "--homedir", PLACES["ours"], "--kill", "all"], stderr=subprocess.DEVNULL)
         shutil.rmtree(o.scratch, ignore_errors=True)
 

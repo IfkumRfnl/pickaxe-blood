@@ -1,9 +1,9 @@
 /// What is said of the signature of a commit, by `--show-signature` and by `%G?` and its like: see `show_signature` and `show_mergetag` in
 /// log-tree.c and gpg-interface.c. Of a commit without a signature git says nothing, and so most commits cost nothing here either.
 ///
-/// For a signature of OpenPGP git runs gpg, which takes longer than all the rest. That is done here in the same way, but for the next few
-/// commits at once. For any other signature, a tag that a merge has brought along, or settings that are not usual git is asked for
-/// that text alone, as well a few at a time.
+/// For a signature of OpenPGP git runs gpg, and for one of ssh it runs ssh-keygen two times, which takes longer than all the rest. That is
+/// done here in the same way, but for the next few commits at once. For any other signature, a tag that a merge has brought along, or
+/// settings that are not usual git is asked for that text alone, as well a few at a time.
 namespace pickaxe
 
 pub struct Seal {
@@ -19,7 +19,7 @@ pub struct Seal {
     pub key: Vec<u8>
     pub print: Vec<u8>
     pub primary: Vec<u8>
-    /// What git says on stderr. It asks gpg for the lines and then once more for a format.
+    /// What git says on stderr.
     pub errors: Vec<u8>
 }
 
@@ -36,8 +36,9 @@ pub struct Sealer {
     priv bad: str
     /// The program for OpenPGP; empty when only git knows what to do.
     priv program: str
-    /// Nobody has said whose signatures of ssh count, and git complains.
-    priv unnamed: bool
+    /// The file that says whose signatures of ssh count. Without one git complains, and when only git knows what to do `ssh` is false.
+    priv signers: str
+    priv ssh: bool
     /// Where temporary files go.
     priv folder: str
     priv ready: Vec<([u8; 20], Seal)>
@@ -57,7 +58,7 @@ pub fn is_sealed(raw: [u8], lines: bool) -> bool {
 
 /// `lines` and `fields`: what the format shows of signatures.
 pub fn Sealer.new(c: Config, k: Colours, lines: bool, fields: bool) -> Sealer needs { std.sys.Env } {
-    let s = Sealer { lines, fields, coloured: k.are_on(), good: k.frag.clone(), bad: k.blank.clone(), program: "gpg", unnamed: true, folder: env_or_empty("TMPDIR"), ready: [], step: 1 }
+    let s = Sealer { lines, fields, coloured: k.are_on(), good: k.frag.clone(), bad: k.blank.clone(), program: "gpg", signers: "", ssh: true, folder: env_or_empty("TMPDIR"), ready: [], step: 1 }
     let english = DateLocale.Messages.is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), "", env_or_empty("LANG"), env_or_empty("LANGUAGE"))
     let home = env_or_empty("GNUPGHOME")
     // git reads all of these when it comes to the first signature, and stops at one that it does not know.
@@ -68,11 +69,12 @@ pub fn Sealer.new(c: Config, k: Colours, lines: bool, fields: bool) -> Sealer ne
         if !key.starts_with("gpg.") { continue }
         if key == "gpg.format" { if v != "openpgp" && v != "x509" && v != "ssh" { odd = true } }
         else if key == "gpg.program" || key == "gpg.openpgp.program" { if v.is_empty() || v.starts_with("~") || v.starts_with(":") || v.contains("/") && !v.starts_with("/") { odd = true } else { s.program = v.clone() } }
-        else if key == "gpg.ssh.allowedsignersfile" { s.unnamed = false }
-        else if key != "gpg.ssh.defaultkeycommand" && key != "gpg.ssh.program" && key != "gpg.x509.program" && key != "gpg.ssh.revocationfile" { odd = true }
+        else if key == "gpg.ssh.allowedsignersfile" { s.signers = if v.starts_with("~/") { "${env_or_empty("HOME")}${v[1..]}" } else { v.clone() }; if !s.signers.starts_with("/") { s.ssh = false } }
+        else if key == "gpg.ssh.program" || key == "gpg.ssh.revocationfile" { s.ssh = false }
+        else if key != "gpg.ssh.defaultkeycommand" && key != "gpg.x509.program" { odd = true }
     }
     if s.folder.is_empty() { s.folder = "/tmp" }
-    if odd { s.program = ""; s.unnamed = false }
+    if odd { s.program = ""; s.ssh = false }
     s
 }
 
@@ -115,18 +117,18 @@ priv fn Sealer.paint(s: Sealer, text: [u8], good: bool) -> Vec<u8> {
     out
 }
 
-/// What is to be said of this commit without asking git. Nothing when only git knows.
-priv fn Sealer.look(s: Sealer, raw: [u8]) -> Option<Seal> needs { std.sys.Process, std.sys.Fs } {
+/// What is to be said of this commit without asking git. Nothing when only git knows. `when`: for a signature of ssh, its time.
+priv fn Sealer.look(s: Sealer, raw: [u8], when: str) -> Option<Seal> needs { std.sys.Process, std.sys.Fs } {
     let .Some((payload, signature)) = taken_apart(raw) else { return .None }
-    let out = Seal.none()
     let sort = signature.view_of()
-    if sort.starts_with(b"-----BEGIN SSH SIGNATURE-----") {
-        if !s.unnamed { return .None }
+    let ssh = sort.starts_with(b"-----BEGIN SSH SIGNATURE-----")
+    if ssh && s.ssh && s.signers.is_empty() {
+        let out = Seal.none()
         if s.lines { out.lines = s.paint(b"No signature\n", false) }
         out.errors = b"error: gpg.ssh.allowedSignersFile needs to be configured and exist for ssh signature verification\n".to_vec()
         return .Some(move out)
     }
-    if s.program.is_empty() || !sort.starts_with(b"-----BEGIN PGP SIGNATURE-----") && !sort.starts_with(b"-----BEGIN PGP MESSAGE-----") { return .None }
+    if ssh && (!s.ssh || when.is_empty()) || !ssh && (s.program.is_empty() || !sort.starts_with(b"-----BEGIN PGP SIGNATURE-----") && !sort.starts_with(b"-----BEGIN PGP MESSAGE-----")) { return .None }
     let file = "${s.folder}/.git_vtag_tmp${hex64(checksum(payload, std.perf.now_ns()))[0..12]}"
     let there = try {
         let fd = std.sys.Fs.open(file, .CreateNew)?
@@ -134,7 +136,7 @@ priv fn Sealer.look(s: Sealer, raw: [u8]) -> Option<Seal> needs { std.sys.Proces
         std.sys.Fs.close_quiet(move fd)
         wrote
     } catch { std.sys.IoError { .. } => return .None }
-    let got = if there { s.run(file, payload, move out) } else { Option<Seal>.None }
+    let got = if !there { Option<Seal>.None } else if ssh { s.run_ssh(file, payload, when) } else { s.run(file, payload, Seal.none()) }
     std.sys.Fs.remove(file) ?? ()
     got
 }
@@ -179,8 +181,97 @@ priv fn Sealer.run(s: Sealer, file: str, payload: [u8], move out: Seal) -> Optio
     .Some(move out)
 }
 
+/// One run of ssh-keygen.
+priv fn keygen(what: str, more: [str], file: str, when: str, input: [u8]) -> Result<Said, bool> needs { std.sys.Process } {
+    let cmd = std.sys.command("ssh-keygen")
+    std.sys.arg(mut cmd, "-Y")
+    std.sys.arg(mut cmd, what)
+    for a in more { std.sys.arg(mut cmd, a) }
+    std.sys.arg(mut cmd, "-s")
+    std.sys.arg(mut cmd, file)
+    std.sys.arg(mut cmd, "-Overify-time=$when")
+    hear_all(cmd, input)
+}
+
+/// Finds out who may have signed it, and then asks whether that is so: git's `verify_ssh_signed_buffer`.
+priv fn Sealer.run_ssh(s: Sealer, file: str, payload: [u8], when: str) -> Option<Seal> needs { std.sys.Process } {
+    let .Ok(who) = keygen("find-principals", ["-f", s.signers.clone()], file, when, "") else { return .None }
+    if who.code != 0 && has_text(who.err, b"usage:") { return .None }
+    let (good, found) = (false, false)
+    let last = Said { code: 1, out: std.bytes.Bytes.new(), err: std.bytes.Bytes.new() }
+    if who.code == 0 && who.out.len() > 0 {
+        for line in lossy(who.out).split("\n") {
+            let name: str = if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line.clone() }
+            if name.contains("\u{FFFD}") { return .None }
+            if name.is_empty() { continue }
+            found = true
+            let .Ok(one) = keygen("verify", ["-n", "git", "-f", s.signers.clone(), "-I", name], file, when, payload) else { return .None }
+            last = move one
+            good = last.code == 0 && last.out.view_of().starts_with(b"Good")
+            if good { break }
+        }
+        if !found { return .None }
+    } else {
+        // Nobody is known for it. Whether it fits is said all the same, and it stays a bad one.
+        let .Ok(one) = keygen("check-novalidate", ["-n", "git"], file, when, payload) else { return .None }
+        last = move one
+    }
+    let out = Seal.none()
+    push_tidy(mut out.said, last.out)
+    out.said.push_bytes(who.err)
+    push_tidy(mut out.said, last.err)
+    out.said = pretty_message(out.said).to_vec()
+    let first = out.said.view_of()[0..std.bytes.find_byte(out.said, 0, out.said.len(), '\n')]
+    out.read_ssh(first.to_vec())
+    if s.lines { out.lines = s.paint(out.said, good && out.result == 'G') }
+    if out.result == 'G' && out.trust == "undefined" { out.result = 'U' }
+    .Some(move out)
+}
+
+/// git's `parse_ssh_output`, for the first line.
+pub fn Seal.read_ssh(mut s: Seal, line: [u8]) {
+    s.result = 'B'
+    s.trust = "never"
+    let rest = line
+    if line.starts_with(b"Good \"git\" signature for ") {
+        rest = line[25..]
+        let (at, last) = (0u64, rest.len())
+        while true {
+            at = std.bytes.find(rest, at, rest.len(), b" with ")
+            if at == rest.len() { break }
+            last = at
+            at += 1
+        }
+        if last == rest.len() { return }
+        s.signer = rest[0..last].to_vec()
+        s.trust = "fully"
+        rest = rest[last + 1..]
+    } else if line.starts_with(b"Good \"git\" signature with ") { s.trust = "undefined"; rest = line[21..] } else { return }
+    let key = std.bytes.find(rest, 0, rest.len(), b"key ")
+    if key == rest.len() { return }
+    s.result = 'G'
+    s.key = rest[key + 4..].to_vec()
+    s.print = s.key.clone()
+}
+
+/// git's `strbuf_stripspace`: no blanks at the ends of lines, no empty lines at both ends, and never two in a row.
+priv fn push_tidy(mut out: Vec<u8>, text: [u8]) {
+    let (from, empty, at) = (out.len(), false, 0u64)
+    while at < text.len() {
+        let next = std.num.min(std.bytes.find_byte(text, at, text.len(), '\n') + 1, text.len())
+        let end = pretty_line_end(text, at, next)
+        if end == at { empty = true } else {
+            if empty && out.len() > from { out.push('\n') }
+            empty = false
+            out.push_bytes(text[at..end])
+            out.push('\n')
+        }
+        at = next
+    }
+}
+
 /// git's `parse_gpg_output`. False for what is not done here.
-priv fn Seal.read_status(mut s: Seal, text: [u8]) -> bool {
+pub fn Seal.read_status(mut s: Seal, text: [u8]) -> bool {
     let (seen, at) = (false, 0u64)
     while at < text.len() {
         let end = std.bytes.find_byte(text, at, text.len(), '\n')
@@ -248,21 +339,45 @@ priv fn Sealer.ask(s: Sealer, place: Place, id: [u8]) -> Seal needs { std.sys.Pr
     out
 }
 
+/// git asks gpg for the lines, and then once more for a format, with the same complaints.
+priv fn Sealer.said_again(s: Sealer, move x: Seal) -> Seal { if s.lines && s.fields { let once = x.errors.clone(); x.errors.push_bytes(once) }; x }
+
+/// Signatures of X.509 are checked by gpgsm, and two of those get in each other's way.
+priv fn is_shy(raw: [u8]) -> bool { has_text(raw, b"-----BEGIN SIGNED MESSAGE-----") }
+
+/// When a commit was made, in the local time, as ssh-keygen wants it. Empty when only git knows.
+priv fn time_for_ssh(raw: [u8]) -> str needs { std.sys.Clock } {
+    let from = std.bytes.find(raw, 0, raw.len(), b"\ncommitter ")
+    if from == raw.len() { return "" }
+    let who = pretty_ident(raw[from + 11..std.bytes.find_byte(raw, from + 1, raw.len(), '\n')])
+    if !who.valid || who.date.len() == 0 || who.date == b"0" { return "" }
+    let out = std.bytes.Bytes.new()
+    try { DateMode.parse(b"format-local:%Y%m%d%H%M%S")?.push(mut out, who.date, who.zone, 0)?; lossy(out) } catch { _ => "" }
+}
+
 /// The signature of the first of these commits. Some of those behind it are looked into as well: with more and more cores, as long as
 /// somebody goes on to read.
-pub fn Sealer.take(mut s: Sealer, place: Place, st: Store, h: History, hits: [u32], cores: u64) -> Seal needs { std.sys.Process, std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+pub fn Sealer.take(mut s: Sealer, place: Place, st: Store, h: History, hits: [u32], cores: u64) -> Seal needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     let me = own_oid(h.commits.id(hits[0].to_u64()))
     if s.ready.find_index({ x => std.bytes.eq(x.0, me) }) is .Some(i) { let (_, seal) = s.ready.remove(i) ?? (me, Seal.none()); return move seal }
     s.ready.clear()
     let ids: Vec<u8> = []
     let raws: Vec<Vec<u8>> = []
+    let whens: Vec<str> = []
     let r = Reader.new(st.sizes.reader(1_000_000))
     for c in hits[0..std.num.min(hits.len(), s.step * 8)] {
         let id = h.commits.id(c.to_u64())
         let slot = r.load_oid(st, id)?
-        if is_sealed(r.data[slot], s.lines) { ids.push_bytes(id); raws.push(r.data[slot].clone()) }
+        let shy = false
+        if is_sealed(r.data[slot], s.lines) {
+            shy = is_shy(r.data[slot])
+            if shy && raws.len() > 0 { break }
+            ids.push_bytes(id)
+            raws.push(r.data[slot].clone())
+            whens.push(if s.signers.is_empty() { "" } else { time_for_ssh(r.data[slot]) })
+        }
         r.tidy()
-        if raws.len() == s.step { break }
+        if shy || raws.len() == s.step { break }
     }
     let n = raws.len()
     let few = std.num.min(n, cores)
@@ -273,7 +388,7 @@ pub fn Sealer.take(mut s: Sealer, place: Place, st: Store, h: History, hits: [u3
         while true {
             let i = next.fetch_add(1, .Relaxed)
             if i >= n { break }
-            out.push((i, match view.look(raws[i]) { .Some(x) => .Ok(move x), .None => try view.ask(place, ids.view_of()[i * 20..i * 20 + 20]) }))
+            out.push((i, match view.look(raws[i], whens[i]) { .Some(x) => .Ok(view.said_again(move x)), .None => try view.ask(place, ids.view_of()[i * 20..i * 20 + 20]) }))
         }
         out
     }

@@ -1046,10 +1046,10 @@ pub fn Printer.commit(mut p: Printer, f: Format, c: Commit, people: Mailmap, dif
 }
 
 /// The same with nothing around it, for a graph, which draws its lines on the left of each line. Answers where the text ends that stands
-/// beside the commit itself, if there is more to come below, or `out.len()`.
+/// beside the commit itself, if there is more to come below, or `out.len()`. What is said of the signature comes between, and is left out.
 pub fn Printer.bare(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut out: std.bytes.Bytes) -> u64 needs { std.sys.Clock } fails { NeedsGit } {
-    if f.kind is .User { pretty_push_signature(mut out, f, c); p.user(f, c, people, mut out)?; return out.len() }
-    p.named(f, c, people, mut out)?
+    if f.kind is .User { p.user(f, c, people, mut out)?; return out.len() }
+    p.named(f, Commit { seals: [], ..c }, people, mut out)?
     if f.kind is .Oneline { out.len() } else { std.bytes.find_byte(out, 0, out.len(), '\n') }
 }
 
