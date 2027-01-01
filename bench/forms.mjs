@@ -199,7 +199,7 @@ for (const dir of argv.map((d) => path.resolve(d))) {
     // Whoever takes three times as long has lost, and need not be waited for.
     const limit = Math.max(slowest * 3, 400);
     for (const s of other ? states : [""]) await run(rival, s, limit);
-    if (!other && answer.startsWith("128 ")) { stopped.add(label); record.push({ repo: name, form: label, stops: true }); continue; }
+    if (!other && answer?.startsWith("128 ")) { stopped.add(label); record.push({ repo: name, form: label, stops: true }); continue; }
     const key = (s) => (other ? `other${s}` : "git");
     const close = (s) => times["ours" + s].all[0] > times[key(s)].all[0] * 0.9 || times["ours" + s].first[0] > times[key(s)].first[0] * 0.9;
     if (states.some(close)) for (let k = 1; k < rounds; k++) {

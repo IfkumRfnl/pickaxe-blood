@@ -137,3 +137,20 @@ test "@{u}: what a refspec makes of a branch" {
     // Those that leave out, and those of old, are for git.
     for odd in ["^refs/heads/x", "main:main", "refs/heads/*:refs/remotes/o/x", "refs/heads/*"] { assert (try mapped(odd, "refs/heads/main")) is .Err(_) }
 }
+
+test "ids: 40 digits in either case, and nothing else" {
+    let text: [u8] = b"x0123456789abcdefABCDEF00112233445566778899y"
+    let out: Vec<u8> = [7]
+    assert push_unhex_oid(text, 1, mut out) && out.len() == 21 && out[0] == 7 && out[1] == 0x01 && out[8] == 0xEF && out[9] == 0xAB && out[20] == 0x88
+    // Too little is left, or nothing at all.
+    assert !push_unhex_oid(text, 4, mut out) && !push_unhex_oid(text, std.u64.MAX - 3, mut out) && !push_unhex_oid(text[0..39], 0, mut out)
+    // Whatever is no digit is found at every place.
+    for i in 0u64..40 {
+        for c in 0u64..256 {
+            let d = text[1..41].to_vec()
+            d[i] = c.to_u8()
+            let fine = (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102)
+            assert push_unhex_oid(d, 0, mut out) == fine
+        }
+    }
+}

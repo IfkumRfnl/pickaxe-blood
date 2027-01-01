@@ -31,16 +31,29 @@ pub fn hex_digit(c: u8) -> u8 {
     else { 255 }
 }
 
-/// Reads 40 hex digits at `at` onto the end of `out`; false when they are not all hex.
+/// What each letter is worth as a hex digit, and 255 if it is none.
+const DIGITS: [u8; 256] = all_hex_digits()
+
+fn all_hex_digits() -> [u8; 256] {
+    let t: [u8; 256] = [255; 256]
+    for c in 0u64..256 { t[c] = hex_digit(c.to_u8()) }
+    t
+}
+
+/// Reads 40 hex digits at `at` onto the end of `out`; false when they are not all hex. Every commit has two or more of them, so they are looked up
+/// in a table, and only at the end it is asked whether all were fine.
 pub fn push_unhex_oid(text: [u8], at: u64, mut out: Vec<u8>) -> bool {
-    if at + 40 > text.len() { return false }
-    let start = out.len()
+    if text.len() < 40 || at > text.len() - 40 { return false }
+    let d = text[at..at + 40]
+    let id: [u8; 20] = [0; 20]
+    let seen: u8 = 0
     for i in 0u64..20 {
-        let hi = hex_digit(text[at + i * 2])
-        let lo = hex_digit(text[at + i * 2 + 1])
-        if hi > 15 || lo > 15 { out.truncate(start); return false }
-        out.push(hi * 16 + lo)
+        let (hi, lo) = (DIGITS[d[i * 2].to_u64()], DIGITS[d[i * 2 + 1].to_u64()])
+        seen |= hi | lo
+        id[i] = (hi & 15) << 4 | (lo & 15)
     }
+    if seen > 15 { return false }
+    out.push_bytes(id)
     true
 }
 
