@@ -361,24 +361,22 @@ pub fn Ear.listen(mut e: Ear, c: u32, raw: [u8]) {
 /// What it costs to find a commit and to unpack it, beside its few bytes.
 pub const MESSAGE: u64 = 1_500
 
-/// To hear so many commits is worth waking other cores for.
-const MANY_MESSAGES: u64 = 512
-
-/// What one core may unpack for commits before others are woken to help, and the fewest to wake them for.
-pub const ALONE: u64 = 1_500_000
-pub const A_FEW_MESSAGES: u64 = 48
+/// For fewer messages than these nobody is woken, however long each of them takes.
+priv const A_FEW: u64 = 48
 
 /// Whether others should help with so many messages. That is so for a few already where commits are kept as changes to other ones, one behind
 /// the other: in git's own repository it takes 50 microseconds to unpack one.
-pub fn Ear.needs_help(e: Ear, n: u64) -> bool { n >= A_FEW_MESSAGES && e.alone > 0 && n * (e.reader.work / e.alone) >= ALONE }
+pub fn Ear.needs_help(e: Ear, n: u64, sizes: Sizes) -> bool { n >= a_few(sizes) && e.alone > 0 && n * (e.reader.work / e.alone) >= sizes.unaided }
+
+pub fn a_few(sizes: Sizes) -> u64 { std.num.min(A_FEW, sizes.messages) }
 
 /// Hears these commits, whose ids are in `ids`: with the crew, if somebody helps in it, else on so many cores, or alone.
 pub fn Ear.hear(mut e: Ear, st: Store, list: [u32], ids: [u8], cores: u64, crew: Option<view Crew>, helpers: u64) needs { std.sys.Fs, std.tasks.Tasks } {
     let n = list.len()
     let before = e.reader.work
     let out: Vec<u8> = []
-    if crew is .Some(c) { if helpers > 0 && n >= MANY_MESSAGES / 4 { out = e.hear_with(st, c, ids, helpers) } }
-    else if cores > 1 && (n >= MANY_MESSAGES || e.needs_help(n)) && !e.sieve.foreign {
+    if crew is .Some(c) { if helpers > 0 && n >= st.sizes.messages / 4 { out = e.hear_with(st, c, ids, helpers) } }
+    else if cores > 1 && (n >= st.sizes.messages || e.needs_help(n, st.sizes)) && !e.sieve.foreign {
         let sieve = e.sieve
         let parts: Vec<Vec<u8>> = std.tasks.run_workers(cores) { w =>
             let (x, r, part) = (sieve.scratch(), Reader.new(st.sizes.reader(1_000_000)), Vec.new<u8>())
@@ -475,7 +473,7 @@ pub fn Sieve.ask(s: Sieve, ids: [u8]) -> Vec<bool> needs { std.sys.Process } fai
 
 /// Those of these commits that count, in the same order. git gets to every one of them, so none may be missing.
 pub fn Sieve.choose(s: Sieve, st: Store, h: History, list: [u32], workers: u64) -> Vec<u32> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
-    let few = if list.len() < MANY_MESSAGES || s.foreign { 1 } else { workers }
+    let few = if list.len() < st.sizes.messages || s.foreign { 1 } else { workers }
     let parts: Vec<Vec<u8>> = std.tasks.run_workers(few) { w =>
         let ids: Vec<u8> = []
         for c in list[list.len() * w / few..list.len() * (w + 1) / few] { ids.push_bytes(h.commits.id(c.to_u64())) }

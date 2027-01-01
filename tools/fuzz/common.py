@@ -99,6 +99,9 @@ SETTINGS = {
     # How long the commit in front may be with a helper before it is settled twice, and how many helpers there are.
     "PICKAXE_PATIENCE": _some("1", "50000"),
     # Without this the other ways would hardly ever get their turn in a small history.
+    "PICKAXE_MESSAGES": [(3, None), (2, "1"), (2, "5"), (1, "40")],
+    "PICKAXE_UNREAD": [(2, None), (3, "1"), (3, "4"), (2, "20")],
+    "PICKAXE_UNAIDED": [(3, None), (3, "1"), (2, "3000")],
     "PICKAXE_STRETCH": [(2, None), (4, "1"), (2, "3000"), (2, "30000")],
     "BLOOD_THREADS": [(6, None), (1, "2"), (1, "9")],
     # From which size of the packs on a search for all hits looks at the newest first, and what is worth a git of its own.

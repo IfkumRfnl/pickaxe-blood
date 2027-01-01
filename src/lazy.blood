@@ -709,7 +709,7 @@ pub fn LazyCommits.hear(mut s: LazyCommits, list: [u32], crew: Option<view Crew>
     let open = [c for c in list if ear.heard(c) == UNHEARD]
     let ids: Vec<u8> = Vec.with_capacity(open.len() * 20)
     for c in open { ids.push_bytes(s.id(c.to_u64())) }
-    if crew is .None && s.scouts.len() == 1 && ear.needs_help(open.len()) { s.hire(std.tasks.Tasks.width()) }
+    if crew is .None && s.scouts.len() == 1 && ear.needs_help(open.len(), s.st.sizes) { s.hire(std.tasks.Tasks.width()) }
     ear.hear(s.st, open, ids, s.scouts.len(), crew, s.helpers)
     s.ear = .Some(move ear)
 }
