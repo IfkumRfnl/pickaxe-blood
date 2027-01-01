@@ -36,13 +36,34 @@ PERL = [b"\\bfix\\b", b"fix.*the", b"^fix", b"fix$", b"(fix|bug)(es)?\\b", b"\\d
         b"M.ll", b"M..ll", b"M\\wll", b"^.$", b"^\\s*$", b"fix.*?the", b"fix++ ", b"fix(?=es)", b"(?<!F)IX", b"(f)ix.*\\1", b"\\Kfix", b"[a", b"(fix", b"*x", b"fix\\", b"\\p{Lu}IX", b"f{2,1}", b"fix\\r", b"fix.$", b"\\Afix\\z", b"fix\\Z", b"\\t", b"k.m", b"fix|", b"^author", b"(a|b)*c$", b"(\\w+\\s?)*;$", b"\\x66ix",
         b"(?:a|ab)(?:c|bcd)", b"\\$5", b"(?s)fix.", b"[\\w.-]+@", b"the\\b.+\\bfix", b"^.", b"^\\w", b"(a|b)*", b"(a|b)*$", b"(\\w+ ?)+$", b"(?:ab)+;"]
 PERL_PEOPLE = [b"^Ann\\b", b"@example\\.(com|org)>$", b"(?i)ANN", b"\\w+@example", b"^[^<]+<", b"bot\\[bot\\]", b"J.rgen", b"J\\wrgen", b"^Bob|Kim", b"\\d+", b"Anna?\\s", b"k\\.m|isa", b"(?=Ann)", b"^<", b">.", b"(Ann|Bob", b"^.", b"^[^ ]+ ?"]
+# What people ask for and write: words and their forms, a few digits, something optional in front. In such patterns machine code of the
+# library has lost matches, and git with it.
+FORMS = [[b"added", b"add", b"adds"], [b"fixes", b"fix", b"fixed"], [b"closes", b"close", b"closed"], [b"tests", b"test", b"testing"], [b"config", b"conf"], [b"imports", b"import"], [b"docs", b"doc"], [b"Reverts", b"Revert"], [b"GH-", b"#"]]
+PARTS = [b"helper", b"she", b"user", b"reuse", b"v2.00", b"1.20", b"release", b"#12", b"#1234", b"GH-12", b"12", b"200", b"at", b"cat", b"a", b"port", b"backport", b"x.py", b"api", b"-10"]
+KINDS = [b".", b"\\w", b"\\d", b"\\S", b"[a-z]", b"[0-9]", b"[^ ]", b"[a-z0-9]"]
+
+
+def everyday_pattern(rng):
+    """`(added|add).*[a-z]+`, `-?\\d+0`, `s?he\\w{2}` and their like."""
+    few = rng.sample(rng.choice(FORMS), 2)
+    first, text = rng.choice([(b"(" + b"|".join(few) + b")", rng.choice([b"", b"", b"", b" "]))] * 3 + [(rng.choice(KINDS) + rng.choice([b"*", b"+", b"?", b"{2}"]), rng.choice([b"", b" ", b"-"])), (b"-?", b""), (b"v?", b""), (b"", b""), (b"s?", b"he"),
+                              (b"(re)?", b"us"), (b"(back)?", b"port"), (b"c?", b"at"), (b"(GH-|#)", b""), (b"#?", b""), (b"", rng.choice(PARTS).replace(b".", b"\\."))])
+    then = rng.choice(KINDS) + rng.choice([b"*", b"*", b"+", b"+", b"*?", b"{2}", b"{2,}", b"{1,3}", b"{0,2}", b""])
+    last = rng.choice([b"", rng.choice(KINDS) + rng.choice([b"", b"", b"+", b"*", b"{2}"]), rng.choice([b"0", b"s", b"e", b"d", b"t"]), b" " + rng.choice(KINDS)])
+    return first + text + then + last
+
+
+def everyday_line(rng):
+    return rng.choice([b" ", b" ", b" ", b": ", b""]).join(rng.choice([rng.choice(rng.choice(FORMS)), rng.choice(PARTS)]) for _ in range(rng.choice([1, 1, 2, 2, 3, 5])))
+
+
 START = 1700000000
 
 
 def message(rng):
     if rng.random() < 0.05:
         return rng.choice([b"", b"\n", b"\n\n", b"x", b"fix"])
-    lines = [b" ".join(rng.choice(WORDS) for _ in range(rng.randint(1, 6)))]
+    lines = [everyday_line(rng) if rng.random() < 0.4 else b" ".join(rng.choice(WORDS) for _ in range(rng.randint(1, 6)))]
     if rng.random() < 0.03:
         lines.append(rng.choice([b"ab" * 900, b"ab" * 700, b"some words and more of them " * 15, b"a b " * 200 + b"c"]))
     for _ in range(rng.choice([0, 0, 1, 2, 5])):
@@ -130,6 +151,8 @@ def pattern(rng, people, perl=False):
         some = [who, who.split(b" <")[0], who.rpartition(b"<")[2].rstrip(b">"), who[:4], b"^" + who[:3], b"example.com>$", b"@example", b"bot[bot]", b"[Bb]ob", b"^Ann.*org", b"Anna", b"Robert", b"Two Blanks", b"^$", b"", b"\\(Ann\\|Bob\\)", b"(Ann|Bob)", b"nobody at all", b"anna@example.com\nzz", b"Bob\nKim", b"[[:alpha:]]nna\\|\xc3\xbc", b">$", b"^<", b"ANN", b"kim", b"isa"]
     else:
         w = rng.choice(WORDS)
+        if perl and rng.random() < 0.5:
+            return everyday_pattern(rng)
         if perl:
             return rng.choice(PERL + [b"\\b" + w + b"\\b", w + b"$", b"(?i)" + w, b"^" + w + b".*", w + b"\\s", w + b"|bug"])
         some = [w, w, w, w[:2], b"^" + w, w + b"$", b"^fix", b"fix.*the", b"fix\\|bug", b"fix|bug", b"fi\\+x", b"fi+x", b"\\bfix\\b", b"\\<fix", b"^$", b"", b"bug(ui)", b"a.b", b"a\\*b", b"[[:upper:]]IX", b"Ann Bee", b"^author", b"fix{1,2}", b"fix\\{1,2\\}", b"*x", b"\\(fix", b"(fix", b"[", b"x\ny", b"fix\nzz", b"the\nBob", b"\\d", b".", b"M.ll", b"M..ll", b"anna@example.com"]

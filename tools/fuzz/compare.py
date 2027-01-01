@@ -47,7 +47,7 @@ import orders
 import pairs
 import prints
 import reflogs
-from common import LAYOUTS, SETTINGS, Result, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run, run_program
+from common import HANDED, LAYOUTS, SETTINGS, Result, Settings, base_env, files_below, find_git, new_scratch, put_files, quote_all, run, run_program
 
 TIMEOUT = 30
 
@@ -132,7 +132,7 @@ def difference(want, got, compare_stderr=True):
     """What kind of difference there is, None when equal. got may be a hand-over, which is not one."""
     if got.handed is not None:
         # The caller would now see git's output after ours: nothing may have been printed.
-        return "output before hand-over" if got.out else None
+        return "output before hand-over" if got.out and (got.err or not got.out.startswith(HANDED)) else None
     if got.code is None:
         return "timeout"
     if got.code < 0 and got.code != want.code:

@@ -164,6 +164,8 @@ pub fn Style.shows_finds(s: Style) -> bool { s.colours.are_on() && !(s.kind is .
 
 /// Whether it is known what a character is in this locale.
 pub fn Style.know_letters(mut s: Style, sure: bool, readings: PerlReadings) { if std.mem.take(mut s.finds) is .Some(f) { f.know_letters(sure, readings); s.finds = .Some(move f) } }
+/// The same for `Finds.know_faults`.
+pub fn Style.know_faults(mut s: Style, faults: u32) { if std.mem.take(mut s.finds) is .Some(f) { f.know_faults(faults); s.finds = .Some(move f) } }
 
 /// Whether names count as the mailmap has them, and whether notes are shown, which `--grep` searches as well then.
 pub fn Style.maps_people(s: Style) -> bool { s.mailmap }

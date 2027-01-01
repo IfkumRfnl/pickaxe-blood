@@ -1,7 +1,10 @@
 /// A pattern of Perl, and what git's library says of a line: see `compile_pcre2_pattern` and `pcre2match` in grep.c.
 ///
-/// Nobody can see which library that is, how it was built, or whether the locale with a name for UTF-8 is there. A line of ASCII without a
-/// carriage return means the same to all of them. Any other is matched in each way that is possible, and only what they all say counts.
+/// Nobody can see which library that is, how it was built, or whether the locale with a name for UTF-8 is there. What a line of ASCII without
+/// a carriage return means does not depend on that. Any other is matched in each way that is possible, and only what they all say counts.
+///
+/// But many of them do not find everything that is there, whatever the line: some patterns lose a match on the way to machine code. Git has
+/// been asked whether its library is one of these (perl_faults.blood). If so, a match of a pattern that may be hit is `Unsure`, too.
 ///
 /// The library also gives up. It counts its steps, and translated to machine code it has 32 KB for what it may have to come back to. Then
 /// git stops, in the middle of its answer. So for a line that could be too much for it the answer is `Unsure` as well, and git is asked.
@@ -30,6 +33,9 @@ pub struct PerlPattern {
     priv kelvin: bool
     priv near_end: bool
     priv slips: bool
+    /// The mistakes of the library that may hit this pattern, and those that it makes, see perl_faults.blood.
+    priv risks: u32
+    pub faults: u32
     /// A line without one of these needs only `plain`.
     priv odd: std.bytes.ByteSet
     priv plain: PerlProgram
@@ -70,7 +76,7 @@ pub fn PerlPattern.new(text: [u8], fold: bool, readings: PerlReadings, cells: u6
     let odd = std.bytes.ByteSet.range(128, 255)
     if x.lines { odd = odd.union(std.bytes.ByteSet.range(11, 13)) }
     let (rate, base) = perl_room(x.p.tree, root)
-    let out = PerlPattern { text: text.to_vec(), fold, whole_fold, readings, wide, lines: x.lines, kelvin: x.kelvin, near_end: x.near_end, slips: x.slips, odd, plain: move plain, safe: 0, routes: 0, words: 0, runs: 0, rate, base, cells }
+    let out = PerlPattern { text: text.to_vec(), fold, whole_fold, readings, wide, lines: x.lines, kelvin: x.kelvin, near_end: x.near_end, slips: x.slips, risks: x.course.risks, faults: ALL_FAULTS, odd, plain: move plain, safe: 0, routes: 0, words: 0, runs: 0, rate, base, cells }
     if base > PERL_ROOM { rx_refuse("a pattern that expands too much")? }
     if rate > 0 { out.safe = std.num.min(out.plain.longest_safe(), (PERL_ROOM - base) / rate) } else { out.find_routes() }
     // In all ways or not at all.
@@ -235,8 +241,13 @@ pub fn PerlPattern.gets_through(p: PerlPattern, mut x: PerlScratch, line: [u8]) 
 
 /// Whether a line that it gets through has a match.
 pub fn PerlPattern.matches(p: PerlPattern, mut x: PerlScratch, line: [u8]) -> RegexVerdict {
-    if p.is_odd(line) { p.settle(mut x, line) } else { p.plain.re.matches(mut x.plain, line) }
+    let v = if p.is_odd(line) { p.settle(mut x, line) } else { p.plain.re.matches(mut x.plain, line) }
+    if v == .Yes && p.may_be_lost() { .Unsure } else { v }
 }
+
+/// Whether git may pass over a match of this pattern.
+@inline
+fn PerlPattern.may_be_lost(p: PerlPattern) -> bool { p.risks & p.faults != 0 }
 
 priv fn has_text(line: [u8], text: [u8]) -> bool { std.bytes.find(line, 0, line.len(), text) < line.len() }
 
@@ -311,6 +322,7 @@ pub fn PerlPattern.find(p: PerlPattern, line: [u8], from: u64, goes_on: bool) ->
         if one.verdict == .Unsure || k > 0 && one != found { return unsure }
         found = one
     }
+    if found.verdict == .Yes && p.may_be_lost() { return unsure }
     RegexMatch { verdict: found.verdict, start: from + found.start, end: from + found.end }
 }
 

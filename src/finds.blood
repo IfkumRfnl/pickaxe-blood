@@ -70,6 +70,9 @@ pub fn Finds.know_letters(mut m: Finds, sure: bool, readings: PerlReadings) {
     for p in mut m.patterns { p.pattern.readings = readings }
 }
 
+/// Takes in which mistakes git's library for patterns of Perl makes.
+pub fn Finds.know_faults(mut m: Finds, faults: u32) { for p in mut m.patterns { p.pattern.faults = faults } }
+
 /// Appends a line, or a part of one that git looks at on its own.
 pub fn Finds.push(m: Finds, mut out: std.bytes.Bytes, line: [u8], field: Field, k: Colours) fails { NeedsGit } {
     if m.texts.any({ t => t.field == field }) && line.any({ c => c >= 128 }) {

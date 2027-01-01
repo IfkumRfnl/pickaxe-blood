@@ -1,8 +1,10 @@
 """Shared helpers of the fuzz harness: running a command, quoting it, weighted choice, a clean environment."""
 import ctypes
 import os
+import pty
 import re
 import resource
+import select
 import shutil
 import signal
 import stat
@@ -220,7 +222,7 @@ class Result:
         """Why the program would have run git instead, or None when it answered by itself."""
         if self.code != HANDED_CODE:
             return None
-        for line in self.err.split(b"\n"):
+        for line in (self.err or self.out).split(b"\n"):
             if line.startswith(HANDED):
                 return line[len(HANDED):].decode("latin-1")
         return None
@@ -265,7 +267,10 @@ def memory_file(name):
 
 
 def run(argv, env, cwd, timeout=30, full_disk=False, obey_modes=False):
-    """Runs to the end. code is None when it did not finish in time, negative when a signal ended it."""
+    """Runs to the end. code is None when it did not finish in time, negative when a signal ended it. With FUZZ_STREAMS among the variables
+    its stdout and stderr are one, so what it says on both stands in `out` in the order in which it came."""
+    if "FUZZ_STREAMS" in env:
+        return _run_joined(argv, env, cwd, timeout, env["FUZZ_STREAMS"])
     if full_disk or obey_modes:
         return finish(start(argv, env, cwd, full_disk, obey_modes), timeout)
     return _run_fast(argv, env, cwd, timeout)
@@ -295,6 +300,45 @@ def finish(p, timeout=30):
         os.killpg(p.pid, signal.SIGKILL)
         out, err = p.communicate()
         return Result(None, out, err)
+
+
+STREAMS = ("pipe", "pipe", "pipe", "file", "terminal", "pager")
+
+
+def _run_joined(argv, env, cwd, timeout, how):
+    """`pipe`, `file`: that is both. `terminal`, `pager`: both are a terminal, without a pager and with one."""
+    code = lambda p: None if late else p.returncode
+    late = False
+    if how == "file":
+        with tempfile.TemporaryFile() as f:
+            p = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=f, stderr=f, process_group=0)
+            try:
+                p.wait(timeout)
+            except subprocess.TimeoutExpired:
+                late = True
+                os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+            return Result(code(p), _contents(f.fileno()), b"")
+    ours, theirs = os.pipe() if how == "pipe" else pty.openpty()
+    env = {**env, "GIT_PAGER": "cat" if how == "terminal" else "cat -"}
+    p = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.DEVNULL, stdout=theirs, stderr=theirs, start_new_session=True)
+    os.close(theirs)
+    parts, end = [], time.monotonic() + timeout
+    while True:
+        if not select.select([ours], [], [], max(0, end - time.monotonic()))[0]:
+            late = True
+            os.killpg(p.pid, signal.SIGKILL)
+            break
+        try:
+            part = os.read(ours, 1 << 16)
+        except OSError:   # the end of a terminal
+            break
+        if not part:
+            break
+        parts.append(part)
+    os.close(ours)
+    p.wait()
+    return Result(code(p), b"".join(parts), b"")
 
 
 def side_job(argv, env, cwd, stdin=b"", timeout=5):

@@ -80,16 +80,37 @@ pub fn say_why(why: str) -> u8 needs { std.sys.Stdio } {
     125
 }
 
+/// Whether stdout and stderr lead to the same place. Into a file git writes only when it has a lot, and so a complaint that it has before it
+/// starts any program stands somewhere in the middle of a hit. That is the one about signatures of ssh when nobody's count.
+priv fn shares_stderr(config: Config) -> bool needs { std.sys.Fs } fails { Handoff } {
+    if std.os.target() is .Windows { return false }
+    let ids: Vec<std.sys.FileId> = []
+    let file = false
+    for path in ["/dev/fd/1", "/dev/fd/2"] {
+        let s = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } catch { std.sys.IoError { .. } => return false }
+        let .Some(id) = s.file_id() else { return false }
+        ids.push(id)
+        file = s.kind is .File
+    }
+    if ids[0] != ids[1] { return false }
+    if file && config.get("gpg.ssh.allowedsignersfile") is .None { fail Handoff { why: "a file gets what git says about signatures as well" } }
+    true
+}
+
 /// Some output is out already when git has to take over: git starts from the beginning, and what
 /// has been printed is left out of what it says.
-priv fn run_git_from(args: [str], sent: u64, sum: u64, complained: u64, screen: Option<view Screen>) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+priv fn run_git_from(args: [str], sink: Sink, screen: Option<view Screen>) -> u8 needs { std.sys.Process, std.sys.Stdio } {
     let vars: Option<Vec<str>> = .None
+    // A pager gets both streams of git, and in the order in which it writes. So does whoever reads both.
+    let joined = sink.joined
+    let warning = ""
     if screen is .Some(s) {
         vars = s.vars_for_git()
-        // A pager gets both streams of git, and in the order in which it writes.
-        if s.joins_errors() is .Some(warning) { if git_from(args, sent, sum, 0, vars, warning, true) is .Some(code) { return code } }
+        joined = false
+        if s.joins_errors() is .Some(text) { joined = true; warning = text }
     }
-    if git_from(args, sent, sum, complained, vars, "", false) is .Some(code) { return code }
+    if joined { if git_from(args, sink.sent, sink.sum, 0, vars, warning, true) is .Some(code) { return code } }
+    if git_from(args, sink.sent, sink.sum, sink.complained, vars, "", false) is .Some(code) { return code }
     std.sys.Stdio.eprintln("pickaxe: stopped halfway: the repository changed during the search")
     128
 }
@@ -209,7 +230,9 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
     if std.sys.Env.var("GIT_EXTERNAL_DIFF") is .Some(_) { shape.more.programs = true }
     let q = Query.parse(args[i..], mut style, move shape)?
     if style.finds is .Some(_) { style.know_letters(match head_locale().0 { .Unknown => false, .Mac => is_utf8_or_bytes(locale_name()), _ => true }, perl_readings()) }
-    if screen is .Some(s) { if style.checks_signatures() { sink.joined = s.joins_errors() is .Some(_); sink.bare = s.is_bare() } }
+    if style.checks_signatures() {
+        if screen is .Some(s) { sink.joined = s.joins_errors() is .Some(_); sink.bare = s.is_bare() } else { sink.joined = shares_stderr(config)? }
+    }
     q.settle_order()?
     if config.get("core.fsyncobjectfiles") is .Some(_) {
         let english = DateLocale.Messages.is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), "", env_or_empty("LANG"), env_or_empty("LANGUAGE"))
@@ -246,7 +269,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
         let r = Reader.new(sizes.reader(16_000_000))
         watch.lap("packs")
         let question = Question.read(mut q, place, st, mut r)?
-        question.listen(q, style, place, st, mut r)?
+        question.listen(q, mut style, place, st, mut r)?
         // An index is of no use for the entries of a reflog, so nobody has to write one for them.
         if question.logs is .Some(_) || q.follows || q.lines.len() > 0 { store.scribe = .Itself }
         // To print for somebody who is gone must not end this process before it has said what is still to be done.
@@ -300,7 +323,7 @@ pub fn respond(args: [str], screen: Option<view Screen>, doubt: Option<view std.
     match first {
         .Ok(code) => { sink.speak(); sink.warn(); code },
         // Too late to start over, so not even PICKAXE_NO_GIT can keep git out.
-        .Err(e) => { if !sink.started { fail e }; run_git_from(args, sink.sent, sink.sum, sink.complained, screen) },
+        .Err(e) => { if !sink.started { fail e }; run_git_from(args, sink, screen) },
     }
 }
 

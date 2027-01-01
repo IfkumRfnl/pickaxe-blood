@@ -22,10 +22,22 @@ pub struct Seal {
     /// What git says on stderr in front of the lines, and when it comes to the first of the fields.
     pub errors: Vec<u8>
     pub more: Vec<u8>
+    pub said_when: SaidWhen
+}
+
+/// How much git has written out when it complains: before it starts a program, it writes out all that it has.
+@derive(Copy, Eq, Show)
+pub enum SaidWhen {
+    /// It has started one.
+    Started
+    /// It knew without.
+    Before
+    /// Nobody can tell from here: there is more than one signature, or a tag.
+    Unknown
 }
 
 /// That of a commit without one.
-pub fn Seal.none() -> Seal { Seal { lines: [], said: [], result: 'N', trust: "undefined", signer: [], key: [], print: [], primary: [], errors: [], more: [] } }
+pub fn Seal.none() -> Seal { Seal { lines: [], said: [], result: 'N', trust: "undefined", signer: [], key: [], print: [], primary: [], errors: [], more: [], said_when: .Started } }
 
 /// What the commits to come have been asked for already.
 pub struct Sealer {
@@ -128,6 +140,7 @@ priv fn Sealer.look(s: Sealer, raw: [u8], when: str) -> Option<Seal> needs { std
         let out = Seal.none()
         if s.lines { out.lines = s.paint(b"No signature\n", false) }
         out.errors = b"error: gpg.ssh.allowedSignersFile needs to be configured and exist for ssh signature verification\n".to_vec()
+        out.said_when = .Before
         return .Some(move out)
     }
     if ssh && (!s.ssh || when.is_empty()) || !ssh && (s.program.is_empty() || !sort.starts_with(b"-----BEGIN PGP SIGNATURE-----") && !sort.starts_with(b"-----BEGIN PGP MESSAGE-----")) { return .None }
@@ -313,9 +326,21 @@ priv fn cut_word(line: [u8]) -> ([u8], [u8]) from { line } {
     (line[0..end], line[std.num.min(end + 1, line.len())..])
 }
 
+/// When git complains of a commit that it was asked about.
+fn Sealer.when_said(s: Sealer, raw: [u8]) -> SaidWhen {
+    let (at, n, ssh) = (0u64, 0u64, false)
+    while at < raw.len() && raw[at] != '\n' {
+        if starts_with_at(raw, at, b"mergetag") { return .Unknown }
+        if starts_with_at(raw, at, b"gpgsig") { n += 1; ssh = starts_with_at(raw, at, b"gpgsig -----BEGIN SSH SIGNATURE-----") }
+        at = std.bytes.find_byte(raw, at, raw.len(), '\n') + 1
+    }
+    if n != 1 { .Unknown } else if ssh && s.signers.is_empty() { .Before } else { .Started }
+}
+
 /// Has git say it, for one commit. It asks twice for two answers, as both may come with complaints.
-priv fn Sealer.ask(s: Sealer, place: Place, id: [u8]) -> Seal needs { std.sys.Process } fails { Handoff } {
+priv fn Sealer.ask(s: Sealer, place: Place, id: [u8], raw: [u8]) -> Seal needs { std.sys.Process } fails { Handoff } {
     let out = Seal.none()
+    out.said_when = s.when_said(raw)
     if s.lines {
         let (parts, errors) = s.have_git_say(place, id, "--show-signature", "%x00")?
         if parts.len() != 1 { fail Handoff { why: GIT_ON_SIGNATURES } }
@@ -404,7 +429,7 @@ pub fn Sealer.take(mut s: Sealer, place: Place, st: Store, h: History, hits: [u3
         while true {
             let i = next.fetch_add(1, .Relaxed)
             if i >= n { break }
-            out.push((i, match view.look(raws[i], whens[i]) { .Some(x) => .Ok(view.said_again(move x)), .None => try view.ask(place, ids.view_of()[i * 20..i * 20 + 20]) }))
+            out.push((i, match view.look(raws[i], whens[i]) { .Some(x) => .Ok(view.said_again(move x)), .None => try view.ask(place, ids.view_of()[i * 20..i * 20 + 20], raws[i]) }))
         }
         out
     }

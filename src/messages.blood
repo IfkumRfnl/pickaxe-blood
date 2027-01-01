@@ -436,17 +436,15 @@ pub fn Ear.clear_doubts(mut e: Ear, list: [u32], ids: [u8]) needs { std.sys.Proc
 }
 
 /// A pattern that only git can read may be none, and git says so before it looks at any commit. And it may have been built without the
-/// library for those of Perl. `home`: where it is noted whether it was.
-pub fn Sieve.let_git_read(s: Sieve, home: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Handoff } {
-    if s.foreign { let _ = s.ask([])?; return }
-    if s.perls.len() == 0 { return }
+/// library for those of Perl, or with one that makes mistakes. `home`: where that is noted. Answers with the mistakes.
+pub fn Sieve.let_git_read(mut s: Sieve, home: str) -> u32 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Handoff } {
+    if s.foreign { let _ = s.ask([])?; return ALL_FAULTS }
+    if s.perls.len() == 0 { return ALL_FAULTS }
     let note = PerlNote.find(home)
-    if note.known is .None {
-        let said = run_and_read(s.dir, ["log", "--perl-regexp", "--grep=.", "-s", "--no-walk=unsorted", "--stdin"], "", s.vars)?
-        if said.ok && said.quiet { note.known = .Some(true) } else if said.err.contains("USE_LIBPCRE") { note.known = .Some(false) } else { fail Handoff { why: "git has something to say about a pattern of Perl" } }
-        note.keep(home)
-    }
+    if note.known is .None { note.ask(home, s.dir, s.vars)? }
     if note.known != .Some(true) { fail Handoff { why: "this git was built without the library for patterns of Perl" } }
+    for p in mut s.perls { p.faults = note.faults }
+    note.faults
 }
 
 /// Asks git about these commits, 20 bytes each; answers for each whether it counts.

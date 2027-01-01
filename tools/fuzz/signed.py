@@ -4,27 +4,30 @@
     signed.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N]
 
 With gpg there are good signatures, some by a key that nobody knows, by one that has run out or that the user trusts, and some of another
-text. With ssh-keygen there are such of ssh, too. All others are made up: of ssh, of X.509, in no known form, two in one commit, in lines that begin like one, and tags that a merge has
-brought along. The settings name another gpg, one that is not there, or an odd value. Saved differences: compare.py replay, as long as the
-folder with the keys is there.
+text. With ssh-keygen there are such of ssh, too. All others are made up: of ssh, of X.509, in no known form, two in one commit, in lines that
+begin like one, and tags that a merge has
+brought along. The settings name another gpg, one that is not there or does not work, or an odd value. For a third of the questions stdout and
+stderr are the same pipe, file or terminal, for git says at a certain place what it has to say of a signature. Saved differences: compare.py
+replay, as long as the folder with the keys is there.
 """
 import os
 import random
 import shutil
+import signal
 import subprocess
 import sys
 
 import gen_repo
 import settling
 import walks
-from common import new_scratch, pick
+from common import STREAMS, new_scratch, pick
 from compare import options, run_seeds, summary
 from gen_query import Query
 
 START = 1700000000
 GPG, SSH = shutil.which("gpg"), shutil.which("ssh-keygen")
 KEYS = ["Ann Bee <ann@example.com>", "Bob <bob@example.com>", "J\u00fcrgen <j@example.org>", "Late <late@example.com>", "Gone <gone@example.com>"]
-PLACES = {}
+PLACES, PROGRAMS = {}, []
 
 
 def gpg(home, *args, data=None):
@@ -63,6 +66,19 @@ def make_keys(root):
     gpg(theirs, "--import-ownertrust", data=(print_of[0] + ":6:\n" + print_of[1] + ":4:\n").encode())
     gpg(theirs, "--check-trustdb")
     PLACES.update(ours=ours, theirs=theirs)
+
+
+def make_programs(root):
+    """Those that are no gpg: nobody may run it, a folder, nothing at all in it, one that dies, one that is no program, and two that say something."""
+    for name, mode, text in (("no-entry", 0o644, "#!/bin/sh\n"), ("empty", 0o755, ""), ("killed", 0o755, "#!/bin/sh\nkill -9 $$\n"), ("nothing", 0o755, "#!/no/such/shell\n"), ("fails", 0o755, "#!/bin/sh\necho no >&2; exit 2\n"),
+                             ("good", 0o755, "#!/bin/sh\ncat >/dev/null; echo fine >&2; printf '\\n[GNUPG:] GOODSIG 1234 Ann\\n'\n")):
+        path = os.path.join(root, name)
+        with open(path, "w") as f:
+            f.write(text)
+        os.chmod(path, mode)
+        PROGRAMS.append(path)
+    os.mkdir(os.path.join(root, "folder"))
+    PROGRAMS.append(os.path.join(root, "folder"))
 
 
 def sign(rng, payload):
@@ -120,7 +136,7 @@ def build(rng, root, git):
     for d in ("objects/info", "objects/pack", "refs/heads"):
         os.makedirs(os.path.join(top, d))
     config = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n" + rng.choice([""] * 4 + ["[log]\n\tshowSignature = true\n", "[log]\n\tshowSignature\n", "[log]\n\tshowSignature = false\n"])
-    config += rng.choice([""] * 9 + ["[gpg]\n\tprogram = %s\n" % rng.choice([GPG or "gpg", "gpg", "no-such-gpg", "/no/such/gpg", "false", "echo", "~/gpg"]), "[gpg \"openpgp\"]\n\tprogram = no-such-gpg\n", "[gpg]\n\tformat = %s\n" % rng.choice(["ssh", "openpgp", "x509", "pgp"]),
+    config += rng.choice([""] * 9 + ["[gpg]\n\tprogram = %s\n" % rng.choice([GPG or "gpg", "gpg", "no-such-gpg", "/no/such/gpg", "false", "echo", "~/gpg"] + PROGRAMS * 2), "[gpg \"openpgp\"]\n\tprogram = no-such-gpg\n", "[gpg]\n\tformat = %s\n" % rng.choice(["ssh", "openpgp", "x509", "pgp"]),
                                      "[gpg]\n\tminTrustLevel = %s\n" % rng.choice(["fully", "never", "Marginal", "some"]), "[gpg \"ssh\"]\n\tallowedSignersFile = %s\n" % rng.choice(["/dev/null", "/no/such/file"]), "[user]\n\tsigningKey = x\n"])
     if SSH and rng.random() < 0.4:
         config += "[gpg \"ssh\"]\n\tallowedSignersFile = %s\n" % PLACES["signers"]
@@ -157,7 +173,8 @@ def question(rng, n, *_):
         if rng.random() < chance:
             a += more
     rng.shuffle(a)
-    return Query(a + rng.choice([[], [], [], [], [b"t%d" % rng.randrange(n)], [b"--all"], [b"t%d..HEAD" % rng.randrange(n)]]))
+    one = {"FUZZ_STREAMS": rng.choice(STREAMS)} if rng.random() < 0.35 else {}
+    return Query(a + rng.choice([[], [], [], [], [b"t%d" % rng.randrange(n)], [b"--all"], [b"t%d..HEAD" % rng.randrange(n)]]), env=one)
 
 
 def main():
@@ -171,17 +188,26 @@ def main():
     o.time = o.time or 60
     walks.build, walks.question = build, question
     o.job = walks.walk_seed
+    # gpg starts an agent that stays. It shall not keep a lock that whoever started this holds, and it has to go however this ends.
+    for fd in os.listdir("/proc/self/fd"):
+        if int(fd) > 2 and os.path.exists("/proc/self/fd/" + fd):
+            os.set_inheritable(int(fd), False)
+    for name in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(name, lambda *_: sys.exit(1))
     o.scratch = new_scratch("signed-")
     try:
         os.makedirs(os.path.join(o.scratch, "keys"))
+        make_programs(os.path.join(o.scratch, "keys"))
         if GPG:
             make_keys(os.path.join(o.scratch, "keys"))
         if SSH:
             make_ssh_keys(os.path.join(o.scratch, "keys"))
         return summary(o, run_seeds(o))
     finally:
-        if GPG and "ours" in PLACES:
-            subprocess.run(["gpgconf", "--homedir", PLACES["ours"], "--kill", "all"], stderr=subprocess.DEVNULL)
+        for name in ("s", "k"):
+            home = os.path.join(o.scratch, "keys", name)
+            if GPG and os.path.isdir(home):
+                subprocess.run(["gpgconf", "--homedir", home, "--kill", "all"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         shutil.rmtree(o.scratch, ignore_errors=True)
 
 

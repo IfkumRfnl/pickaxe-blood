@@ -3,8 +3,13 @@ namespace pickaxe
 
 const WHO_KNOWS: PerlReadings = PerlReadings { bytes: true, utf8: true }
 
-priv fn perl_says(pattern: [u8], line: [u8], fold: bool, readings: PerlReadings) -> RegexVerdict fails { RegexError } {
+priv fn perl_says(pattern: [u8], line: [u8], fold: bool, readings: PerlReadings) -> RegexVerdict fails { RegexError } { perl_says_of(pattern, line, fold, readings, 0)? }
+
+/// `faults`: the mistakes that git's library makes.
+priv fn perl_says_of(pattern: [u8], line: [u8], fold: bool, readings: PerlReadings, faults: u32) -> RegexVerdict fails { RegexError } {
     let p = PerlPattern.new(pattern, fold, readings, 1 << 14)?
+    assert p.faults == ALL_FAULTS
+    p.faults = faults
     let x = p.scratch()
     let v = if p.gets_through(mut x, line) { p.matches(mut x, line) } else { RegexVerdict.Unsure }
     // Where the match is says the same about whether there is one.
@@ -21,6 +26,7 @@ priv fn perl_refused(pattern: str) -> bool { (try perl_says(pattern, "", false, 
 /// Where the matches of a line are, one behind the other, as git colours them.
 priv fn perl_spans(pattern: [u8], line: [u8]) -> str fails { RegexError } {
     let p = PerlPattern.new(pattern, false, WHO_KNOWS, 1 << 14)?
+    p.faults = 0
     let (out, at) = ("", 0u64)
     while at < line.len() {
         let m = p.find(line, at, at > 0)
@@ -84,4 +90,38 @@ test "perl: a line that is too much for the library" {
     let words: Vec<u8> = []
     for _ in 0..200 { words.push_bytes(b"some words ") }
     assert perl_no(b"\\w+@\\w+\\.\\w{2,}", words) && perl_unsure(b".*a.*b.*c.*d", words)
+}
+
+/// Which mistakes of the library may hide a match of this pattern.
+priv fn perl_risks(pattern: str) -> u32 fails { RegexError } {
+    let risks: u32 = 0
+    for fault in [FAULT_CHOICE, FAULT_RANGE, FAULT_COUNT, FAULT_NONE] { let p = PerlPattern.new(std.bytes.of_str(pattern), false, WHO_KNOWS, 1 << 14)?; p.faults = fault; if p.may_be_lost() { risks |= fault } }
+    risks
+}
+
+test "perl: patterns that lose a match in the machine code of some versions" {
+    // Each of them is found, by a library without mistakes, and nothing else is found there. So the answer can be read by lines.
+    for i in 0..PERL_PROBES.len() {
+        let (fault, pattern, _) = PERL_PROBES[i]
+        for k in 0..PERL_PROBES.len() { assert (try perl_says(std.bytes.of_str(pattern), std.bytes.of_str(PERL_PROBES[k].2), false, WHO_KNOWS)) == .Ok(if i == k { RegexVerdict.Yes } else { RegexVerdict.No }) }
+        assert perl_risks(pattern)? & fault == fault
+        if fault > 0 { assert (try perl_says_of(std.bytes.of_str(pattern), std.bytes.of_str(PERL_PROBES[i].2), false, WHO_KNOWS, fault)) == .Ok(.Unsure) }
+    }
+    // What is not found stays what it is.
+    assert (try perl_says_of(b"(added|add).*[a-z]+", b"nothing", false, WHO_KNOWS, ALL_FAULTS)) == .Ok(.No)
+    assert perl_risks("(ab|a).*x")? == FAULT_CHOICE | FAULT_RANGE && perl_risks("a|b.+")? == FAULT_CHOICE | FAULT_RANGE && perl_risks("(?:a\\w*)+")? == FAULT_CHOICE | FAULT_RANGE
+    assert perl_risks("a?b+")? == FAULT_RANGE && perl_risks("\\w{2}[^ ]+")? == FAULT_RANGE && perl_risks("^\\w+: .*\\d+")? == FAULT_RANGE
+    assert perl_risks("a?b.{2}")? == FAULT_COUNT && perl_risks("a\\d{2}|b")? == FAULT_COUNT && perl_risks("(?:x|y)[a-z]{0,2}")? == FAULT_NONE && perl_risks("a[bc]{0,2}|d")? == FAULT_NONE
+    // And most patterns run no risk.
+    for p in ["fix", "\\bfix(es|ed)?\\b", "fix.*crash", "^(feat|fix)!?: x", "#\\d+", "#\\d{4}", "^\\S+$", "(a|b)x{1}", "\\w{2}"] { assert perl_risks(p)? == 0 }
+}
+
+test "perl: what git's answer to the probes says" {
+    let all = ""
+    for i in 0..PERL_PROBES.len() { all.push("${i + 1}:${PERL_PROBES[i].2}\n") }
+    assert perl_probe_faults(std.bytes.of_str(all)) == .Some(0)
+    assert perl_probe_faults(b"1:control\n4:release 2.00\n5:abc xabak\n6:helper\n7:close #12\n8:yz\n9:uq\n") == .Some(FAULT_CHOICE)
+    // One of two is enough.
+    assert perl_probe_faults(b"1:control\n2:added\n3:fixes\n4:release 2.00\n5:abc xabak\n7:close #12\n8:yz\n9:uq\n") == .Some(FAULT_COUNT)
+    for odd in ["", "2:added\n", "1:added\n", "1:control\n20:x\n", "control\n", "1:control\nwarning: x\n"] { assert perl_probe_faults(std.bytes.of_str(odd)) is .None }
 }

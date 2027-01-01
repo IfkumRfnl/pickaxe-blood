@@ -45,14 +45,14 @@ pub fn check_version(text: str) fails { Handoff } {
     if version_number(text) < OLDEST { fail Handoff { why: "this git is older than 2.46" } }
 }
 
-priv fn file_print(path: str, windows: bool) -> Option<(str, u64)> needs { std.sys.Fs } {
+fn file_print(path: str, windows: bool) -> Option<(str, u64)> needs { std.sys.Fs } {
     let s = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } catch { std.sys.IoError { .. } => return .None }
     if !(s.kind is .File) || (!windows && s.mode & 73 == 0) { return .None }
     .Some(("$path ${s.len} ${s.modified.ns} ${s.inode}", s.len))
 }
 
 /// The git that `path` leads to, told from any other. Empty when that cannot be done.
-priv fn git_files(path: str, windows: bool) -> str needs { std.sys.Fs } {
+fn git_files(path: str, windows: bool) -> str needs { std.sys.Fs } {
     for dir in path.split(if windows { ";" } else { ":" }) {
         // Such a place changes with the current directory.
         if !is_absolute(dir) { if windows { continue }; return "" }
@@ -107,26 +107,4 @@ pub fn Git.note(g: Git, home: str, version: str) needs { std.sys.Fs } {
     let text = std.text.join(lines, "\n")
     std.sys.Fs.make_dir_all(home) ?? ()
     place_file(home, GIT_NOTE, "$text\n${hex64(checksum(text, 5))}\n") ?? ()
-}
-
-const PERL_NOTE: str = "git-perl"
-const PERL_NOTE_HEAD: str = "pickaxe-perl-1"
-
-/// Whether the installed git has the library for `git log -P`, which is asked once and only for a search with that. `key` is as in `Git`.
-pub struct PerlNote { key: str, known: Option<bool> }
-
-pub fn PerlNote.find(home: str) -> PerlNote needs { std.sys.Env, std.sys.Fs } {
-    let n = PerlNote { key: git_files(std.sys.Env.var("PATH") ?? "", std.os.target() is .Windows), known: .None }
-    if n.key.is_empty() || n.key.contains("\n") || home.is_empty() { return n }
-    let .Some(d) = read_file("$home/$PERL_NOTE") else { return n }
-    for has in [true, false] { if std.bytes.eq(d, n.text(has)) { n.known = .Some(has) } }
-    n
-}
-
-priv fn PerlNote.text(n: PerlNote, has: bool) -> str { let text = "$PERL_NOTE_HEAD\n${n.key}\n${if has { "yes" } else { "no" }}"; "$text\n${hex64(checksum(text, 5))}\n" }
-
-pub fn PerlNote.keep(n: PerlNote, home: str) needs { std.sys.Fs } {
-    if n.key.is_empty() || n.key.contains("\n") || home.is_empty() { return }
-    std.sys.Fs.make_dir_all(home) ?? ()
-    place_file(home, PERL_NOTE, n.text(n.known ?? false)) ?? ()
 }
