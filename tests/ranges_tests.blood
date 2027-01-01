@@ -151,3 +151,39 @@ test "ranges: git up to 2.52 shows all of a range" {
     assert ranges_apart("", "a\nb\nc\n", "0-1 2-3", false) == "@@ -0,0 +1,1 @@\n+a\n@@ -0,0 +3,1 @@\n+c\n"
     assert ranges_apart("", "a\nb\nc\n", "0-1 2-3", true) == "@@ -0,0 +1,1 @@\n+a\n"
 }
+
+priv fn letters_drawn(mut seed: u64) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407)
+    for i in 0u64..(seed >> 33) % 9 { b.push_byte('a' + ((seed >> (36 + i * 3)) % 3).to_u8()); b.push_byte('\n') }
+    b
+}
+
+/// What is the same at both ends of two files is told without a diff. A change can slide into that, as in most of these.
+test "ranges: where a range has only moved, comparing bytes says the same as a diff" {
+    let h = Hunker.new()
+    let seed: u64 = 7
+    let (rough, all): (u64, u64) = (0, 0)
+    let done = try {
+        for _ in 0..4000 {
+            let a = letters_drawn(mut seed)
+            let b = letters_drawn(mut seed)
+            let lines = (b.len() / 2).to_i64()
+            let full = h.changes(a, b, 2098)?
+            for from in 0..lines {
+                for to in from + 1..lines + 1 {
+                    let list = [Span { from, to }]
+                    let d = differs_of(mut h, a, b, list, 0, 2098)?
+                    all += 1
+                    if !d.settles(list) { continue }
+                    if !d.whole { rough += 1 }
+                    let (one, other): (Vec<Change>, Vec<Change>) = ([], [])
+                    let x = trace_spans(list, d.list, .Right, mut one)?
+                    let y = trace_spans(list, full, .Right, mut other)?
+                    assert spans_said(x) == spans_said(y) && one.len() == other.len()
+                }
+            }
+        }
+    }
+    assert done is .Ok(_) && rough * 20 > all
+}

@@ -24,7 +24,8 @@ from gen_query import Query
 from graphs import write_graph
 
 START = 1700000000
-NAMES = [b"x.c", b"x.c", b"y.c", b"a/x.c", b"a/b/z.c", b"m.py", b"a/m.py", b"t.txt", b"Makefile", b"\xc3\xbc.c", b"a b.c", b"w[1].c", b"s*.c", b"a", b"q.rs", b":x"]
+NAMES = [b"x.c", b"x.c", b"y.c", b"a/x.c", b"a/b/z.c", b"m.py", b"a/m.py", b"t.txt", b"Makefile", b"\xc3\xbc.c", b"a b.c", b"w[1].c", b"s*.c", b"a", b"q.rs"]
+ODD = [b":x"]
 THINGS = [b"foo", b"bar", b"baz", b"x", b"y", b"count"]
 RULES = [b"*.c diff=cpp", b"*.c diff=cpp", b"*.py diff=python", b"*.py diff=python", b"*.rs diff=rust", b"*.txt -diff", b"*.c -diff", b"*.txt diff", b"*.c diff=own", b"*.txt diff=up", b"*.py binary", b"* diff=default", b"*.c diff=nobody", b"a/** !diff"]
 FILES = {}      # by commit: the lines of each file in the repository at hand
@@ -129,7 +130,7 @@ def step(rng, files, gone, size):
         elif what in ("rename", "copy") and mode != gen_repo.SUBMODULE:
             if what == "rename":
                 del files[p]
-            to = rng.choice(NAMES)
+            to = rng.choice(NAMES if rng.random() < 0.99 else ODD)
             files[to] = (mode, ends, lines if rng.random() < 0.5 or mode == gen_repo.LINK else edit(rng, lines, is_python(to)))
             if rng.random() < 0.15:   # one file becomes two
                 files[rng.choice(NAMES)] = (mode, ends, lines if rng.random() < 0.5 or mode == gen_repo.LINK else edit(rng, lines, is_python(to)))

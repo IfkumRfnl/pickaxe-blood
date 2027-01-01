@@ -199,8 +199,9 @@ priv fn unpacked(list: [Tracer]) -> u64 { let sum: u64 = 0; for x in list { sum 
 priv fn Trace.look(mut t: Trace, st: Store, mut r: Reader, x: Pair, set: u64, near: [Traced]) -> Compared needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
     if t.known.remove((x.commit, x.n, set.to_u32())) is .Some(got) { return got }
     let list: Vec<Pair> = [x]
-    // One core does the first few alone, as it takes about as long to wake the others. Then each stage is as long as all before it.
-    let ahead = if t.spent < st.sizes.canvas { 1 } else { std.num.min(std.num.max(t.compared, 16), st.sizes.ahead * 4) }
+    // One core does the first few alone, as it takes about as long to wake the others. Then each stage is as long as all before it. To get
+    // at a small object takes about as long as to unpack some thousand bytes.
+    let ahead = if t.spent + t.compared * 8192 < st.sizes.canvas { 1 } else { std.num.min(std.num.max(t.compared, 16), st.sizes.ahead * 4) }
     if ahead > 1 {
         let c = x.commit.to_u64()
         let n = x.n.to_u64()
@@ -219,7 +220,7 @@ priv fn Trace.look(mut t: Trace, st: Store, mut r: Reader, x: Pair, set: u64, ne
     let busy: u64 = 1
     if list.len() > 1 {
         if t.workers == 0 { t.workers = std.tasks.Tasks.width() }
-        busy = std.num.clamp(t.spent / std.num.max(t.compared, 1) * list.len() / std.num.max(st.sizes.canvas / 2, 1), 1, std.num.max(t.workers, 1))
+        busy = std.num.clamp((t.spent / std.num.max(t.compared, 1) + 8192) * list.len() / std.num.max(st.sizes.canvas / 2, 1), 1, std.num.max(t.workers, 1))
     }
     // Versions of a file are described by others close to them, so neighbours should stay together.
     let share = std.num.clamp(list.len() / (busy * 3), 1, 128)
@@ -522,6 +523,8 @@ pub fn trace_lines(q: Query, question: Question, style: Style, place: Place, st:
     let apart = shows_ranges_apart(place.config.version)
     // For this git takes nothing but the setting, and no filter has a say in it.
     if !apart { other.options.rename_limit = place.config.rename_limit()?; other.shape.all = true }
+    // git goes on looking for the older names when there are no lines left, and may say at the end that there were too many files for that.
+    else if other.options.rename_limit > 0 && other.options.rename_limit < 1000 { fail Handoff { why: "a low limit for renames" } }
     if graph.len() == 0 { for k in 0..names.len() { commits.packs.push("${st.dirs[from[k]]}/pack/${names[k]}") } }
     let press = Press.new(move painter)
     let finder = Finder.new(q, place, Records.new(), std.u64.MAX, st.sizes, "", false)?
@@ -534,6 +537,7 @@ pub fn trace_lines(q: Query, question: Question, style: Style, place: Place, st:
     let alone = o.order == .Lines && question.tip_flags.len() == 1 && o.max_age == -1
     let order: Option<TraceOrder> = .None
     let counted: i64 = 0
+    let shown: i64 = 0
     // So many that may be hits are looked into at once: the first one alone, and then more and more.
     let enough: u64 = if q.reverse { std.u64.MAX } else { 1 }
     // A git that shows ranges apart prints nothing before it is done, or has a few thousand bytes. And it may stop at a file that -S has lost
@@ -561,11 +565,14 @@ pub fn trace_lines(q: Query, question: Question, style: Style, place: Place, st:
             // What is known to be no hit is not shown, but it counts for --skip.
             if apart || t.changed[t.changed.len() - 1].sheet.may_hit() { t.likely += 1 }
         }
+        shown += t.likely.to_i64()
         t.likely = 0
         watch.lap("lines")
         done = done || t.live == 0
         if t.changed.len() == 0 { continue }
         enough = std.num.min(enough.saturating_mul(4), 256)
+        // Most of them are known to be hits by now, and behind the last one that is wanted nobody has to look.
+        if q.max_count > 0 { enough = std.num.min(enough, std.num.max(q.max_count + std.num.max(q.skip, 0) - shown, 1).to_u64()) }
         let found = t.to_show(q, st, mut counted)?
         finder.mind_rules(st, t.commits.files, place.repo)?
         if apart { for x in move found { held.push(move x) }; done = done || (q.max_count >= 0 && !q.reverse && held.len() >= q.max_count.to_u64()) }
