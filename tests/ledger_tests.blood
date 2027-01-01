@@ -11,7 +11,7 @@ priv fn write_log(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoE
     std.sys.Fs.write(path, std.bytes.of_str(text))?
 }
 
-priv fn refs_at(git_dir: str, common_dir: str) -> Refs { Refs { git_dir: git_dir.clone(), common_dir: common_dir.clone(), packed: [], sorted: false, long: false, second_head: false, head: .None, tip: .None } }
+priv fn refs_at(git_dir: str, common_dir: str) -> Refs { Refs { git_dir: git_dir.clone(), common_dir: common_dir.clone(), packed: [], mark: "", sorted: false, long: false, second_head: false, head: .None, tip: .None } }
 
 test "reflog: what is no line of one is passed over, and the last entry is number 0" {
     let good = "A <a@b> 1700000000 +0100\tfirst"

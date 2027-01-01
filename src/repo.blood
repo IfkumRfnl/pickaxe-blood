@@ -296,6 +296,8 @@ pub struct Refs {
     git_dir: str
     common_dir: str
     packed: Vec<u8>
+    /// What the system says about the file that this comes from; empty when there was none.
+    mark: str
     /// The file says that its names are in order.
     sorted: bool
     /// There is a long one, and `packed` is empty: each question looks into it anew.
@@ -309,9 +311,10 @@ pub struct Refs {
 
 /// `most`: a packed-refs file that is longer is not read, but looked into, if its names are in order.
 pub fn Refs.open(r: Repo, most: u64) -> Refs needs { std.sys.Fs } fails { Handoff } {
-    let rs = Refs { git_dir: r.git_dir.clone(), common_dir: r.common_dir.clone(), packed: [], sorted: false, long: false, second_head: false, head: .Some(r.head.clone()), tip: .None }
+    let rs = Refs { git_dir: r.git_dir.clone(), common_dir: r.common_dir.clone(), packed: [], mark: "", sorted: false, long: false, second_head: false, head: .Some(r.head.clone()), tip: .None }
     if !r.has("packed-refs") { return rs }
     let path = "${r.common_dir}/packed-refs"
+    rs.mark = rs.mark_now()
     let why = "a file of the repository does not open"
     let fd = try { std.sys.Fs.open(path, .Read)? } catch { std.sys.IoError { kind, .. } => { if is_absent(kind) || is_dir(path) { return rs }; fail Handoff { why } } }
     let taken = try rs.take_packed(fd, most)
@@ -340,6 +343,17 @@ priv fn Refs.take_packed(mut rs: Refs, fd: view std.os.Fd, most: u64) -> str nee
     let why = rs.look_through(p)
     rs.packed = move p
     why
+}
+
+pub fn Refs.mark_now(rs: Refs) -> str needs { std.sys.Fs } {
+    let s = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("${rs.common_dir}/packed-refs"))? } catch { std.sys.IoError { .. } => return "" }
+    "${s.len} ${s.modified.ns} ${s.changed.ns} ${s.inode}"
+}
+
+/// `git gc` moves refs: it writes `packed-refs` anew and then removes those files that are in there now. So one that has no file of its own counts for
+/// what was read of `packed-refs` only if that has not changed since. git reads it again in that case, and here git does all of it.
+priv fn Refs.is_current(rs: Refs) needs { std.sys.Fs } fails { Handoff } {
+    if rs.mark_now() != rs.mark { fail Handoff { why: "packed-refs is being written" } }
 }
 
 /// What makes a difference to every question.
@@ -423,9 +437,9 @@ priv fn find_packed(p: [u8], sorted: bool, name: str) -> Option<Vec<u8>> {
     .Some(p[at - 40..at].to_vec())
 }
 
-/// The same, wherever the file is.
+/// The same, wherever the file is. To be asked once it is known that the ref has no file of its own.
 priv fn Refs.find(rs: Refs, name: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handoff } {
-    if !rs.long { return find_packed(rs.packed, rs.sorted, name) }
+    if !rs.long { rs.is_current()?; return find_packed(rs.packed, rs.sorted, name) }
     let map = try { std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str("${rs.common_dir}/packed-refs"))? } catch { std.sys.IoError { .. } => fail Handoff { why: "a file of the repository does not open" } }
     let p = map.view_of()
     // Another git may have written it anew meanwhile.
@@ -494,6 +508,7 @@ pub fn Refs.under(rs: Refs, start: str) -> Vec<Ref> needs { std.sys.Fs } fails {
         loose.retain { r => !is_per_worktree(r.name) }
         for own in ["refs/bisect", "refs/rewritten", "refs/worktree"] { list_loose(rs.git_dir, own, mut loose)? }
     }
+    if !rs.long { rs.is_current()? }
     let whole: Vec<u8> = if rs.long { read_if_there("${rs.common_dir}/packed-refs")? ?? [] } else { [] }
     let p: [u8] = if rs.long { whole } else { rs.packed }
     let at: u64 = 0
@@ -555,7 +570,7 @@ pub fn Refs.other_heads(rs: Refs) -> Vec<Ref> needs { std.sys.Fs } fails { Hando
     names.retain { n => (try { std.sys.Fs.stat("${rs.common_dir}/worktrees/$n/gitdir")?.len } catch { std.sys.IoError { .. } => 0 }) > 0 }
     for n in names { dirs.push("${rs.common_dir}/worktrees/$n") }
     // Linked worktrees name their git directory in full, so the last parts are enough to tell.
-    let one = Refs { git_dir: "", common_dir: rs.common_dir.clone(), packed: rs.packed.clone(), sorted: rs.sorted, long: rs.long, second_head: rs.second_head, head: .None, tip: .None }
+    let one = Refs { git_dir: "", common_dir: rs.common_dir.clone(), packed: rs.packed.clone(), mark: rs.mark.clone(), sorted: rs.sorted, long: rs.long, second_head: rs.second_head, head: .None, tip: .None }
     for i in 0..dirs.len() {
         let mine = if i == 0 { rs.git_dir == rs.common_dir } else { rs.git_dir.ends_with("/worktrees/${names[i - 1]}") }
         if mine { continue }

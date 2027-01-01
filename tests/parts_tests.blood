@@ -376,7 +376,7 @@ test "macOS: characters that a combining one may join, and those that stand alon
 
 test "revisions: a file with the name of a branch may be meant as the branch" {
     let id = "0123456789012345678901234567890123456789"
-    let refs = Refs { git_dir: "/nowhere", common_dir: "/nowhere", packed: std.bytes.of_str("$id refs/heads/na\u{ef}ve\n$id refs/tags/(x)\n$id refs/remotes/\u{e9}/HEAD\n"), sorted: false, long: false, second_head: false, head: .None, tip: .None }
+    let refs = Refs { git_dir: "/nowhere", common_dir: "/nowhere", packed: std.bytes.of_str("$id refs/heads/na\u{ef}ve\n$id refs/tags/(x)\n$id refs/remotes/\u{e9}/HEAD\n"), mark: "", sorted: false, long: false, second_head: false, head: .None, tip: .None }
     provide { std.sys.MemFs } {
         for w in ["na\u{ef}ve", "heads/na\u{ef}ve", "refs/heads/na\u{ef}ve", "(x)", "\u{e9}", "HEAD:(y)", "a..(y)", "(y)~1"] { assert may_be_revision(refs, w)? }
         for w in ["(y)", "./na\u{ef}ve", "../(x)", "a b/(x)", "src/", ".gitignore"] { assert !may_be_revision(refs, w)? }
@@ -411,8 +411,8 @@ test "refs: a file in order is searched like one that is in none" {
             text = "$text${id[0..36]}$n ${names[i]}\n"
             if names[i].starts_with("refs/tags/") { text = "$text^$id\n" }
         }
-        let sorted = Refs { git_dir: "/nowhere", common_dir: "/nowhere", packed: std.bytes.of_str(text), sorted: true, long: false, second_head: false, head: .None, tip: .None }
-        let plain = Refs { git_dir: "/nowhere", common_dir: "/nowhere", packed: std.bytes.of_str(text), sorted: false, long: false, second_head: false, head: .None, tip: .None }
+        let sorted = Refs { git_dir: "/nowhere", common_dir: "/nowhere", packed: std.bytes.of_str(text), mark: "", sorted: true, long: false, second_head: false, head: .None, tip: .None }
+        let plain = Refs { git_dir: "/nowhere", common_dir: "/nowhere", packed: std.bytes.of_str(text), mark: "", sorted: false, long: false, second_head: false, head: .None, tip: .None }
         provide { std.sys.MemFs } {
             let asked = names.clone()
             for n in ["refs/heads/a", "refs/heads/b", "refs/heads/b1/", "refs/heads/z", "refs/tags", "refs/tags/v", "refs/tags/v99", "a", "z"] { asked.push(n.clone()) }
@@ -508,4 +508,24 @@ test "messages of which git may show what is left over" {
     let head = "tree 0\nauthor A <a> 1 +0000\ncommitter C <c> 1 +0000\n"
     for d in [head.clone(), "$head\n", "$head\na\0b\n", "${head}encoding UTF-16\n\nabc\n"] { assert shows_leftovers(d) }
     for d in ["$head\nabc\n", "$head\na", "${head}encoding ISO-8859-1\n\nabc\n"] { assert !shows_leftovers(d) }
+}
+
+test "refs: one that git has just moved into packed-refs is not taken for missing" {
+    provide { std.sys.MemFs } {
+        let id = "0123456789012345678901234567890123456789"
+        std.sys.Fs.make_dir_all("/g/refs/heads")?
+        // What was read before `git gc` began: no such file, and then an older one.
+        let refs = Refs { git_dir: "/g", common_dir: "/g", packed: [], mark: "", sorted: false, long: false, second_head: false, head: .None, tip: .None }
+        assert refs.lookup("refs/heads/main")? is .None
+        std.sys.Fs.write("/g/packed-refs", std.bytes.of_str("$id refs/heads/main\n"))?
+        assert (try refs.lookup("refs/heads/main")) is .Err(_)
+        assert (try refs.under("refs/")) is .Err(_)
+        refs.mark = refs.mark_now()
+        refs.packed = std.bytes.of_str("$id refs/heads/main\n")
+        assert refs.lookup("refs/heads/main")? is .Some(_) && refs.under("refs/")?.len() == 1
+        // One with a file of its own is found whatever has become of the other.
+        std.sys.Fs.write("/g/refs/heads/topic", std.bytes.of_str("$id\n"))?
+        refs.mark = "older"
+        assert refs.lookup("refs/heads/topic")? is .Some(_)
+    }
 }
