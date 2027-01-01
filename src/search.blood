@@ -1909,7 +1909,7 @@ priv fn Shower.short_of(mut s: Shower, st: Store, id: [u8]) -> u64 needs { std.s
 /// Has git print a few commits in a row that cannot be printed here as it would.
 priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, commits: [u32], why: str, mut sink: Sink) needs { std.sys.Process } fails { Handoff } {
     // The file may have had another name by then.
-    if q.walk.kin || q.follows { fail Handoff { why: why.clone() } }
+    if q.walk.kin || q.follows || q.lines.len() > 0 { fail Handoff { why: why.clone() } }
     if s.flags.len() > 0 || s.format.pluses || s.sources.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
     for a in q.show_args { args.push(a.clone()) }

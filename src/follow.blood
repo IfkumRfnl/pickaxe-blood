@@ -339,18 +339,24 @@ pub fn follow_file(q: Query, question: Question, style: Style, place: Place, st:
 priv fn Follower.show(mut f: Follower, q: Query, place: Place, st: Store, mut press: Press, mut shower: Option<Shower>, mut r: Reader, mut sink: Sink) -> bool
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let found = std.mem.take(mut f.found)
+    show_found(mut f.commits, f.limits, move found, q, place, st, mut press, mut shower, mut r, mut sink)?
+}
+
+/// The same for commits whose files are known.
+pub fn show_found(mut commits: LazyCommits, limits: PathSpec, move found: Vec<(u32, Sheet)>, q: Query, place: Place, st: Store, mut press: Press, mut shower: Option<Shower>, mut r: Reader, mut sink: Sink) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let at: u64 = 0
     // The first ones soon. More of them when nothing of the files is shown.
     let size: u64 = if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64(), 4, 64) } else { 16 }
     while at < found.len() {
         st.is_heard()?
-        let commits: Vec<u32> = []
+        let some: Vec<u32> = []
         let sheets: Vec<Sheet> = []
         while at < found.len() && sheets.len() < size {
             let sheet = std.mem.replace(mut found[at].1, Sheet.new())
             let limit = press.easels[0].painter.options.rename_limit
             if !sheet.paired && limit > 0 && sheet.came * (sheet.rows.len() - sheet.came) > (limit * limit).to_u64() { fail Handoff { why: "there are too many files to look for renames" } }
-            if !q.shape.all || press.easels[0].painter.has_hit(mut r, st, mut sheet)? { commits.push(found[at].0); sheets.push(move sheet) }
+            if !q.shape.all || press.easels[0].painter.has_hit(mut r, st, mut sheet)? { some.push(found[at].0); sheets.push(move sheet) }
             at += 1
         }
         size = std.num.min(size * 4, if q.paints() { 256 } else { 2048 })
@@ -358,7 +364,7 @@ priv fn Follower.show(mut f: Follower, q: Query, place: Place, st: Store, mut pr
         let painted: Vec<Option<Painted>> = []
         let k: u64 = 0
         for p in move press.paint(st, mut sheets, mut r) {
-            let c = commits[k]
+            let c = some[k]
             k += 1
             if !p.why.is_empty() { fail Handoff { why: p.why.clone() } }
             if p.files == 0 { continue }
@@ -366,10 +372,10 @@ priv fn Follower.show(mut f: Follower, q: Query, place: Place, st: Store, mut pr
             painted.push(.Some(move p))
         }
         if hits.len() == 0 { continue }
-        for c in hits { let count = f.commits.parent_count(c.to_u64()); for n in 0..count { f.commits.read(f.commits.parent(c.to_u64(), n).to_u64())? } }
-        f.commits.show_only(hits, false)?
+        for c in hits { let count = commits.parent_count(c.to_u64()); for n in 0..count { commits.read(commits.parent(c.to_u64(), n).to_u64())? } }
+        commits.show_only(hits, false)?
         let list = [i.to_u32() for i in 0..hits.len()]
-        let done = show_batch(mut shower, q, place, st, f.commits.files, list, Facts { limits: f.limits, case: .None, known: .None, keeps: false }, mut painted, mut r, mut sink)?
+        let done = show_batch(mut shower, q, place, st, commits.files, list, Facts { limits: limits, case: .None, known: .None, keeps: false }, mut painted, mut r, mut sink)?
         sink.flush()
         st.talking.store(true, .Relaxed)
         if done || sink.closed { return true }

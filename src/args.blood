@@ -58,6 +58,8 @@ pub struct Query {
     /// `--follow`, once given. `follows`: it is so, for this one path, because of that or of `log.follow`.
     follow: Option<bool> = .None
     follows: bool = false
+    /// Each `-L`.
+    lines: Vec<LineArg> = []
     /// What is shown of the files of a hit.
     shape: Shape
     /// What is asked of the message, the author and the committer.
@@ -173,6 +175,11 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
             if q.look == .Text && lines || q.look == .Lines && !lines { fail Handoff { why: "-S and -G are both given" } }
             q.look = if lines { .Lines } else { .Text }
             q.text = text
+        }
+        else if a.starts_with("-L") {
+            let text = a[2..].clone()
+            if text.is_empty() { i += 1; if i < args.len() { text = args[i].clone() } }
+            q.lines.push(LineArg.read(text)?)
         }
         else if a == "--pickaxe-regex" { choosing = false; q.pickaxe_regex = true }
         else if a == "-i" || a == "--regexp-ignore-case" { choosing = false; q.fold = true }
@@ -294,6 +301,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     q.by_letter = !drops && q.shape.picks() && !q.git_does.is_empty()
     q.git_drops = (drops || q.by_letter) && !q.git_does.is_empty()
     if q.pickaxe_regex && q.look == .Lines { fail Handoff { why: "-G and --pickaxe-regex are both given" } }
+    q.settle_lines()?
     q
 }
 

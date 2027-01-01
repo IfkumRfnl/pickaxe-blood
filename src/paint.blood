@@ -326,7 +326,7 @@ pub fn Painter.paint(mut p: Painter, mut r: Reader, st: Store, s: Sheet, from: u
 
 pub fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x: Row, mut out: Painted) needs { std.sys.Fs } fails { NeedsGit } {
     let old_about = p.about(s.old_name(x), x.old_mode)?
-    let new_about = if x.has_moved() || x.old_mode == 0 { p.about(s.name(x), x.new_mode)? } else if is_regular(x.new_mode) == is_regular(x.old_mode) { old_about.clone() } else { p.about(s.name(x), x.new_mode)? }
+    let new_about = if x.was_from != x.from || x.old_mode == 0 { p.about(s.name(x), x.new_mode)? } else if is_regular(x.new_mode) == is_regular(x.old_mode) { old_about.clone() } else { p.about(s.name(x), x.new_mode)? }
     if old_about.kind == AS_CONVERTED || new_about.kind == AS_CONVERTED { p.paint_converted(mut r, st, s, x, old_about, new_about, mut out)?; return }
     if !p.shape.takes(x.state) { return }
     // Where there is no file the id is null, and a broken tree can have that for a file as well.
@@ -630,7 +630,9 @@ priv fn Painter.paint_listed(mut p: Painter, st: Store, x: Row, old_name: [u8], 
         }
     }
     if p.shape.raw || p.shape.states || p.shape.names {
-        if nul { out.raw.push_bytes(name) } else { push_quoted(mut out.raw, name, high) }
+        // With -L a file that had another name is no rename to git, and here it goes by the old one.
+        let shown = if !p.shape.names && x.was_from != x.from && !x.has_moved() { old_name } else { name }
+        if nul { out.raw.push_bytes(shown) } else { push_quoted(mut out.raw, shown, high) }
         out.raw.push_byte(end)
     }
 }
@@ -751,7 +753,16 @@ pub fn Painter.paint_plain(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8],
     if how == AS_BYTES { out.push_str(" differ\n"); return }
     out.push_byte('\n')
     let body = out.len()
-    if !compared { p.hunker.compare(a, b, p.shape.hunks)? }
-    p.hunker.print(a, b, p.shape.hunks, mut p.heads, rule, mut out)?
+    let o = p.shape.hunks
+    let compared = compared
+    let spans = s.spans_of(x)
+    if spans.len() > 0 {
+        // So much context that all changes in one range are in one hunk. Without any, the end that both have has been cut off.
+        if o.context == 0 { compared = false }
+        for one in spans { o.context = std.num.max(o.context, (one.to - one.from).to_u64()) }
+    }
+    if !compared { p.hunker.compare(a, b, o)? }
+    p.hunker.print(a, b, o, mut p.heads, rule, mut out)?
+    if spans.len() > 0 { cut_to_spans(mut out, body, spans) }
     if out.len() == body { out.truncate(if must { from } else { start }) }
 }
