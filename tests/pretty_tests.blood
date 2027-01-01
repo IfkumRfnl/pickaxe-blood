@@ -196,11 +196,11 @@ test "refused" {
 
 test "what the caller has to provide" {
     let s = Style.new(PrettyConfig {})?
-    assert Format.compile(s)?.shows_notes()
+    assert Format.compile(s)?.notes_refs().len() > 0
     assert Format.compile(s)?.uses_mailmap()
     let _ = s.option("--format=%H %aN")?
     let f = Format.compile(s)?
-    assert !f.shows_notes() && f.uses_mailmap()
+    assert f.notes_refs().len() == 0 && f.uses_mailmap()
     assert f.wants() == Wants { raw: true, oid_short: false, tree_short: false, parent_shorts: false, parents: false, refs: false }
     assert f.refs is .Off
     let _ = s.option("--format=%d%h")?

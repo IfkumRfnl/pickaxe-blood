@@ -360,10 +360,10 @@ pub fn Format.wants(f: Format) -> Wants { f.wants }
 /// True when names or addresses are printed as a mailmap has them: load it if there is one.
 pub fn Format.uses_mailmap(f: Format) -> bool { f.mailmap }
 
-/// True when git shows notes: hand over if `refs/notes/commits`, or what `core.notesRef`,
-/// `notes.displayRef`, `GIT_NOTES_REF` or `GIT_NOTES_DISPLAY_REF` name, exists.
-pub fn Format.shows_notes(f: Format) -> bool { f.notes }
-
+/// Where git looks for notes when it shows them, and no name when it does not. If one of them exists the search is
+/// for git: `refs/notes/commits`, or what `core.notesRef`, `notes.displayRef`, `GIT_NOTES_REF` or
+/// `GIT_NOTES_DISPLAY_REF` name.
+///
 /// The same names as git looks for when it is given the first of them: a branch can have a name like a ref for notes.
 pub fn Format.notes_refs(f: Format) -> Vec<str> {
     if f.notes { places_of_notes() } else { [] }
@@ -629,7 +629,7 @@ priv fn Format.one(mut f: Format, mut pad: PrettyPad, s: [u8], i: u64) -> Pretty
         'd' => return PrettyOne { used: 1, op: PrettyOp { what: .Refs, from: 0 } },
         'D' => return PrettyOne { used: 1, op: PrettyOp { what: .Refs, from: 1 } },
         'S' => return pretty_step(1, .Source),
-        // Where git has notes to show this is left to it, see `Format.shows_notes`.
+        // Where git has notes to show this is left to it, see `Format.notes_refs`.
         'N' => return pretty_nothing(if f.has_notes { 1 } else { 0 }),
         'G' => { fail Unsupported { what: "signatures" } }
         // Reflog placeholders print nothing without --walk-reflogs.

@@ -389,9 +389,10 @@ test "path limits: a plain one covers itself and what is below it" {
         let p = PathSpec.none()
         p.add(limit, "")?
         p.finish()
+        let folder = if limit.ends_with("/") { limit.clone() } else { "$limit/" }
         for path in paths {
             for link in [false, true] {
-                let below = path.starts_with(if limit.ends_with("/") { limit.clone() } else { "$limit/" })
+                let below = path.starts_with(folder)
                 assert p.matches(path, link) == (path == limit || below || (link && "$path/" == limit))
             }
         }
@@ -405,7 +406,7 @@ test "refs: a file in order is searched like one that is in none" {
     for most in [0u64, 1, 2, 3, 40, 119, 120] {
         let text = "# pack-refs with: peeled fully-peeled sorted \n"
         for i in 0..most {
-            let id = "0123456789012345678901234567890123450000".clone()
+            let id = "0123456789012345678901234567890123450000"
             let n = "${1000 + i}"
             text = "$text${id[0..36]}$n ${names[i]}\n"
             if names[i].starts_with("refs/tags/") { text = "$text^$id\n" }
