@@ -251,6 +251,8 @@ def run_program(argv, env, cwd, timeout, **kw):
         os.remove(trace)
     except OSError:
         pass
+    if "FUZZ_TABLE" in env and (r.gits or r.halfway):    # where git prints the answer it says so as well
+        r.out = re.sub(rb"(?m)^.*gpg: (checking the trustdb|marginals needed|depth: ).*\n", b"", r.out)
     return r
 
 

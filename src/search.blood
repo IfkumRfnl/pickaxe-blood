@@ -1702,7 +1702,8 @@ priv fn git_shows(q: Query, style: Style, place: Place, h: History, hits: [u32],
     // Where git picks some of the hits only one can count them.
     let all = q.max_count < 0 || q.reverse || hits.len().to_i64() <= q.max_count
     let format: Option<Format> = if all && hits.len() > 1 { (try Format.compile(style)).ok() } else { .None }
-    let few = if format is .None { 1 } else { std.num.min(std.tasks.Tasks.width(), hits.len()) }
+    // Two gpg at once get in each other's way, and what they say of that would stand in the answer.
+    let few = if format is .None || style.checks_signatures() { 1 } else { std.num.min(std.tasks.Tasks.width(), hits.len()) }
     let parts: Vec<Result<GitSaid, Handoff>> = std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, hits[hits.len() * w / few..hits.len() * (w + 1) / few]), place.vars) }
     let said: Vec<GitSaid> = []
     for part in move parts { said.push((move part)?) }
@@ -2071,7 +2072,8 @@ priv fn Shower.show_coloured(mut s: Shower, q: Query, place: Place, st: Store, h
     while at < left {
         let some = hits[at..std.num.min(at + size, left)]
         need_messages(q, st, h, some)?
-        let few = if some.len() == 1 || s.is_due() { 1 } else { std.num.min(std.tasks.Tasks.width(), some.len()) }
+        // Nor shall two gpg run at once.
+        let few = if some.len() == 1 || s.sealer is .Some(_) { 1 } else { std.num.min(std.tasks.Tasks.width(), some.len()) }
         let parts: Vec<Result<GitSaid, Handoff>> = if few == 1 { [try s.have_git_show(place, args, hex_lines(h, some))] } else { std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, some[some.len() * w / few..some.len() * (w + 1) / few]), place.vars) } }
         for part in move parts {
             let said = (move part)?
