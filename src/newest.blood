@@ -620,6 +620,8 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     // enough. So they come first, whatever the text is. They are never enough for whoever wants all hits.
     let asked = way == "newest" || (q.reverse && !endless)
     let stretch = question.is_stretch()
+    // A search of a stretch before this one has left an index with just these commits.
+    let newest_only = stretch && question.limits.is_empty()
     let unknown = st.without_index(graph.len() == 0)
     let stake = if asked { Stake { base: std.u64.MAX / 4, most: 0, gap: 0 } } else { Stake { base: l.work() + std.num.min(st.sizes.glance, 100_000 + st.packed() / 1000), most: 0, gap: 0 } }
     let within: Option<u64> = .None
@@ -645,7 +647,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         if l.waiting >= limit - l.found(finder, shower) {
             // Unless that takes much longer than to ask, for the sake of a large file that is none.
             let much = if store.is_there() { l.unknown_in_front(st) } else { 0 }
-            if much > 0 { if known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), false, st.sizes) is .Some(w) { l.elsewhere = w.worth() / 100 * st.sizes.price; if much > l.elsewhere { l.stuck = true } } }
+            if much > 0 { if known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), newest_only, st.sizes) is .Some(w) { l.elsewhere = w.worth() / 100 * st.sizes.price; if much > l.elsewhere { l.stuck = true } } }
             break
         }
         // Nor when the filter for messages has left next to nothing of a stretch.
@@ -656,7 +658,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         }
         // Is it worth a look? In a few files the direct way goes on from here, so nothing is lost. Otherwise the filter of
         // the index knows whether the text is a common one.
-        let weight = known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), false, st.sizes)
+        let weight = known.weigh(mut store, finder.case.probe, !question.limits.is_empty(), newest_only, st.sizes)
         if goes_on { if Budget.of(way, false, known.slight, mut store) is .Some(b) { within = files_within(mut r, st, l.commits, tips, question.limits, b.files)? } }
         let narrow = within is .Some(_)
         if weight is .Some(w) { l.elsewhere = w.worth() / 100 * st.sizes.price }
@@ -775,7 +777,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
 const MANY_GAPS: u64 = 1_000
 
 /// What is worth a look under paths when the messages have a say as well.
-const NEAR: u64 = 2_000_000
+const NEAR: u64 = 4_000_000
 
 /// What may be unpacked of folders to find out whether a stretch of the history is a short one.
 const IN_FOLDERS: u64 = 3_300_000

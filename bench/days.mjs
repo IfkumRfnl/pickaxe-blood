@@ -8,7 +8,8 @@
 // Each other tool here times a search that finds no index or a whole one. What people have is something in between: the index that their
 // last few searches have left. So every program begins each day with nothing, and keeps what it writes until the evening, which is after
 // eight searches: words that are common or rare, all hits, a few, `| head -5`, the last 200 commits, the last weeks, one author, and half
-// of them in a folder or a file, a third of those where the search before was. Outputs are compared.
+// of them in a folder or a file. A third of them go where the search before went, in the same folder, file or stretch of the history, as
+// somebody does who is looking for something there. Outputs are compared.
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -60,16 +61,19 @@ function about(dir) {
 
 function draw(x, last) {
   const args = [`-${any(["S", "S", "S", "G"])}${any(random() < 0.7 || !x.rare.length ? x.common : x.rare)}`];
-  const kind = any(["all", "all", "-n1", "-n5", "-n20", "-p -n3", "| head -5", "HEAD~200..", "--author", "--since"]);
+  const again = (last.place || last.stretch) && random() < 0.3;
+  const kind = again && last.stretch ? "again" : any(["all", "all", "-n1", "-n5", "-n20", "-p -n3", "| head -5", "HEAD~200..", "HEAD~1000..", "--author", "--since"]);
   if (/^-/.test(kind) && !kind.startsWith("--")) args.push(...kind.split(" "));
-  else if (kind === "HEAD~200..") args.push(kind);
+  else if (kind.startsWith("HEAD~")) args.push(kind);
+  else if (kind === "again") args.push(last.stretch);
   else if (kind === "--author") args.push("-n3", `--author=${any(x.people)}`);
   else if (kind === "--since") args.push(`--since=${any(x.since)}`);
+  const stretch = args.find((a) => /^HEAD~|^--since/.test(a)) ?? "";
   args.push("--oneline");
-  const where = last && random() < 0.3 ? "again" : any(["whole", "whole", "folder", "folder", "file"]);
-  const place = where === "again" ? last : where === "folder" && x.folders.length ? any(x.folders) : where === "file" && x.files.length ? any(x.files) : "";
+  const where = again ? "again" : any(["whole", "whole", "folder", "folder", "file"]);
+  const place = where === "again" ? last.place : where === "folder" && x.folders.length ? any(x.folders) : where === "file" && x.files.length ? any(x.files) : "";
   if (place) args.push("--", place);
-  return { args, first: kind === "| head -5" ? 5 : 0, where: place ? where : "whole", place };
+  return { args, first: kind === "| head -5" ? 5 : 0, where: place || again ? where : "whole", place, stretch };
 }
 
 /** Milliseconds until the first byte and the last one, and what was said. With `first`, whoever reads leaves after so many lines. */
@@ -103,16 +107,16 @@ for (const repo of argv) {
   let days = 0;
   for (; Date.now() < until; days += 1) {
     const home = mkdtempSync(path.join(os.tmpdir(), "pickaxe-day-"));
-    let last = "";
+    let last = {};
     for (let i = 0; i < 8; i += 1) {
-      const { args, first, where, place } = draw(x, last);
+      const { args, first, where, place, stretch } = draw(x, last);
       const row = { i, where, what: args.join(" ") + (first ? ` | head -${first}` : "") };
       // In any order, as whoever comes first brings what the others read into the caches.
       for (const name of names.map((n) => [random(), n]).sort((a, b) => a[0] - b[0]).map(([, n]) => n)) row[name] = await run(programs[name], dir, args, first, name === "git" ? "" : path.join(home, name));
       if (names.some((n) => row[n].said !== row.git.said)) { wrong += 1; console.log(`WRONG: git log ${row.what}`); }
       for (const n of names) delete row[n].said;
       rows.push(row);
-      last = place;
+      last = { place, stretch };
     }
     rmSync(home, { recursive: true, force: true });
   }
