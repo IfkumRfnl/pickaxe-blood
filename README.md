@@ -7,12 +7,14 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/bench-dark.svg">
-  <img src="assets/bench-light.svg" alt="Benchmark: the first search is 3.4x as fast as git log on express, 6.3x on git, 7.2x on rust and 41x on git with 3,000 snapshot refs; every later one 39x, 178x, 182x and 1,505x. The newest five hits come 1.6x to 51x as fast, searches of a part of the history are 1.7x to 64x and those of one file or a small folder 1.9x to 6.0x as fast, with an index or without" width="100%">
+  <img src="assets/bench-light.svg" alt="Benchmark: the first search is 3.3x as fast as git log on express, 6.1x on git, 7.6x on rust and 45x on git with 3,000 snapshot refs; every later one 37x, 163x, 179x and 1,653x. The newest five hits come 1.7x to 52x as fast, searches of a part of the history are 1.6x to 73x and those of one file or a small folder 1.9x to 5.7x as fast, with an index or without" width="100%">
 </picture>
 
 Six searches of the whole history per repository, two that stop after the newest five hits, four of a part of the history (the last 200 commits, the last month, one author, `--grep`), then one of a single file and one of a small folder, all picked by a rule before anything was timed. git ran in its best shape: one pack, a commit-graph, a warm cache, a larger delta cache. Both may use every core; git's search uses one. The index takes 6 MB for express, 130 MB for git and 439 MB for rust, whose packs have 11 MB, 335 MB and 1226 MB.
 
-Every output was compared with git's, and had one differed, nothing would have been recorded. [Method](DESIGN.md#the-benchmark) and [raw numbers](bench/results.json), or run it yourself: `node bench/run.mjs`. git is still quicker where the work is left to it: `-g`, `-L`, `--simplify-merges` and a few options like them cost the start of a second program on top, 1 to 3 ms, and 5 to 10 on Windows. Of 190 other forms, each timed in five repositories, git ended sooner in eight of 950, mostly by a millisecond or two. The largest gap is `--all | head -5` in its own repository, 45 ms against 87. All patches of one author for a common word can be quicker in git, too: 308 ms against 390 in OpenCV. [Which forms were timed, and what else is known](DESIGN.md#every-form-that-people-type).
+Every output was compared with git's, and had one differed, nothing would have been recorded. [Method](DESIGN.md#the-benchmark) and [raw numbers](bench/results.json), or run it yourself: `node bench/run.mjs`.
+
+git is still quicker in some places. The one search that writes the index can take longer than git where git needs only the newest few commits: 20 ms more in a small history, a second in a large one. The next one has it. `-g`, `-L`, `--simplify-merges` and a few options like them are left to git, and cost the start of a second program on top, 1 to 3 ms, and 5 to 10 on Windows. Of 190 other forms, each timed in five repositories with the finished index, git ended sooner in eight of 950, mostly by a millisecond or two. The largest gap is `--all | head -5` in its own repository, 45 ms against 87. All patches of one author for a common word can be quicker in git, too: 308 ms against 390 in OpenCV. [Which forms were timed, and what else is known](DESIGN.md#every-form-that-people-type).
 
 ## Use it
 
