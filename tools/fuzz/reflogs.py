@@ -26,7 +26,7 @@ def spoil(rng, line):
                        line.replace(b" +", b" ", 1), line[:40].upper() + line[40:], line[:a] + bytes([rng.randrange(1, 256)]) + line[a + 1:], b"garbage\n", line[:41] + b"z" + line[42:], line[1:], line + b"\n"])
 
 
-def one(rng, commits, others, end, words, people, odd, start):
+def one(rng, commits, others, end, words, people, odd, start, fetches):
     """A log that ends with the commit `end`, and the times in it."""
     zero = b"0" * len(end)
     out, times = [], []
@@ -37,7 +37,7 @@ def one(rng, commits, others, end, words, people, odd, start):
         new = rng.choice(near)
         r = rng.random()
         if r < odd / 4:
-            new = pick(rng, [(2, zero), (3, rng.choice(others or [zero])), (2, b"%0*x" % (len(end), rng.getrandbits(150)))])
+            new = pick(rng, [(2, zero), (3, rng.choice(others or [zero])), (0 if fetches else 2, b"%0*x" % (len(end), rng.getrandbits(150)))])
         elif r < 0.1:
             new = prev
         if i == n - 1 and rng.random() < 0.95:
@@ -79,7 +79,7 @@ def write(rng, b, root, gitdir, refs, head):
     times = []
 
     def put(path, end):
-        data, seen = one(rng, commits, others, end, words, people, odd, rng.choice(starts))
+        data, seen = one(rng, commits, others, end, words, people, odd, rng.choice(starts), "partial" in facts.features)   # git would ask the other side for what is not there
         if rng.random() < 0.04:
             data = b""
         times.extend(seen)

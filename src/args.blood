@@ -82,6 +82,8 @@ pub struct Query {
     drawing: DrawingAsked = DrawingAsked {}
     /// `-g`: the entries of reflogs, and not a history.
     logs: bool = false
+    /// Only what stands behind the last `-g` names a reflog. git goes by nothing that came before it.
+    logs_from: u64 = 0
 }
 
 priv fn whole_number(s: str) -> i64 fails { Handoff } {
@@ -204,7 +206,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
         else if a == "--merges" { q.walk.min_parents = 2 }
         else if a == "--first-parent" { choosing = false; q.walk.first_parent = true }
         // A git that is asked about single commits is not to hear of it.
-        else if a == "-g" || a == "--walk-reflogs" { q.logs = true }
+        else if a == "-g" || a == "--walk-reflogs" { q.logs = true; q.logs_from = q.revs.len() }
         else if a == "--follow" || a == "--no-follow" { choosing = false; q.follow = .Some(a == "--follow") }
         else if a == "--no-renames" { choosing = false; q.shape.option(a) }
         else if a == "--no-abbrev" { choosing = false; q.abbrev = .Some(0) }

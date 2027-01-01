@@ -299,14 +299,14 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
             if q.logs && text.contains("@{") {
                 let one = refs.log_name(place.config, text, place.now)?
                 if word_is_path { fail Handoff { why: "$text is both a revision and a file" } }
-                if one.by == .Date { logs.push(move one); continue }
+                if one.by == .Date { if n >= q.logs_from { logs.push(move one) }; continue }
             }
             let no_file = ""
             let as_rev = try { no_file = r.name_tips(st, refs, place.config, graph, text, flags, mut named)?; "" } catch { Handoff { why } => why.clone() }
             if as_rev.is_empty() {
                 if word_is_path || (!q.dashdash && !no_file.is_empty() && no_file != word && path_exists(join(place.dir, no_file))) { fail Handoff { why: "$text is both a revision and a file" } }
                 // A tag that is an object of its own is no commit, and git walks no reflog for it.
-                if q.logs { let one = refs.log_name(place.config, text, place.now)?; if named.flags[named.flags.len() - 1] == 0 { logs.push(move one) } }
+                if q.logs { let one = refs.log_name(place.config, text, place.now)?; if named.flags[named.flags.len() - 1] == 0 && n >= q.logs_from { logs.push(move one) } }
                 continue
             }
             // Without `--`, everything from the first word that is no revision on is a path.
@@ -329,11 +329,11 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
                 if st.locate(ref.oid) == 0 { let _ = r.load_oid(st, ref.oid)?; r.tidy() }
                 continue
             }
-            if peel_to_commit(mut r, st, ref.oid)? is .Some(c) { if q.logs { if std.bytes.eq(c, ref.oid) { logs.push(LogName.plain(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() })) }; r.tidy(); continue }; if named.keeps_names { named.call(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() }) }; named.add(c, if std.bytes.eq(c, ref.oid) { flags } else { flags | BEHIND_TAG }) }
+            if peel_to_commit(mut r, st, ref.oid)? is .Some(c) { if q.logs { if std.bytes.eq(c, ref.oid) && n >= q.logs_from { logs.push(LogName.plain(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() })) }; r.tidy(); continue }; if named.keeps_names { named.call(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() }) }; named.add(c, if std.bytes.eq(c, ref.oid) { flags } else { flags | BEHIND_TAG }) }
             r.tidy()
         }
         if a.kind == .All {
-            if !a.is_left_out("HEAD") { if refs.resolve("HEAD")? is .Some(o) { named.call("HEAD"); named.add(o, flags); logs.push(LogName.plain("HEAD")) } }
+            if !a.is_left_out("HEAD") { if refs.resolve("HEAD")? is .Some(o) { named.call("HEAD"); named.add(o, flags); if n >= q.logs_from { logs.push(LogName.plain("HEAD")) } } }
             let others = refs.other_heads()?
             others.retain { x => !a.is_left_out(x.name) }
             let dates: Vec<(i64, [u8; 20])> = []
@@ -342,7 +342,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
             let there = Oids.new()
             if others.len() > 0 { for k in first..named.flags.len() { let _ = there.add(named.ids, k * 20) } }
             for ref in others {
-                if q.logs { if (peel_to_commit(mut r, st, ref.oid)? ?? []) != ref.oid.to_vec() { fail Handoff { why: "a HEAD is not a commit" } }; r.tidy(); logs.push(LogName.plain(ref.name)); continue }
+                if q.logs { if (peel_to_commit(mut r, st, ref.oid)? ?? []) != ref.oid.to_vec() { fail Handoff { why: "a HEAD is not a commit" } }; r.tidy(); if n >= q.logs_from { logs.push(LogName.plain(ref.name)) }; continue }
                 if there.find(ref.oid, 0) != NONE { continue }
                 let slot = r.load_oid(st, ref.oid)?
                 // Git takes them in the order of the disk, which shows when dates are equal.

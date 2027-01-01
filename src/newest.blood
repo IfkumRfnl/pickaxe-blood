@@ -156,11 +156,10 @@ priv fn Newest.fill(mut l: Newest, want: u64, most: u64, skip: i64, crew: Option
     let chunk = l.chunk
     // Where a filter leaves few of them, the first that it lets through is looked at before others are looked for.
     while l.queue.len() < want && !l.ended && !l.broken && l.work() <= most && (l.chunk == chunk || l.queue.len() <= l.front.at) { l.walk_on(skip, crew) }
-    while l.front.state.len() < l.queue.len() { l.front.state.push(OPEN); l.look_for_twin() }
+    while l.front.state.len() < l.queue.len() { l.front.state.push(OPEN); if l.ledger is .Some(_) { l.look_for_twin() } }
 }
 
 /// Whether the newest one in the queue has been there before. Nobody looks at it then until its turn comes.
-@inline
 priv fn Newest.look_for_twin(mut l: Newest) {
     let .Some(g) = std.mem.replace(mut l.ledger, .None) else { return }
     let i = l.front.state.len() - 1
@@ -220,20 +219,24 @@ priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs 
 /// One step of the walk itself; false when it has met something that git may have to say something about.
 priv fn Newest.go_a_step(mut l: Newest, crew: Option<view Crew>) -> bool needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } {
     l.steps += 1
-    if std.mem.replace(mut l.ledger, .None) is .Some(g) {
-        l.commits.reach = 1
-        let more = try g.step(mut l.commits, mut l.walk, l.options, crew)
-        if more is .Err(e) { g.why = e.why.clone() }
-        l.ledger = .Some(move g)
-        if more is .Ok(yes) { if !yes { l.walked = true }; return true }
-        return false
-    }
+    if l.ledger is .Some(_) { return l.go_by_an_entry(crew) }
     // Comparing ahead of the walk is a bet as well: a part of what it has done so far, and nothing where nobody helps.
     l.commits.reach = if l.commits.helpers == 0 { 1 } else { std.num.clamp(l.steps / 64, 1, l.commits.st.sizes.ahead) }
     let .Ok(c) = try l.commits.next(mut l.walk, l.options) else { return false }
     if c != NONE { if (try l.commits.prepare(mut l.walk, l.options, c.to_u64(), crew)) is .Err(_) { return false } }
     if !l.walk.step(l.commits, l.options) { l.walked = true }
     !l.walk.is_unsure()
+}
+
+/// The same for the entries of a reflog.
+priv fn Newest.go_by_an_entry(mut l: Newest, crew: Option<view Crew>) -> bool needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } {
+    let .Some(g) = std.mem.replace(mut l.ledger, .None) else { return false }
+    l.commits.reach = 1
+    let more = try g.step(mut l.commits, mut l.walk, l.options, crew)
+    if more is .Err(e) { g.why = e.why.clone() }
+    l.ledger = .Some(move g)
+    if more is .Ok(yes) { if !yes { l.walked = true }; return true }
+    false
 }
 
 /// Reads the messages of the next commits, when there are enough of them or no more will come. A few at first, as the first may do, and
@@ -924,6 +927,13 @@ priv fn Newest.end(
     .Some(finish(q, style, place, st, l.commits.files, 0, move found, mut shows, mut sink)?)
 }
 
+/// Keeps what was painted of these hits, as the same commits may come again.
+priv fn Newest.keep_for_twins(mut l: Newest, list: [u32], painted: [Option<Painted>]) {
+    let .Some(g) = std.mem.replace(mut l.ledger, .None) else { return }
+    for k in 0..list.len() { if painted[k] is .Some(p) { g.keep(list[k], p) } }
+    l.ledger = .Some(move g)
+}
+
 /// Tells whoever prints which entries of the reflogs have led to these commits, if that is where they come from.
 priv fn Newest.tell_entries(mut l: Newest, mut shower: Option<Shower>, refs: Refs, at: [u64]) needs { std.sys.Fs } fails { Handoff } {
     let .Some(g) = std.mem.replace(mut l.ledger, .None) else { return }
@@ -996,6 +1006,15 @@ priv fn Newest.deliver(
     if list.len() == 0 { return false }
     if q.reverse { list.reverse(); at.reverse() }
     if l.ledger is .None { return l.show_list(list, at, hard, q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? }
+    // What only git can tell is asked once for each of these commits, and not once more wherever one comes again. A program that converts files
+    // may fail on the way, and then it matters what came before.
+    if hard && !finder.converts {
+        l.ask_about(list, at, q, question, place, st, mut finder, mut r, mut sink, mut watch)?
+        let kept = [k for k in 0..at.len() if l.front.state[at[k]] != MISS]
+        list = [list[k] for k in kept]
+        at = [at[k] for k in kept]
+        hard = false
+    }
     // The tables that follow have a commit only once. So where the same one comes again, a new list begins.
     let over = false
     while list.len() > 0 && !over {
@@ -1010,6 +1029,26 @@ priv fn Newest.deliver(
     over
 }
 
+/// Finds out which of these commits count that are not certain. `at`: their places in the queue.
+priv fn Newest.ask_about(
+    mut l: Newest, list: [u32], at: [u64], q: Query, question: Question, place: Place, st: Store, mut finder: Finder, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    let there: Set<u32> = Set.new()
+    let some: Vec<u32> = []
+    for k in 0..list.len() { if l.front.state[at[k]] == HARD { if there.insert(list[k]) { some.push(list[k]) } } }
+    l.commits.compare_all(some)?
+    l.commits.show_only(some, true)?
+    let index = Index.none("", st.sizes)
+    let got: Vec<u32> = []
+    let nobody: Option<Shower> = .None
+    let sure = finder.sure
+    let _ = finder.show_some(mut l.commits.files, mut index, st, q, place, question.scope, [i.to_u32() for i in 0..some.len()], 1, mut nobody, mut r, mut sink, mut got, mut watch)?
+    finder.sure = sure
+    let yes: Set<u32> = Set.new()
+    for g in got { let _ = yes.insert(some[g.to_u64()]) }
+    for k in 0..list.len() { if l.front.state[at[k]] == HARD { l.front.state[at[k]] = if yes.contains(list[k]) { HIT } else { MISS } } }
+}
+
 /// Does that with these commits, which stand in the queue at the places `at`. `hard`: there are some among them that are not certain.
 priv fn Newest.show_list(
     mut l: Newest, list: [u32], at: [u64], hard: bool, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut finder: Finder, mut shower: Option<Shower>, mut shows: Shows, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
@@ -1017,7 +1056,7 @@ priv fn Newest.show_list(
     if q.git_does.is_empty() && shower is .None { shower = .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?) }
     if l.walk.knows_ways() { tell_ways(mut shower, l.walk, list, question.names) }
     if q.walk.draws { if std.mem.replace(mut shower, .None) is .Some(s) { s.trail.follow(l.walk, list); shower = .Some(move s) } }
-    l.tell_entries(mut shower, question.refs, at)?
+    if l.ledger is .Some(_) { l.tell_entries(mut shower, question.refs, at)? }
     let batch = [i.to_u32() for i in 0..list.len()]
     let over = false
     if hard {
@@ -1040,10 +1079,7 @@ priv fn Newest.show_list(
     } else {
         let painted: Vec<Option<Painted>> = []
         for i in at { painted.push(if i < l.shown.len() { std.mem.replace(mut l.shown[i], .None) } else { .None }) }
-        if std.mem.replace(mut l.ledger, .None) is .Some(g) {
-            for k in 0..list.len() { if painted[k] is .Some(p) { g.keep(list[k], p) } }
-            l.ledger = .Some(move g)
-        }
+        if l.ledger is .Some(_) { l.keep_for_twins(list, painted) }
         l.commits.show_only(list, false)?
         over = show_batch(mut shower, q, place, st, l.commits.files, batch, Facts { limits: question.scope, case: .None, known: .None, keeps: true }, mut painted, mut r, mut sink)?
         sink.flush()

@@ -1,0 +1,125 @@
+/// Reflogs for `-g`. `tools/fuzz/reflogs.py` compares them with git.
+namespace pickaxe
+
+priv fn hex_of(n: u8) -> str { let out = std.bytes.Bytes.new(); push_hex(mut out, [n; 20], 40); lossy(out) }
+
+priv fn log_line(from: u8, to: u8, rest: str) -> str { "${hex_of(from)} ${hex_of(to)} $rest\n" }
+
+/// Makes the folders, too.
+priv fn write_log(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError, NotFound } {
+    std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+priv fn refs_at(git_dir: str, common_dir: str) -> Refs { Refs { git_dir: git_dir.clone(), common_dir: common_dir.clone(), packed: [], sorted: false, long: false, second_head: false, head: .None, tip: .None } }
+
+test "reflog: what is no line of one is passed over, and the last entry is number 0" {
+    let good = "A <a@b> 1700000000 +0100\tfirst"
+    let text = log_line(0, 1, good)
+    for bad in ["A a@b 1700000000 +0100\tno address", "A <a@b>1700000000 +0100\tno blank", "A <a@b> 0 +0100\tno time", "A <a@b> 17 0100\tno sign", "A <a@b> 17 +010\tthree digits", "A <a@b>", "", "B > <b@c> 17 +0100\tthe address ends with the first >"] { text.push(log_line(1, 2, bad)) }
+    text.push("garbage\n\n")
+    text.push(log_line(1, 3, "B <b@c> 1700000100 -0830\tsecond"))
+    // Without a line end git takes it for one that is still being written.
+    text.push("${hex_of(3)} ${hex_of(4)} A <a@b> 1700000200 +0000\tlast")
+    let l = Log.new("HEAD", std.bytes.of_str(text))
+    let .Some(second) = l.entry(0)? else { assert false; return }
+    let .Some(first) = l.entry(1)? else { assert false; return }
+    assert l.entry(2)? is .None && second.time == 1700000100
+    assert first.time == 1700000000 && l.id(first) == [1; 20] && l.old_id(first) == [0; 20]
+}
+
+test "reflog: the parts of an entry" {
+    let text = log_line(1, 2, "J <x> \t 1700000100 -0830 no tab")
+    let .Some(e) = read_log_line(std.bytes.of_str(text), 0, text.len())? else { assert false; return }
+    let d = std.bytes.of_str(text)
+    // Blanks before the time are none of git's business, and what comes behind the zone is the message, its blank included.
+    assert lossy(d[82..e.mail_end]) == "J <x>"
+    assert lossy(d[e.time_from..e.time_end]) == "1700000100" && lossy(d[e.message..e.end]) == " no tab\n"
+}
+
+test "reflog: what the C library would read in its own way is for git" {
+    for odd in ["A <a@b> -5 +0100\tx", "A <a@b> +5 +0100\tx", "A <a@b> 123456789012 +0100\tx", "A <a@b> 17 +01000\tx", "A <a@b> 17 +0100\tx\0y"] {
+        let text = log_line(1, 2, odd)
+        assert (try read_log_line(std.bytes.of_str(text), 0, text.len())) is .Err(_)
+    }
+}
+
+test "reflog: an empty one gives way to that of the branch, and is called by the name that was asked for" {
+    provide { std.sys.MemFs } {
+        write_log("/g/HEAD", "ref: refs/heads/main\n")?
+        write_log("/g/refs/heads/main", "${hex_of(1)}\n")?
+        write_log("/g/logs/HEAD", "")?
+        write_log("/g/logs/refs/heads/main", log_line(0, 1, "A <a@b> 17 +0000\tx"))?
+        let rs = refs_at("/g", "/g")
+        for (asked, name) in [("HEAD", "HEAD"), ("main", "main"), ("heads/main", "heads/main"), ("", "refs/heads/main")] {
+            let .Some(l) = rs.log_for(asked, true)? else { assert false; return }
+            assert l.name == name && l.entries.len() == 1
+        }
+        assert rs.log_for("topic", true)? is .None
+    }
+}
+
+test "reflog: a name that is none of a branch is looked up as git looks up refs" {
+    provide { std.sys.MemFs } {
+        let entry = log_line(0, 1, "A <a@b> 17 +0000\tx")
+        for ref in ["refs/remotes/origin/main", "refs/stash", "refs/tags/x"] { write_log("/g/$ref", "${hex_of(1)}\n")?; write_log("/g/logs/$ref", entry)? }
+        write_log("/g/refs/remotes/origin/HEAD", "ref: refs/remotes/origin/main\n")?
+        let rs = refs_at("/g", "/g")
+        for (asked, name) in [("origin/main", "refs/remotes/origin/main"), ("origin", "refs/remotes/origin/main"), ("stash", "stash"), ("x", "refs/tags/x")] {
+            let .Some(l) = rs.log_for(asked, true)? else { assert false; return }
+            assert l.name == name
+        }
+    }
+}
+
+test "reflog: a linked worktree has a HEAD of its own, and shares the branches" {
+    provide { std.sys.MemFs } {
+        for (place, who) in [("/g/logs/HEAD", 1u8), ("/g/worktrees/w/logs/HEAD", 2), ("/g/worktrees/v/logs/HEAD", 3), ("/g/logs/refs/heads/b", 4)] { write_log(place, log_line(0, who, "A <a@b> 17 +0000\tx"))? }
+        let rs = refs_at("/g/worktrees/w", "/g")
+        for (asked, who) in [("HEAD", 2u8), ("main-worktree/HEAD", 1), ("worktrees/v/HEAD", 3), ("b", 4)] {
+            let .Some(l) = rs.log_for(asked, true)? else { assert false; return }
+            let .Some(e) = l.entry(0)? else { assert false; return }
+            assert l.id(e) == [who; 20]
+        }
+    }
+}
+
+test "reflog: %gd is the shortest name that means nothing else" {
+    provide { std.sys.MemFs } {
+        for ref in ["refs/heads/main", "refs/heads/v1", "refs/tags/v1", "refs/remotes/origin/HEAD"] { write_log("/g/$ref", "${hex_of(1)}\n")? }
+        let rs = refs_at("/g", "/g")
+        for (name, short) in [("HEAD", "HEAD"), ("main", "main"), ("refs/heads/main", "main"), ("refs/heads/v1", "heads/v1"), ("refs/tags/v1", "v1"), ("refs/remotes/origin/HEAD", "origin")] { assert rs.short_name(name)? == short }
+    }
+}
+
+test "-g: only what stands behind the last one names a reflog" {
+    let style = Style.new(PrettyConfig {})?
+    let q = Query.parse(["main", "-g", "topic", "-g", "HEAD", "-Sx"], mut style, Shape.new(Config.none())?)?
+    assert q.logs && q.logs_from == 2 && q.revs.len() == 3
+    for other in ["--reverse", "--graph", "--topo-order", "--cherry", "--source", "--full-history", "--exit-code"] {
+        assert (try Query.parse(["-g", other.clone(), "-Sx"], mut style, Shape.new(Config.none())?)) is .Err(_)
+    }
+    assert (try Query.parse(["--grep-reflog=x", "-Sx"], mut style, Shape.new(Config.none())?)) is .Err(_)
+}
+
+test "-g: how an entry is shown" {
+    let oid: [u8; 20] = [1; 20]
+    let entry = LogLine { name: "refs/heads/main", short: "main", by: .Either, number: 3, person: "A B <a@b>", time: "1700000000", zone: "+0100", message: "reset: moving to HEAD~1\n" }
+    let c = Commit { oid, raw: RAW, parents: [], oid_short: 7, tree_short: 7, parent_shorts: [], refs: [], mark: '>', from: [], from_short: 0, joined: false, source: [], entry: .Some(entry) }
+    provide { std.sys.Clock.Fixed } {
+        for (options, by, want) in [
+            ("--oneline", Selector.Either, "0101010 refs/heads/main@{3}: reset: moving to HEAD~1\n"),
+            ("--oneline --date=short", .Either, "0101010 refs/heads/main@{2023-11-14}: reset: moving to HEAD~1\n"),
+            ("--oneline --date=short", .Number, "0101010 refs/heads/main@{3}: reset: moving to HEAD~1\n"),
+            ("--format=%gd|%gD|%gs|%gn|%ge", .Date, "main@{Tue Nov 14 23:13:20 2023 +0100}|refs/heads/main@{Tue Nov 14 23:13:20 2023 +0100}|reset: moving to HEAD~1|A B|a@b\n"),
+        ] {
+            let s = Style.new(PrettyConfig {})?
+            s.logs = true
+            for o in options.split(" ") { let _ = s.option(o)? }
+            let out = std.bytes.Bytes.new()
+            let p = Printer.new(1700000000)
+            p.commit(Format.compile(s)?, Commit { entry: .Some(LogLine { by, ..entry }), ..c }, Mailmap.new(), false, false, mut out)?
+            assert lossy(out) == want
+        }
+    }
+}

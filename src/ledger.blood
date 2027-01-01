@@ -99,15 +99,20 @@ priv fn Refs.log_path(rs: Refs, name: str) -> str { let (dir, own) = rs.place_of
 
 priv fn Refs.has_log(rs: Refs, name: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(rs.log_path(name))?.kind is .File } catch { std.sys.IoError { .. } => false } }
 
+/// A ref that has a file of its own. Only those can be symbolic.
+priv fn Refs.loose(rs: Refs, name: str) -> Option<Ref> needs { std.sys.Fs } fails { Handoff } {
+    if name == "HEAD" { return rs.lookup(name)? }
+    let (dir, own) = rs.place_of(name)
+    if read_if_there("$dir/$own")? is .Some(d) { .Some(parse_ref(name, d)?) } else { .None }
+}
+
+priv fn Refs.is_link(rs: Refs, name: str) -> bool needs { std.sys.Fs } fails { Handoff } { if rs.loose(name)? is .Some(r) { !r.target.is_empty() } else { false } }
+
 /// The name of the ref at the end of all symbolic ones, if there is one with a commit.
 priv fn Refs.end_of(rs: Refs, name: str) -> Option<str> needs { std.sys.Fs } fails { Handoff } {
     let at = name.clone()
     for _ in 0u64..5 {
-        let ref: Option<Ref> = if at == "HEAD" || at.starts_with("refs/") { rs.lookup(at)? } else {
-            let (dir, own) = rs.place_of(at)
-            if read_if_there("$dir/$own")? is .Some(d) { .Some(parse_ref(at, d)?) } else { .None }
-        }
-        let .Some(r) = ref else { return .None }
+        let .Some(r) = (if at.starts_with("refs/") { rs.lookup(at)? } else { rs.loose(at)? }) else { return .None }
         if r.target.is_empty() { return .Some(at) }
         at = r.target.clone()
     }
@@ -118,7 +123,7 @@ priv fn Refs.end_of(rs: Refs, name: str) -> Option<str> needs { std.sys.Fs } fai
 priv fn Refs.whole_log(rs: Refs, name: str) -> Option<Log> needs { std.sys.Fs } fails { Handoff } {
     let places: Vec<str> = [name.clone()]
     for k in 0u64..4 {
-        if k == 1 { if rs.end_of(name)? is .Some(end) { if end != name { places.push(end) } } }
+        if k == 1 { if rs.is_link(name)? { if rs.end_of(name)? is .Some(end) { places.push(end) } } }
         if k == 2 { places.push("refs/$name") }
         if k == 3 { places.push("refs/heads/$name") }
         if places.len() == 0 { continue }
@@ -141,6 +146,8 @@ pub fn Refs.log_for(rs: Refs, name: str, warns: bool) -> Option<Log> needs { std
     let found: Vec<str> = []
     for k in 0u64..6 {
         let place = long_name(k, name)
+        // Most names have neither a log nor another name behind them, and that is quicker to tell than whether there is such a ref.
+        if !rs.has_log(place) && !rs.is_link(place)? { continue }
         let .Some(end) = rs.end_of(place)? else { continue }
         for p in [place, end] { if rs.has_log(p) { found.push(p.clone()); break } }
         if found.len() > 0 && !warns { break }
@@ -179,31 +186,27 @@ priv fn Refs.moment(rs: Refs, c: Config, branch: str, text: str, now: i64) -> u6
     if branch.is_empty() { places.push("HEAD") }
     else {
         if !is_plain_name(branch) || is_hex(branch) { fail Handoff { why: odd } }
-        for k in 0u64..6 { if k > 0 || branch == "HEAD" || branch.starts_with("refs/") { places.push(long_name(k, branch)) } }
-    }
-    let found = false
-    for p in places {
-        let .Some(end) = rs.end_of(p)? else { continue }
-        if found { fail Handoff { why: "the name $branch is ambiguous" } }
-        found = true
-        // Git takes the one of the ref itself, or else that of the ref it leads to.
-        let .Some(d) = read_if_there(rs.log_path(if branch.is_empty() { end } else { p }))? else { fail Handoff { why: "there is no reflog" } }
-        let l = Log.new(p, move d)
-        let .Some(now_at) = rs.resolve(p)? else { fail Handoff { why: odd } }
-        let after = now_at
-        let n: u64 = 0
-        while true {
-            let .Some(e) = l.entry(n)? else { fail Handoff { why: "a reflog does not go back that far" } }
-            let id = l.id(e)
-            if e.time <= at.to_u64() {
-                if !std.bytes.eq(id, after) { fail Handoff { why: "a reflog has a gap" } }
-                return time.to_u64()
-            }
-            after = l.old_id(e)
-            n += 1
+        for k in 0u64..6 {
+            let place = long_name(k, branch)
+            if (k > 0 || branch == "HEAD" || branch.starts_with("refs/")) { if rs.end_of(place)? is .Some(_) { places.push(move place) } }
         }
+        if places.len() != 1 { fail Handoff { why: "there is no revision $branch, or more than one" } }
     }
-    fail Handoff { why: "there is no revision $branch" }
+    let .Some(end) = rs.end_of(places[0])? else { fail Handoff { why: odd } }
+    // Git takes the one of the ref itself, or else that of the ref it leads to.
+    let .Some(d) = read_if_there(rs.log_path(if branch.is_empty() { end } else { places[0].clone() }))? else { fail Handoff { why: "there is no reflog" } }
+    let l = Log.new(places[0], move d)
+    let .Some(after) = rs.resolve(places[0])? else { fail Handoff { why: odd } }
+    let n: u64 = 0
+    while l.entry(n)? is .Some(e) {
+        if e.time <= at.to_u64() {
+            if !std.bytes.eq(l.id(e), after) { fail Handoff { why: "a reflog has a gap" } }
+            return time.to_u64()
+        }
+        after = l.old_id(e)
+        n += 1
+    }
+    fail Handoff { why: "a reflog does not go back that far" }
 }
 
 /// Makes the name of a reflog of a word on the command line that stands for a commit, as git does: `@`, `@{2}`, `main@{yesterday}`, `@{u}`.
