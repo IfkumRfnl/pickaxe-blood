@@ -1563,6 +1563,7 @@ The switches found another fault at once, older than all of this: when the direc
 
 ## Differences from the original
 
+- **A fault: a search at the very moment in which `git gc` or `git pack-refs` moves refs.** git writes `packed-refs` and then removes the files of those refs. This program reads `packed-refs` first and looks for the files after that, so within some hundred microseconds it can miss a branch or a tag, and `--all` then lacks hits without a word. git looks in the other order. It was seen once in the fuzzers, with `gc` running beside them all the time, and the next version has it mended.
 - **The pager starts with the first byte of the answer** and not before the search. So a Ctrl-C before the first hit ends the program at once, where git first waits for somebody to leave an empty `less`.
 - **A pager that ends before it has read everything** (`head -n 4`, or `q` in `less`). git ends with a SIGPIPE, 141 in a shell, if it had something left to write by then, and with 0 if not. The hits come at another pace here, so with a short answer it may be the other of the two. After `q` git searches on until the next hit, and here the search ends at once, with 141.
 - **The pager's variables** are git's except for two: `PATH` and `GIT_EXEC_PATH` have the folder of git's own programs there, which only git knows. On Windows it also gets no `TMPDIR`, `MSYSTEM` and `PLINK_PROTOCOL`.
