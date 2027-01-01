@@ -1,0 +1,48 @@
+/// What is read out of a signed commit, and out of what gpg and ssh-keygen say. tools/fuzz/signed.py asks git the same.
+namespace pickaxe
+
+const SIGNED: str = "tree 01\nauthor A <a@b> 1 +0000\ncommitter A <a@b> 7 +0000\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\nmessage\ngpgsig no header\n"
+
+test "seals: a signature is taken out of the commit, and nothing else" {
+    let raw = std.bytes.of_str(SIGNED)
+    assert is_sealed(raw, false)
+    let .Some((payload, signature)) = taken_apart(raw) else { assert false; return }
+    assert lossy(signature) == "-----BEGIN PGP SIGNATURE-----\n\nabc\n-----END PGP SIGNATURE-----\n"
+    assert lossy(payload) == "tree 01\nauthor A <a@b> 1 +0000\ncommitter A <a@b> 7 +0000\n\nmessage\ngpgsig no header\n"
+    // In the message it is text.
+    assert !is_sealed(b"tree 01\n\ngpgsig x\n", true) && !is_sealed(b"tree 01\nother x\n gpgsig y\n\nx\n", true)
+    // A tag that came along with a merge is only looked at for the lines.
+    assert is_sealed(b"tree 01\nmergetag object 2\n\nx\n", true) && !is_sealed(b"tree 01\nmergetag object 2\n\nx\n", false)
+    // Without somebody who made it git says so, and two kinds of signature are for git.
+    for other in ["tree 01\ngpgsig x\n\nm\n", "tree 01\ncommitter A\ngpgsig x\n\nm\n", "tree 01\ncommitter A <a@b> 7 +0000\ngpgsig x\ngpgsig-sha256 y\n\nm\n"] { assert taken_apart(std.bytes.of_str(other)) is .None }
+}
+
+priv fn status(text: str) -> Option<Seal> { let s = Seal.none(); if s.read_status(std.bytes.of_str(text)) { .Some(move s) } else { .None } }
+
+test "seals: what gpg says about itself" {
+    let .Some(s) = status("[GNUPG:] NEWSIG\n[GNUPG:] GOODSIG 0123 Ann <a@b>\n[GNUPG:] VALIDSIG F1 2023-06-01 1 0 4 0 22 8 00 P1\n[GNUPG:] TRUST_ULTIMATE 0 pgp\n") else { assert false; return }
+    assert s.result == 'G' && lossy(s.key) == "0123" && lossy(s.signer) == "Ann <a@b>" && lossy(s.print) == "F1" && lossy(s.primary) == "P1" && s.trust == "ultimate"
+    let .Some(e) = status("[GNUPG:] ERRSIG 0123 1 10 00 1 9 -\n[GNUPG:] NO_PUBKEY 0123\n") else { assert false; return }
+    assert e.result == 'E' && lossy(e.key) == "0123" && e.signer.len() == 0 && e.trust == "undefined"
+    assert status("[GNUPG:] GOODSIG 1 A\n[GNUPG:] GOODSIG 2 B\n") is .None && status("[GNUPG:] TRUST_MAYBE\n") is .None
+    let .Some(n) = status("[GNUPG:] NODATA 4\n") else { assert false; return }
+    assert n.result == 'N'
+}
+
+priv fn ssh(text: str) -> Seal { let s = Seal.none(); s.read_ssh(std.bytes.of_str(text)); s }
+
+test "seals: what ssh-keygen says" {
+    let a = ssh("Good \"git\" signature for a with b with RSA key SHA256:x/y")
+    assert a.result == 'G' && a.trust == "fully" && lossy(a.signer) == "a with b" && lossy(a.key) == "SHA256:x/y" && lossy(a.print) == "SHA256:x/y"
+    let b = ssh("Good \"git\" signature with ED25519 key SHA256:z")
+    assert b.result == 'G' && b.trust == "undefined" && b.signer.len() == 0 && lossy(b.key) == "SHA256:z"
+    for bad in ["Could not verify signature.", "Good \"git\" signature for nobody", ""] { let s = ssh(bad); assert s.result == 'B' && s.trust == "never" && s.key.len() == 0 }
+}
+
+test "seals: blank lines and blanks at the ends of lines go" {
+    let out: Vec<u8> = []
+    push_tidy(mut out, b"\n\n a  \n\n\nb\t\n\n")
+    assert lossy(out) == " a\n\nb\n"
+    push_tidy(mut out, b"\nc")
+    assert lossy(out) == " a\n\nb\nc\n"
+}

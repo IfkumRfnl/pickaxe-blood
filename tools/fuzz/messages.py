@@ -7,6 +7,9 @@ git reads the message before it compares anything, so a filter decides which com
 can fail, and which have too many files for renames. The messages have lines that look like headers, bytes that are no text, other
 encodings, a NUL, no body or no end; the people have odd names, two addresses or none; a mailmap gives some of them other ones. The files
 come, go and move as in settling.py. Each question is asked in every way that the program has. Saved differences: compare.py replay.
+
+Patterns of Perl need a git that was built with the library for them; the others stop at one. Run both: no switch says which one it is, and
+the program has to find out.
 """
 import os
 import random
@@ -28,6 +31,11 @@ WORDS = [b"fix", b"Fix", b"FIX", b"fixes", b"the", b"foo", b"bug", b"bug(ui)", b
 LINES = [b"author Ann Bee <ann@example.com>", b"committer Bob <bob@example.com> 1 +0000", b"Signed-off-by: Ann Bee <ann@example.com>", b"", b"", b"    fix", b"encoding latin1", b"gpgsig x", b"reflog fix"]
 MAPS = [b"Anna Bee <anna@example.com> <ann@example.com>", b"<robert@example.com> <bob@example.com>", b"Robert <bob@example.org>", b"Kim <kim@example.com> Kim Sis <k@s.si>", b"Two Blanks <two@example.com>", b"X Y <dot.name@ex-ample.com>",
         b"M <m@example.org> J\xc3\xbcrgen M\xc3\xbcller <jm@example.org>", b"# nothing", b"Nobody", b"Ann Bee <ann@example.com>", b"<ann@example.com> <none@example.com>"]
+# For -P. Some are for git alone, some are none, and a few are too much for the library on a long line: then git stops.
+PERL = [b"\\bfix\\b", b"fix.*the", b"^fix", b"fix$", b"(fix|bug)(es)?\\b", b"\\d+", b"#\\d{2}", b"\\[x\\]", b"a\\.b", b"^(feat|fix)(\\(.+\\))?!?:", b"\\bbug\\(ui\\)", b"(?i)wip", b"(?i:fi)x", b"fi(?-i)X", b"\\w+\\s\\w+$", b"^\\S+$", b"[[:upper:]]{3}", b"[^\\x00-\\x7f]",
+        b"M.ll", b"M..ll", b"M\\wll", b"^.$", b"^\\s*$", b"fix.*?the", b"fix++ ", b"fix(?=es)", b"(?<!F)IX", b"(f)ix.*\\1", b"\\Kfix", b"[a", b"(fix", b"*x", b"fix\\", b"\\p{Lu}IX", b"f{2,1}", b"fix\\r", b"fix.$", b"\\Afix\\z", b"fix\\Z", b"\\t", b"k.m", b"fix|", b"^author", b"(a|b)*c$", b"(\\w+\\s?)*;$", b"\\x66ix",
+        b"(?:a|ab)(?:c|bcd)", b"\\$5", b"(?s)fix.", b"[\\w.-]+@", b"the\\b.+\\bfix", b"^.", b"^\\w", b"(a|b)*", b"(a|b)*$", b"(\\w+ ?)+$", b"(?:ab)+;"]
+PERL_PEOPLE = [b"^Ann\\b", b"@example\\.(com|org)>$", b"(?i)ANN", b"\\w+@example", b"^[^<]+<", b"bot\\[bot\\]", b"J.rgen", b"J\\wrgen", b"^Bob|Kim", b"\\d+", b"Anna?\\s", b"k\\.m|isa", b"(?=Ann)", b"^<", b">.", b"(Ann|Bob", b"^.", b"^[^ ]+ ?"]
 START = 1700000000
 
 
@@ -35,11 +43,15 @@ def message(rng):
     if rng.random() < 0.05:
         return rng.choice([b"", b"\n", b"\n\n", b"x", b"fix"])
     lines = [b" ".join(rng.choice(WORDS) for _ in range(rng.randint(1, 6)))]
+    if rng.random() < 0.03:
+        lines.append(rng.choice([b"ab" * 900, b"ab" * 700, b"some words and more of them " * 15, b"a b " * 200 + b"c"]))
     for _ in range(rng.choice([0, 0, 1, 2, 5])):
         lines.append(rng.choice(LINES) if rng.random() < 0.6 else b" ".join(rng.choice(WORDS) for _ in range(rng.randint(1, 4))))
     if rng.random() < 0.15:
         rng.shuffle(lines)
     out = b"\n".join(lines) + rng.choice([b"\n"] * 8 + [b"", b"\r\n", b"\n\n"])
+    if rng.random() < 0.06:
+        out = out.replace(b"\n", b"\r\n")
     if rng.random() < 0.02:
         at = rng.randrange(len(out) + 1)
         out = out[:at] + b"\0" + out[at:]
@@ -110,31 +122,38 @@ def build(rng, root, git, loose=False):
     return repo
 
 
-def pattern(rng, people):
+def pattern(rng, people, perl=False):
     if people:
         who = rng.choice(PEOPLE)
+        if perl:
+            return rng.choice(PERL_PEOPLE + [b"\\b" + who[:3] + b"\\b", b"(?i)" + who[:3], who[:2] + b"\\w+"])
         some = [who, who.split(b" <")[0], who.rpartition(b"<")[2].rstrip(b">"), who[:4], b"^" + who[:3], b"example.com>$", b"@example", b"bot[bot]", b"[Bb]ob", b"^Ann.*org", b"Anna", b"Robert", b"Two Blanks", b"^$", b"", b"\\(Ann\\|Bob\\)", b"(Ann|Bob)", b"nobody at all", b"anna@example.com\nzz", b"Bob\nKim", b"[[:alpha:]]nna\\|\xc3\xbc", b">$", b"^<", b"ANN", b"kim", b"isa"]
     else:
         w = rng.choice(WORDS)
+        if perl:
+            return rng.choice(PERL + [b"\\b" + w + b"\\b", w + b"$", b"(?i)" + w, b"^" + w + b".*", w + b"\\s", w + b"|bug"])
         some = [w, w, w, w[:2], b"^" + w, w + b"$", b"^fix", b"fix.*the", b"fix\\|bug", b"fix|bug", b"fi\\+x", b"fi+x", b"\\bfix\\b", b"\\<fix", b"^$", b"", b"bug(ui)", b"a.b", b"a\\*b", b"[[:upper:]]IX", b"Ann Bee", b"^author", b"fix{1,2}", b"fix\\{1,2\\}", b"*x", b"\\(fix", b"(fix", b"[", b"x\ny", b"fix\nzz", b"the\nBob", b"\\d", b".", b"M.ll", b"M..ll", b"anna@example.com"]
     return rng.choice(some)
 
 
 def question(rng, n, *_):
+    perl = rng.random() < 0.3
     a = [rng.choice([b"-Sfoo", b"-Sfoo", b"-Gfoo", b"-G.", b"-G.", b"-Gfoo$", b"-Sbar", b"-G}"])]
     for _ in range(pick(rng, [(8, 1), (4, 2), (1, 3)]) if rng.random() < 0.93 else 0):
         kind = rng.choice([b"--author", b"--author", b"--committer", b"--grep", b"--grep", b"--grep"])
-        value = pattern(rng, kind != b"--grep")
+        value = pattern(rng, kind != b"--grep", perl)
         a += [kind, value] if rng.random() < 0.2 else [kind + b"=" + value]
     if rng.random() < 0.08:   # two finds that begin together, or lie across each other: the longer one is marked
         w = rng.choice(PEOPLE).split(b" <")[0] if rng.random() < 0.3 else rng.choice(WORDS)
         for part in rng.sample([w, w[:3], w[1:], w[:2], w[2:5]], 2):
             a.append((b"--author=" if w in [x.split(b" <")[0] for x in PEOPLE] else b"--grep=") + part)
         a.append(b"--color=always")
-    for chance, more in ((0.25, [b"-i"]), (0.2, [rng.choice([b"-E", b"-F", b"-P", b"--basic-regexp", b"--extended-regexp", b"--fixed-strings"])]), (0.15, [b"--invert-grep"]), (0.15, [b"--all-match"]), (0.08, [rng.choice([b"--no-mailmap", b"--mailmap"])]),
+    if perl:
+        a.append(rng.choice([b"-P", b"-P", b"--perl-regexp"]))
+    for chance, more in ((0.25, [b"-i"]), (0.03 if perl else 0.2, [rng.choice([b"-E", b"-F", b"-P", b"--basic-regexp", b"--extended-regexp", b"--fixed-strings"])]), (0.15, [b"--invert-grep"]), (0.15, [b"--all-match"]), (0.08, [rng.choice([b"--no-mailmap", b"--mailmap"])]),
                          (0.3, [b"--diff-filter=" + rng.choice([b"A", b"D", b"M", b"R", b"T", b"d", b"a", b"AM", b"AD", b"mr", b"Aa", b"A*", b"C", b"m", b"A*M", b"*D", b"acdmrtuxb", b"acdmrt"])]), (0.05, [b"--diff-filter=" + rng.choice([b"A", b"*M", b"acd", b"mrtuxb", b"M*"])]),
                          (0.7, [b"-n%d" % rng.choice([1, 1, 2, 3, 5, 9, 60])]), (0.15, [b"--skip=%d" % rng.randrange(6)]), (0.15, [b"--reverse"]), (0.05, [b"--first-parent"]), (0.04, [b"--no-merges"]), (0.04, [b"--merges", b"--first-parent"]),
-                         (0.05, [b"--pickaxe-all"]), (0.05, [b"--no-renames"]), (0.04, [b"-C"]), (0.04, [b"--word-diff"]), (0.2, [b"--color=always"]), (0.06, [rng.choice([b"--expand-tabs=4", b"--no-expand-tabs", b"--expand-tabs=1"])]), (0.03, [b"--since=@%d" % (START + rng.randrange(60))])):
+                         (0.05, [b"--pickaxe-all"]), (0.05, [b"--no-renames"]), (0.04, [b"-C"]), (0.04, [b"--word-diff"]), (0.35 if perl else 0.2, [b"--color=always"]), (0.06, [rng.choice([b"--expand-tabs=4", b"--no-expand-tabs", b"--expand-tabs=1"])]), (0.03, [b"--since=@%d" % (START + rng.randrange(60))])):
         if rng.random() < chance:
             a += more
     a += rng.choice([[b"--format=%h %an %cn"], [b"--format=%h %aN %cE"], [b"--oneline"], [], [b"--format=%H", b"--name-status"], [b"--oneline", b"-p"], [b"--stat"], [b"--format="], [b"--format=", b"--name-only"], [b"--raw"], [b"--pretty=full"], [b"--pretty=fuller"], [b"--pretty=short"], [b"--pretty=raw"], [b"--pretty=medium", b"-s"]])

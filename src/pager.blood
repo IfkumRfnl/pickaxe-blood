@@ -278,6 +278,9 @@ pub fn Screen.joins_errors(s: Screen) -> Option<str> {
     std.sync.Shared.with_mutex(s.gate) { mut d => if !d.paged || !d.both { .None } else if d.warned { .Some("${d.warning}\n") } else { .Some("") } }
 }
 
+/// Whether the answer goes to the terminal itself.
+pub fn Screen.is_bare(s: Screen) -> bool { std.sync.Shared.with_mutex(s.gate) { mut d => !d.paged } }
+
 /// What is to be said about the settings, before the first byte of the answer.
 pub fn Screen.warn_first(s: Screen, text: str) { std.sync.Shared.with_mutex(s.gate) { mut d => d.warning = text.clone() } }
 

@@ -82,21 +82,22 @@ pub fn say_why(why: str) -> u8 needs { std.sys.Stdio } {
 
 /// Some output is out already when git has to take over: git starts from the beginning, and what
 /// has been printed is left out of what it says.
-priv fn run_git_from(args: [str], sent: u64, sum: u64, screen: Option<view Screen>) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+priv fn run_git_from(args: [str], sent: u64, sum: u64, complained: u64, screen: Option<view Screen>) -> u8 needs { std.sys.Process, std.sys.Stdio } {
     let vars: Option<Vec<str>> = .None
     if screen is .Some(s) {
         vars = s.vars_for_git()
         // A pager gets both streams of git, and in the order in which it writes.
-        if s.joins_errors() is .Some(warning) { if git_from(args, sent, sum, vars, warning, true) is .Some(code) { return code } }
+        if s.joins_errors() is .Some(warning) { if git_from(args, sent, sum, 0, vars, warning, true) is .Some(code) { return code } }
     }
-    if git_from(args, sent, sum, vars, "", false) is .Some(code) { return code }
+    if git_from(args, sent, sum, complained, vars, "", false) is .Some(code) { return code }
     std.sys.Stdio.eprintln("pickaxe: stopped halfway: the repository changed during the search")
     128
 }
 
 /// Nothing when git says something else at first than what has been printed. `vars`: its variables, if a terminal has a say in
-/// them. `joined`: with its stderr in between, and `before` at the very beginning, which has been said as well.
-priv fn git_from(args: [str], sent: u64, sum: u64, vars: Option<Vec<str>>, before: str, joined: bool) -> Option<u8> needs { std.sys.Process, std.sys.Stdio } {
+/// them. `joined`: with its stderr in between, and `before` at the very beginning, which has been said as well. `complained`: so much of its
+/// stderr has been printed.
+priv fn git_from(args: [str], sent: u64, sum: u64, complained: u64, vars: Option<Vec<str>>, before: str, joined: bool) -> Option<u8> needs { std.sys.Process, std.sys.Stdio } {
     let words = [word(a) for a in args]
     let cmd = std.sys.command("git")
     let first = true
@@ -133,6 +134,7 @@ priv fn git_from(args: [str], sent: u64, sum: u64, vars: Option<Vec<str>>, befor
         if !same || seen < sent { child.abort(); return .None }
         let end = std.sys.IoChild.close(move child)?
         let said: [u8] = end.stderr
+        said = said[std.num.min(complained, said.len())..]
         // git would have ended where the room did. This one went on, and what it died of later is not to be told.
         if gone {
             let last = said.len()
@@ -199,18 +201,20 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
     let style = try {
         Style.new(PrettyConfig {
             pretty: config.text("format.pretty"), date: config.text("log.date"), decorate: config.text("log.decorate"),
-            abbrev_commit: config.flag("log.abbrevcommit", false)?, mailmap: config.flag("log.mailmap", true)?, own_formats: own, colours: Colours.read(config)?,
+            abbrev_commit: config.flag("log.abbrevcommit", false)?, mailmap: config.flag("log.mailmap", true)?, signatures: config.flag("log.showsignature", false)?, own_formats: own, colours: Colours.read(config)?,
         })?
     } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" }, Handoff { why } => fail Handoff { why } }
     let shape = Shape.new(config)?
     shape.more.here = repo.prefix.clone()
     if std.sys.Env.var("GIT_EXTERNAL_DIFF") is .Some(_) { shape.more.programs = true }
     let q = Query.parse(args[i..], mut style, move shape)?
-    if style.finds is .Some(_) { style.know_letters(match head_locale().0 { .Unknown => false, .Mac => is_utf8_or_bytes(locale_name()), _ => true }) }
+    if style.finds is .Some(_) { style.know_letters(match head_locale().0 { .Unknown => false, .Mac => is_utf8_or_bytes(locale_name()), _ => true }, perl_readings()) }
+    if screen is .Some(s) { if style.checks_signatures() { sink.joined = s.joins_errors() is .Some(_); sink.bare = s.is_bare() } }
     q.settle_order()?
     if config.get("core.fsyncobjectfiles") is .Some(_) {
         let english = DateLocale.Messages.is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), "", env_or_empty("LANG"), env_or_empty("LANGUAGE"))
-        if !english || !q.git_does.is_empty() { fail Handoff { why: "git has something to say about core.fsyncObjectFiles" } }
+        // A git that is asked about a signature would say it as well.
+        if !english || !q.git_does.is_empty() || style.checks_signatures() { fail Handoff { why: "git has something to say about core.fsyncObjectFiles" } }
         // It was good advice for years, and is still in many settings.
         let warning = "warning: core.fsyncObjectFiles is deprecated; use core.fsync instead"
         if screen is .Some(s) { s.warn_first(warning) } else { sink.word = warning }
@@ -296,7 +300,7 @@ pub fn respond(args: [str], screen: Option<view Screen>, doubt: Option<view std.
     match first {
         .Ok(code) => { sink.speak(); sink.warn(); code },
         // Too late to start over, so not even PICKAXE_NO_GIT can keep git out.
-        .Err(e) => { if !sink.started { fail e }; run_git_from(args, sink.sent, sink.sum, screen) },
+        .Err(e) => { if !sink.started { fail e }; run_git_from(args, sink.sent, sink.sum, sink.complained, screen) },
     }
 }
 

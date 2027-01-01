@@ -120,7 +120,7 @@ test "-g: only what stands behind the last one names a reflog" {
 test "-g: how an entry is shown" {
     let oid: [u8; 20] = [1; 20]
     let entry = LogLine { name: "refs/heads/main", short: "main", by: .Either, number: 3, person: "A B <a@b>", time: "1700000000", zone: "+0100", message: "reset: moving to HEAD~1\n" }
-    let c = Commit { oid, raw: RAW, parents: [], oid_short: 7, tree_short: 7, parent_shorts: [], refs: [], mark: '>', from: [], from_short: 0, joined: false, source: [], entry: .Some(entry) }
+    let c = Commit { oid, raw: RAW, parents: [], oid_short: 7, tree_short: 7, parent_shorts: [], refs: [], mark: '>', from: [], from_short: 0, joined: false, source: [], seals: [], entry: .Some(entry) }
     provide { std.sys.Clock.Fixed } {
         for (options, by, want) in [
             ("--oneline", Selector.Either, "0101010 refs/heads/main@{3}: reset: moving to HEAD~1\n"),

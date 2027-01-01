@@ -50,19 +50,39 @@ pub fn Wish.option(mut w: Wish, a: str) -> bool {
 pub fn Wish.is_empty(w: Wish) -> bool { w.patterns.len() == 0 }
 
 /// `folds`: a text without operators whose case does not matter.
-pub struct Sought { field: Field, re: Regex, folds: bool }
+pub struct LogSought { re: Regex, folds: bool }
 
 /// Whether a line matches. Many a git looks for plain texts with the library of Perl, to which the sign for kelvin is a `k` and the long s
 /// an `s` when the case does not matter. Others do not, and nobody can see which.
-pub fn Sought.is_in(p: Sought, mut x: RegexScratch, line: [u8]) -> RegexVerdict {
-    let v = p.re.matches(mut x, line)
-    if v != .No || !p.folds { return v }
+pub fn LogSought.is_in(p: LogSought, mut x: RegexScratch, line: [u8]) -> RegexVerdict { in_doubt(p.re.matches(mut x, line), p.folds, line) }
+
+@inline
+priv fn in_doubt(v: RegexVerdict, folds: bool, line: [u8]) -> RegexVerdict {
+    if v != .No || !folds { return v }
     if std.bytes.find(line, 0, line.len(), b"\xe2\x84\xaa") < line.len() || std.bytes.find(line, 0, line.len(), b"\xc5\xbf") < line.len() { .Unsure } else { .No }
 }
+
+/// Where its pattern stands in `Sieve.regexes`, or with `perl` in `Sieve.perls`. `folds`: a text without operators whose case does not matter.
+@derive(Copy)
+priv struct Sought { field: Field, at: u64, perl: bool, folds: bool }
+
+/// Whether a line matches.
+@inline
+priv fn Sieve.is_in(s: Sieve, i: u64, mut x: SieveScratch, line: [u8]) -> RegexVerdict {
+    let p = s.sought[i]
+    if p.perl { return s.perls[p.at].matches(mut x.perls[p.at], line) }
+    in_doubt(s.regexes[p.at].matches(mut x.regexes[p.at], line), p.folds, line)
+}
+
+/// Whether the library of Perl may give up at a line, and git with it. It looks at every line for most questions, and behind a match as well.
+@inline
+priv fn Sieve.stops_at(s: Sieve, i: u64, mut x: SieveScratch, line: [u8]) -> bool { let at = s.sought[i].at; !s.perls[at].gets_through(mut x.perls[at], line) }
 
 /// The filter, ready for use. Threads can share it, and each brings a `SieveScratch`.
 pub struct Sieve {
     priv sought: Vec<Sought>
+    priv regexes: Vec<Regex>
+    priv perls: Vec<PerlPattern>
     priv inverted: bool
     priv all: bool
     /// Names and addresses count as the mailmap has them.
@@ -77,7 +97,7 @@ pub struct Sieve {
     priv vars: Option<Vec<str>>
 }
 
-pub struct SieveScratch { priv regex: Vec<RegexScratch>, priv buffer: Vec<u8>, priv found: Vec<RegexVerdict> }
+pub struct SieveScratch { priv regexes: Vec<RegexScratch>, priv perls: Vec<PerlScratch>, priv buffer: Vec<u8>, priv found: Vec<RegexVerdict> }
 
 /// Whether git's `is_fixed` takes a character for one that means itself.
 priv fn is_special(c: u8) -> bool { pretty_among(b"$()*+.?[\\^{|", c) }
@@ -101,15 +121,28 @@ priv fn is_plain_basic(p: [u8]) -> bool {
 }
 
 /// Compiles one of the patterns as git would, or says why only git can.
-priv fn seek(text: [u8], syntax: Syntax, fold: bool, sizes: Sizes) -> Regex needs { std.sys.Env } fails { Handoff } {
+pub fn Sieve.seek(mut s: Sieve, field: Field, text: [u8], syntax: Syntax, fold: bool, sizes: Sizes) needs { std.sys.Env } fails { Handoff } {
     if std.bytes.find_byte(text, 0, text.len(), '\n') < text.len() { fail Handoff { why: "a pattern of several lines" } }
     if fold && follows_locale(text) { fail Handoff { why: "-i with a text that is not ASCII" } }
     // One without any operator is the same in every syntax.
     let literal = syntax == .Fixed || !text.any({ c => is_special(c) })
-    if !literal && syntax == .Perl { fail Handoff { why: "a pattern of Perl" } }
+    if !literal && syntax == .Perl {
+        let p = try { PerlPattern.new(text, fold, perl_readings(), sizes.cells)? } catch { RegexError.Unsupported { .. } => fail Handoff { why: "a pattern of Perl that is not done here" } }
+        s.sought.push(Sought { field, at: s.perls.len(), perl: true, folds: false })
+        s.perls.push(move p)
+        return
+    }
     let basic = !literal && syntax == .Basic
     if basic && std.os.target() is .MacOs && !is_plain_basic(text) { fail Handoff { why: "a basic pattern on macOS" } }
-    regex_for_locale(if literal { as_pattern(text) } else { text.to_vec() }, fold, basic, literal, sizes)?
+    let re = regex_for_locale(if literal { as_pattern(text) } else { text.to_vec() }, fold, basic, literal, sizes)?
+    s.sought.push(Sought { field, at: s.regexes.len(), perl: false, folds: fold && literal })
+    s.regexes.push(move re)
+}
+
+/// How git's library of Perl may read a byte beyond ASCII here. On Windows and macOS nobody knows what git takes the locale for.
+pub fn perl_readings() -> PerlReadings needs { std.sys.Env } {
+    let (characters, _) = head_locale()
+    PerlReadings { bytes: characters != .Utf8, utf8: characters != .Bytes }
 }
 
 /// How patterns are to be read, by the options or else by the settings.
@@ -120,35 +153,32 @@ priv fn Wish.syntax_in(w: Wish, c: Config) -> Syntax fails { Handoff } {
         else if c.flag("grep.extendedregexp", false)? { .Extended } else { .Basic }
 }
 
-/// Whether the case of a pattern does not matter, and it has no operators.
-priv fn folds_plainly(w: Wish, syntax: Syntax, text: str) -> bool { w.fold && (syntax == .Fixed || !std.bytes.of_str(text).any({ c => is_special(c) })) }
-
 /// The patterns for the entries of a reflog.
-pub fn Wish.log_patterns(w: Wish, c: Config, sizes: Sizes) -> Vec<Sought> needs { std.sys.Env } fails { Handoff } {
-    let out: Vec<Sought> = []
-    if w.log.len() == 0 { return out }
+pub fn Wish.log_patterns(w: Wish, c: Config, sizes: Sizes) -> Vec<LogSought> needs { std.sys.Env } fails { Handoff } {
+    if w.log.len() == 0 { return [] }
     let syntax = w.syntax_in(c)?
-    for p in w.log { out.push(Sought { field: .Message, re: seek(std.bytes.of_str(p), syntax, w.fold, sizes)?, folds: folds_plainly(w, syntax, p) }) }
+    let s = Sieve { sought: [], regexes: [], perls: [], inverted: false, all: false, people: Mailmap.new(), maps: false, stops: false, foreign: false, args: [], dir: "", vars: .None }
+    for p in w.log { s.seek(.Message, std.bytes.of_str(p), syntax, w.fold, sizes)? }
+    if s.perls.len() > 0 { fail Handoff { why: "a pattern of Perl for a reflog" } }
+    let folds = [x.folds for x in s.sought]
+    let out: Vec<LogSought> = []
+    let all = std.mem.take(mut s.regexes)
+    for re in move all { out.push(LogSought { re: move re, folds: folds[out.len()] }) }
     out
 }
 
 /// `people`: the mailmap, unless there is none or it does not count. `maps`: whether git would go by it.
 pub fn Sieve.new(w: Wish, place: Place, move people: Option<Mailmap>, maps: bool, sizes: Sizes) -> Sieve needs { std.sys.Env } fails { Handoff } {
     let syntax = w.syntax_in(place.config)?
-    let s = Sieve { sought: [], inverted: w.inverted, all: w.all, people: Mailmap.new(), maps: false, stops: place.config.version < 2_051, foreign: false, args: w.args.clone(), dir: place.dir.clone(), vars: place.vars.clone() }
+    let s = Sieve { sought: [], regexes: [], perls: [], inverted: w.inverted, all: w.all, people: Mailmap.new(), maps: false, stops: place.config.version < 2_051, foreign: false, args: w.args.clone(), dir: place.dir.clone(), vars: place.vars.clone() }
     if w.fold { s.args.push("-i") }
     s.args.push(if maps { "--mailmap" } else { "--no-mailmap" })
     if move people is .Some(m) { s.maps = !m.is_empty(); s.people = move m }
-    for p in w.patterns {
-        match try seek(std.bytes.of_str(p.1), syntax, w.fold, sizes) {
-            .Ok(re) => s.sought.push(Sought { field: p.0, re: move re, folds: folds_plainly(w, syntax, p.1) }),
-            .Err(_) => { s.foreign = true },
-        }
-    }
+    for p in w.patterns { if (try s.seek(p.0, std.bytes.of_str(p.1), syntax, w.fold, sizes)) is .Err(_) { s.foreign = true } }
     s
 }
 
-pub fn Sieve.scratch(s: Sieve) -> SieveScratch { SieveScratch { regex: [p.re.scratch() for p in s.sought], buffer: [], found: [] } }
+pub fn Sieve.scratch(s: Sieve) -> SieveScratch { SieveScratch { regexes: [r.scratch() for r in s.regexes], perls: [p.scratch() for p in s.perls], buffer: [], found: [] } }
 
 /// Whether any of the patterns is about people, so that the mailmap counts.
 pub fn Wish.names_people(w: Wish) -> bool { w.patterns.any { p => p.0 != .Message } }
@@ -223,10 +253,12 @@ priv fn Sieve.reads(s: Sieve, mut x: SieveScratch, text: [u8]) -> RegexVerdict {
         if body {
             let line = text[at..end]
             for i in 0..n {
-                if s.sought[i].field != .Message || x.found[i] == .Yes { continue }
-                x.found[i] = either(x.found[i], s.sought[i].is_in(mut x.regex[i], line))
-                // Then nothing else matters any more.
-                if s.inverted && x.found[i] == .Yes { return .No }
+                if s.sought[i].field != .Message { continue }
+                if s.sought[i].perl && s.stops_at(i, mut x, line) { return .Unsure }
+                if x.found[i] == .Yes { continue }
+                x.found[i] = either(x.found[i], s.is_in(i, mut x, line))
+                // Then nothing else matters any more, as long as git gets to the end.
+                if s.inverted && x.found[i] == .Yes && s.perls.len() == 0 { return .No }
             }
         } else if text[at] == 'a' || text[at] == 'c' {
             let field: Field = if starts_with_at(text, at, b"author ") { .Author } else if starts_with_at(text, at, b"committer ") { .Committer } else { .Message }
@@ -236,7 +268,11 @@ priv fn Sieve.reads(s: Sieve, mut x: SieveScratch, text: [u8]) -> RegexVerdict {
                 let to = end
                 while to > from + 1 && text[to - 1] != '>' { to -= 1 }
                 if to <= from + 1 { to = end }
-                for i in 0..n { if s.sought[i].field == field { x.found[i] = either(x.found[i], s.sought[i].is_in(mut x.regex[i], text[from..to])) } }
+                for i in 0..n {
+                    if s.sought[i].field != field { continue }
+                    if s.sought[i].perl && s.stops_at(i, mut x, text[from..to]) { return .Unsure }
+                    x.found[i] = either(x.found[i], s.is_in(i, mut x, text[from..to]))
+                }
             }
         }
         at = end + 1
@@ -381,8 +417,19 @@ pub fn Ear.clear_doubts(mut e: Ear, list: [u32], ids: [u8]) needs { std.sys.Proc
     for i in 0..list.len() { e.note(list[i], if answers[i] { COUNTS } else { LEFT_OUT }) }
 }
 
-/// A pattern that only git can read may be none, and git says so before it looks at any commit.
-pub fn Sieve.let_git_read(s: Sieve) needs { std.sys.Process } fails { Handoff } { if s.foreign { let _ = s.ask([])? } }
+/// A pattern that only git can read may be none, and git says so before it looks at any commit. And it may have been built without the
+/// library for those of Perl. `home`: where it is noted whether it was.
+pub fn Sieve.let_git_read(s: Sieve, home: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Handoff } {
+    if s.foreign { let _ = s.ask([])?; return }
+    if s.perls.len() == 0 { return }
+    let note = PerlNote.find(home)
+    if note.known is .None {
+        let said = run_and_read(s.dir, ["log", "--perl-regexp", "--grep=.", "-s", "--no-walk=unsorted", "--stdin"], "", s.vars)?
+        if said.ok && said.quiet { note.known = .Some(true) } else if said.err.contains("USE_LIBPCRE") { note.known = .Some(false) } else { fail Handoff { why: "git has something to say about a pattern of Perl" } }
+        note.keep(home)
+    }
+    if note.known != .Some(true) { fail Handoff { why: "this git was built without the library for patterns of Perl" } }
+}
 
 /// Asks git about these commits, 20 bytes each; answers for each whether it counts.
 pub fn Sieve.ask(s: Sieve, ids: [u8]) -> Vec<bool> needs { std.sys.Process } fails { Handoff } {
@@ -390,7 +437,7 @@ pub fn Sieve.ask(s: Sieve, ids: [u8]) -> Vec<bool> needs { std.sys.Process } fai
     for i in 0..ids.len() / 20 { push_hex(mut lines, ids[i * 20..i * 20 + 20], 40); lines.push_byte('\n') }
     let args: Vec<str> = ["log"]
     for a in s.args { args.push(a.clone()) }
-    for a in ["-s", "--no-color", "--format=%H", "--no-walk=unsorted", "--stdin"] { args.push(a.clone()) }
+    for a in ["-s", "--no-show-signature", "--no-color", "--format=%H", "--no-walk=unsorted", "--stdin"] { args.push(a.clone()) }
     let said = run_and_read(s.dir, args, lines, s.vars)?
     if !said.ok || !said.quiet { fail Handoff { why: "git has something to say about the messages" } }
     let yes = Oids.new()

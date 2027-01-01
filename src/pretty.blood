@@ -12,7 +12,7 @@ pub enum PrettyKind { User, Oneline, Short, Medium, Full, Fuller, Raw }
 pub enum RefStyle { Off, Short, Full }
 
 /// The configuration `git log` reads for its output. The caller refuses `i18n.logOutputEncoding`,
-/// `i18n.commitEncoding` (its fallback), `log.showSignature` and `color.ui=always` itself.
+/// `i18n.commitEncoding` (its fallback) and `color.ui=always` itself.
 pub struct PrettyConfig {
     /// `format.pretty`
     pub pretty: Option<Vec<u8>> = .None
@@ -26,6 +26,8 @@ pub struct PrettyConfig {
     pub mailmap: bool = true
     /// Whether any `pretty.NAME` is set. Such a name can win over an abbreviated built-in one.
     pub own_formats: bool = false
+    /// `log.showSignature`
+    pub signatures: bool = false
     pub colours: Colours = Colours {}
 }
 
@@ -64,6 +66,8 @@ pub struct Style {
     /// `-g`: what the entry of a reflog says is shown, and its placeholders mean something.
     priv logs: bool = false
     priv kids: bool
+    /// `--show-signature`
+    priv signatures: bool
 }
 
 /// Whether git keeps in mind from which name it has reached a commit. A `%S` in the last user format is enough, even when a named
@@ -85,7 +89,7 @@ pub fn Style.new(config: PrettyConfig) -> Style fails { Unsupported } {
         kind: .Medium, user: [], terminator: false, pretty_given: false,
         abbrev_commit: config.abbrev_commit, abbrev_given: false, tabs: .None, tabs_default: 8,
         date: DateMode.normal(), date_given: false, refs: .Off, refs_given: false,
-        notes: .None, usual_notes: true, nul: false, mailmap: config.mailmap, own_formats: config.own_formats, colours: config.colours.clone(), finds: .None, sides: false, pluses: false, source: false, kin: false, kids: false,
+        notes: .None, usual_notes: true, nul: false, mailmap: config.mailmap, own_formats: config.own_formats, colours: config.colours.clone(), finds: .None, sides: false, pluses: false, source: false, kin: false, kids: false, signatures: config.signatures,
     }
     if config.pretty is .Some(v) { s.pretty(v)? }
     if config.date is .Some(v) { s.date = s.date_mode(v)? }
@@ -142,11 +146,15 @@ pub fn Style.option(mut s: Style, arg: [u8]) -> bool fails { Unsupported } {
     if arg.starts_with("--word-diff") || arg.starts_with("--color-words") { if asks_for_colours(lossy(arg)) { s.colours.when = .Always }; return false }
     if arg == b"--left-right" { s.sides = true; return true }
     if arg == b"--source" { s.source = true; return true }
+    if arg == b"--show-signature" || arg == b"--no-show-signature" { s.signatures = arg == b"--show-signature"; return true }
     for other in PRETTY_REFUSED {
         if arg.starts_with(other) { fail Unsupported { what: other.clone() } }
     }
     false
 }
+
+/// Whether git looks into signatures, or may do so because of a placeholder.
+pub fn Style.checks_signatures(s: Style) -> bool { s.signatures || std.bytes.find_byte(s.user, 0, s.user.len(), 'G') < s.user.len() }
 
 /// Whether a commit has a mark in front of its id. A graph would draw it instead of its star.
 pub fn Style.has_marks(s: Style) -> bool { s.sides || s.pluses }
@@ -155,7 +163,7 @@ pub fn Style.has_marks(s: Style) -> bool { s.sides || s.pluses }
 pub fn Style.shows_finds(s: Style) -> bool { s.colours.are_on() && !(s.kind is .User | .Oneline) }
 
 /// Whether it is known what a character is in this locale.
-pub fn Style.know_letters(mut s: Style, sure: bool) { if std.mem.take(mut s.finds) is .Some(f) { f.sure = sure; s.finds = .Some(move f) } }
+pub fn Style.know_letters(mut s: Style, sure: bool, readings: PerlReadings) { if std.mem.take(mut s.finds) is .Some(f) { f.know_letters(sure, readings); s.finds = .Some(move f) } }
 
 /// Whether names count as the mailmap has them, and whether notes are shown, which `--grep` searches as well then.
 pub fn Style.maps_people(s: Style) -> bool { s.mailmap }
@@ -169,8 +177,8 @@ priv fn Style.date_mode(s: Style, value: [u8]) -> DateMode fails { Unsupported }
 }
 
 /// Options that change what a commit header looks like in ways not ported.
-priv const PRETTY_REFUSED: [str; 13] = [
-    "--notes", "--show-notes", "--show-signature", "--log-size",
+priv const PRETTY_REFUSED: [str; 12] = [
+    "--notes", "--show-notes", "--log-size",
     "--graph", "--parents", "--children", "--left-right", "--cherry", "--boundary",
     "--show-linear-break", "--color", "--encode-email-headers",
 ]
@@ -253,6 +261,8 @@ priv enum PrettyWhat {
     Body
     Trailers
     Wrap
+    /// What is known of a signature, by the letter behind `%G`.
+    Seal
     /// `%C(auto)`, which takes back the colours before it if there is any text yet.
     Reset
     /// Which entry of which reflog it is, by its short or its full name; what the entry says; and a part of who made it.
@@ -268,7 +278,7 @@ priv struct PrettyOp {
     what: PrettyWhat
     /// `+`, `-` or a space when the placeholder starts with one, else 0.
     magic: u8 = 0
-    /// Which part of a person.
+    /// Which part of a person, or of a signature.
     part: u8 = 0
     /// Index of the padding plus one, or 0.
     pad: u32 = 0
@@ -364,7 +374,14 @@ pub struct Format {
     priv logs: bool = false
     priv dated: bool = false
     priv kids: bool
+    /// Signatures are checked and shown, and a placeholder asks for them.
+    priv signatures: bool
+    priv seals: bool
 }
+
+/// Whether signatures are shown with the commit, and whether the format asks for them.
+pub fn Format.shows_signatures(f: Format) -> bool { f.signatures }
+pub fn Format.asks_for_seals(f: Format) -> bool { f.seals }
 
 /// What this format needs to know of each commit.
 pub fn Format.wants(f: Format) -> Wants { f.wants }
@@ -420,7 +437,7 @@ pub fn Format.compile(s: Style) -> Format fails { Unsupported } {
         refs: s.refs, notes: false, has_notes: false, mailmap: false,
         wants: Wants { raw: false, oid_short: false, tree_short: false, parent_shorts: false, parents: false, refs: false },
         ops: [], pads: [], wraps: [], ref_texts: [], trailers: [], trailer_rules: TrailerRules.usual(), pool: std.bytes.Bytes.new(), colours: s.colours.clone(), coloured: s.colours.are_on(), auto: false,
-        header: false, message: false, body: false, blank: false, finds: if s.shows_finds() { s.finds.clone() } else { .None }, sides: s.sides, pluses: s.pluses, sources: s.asks_source(), kin: s.kin, kids: s.kids, logs: s.logs, dated: s.date_given,
+        header: false, message: false, body: false, blank: false, finds: if s.shows_finds() { s.finds.clone() } else { .None }, sides: s.sides, pluses: s.pluses, sources: s.asks_source(), kin: s.kin, kids: s.kids, signatures: s.signatures, seals: false, logs: s.logs, dated: s.date_given,
     }
     if s.date.needs_zone() && !(std.os.target() is .Linux | .MacOs) { fail Unsupported { what: "local dates on this system" } }
     // git looks for `%N` in the last user format, even when a named one is in use by now.
@@ -458,6 +475,7 @@ pub fn Format.compile(s: Style) -> Format fails { Unsupported } {
                 .Body => { f.wants.raw = true; f.header = true; f.message = true; f.body = true }
                 .LogPerson => { if op.part == 'N' || op.part == 'E' { f.mailmap = true } }
                 .Selector | .LongSelector => { if f.ops.any({ o => o.what is .Author | .Committer && (o.part == 'r' || o.part == 'h') }) && s.date.locale() is .Time { fail Unsupported { what: "relative dates beside strftime ones" } } }
+                .Seal => { f.wants.raw = true; f.seals = true }
                 .Nothing | .Text | .Oid | .Mark | .Source | .Wrap | .Reset | .LogMessage => {}
             }
         }
@@ -646,7 +664,7 @@ priv fn Format.one(mut f: Format, mut pad: PrettyPad, s: [u8], i: u64) -> Pretty
         'S' => return pretty_step(1, .Source),
         // Where git has notes to show this is left to it, see `Format.notes_refs`.
         'N' => return pretty_nothing(if f.has_notes { 1 } else { 0 }),
-        'G' => { fail Unsupported { what: "signatures" } }
+        'G' => return if pretty_among("G?SKFPT", c1) { PrettyOne { used: 2, op: PrettyOp { what: .Seal, part: c1 } } } else { fail Unsupported { what: "something else about signatures" } },
         // Reflog placeholders print nothing without --walk-reflogs.
         'g' => {
             if !f.logs || !pretty_among("dDsnNeE", c1) { return pretty_nothing(if pretty_among("dDsnNeE", c1) { 2 } else { 0 }) }
@@ -1001,6 +1019,8 @@ pub struct Commit {
     pub joined: bool
     /// The name from which it was reached, for `%S` and `--source`.
     pub source: [u8]
+    /// What is to be said of its signature, if it has one. One or none.
+    pub seals: [Seal]
     /// It is at the edge of what was asked for, with `--boundary`, and a mark says so.
     pub at_edge: bool = false
     /// The ids of the children for `--children`, one after the other, and their lengths.
@@ -1032,10 +1052,12 @@ pub struct Printer {
     priv shown: bool
     priv field: std.bytes.Bytes
     priv spare: std.bytes.Bytes
+    /// Where the signature of the last commit stands, or would stand.
+    priv sealed: u64
 }
 
 pub fn Printer.new(now: i64) -> Printer {
-    Printer { now, shown: false, field: std.bytes.Bytes.new(), spare: std.bytes.Bytes.new() }
+    Printer { now, shown: false, field: std.bytes.Bytes.new(), spare: std.bytes.Bytes.new(), sealed: 0 }
 }
 
 /// Appends the whole header of a commit, with what git puts between it and the one before.
@@ -1055,7 +1077,7 @@ pub fn Printer.commit(mut p: Printer, f: Format, c: Commit, people: Mailmap, dif
     let start = out.len()
     if p.shown && !f.terminator { out.push_byte(f.end) }
     try {
-        if f.kind is .User { p.user(f, c, people, mut out)? } else { p.named(f, c, people, mut out)? }
+        if f.kind is .User { p.signature(f, c, mut out); p.user(f, c, people, mut out)? } else { let _ = p.named(f, c, people, mut out)? }
     } catch {
         NeedsGit { why } => { out.truncate(start); fail NeedsGit { why } }
     }
@@ -1066,12 +1088,19 @@ pub fn Printer.commit(mut p: Printer, f: Format, c: Commit, people: Mailmap, dif
     if c.joined { out.push_byte(f.end) } else if diff && !(f.kind is .Oneline) { out.push_str(if dashes { "---\n" } else { "\n" }) }
 }
 
-/// The same with nothing around it, for a graph, which draws its lines on the left of each line. Answers where the text ends that stands
-/// beside the commit itself, if there is more to come below, or `out.len()`.
+/// The same with nothing around it, for a graph, which draws its lines on the left of each line. Answers where the message begins, or what
+/// else stands behind the id. What is said of the signature comes in front of that, and is left out.
 pub fn Printer.bare(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut out: std.bytes.Bytes) -> u64 needs { std.sys.Clock } fails { NeedsGit } {
-    if f.kind is .User { p.user(f, c, people, mut out)?; return out.len() }
-    p.named(f, c, people, mut out)?
-    if f.kind is .Oneline { out.len() } else { std.bytes.find_byte(out, 0, out.len(), '\n') }
+    if f.kind is .User { p.user(f, c, people, mut out)?; return 0 }
+    p.named(f, Commit { seals: [], ..c }, people, mut out)?
+}
+
+/// Where in the output that stands for the last commit, and where the message begins.
+pub fn Printer.places(p: Printer, f: Format, s: Seal) -> (u64, u64) { (p.sealed, p.sealed + if f.signatures { s.lines.len() } else { 0 }) }
+
+priv fn Printer.signature(mut p: Printer, f: Format, c: Commit, mut out: std.bytes.Bytes) {
+    p.sealed = out.len()
+    if f.signatures && c.seals.len() > 0 { out.push_bytes(c.seals[0].lines) }
 }
 
 /// The object as git's C strings see it: up to the first NUL.
@@ -1098,8 +1127,8 @@ priv fn pretty_encoding(msg: [u8]) -> PrettyEncoding fails { NeedsGit } {
 
 priv fn pretty_is_utf8(name: [u8]) -> bool { pretty_same_lower(name, "utf-8") || pretty_same_lower(name, "utf8") }
 
-/// The medium format and its relatives.
-priv fn Printer.named(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut out: std.bytes.Bytes)
+/// The medium format and its relatives. Answers where the part behind the id begins.
+priv fn Printer.named(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut out: std.bytes.Bytes) -> u64
     needs { std.sys.Clock } fails { NeedsGit }
 {
     let oneline = f.kind is .Oneline
@@ -1124,8 +1153,9 @@ priv fn Printer.named(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut
         out.push_str(if oneline { ": " } else { " (" })
         if !oneline { out.push_bytes(e.person); out.push_str(")\nReflog message: ") }
         out.push_bytes(e.message)
-        if oneline { return }
+        if oneline { return out.len() }
     }
+    p.signature(f, c, mut out)
 
     let msg = pretty_message(c.raw)
     let encoding = pretty_encoding(msg)?
@@ -1152,11 +1182,12 @@ priv fn Printer.named(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut
     if oneline {
         let _ = pretty_push_subject(mut out, msg, at)
         pretty_trim(mut out, base)
-        return
+        return base
     }
     pretty_push_body(mut out, msg, at, f)?
     pretty_trim(mut out, base)
     out.push_byte('\n')
+    base
 }
 
 /// git's get_reflog_selector: `HEAD@{2}`, or with a date in the brackets.
@@ -1553,9 +1584,25 @@ priv fn pretty_push_field(
             if op.what is .LogPerson { return pretty_push_person(mut out, f, pretty_ident(e.person), people, op.part, now)? }
             if op.what is .LogMessage { out.push_bytes(e.message[0..e.message.len() - 1]) } else { pretty_push_selector(mut out, f, e, if op.what is .Selector { e.short } else { e.name }, now)? }
         }
+        .Seal => pretty_push_seal(mut out, c, op.part),
         .Nothing | .Wrap | .Reset => {}
     }
     true
+}
+
+/// `%G?` and its like.
+priv fn pretty_push_seal(mut out: std.bytes.Bytes, c: Commit, part: u8) {
+    if c.seals.len() == 0 { out.push_str(if part == '?' { "N" } else if part == 'T' { "undefined" } else { "" }); return }
+    let s = c.seals[0]
+    match part {
+        '?' => { if s.result != 0 { out.push_byte(s.result) } },
+        'T' => out.push_str(s.trust),
+        'G' => out.push_bytes(s.said),
+        'S' => out.push_bytes(s.signer),
+        'K' => out.push_bytes(s.key),
+        'F' => out.push_bytes(s.print),
+        _ => out.push_bytes(s.primary),
+    }
 }
 
 priv fn pretty_push_tree(mut out: std.bytes.Bytes, c: Commit, short: u64) fails { NeedsGit } {

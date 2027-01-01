@@ -115,6 +115,8 @@ pub struct Regex {
     /// Set by `Regex.distrust`: the same pattern in the C locale, if that is what it may be. One or none.
     priv doubt: RegexDoubt
     priv twin: Vec<Regex>
+    /// For a pattern of Perl, what each symbol means to the anchors next to it, see `rx_context`. Empty for all others.
+    priv around: Vec<u32>
 }
 
 pub fn Regex.compile(pattern: [u8], icase: bool, utf8: bool) -> Regex fails { RegexError } { rx_compile(rx_parser(pattern, icase, utf8)?, false)? }
@@ -184,6 +186,7 @@ priv fn rx_compile(move p: RxParser, grouped: bool) -> Regex fails { RegexError 
         walk: rx_no_walk()
         doubt: .Any
         twin: []
+        around: []
     }
     rx_nodes(mut re, n, p.sets, accepts)
     rx_columns(mut re, p.uses, icase, by_char, accepts)
@@ -294,6 +297,7 @@ priv fn rx_nodes(mut re: Regex, n: RxNfa, sets: Vec<RxSet>, accepts: Vec<[u64; 4
 
 /// What a symbol means to the anchors next to it.
 priv fn rx_context(re: Regex, symbol: u64) -> u32 {
+    if !re.around.is_empty() { return re.around[symbol] }
     if symbol == '\n' { return RX_AT_NEWLINE }
     if !re.ctype { return 0 }
     let word = if symbol < 128 {
@@ -380,6 +384,8 @@ priv fn rx_wide_column(re: Regex, d: [u8], at: u64) -> (u64, u64) {
         for i in 0..re.chars.len() { if re.chars[i] == cp { known = RX_FIRST_CHAR + i } }
         if known != RX_NONE.to_u64() {
             known
+        } else if !re.around.is_empty() {
+            perl_kind(cp)
         } else if cp > 0x10ffff && !re.lax {
             RX_UNSURE_SYMBOL
         } else if re.ctype {

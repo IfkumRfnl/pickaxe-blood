@@ -241,7 +241,7 @@ What stands before `log` is git's own. `-C`, `--no-pager` and `-c name=value` ar
 There are two shades of this:
 
 - **All of it goes to git:** options that change the walk in rarer ways (`--show-linear-break`, `--cherry-pick` where both sides have commits, `--reflog`, `--stdin`, `:/text`), a graph together with `--author` or `--grep`, replace refs, grafts, partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
-- **Only the printing goes to git:** lines that moved, in colour (`diff.colorMoved`); what a filter has found, in colour, when the filter is a pattern and no plain text; `--diff-filter` with a `*`; and numbers for `--stat`, `-U` or `-M` that git reads in a way of its own. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
+- **Only the printing goes to git:** lines that moved, in colour (`diff.colorMoved`); what a filter has found, in colour, when the filter is a POSIX pattern and no plain text; `--diff-filter` with a `*`; and numbers for `--stat`, `-U` or `-M` that git reads in a way of its own. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
 
 ## What was measured
 
@@ -590,11 +590,22 @@ Ten random rows in each cell, on the machine of the benchmark. In rust, beside o
 **git reads a message before it compares anything,** and so does this program now (`src/messages.blood`). A commit that the filter leaves out is not compared, not counted by `-n` or `--skip`, and what is wrong with it is not mentioned.
 
 - **The rules are those of `commit_match` and `grep.c`,** brought down to this: of each field that is named one pattern has to be found in its line, up to the address and without the date; and in the lines of the message one of the `--grep`, or each of them with `--all-match`, or none with `--invert-grep`.
-- **Three answers and not two.** A message in an encoding that git would convert, a pattern of Perl, a line that locales read in different ways: there the filter says that it does not know, and git is asked about those commits alone, before any of them counts.
+- **Three answers and not two.** A message in an encoding that git would convert, a pattern of Perl that looks around, a line that locales read in different ways: there the filter says that it does not know, and git is asked about those commits alone, before any of them counts.
 - **People as the mailmap has them,** with what git does there: behind a line that it has changed it goes on one byte too far and may take the first lines of the message for a part of the header, and before 2.51 it stopped at the first person whom the mailmap leaves alone, so a committer counted by another name only if the author did.
 - **A sign for kelvin** is a `k` to a git that was built with the library of Perl, and none to others, when the case does not matter. Nobody can see from outside which one it is, so a line with such a letter is one that git is asked about.
 - **Messages are read while their commits are read.** Without a commit-graph each commit has to be unpacked anyway, and then the filter hears it on the spot. With one they are read ahead, a few at first and then more and more, on all cores.
 - **Where the filter leaves little to compare** the first look goes on to the end of the history: what that costs can be told from how many commits it has let through so far. With an index and all hits wanted, the hits are found first and their messages read afterwards, as there are fewer of those.
+
+**Patterns of Perl** (`-P`, `grep.patternType=perl`) are matched here as well, by the same tables (`src/perl.blood`). For a filter only yes or no counts, and then `a*?b` is `a*b`, and which alternative comes first is all the same. The parser is one of its own, as `\d`, `(?i)` and `{` mean something else there, and so is the step from the tree to the automaton: the one for glibc has glibc's oddities in it, `(^b){2}` and "bb" for one. What nobody here can know is which library that is, and how it was built:
+
+- **Whether git has it.** That is asked once, with the first such search, and noted beside the version of git in a file of its own. A git without it stops with an error, and that is git's to print.
+- **What a letter is.** Since PCRE2 10.35 git asks for the letters of Unicode, before that only those of ASCII count, and a locale that is not installed means bytes. So a line beyond ASCII is matched in each way that is possible here, and if they do not agree the commit is a question for git. `src/perl_letters.blood` has only characters about which all versions say the same. There is a fourth way, as the library has a mistake: translated to machine code and without the letters of Unicode, `\S`, `\D` and `\W` pass over everything beyond ASCII.
+- **What ends a line.** The library can be built to take a carriage return for a line end. A message with Windows line ends is matched both ways where the pattern has a `.`, a `^` or a `$`.
+- **When it gives up.** It counts its steps, and after ten million git stops in the middle of its answer. Translated to machine code it has 32 KB for what it may have to come back to, and that is less than it sounds: `(a|b)*c` needs 32 bytes for each letter. So the steps are counted here as well. For a pattern without repeated groups it is enough to know how long the line and its longest word are. For others the ways through the automaton are counted, all at once and letter by letter. Where more than four million come out, or where a repeated group may need those 32 KB, git is asked, and stops if that is what it does. In random patterns it never gave up below 19 million by our count. git also stops at such a line behind one that matches, as it goes on to the end of a message whenever more than one thing is asked. So every line is looked at for this.
+
+Left to git is what a table of states cannot follow or what not every version reads in the same way: everything that looks around, goes back or cuts off (`(?=`, `\1`, `\K`, `(*SKIP)`), groups with names, `\p{L}`, `\R`, `(?x)`, `x*+x`, a repeated group that may be empty, and a few classes with mistakes of their own: in UTF-8 `[[:print:]\s]` has no tab, and `[\W[:digit:]]` may have nothing beyond ASCII.
+
+In colours the place of a match counts too, and there the first way that leads to one wins. `PerlProgram.find` goes along all ways at once, in the order in which the library would try them.
 
 **`--diff-filter`** is decided where a hit is painted (`Shape.takes`): git pairs the files that moved, looks for the text, and then asks for the letter, in this order, and a commit of which no file is left is no hit. Whether a commit can have files of the wanted kind at all is known from its list of changed files, so most are out before a file is unpacked. A `*` among the letters lets one file decide about all, and that stays with git. All nine small letters ask for a file of no kind, which is not the same as no filter.
 
@@ -932,6 +943,15 @@ Repositories as people have them, `node bench/usual.mjs`. `cloned` is git's own,
 
 Outside of these tables it wins more, see below.
 
+### Signatures
+
+`--show-signature`, `log.showSignature` and `%G?` with its like (`src/seals.blood`). Of a commit without a signature git says nothing, and whether there is one is seen in its header, which is there anyway when it is printed. For one that is signed git runs gpg, 5 to 20 ms for each, one after the other. That is most of what such a search costs: in a project whose merges are signed by GitHub nearly every hit has a signature.
+
+- **gpg is run as git does it,** with the signature in a temporary file and the rest of the commit on stdin, and what it says about the key is read as in `parse_gpg_output`. For a signature of ssh it is `ssh-keygen`, first to find out who it may be and then to check that. Where nobody has said whose keys count, as usual, git has a complaint and runs nothing, and so it is here.
+- **A few at a time.** The first signed hit is checked alone: if gpg has to make its files, it says so once. Then eight at once, and more with each batch, on all cores. They are printed in order, and with `-n` no more are checked than may be shown.
+- **What git alone knows** is asked from git, for the text and not for the whole commit: signatures of X.509, tags that came along with a merge, a commit without a committer, odd settings of `gpg.*`, messages in another language, and everything on Windows, where git brings a gpg along that no other program finds. gpgsm gets into its own way when it runs twice at once, so those go one by one.
+- **Complaints** go to stderr in front of the commit that they are about, and are kept apart from git's other ones. In a pager they stand in front of it as well. On a terminal without one git's own lines come out one by one, and a complaint stands behind the last that was whole. Should git have to take over halfway, they are left out of what it says, like the hits.
+
 ### Every form that people type
 
 `node bench/forms.mjs REPO --program pickaxe` times 190 forms of the question against git: options, ranges, formats, paths and pairs of them, with a common, a medium and a rare word, few hits and all, until the first byte and the last one, both programs in turns, and the outputs compared. It prints only those in which git is ahead, by a tenth and a millisecond. Five repositories, with the finished index and as the first search of all:
@@ -957,8 +977,6 @@ On a Windows laptop git was ahead of `8995852` in about half of ninety such form
 
 What the sweep still shows, and what else is known:
 
-- **What git answers alone:** `--show-signature`. That can be told from the arguments, so it costs the start of a second program, 1 to 3 ms on Linux and 5 to 10 on Windows. A revision that does not exist takes as much, as the repository has to be asked first.
-- **`--grep` with `-P`** is a question for git, commit by commit, if it was built with the library of Perl. Three hits in git's repository take 100 ms, git alone 75.
 - **A question with nothing to find in it,** as `--since=yesterday` after a quiet day: both programs are through as soon as they have started, and this one needs a millisecond more for that.
 - **The first line, in a few forms.** git prints while it walks. This program is through long before it, but where the first hit is among the newest two or three commits, or where a filter for messages or `--reverse` lets the first commit wait, git's first line may be out 1 to 5 ms sooner in a small repository. The largest gaps are in a first search: `-n3 -F --grep='fix('` in Homebrew, 144 ms against 410, where the last line comes after 577 and 416, and `-n3 --committer=NAME` in git's repository, 86 against 307, last line 941 and 636. With an index `--since=3.days --all` in Homebrew has it after 133 ms, where git has it after 16 and `8995852` after 66. The last one comes after 142, 179 and 152.
 - **All hits of a common word** take 3 to 8% longer than in `8995852` where the newest commits get a glance first: 316 ms instead of 306 in Homebrew, 296 instead of 286 in git's repository. The first line comes sooner for it, after 15 ms instead of 34 there.
@@ -1522,6 +1540,14 @@ Each new part got a generator of its own that asks for hardly anything else: `me
 **One bit in git's own index** came up after some three million comparisons. git reads `.git/index` as soon as it meets a submodule, and when that file is damaged it ends there, in the middle of a history. This program read the names in it, and did not mind a flag that nobody knows, a name of another length than the entry says, or a part that git has to understand. `staged.py` changes every byte of that file in turn, three times and in all three versions of the format, and asks both programs each time: 113 of 9,300 answers were different, and now none is, with three versions of git. The published version has that gap, too. And the first try of that tool had no differences at all, as its repository was one that the program leaves to git. It counts that as a failure now.
 
 And one run said "no difference" and had compared nothing: started without a path to a new git, `few.py` and `converters.py` found the old one of the system, to which this program leaves everything. That is a failure now.
+
+### Patterns of Perl and signatures, compared
+
+**`tools/perl_fuzz`** links the library itself and asks it about random patterns and lines in every way in which a git could: for bytes, for UTF-8 with and without the letters of Unicode, with five ends of a line, with and without machine code. Of our answers each must be that of all these, and where the library gives up there may be none. That was done with PCRE2 10.30, 10.34, 10.36, 10.39, 10.42, 10.44 and 10.47, as nobody knows which one a git has. It found four mistakes of the library in some of these ways (`\S` in machine code, `[[:print:]\s]`, `[\W[:digit:]]`, `[[:upper:]]` without regard to the case), and one of ours: `[:digit:]` with one bracket is an error and no set of letters.
+
+**`messages.py`** draws `-P` for a third of its questions and is run with a git that has the library and with others that lack it. It found what the library alone cannot show: git stops at a line that is too much for it behind a line that matches, when there is an `--author` as well.
+
+**`signed.py`** signs with gpg and ssh-keygen where they are there, by keys that are trusted, unknown, run out or gone, and makes up everything else: text that was changed, tags of merges, two signatures, commits without a committer, odd settings. It found a name that is no UTF-8 in what gpg says, complaints that were printed twice, the place of a signature in a graph, and two gpgsm that disturb each other.
 
 ### Why 2.3 million comparisons did not see a wrong answer
 

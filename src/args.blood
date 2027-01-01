@@ -314,6 +314,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     if q.pickaxe_regex && q.look == .Lines { fail Handoff { why: "-G and --pickaxe-regex are both given" } }
     if q.logs { q.refuse_beside_logs(style)? }
     q.settle_lines()?
+    if q.lines.len() > 0 && style.checks_signatures() { fail Handoff { why: "-L together with a signature" } }
     q
 }
 
@@ -324,6 +325,7 @@ priv fn Query.refuse_beside_logs(q: Query, style: Style) fails { Handoff } {
         else if q.reverse || q.walk.order != .Dates || q.drawing.on || q.walk.kin { "another order, a graph, or other parents" }
         else if q.walk.edge || q.walk.children || q.walk.onward || q.walk.from_bottoms || q.walk.ties || q.walk.labels { "what hangs on the commits of a walk" }
         else if q.lines.len() > 0 { "-L" }
+        else if style.checks_signatures() { "a signature" }
         else if q.walk.whole || q.walk.sparse || q.walk.pulls { "a history that is not simplified as usual" }
         else if q.walk.sources { "the name from which a commit was reached" }
         else if q.ignores_missing { "--ignore-missing" }
