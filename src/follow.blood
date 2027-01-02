@@ -364,6 +364,8 @@ pub fn show_found(mut commits: LazyCommits, walk: Option<view Walk>, limits: Pat
             let sheet = std.mem.replace(mut found[at].1, Sheet.new())
             let limit = press.easels[0].painter.options.rename_limit
             if !sheet.paired && limit > 0 && sheet.came * (sheet.rows.len() - sheet.came) > (limit * limit).to_u64() { fail Handoff { why: "there are too many files to look for renames" } }
+            // git converts a file before `--diff-filter` has a say.
+            if q.shape.picks() && !q.shape.all { for x in sheet.rows { if press.easels[0].painter.converts(sheet, x) catch { NeedsGit { why } => fail Handoff { why } } { fail Handoff { why: "a followed file that is converted" } } } }
             if !q.shape.all || press.easels[0].painter.has_hit(mut r, st, mut sheet)? { some.push(found[at].0); sheets.push(move sheet) }
             at += 1
         }

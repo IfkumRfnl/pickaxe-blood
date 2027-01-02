@@ -5,8 +5,7 @@
 
 A batch of commits is judged up to the first file that a program has to convert, and if that is enough no program runs. But a commit that looks
 like a hit may be none: git takes a file above `core.bigFileThreshold` for binary. So the histories here are short and have a lot of both, some
-with a program that fails. The comparison is of stdout and the exit code. What git prints of a merge before a program fails on its second parent
-is missing here, see DESIGN.md, so those are counted on their own.
+with a program that fails. The comparison is of stdout and the exit code.
 """
 import argparse
 import multiprocessing
@@ -67,7 +66,7 @@ def make(rng, d, git, converter):
 
 def work(job):
     a, number = job
-    out = [0, 0, 0, 0]      # asked, handed to git, different, git died in a merge
+    out = [0, 0, 0]     # asked, handed to git, different
     scratch = tempfile.mkdtemp(prefix="pickaxe-wanted-")
     try:
         converter = scratch + "/convert.sh"
@@ -108,9 +107,6 @@ def work(job):
                 out[0] += 1
                 out[1] += alone.returncode == 125
                 if (got.stdout, got.returncode) != (want.stdout, want.returncode):
-                    if want.returncode == 128 == got.returncode and "-m" in args and want.stdout.startswith(got.stdout):
-                        out[3] += 1
-                        continue
                     out[2] += 1
                     print("DIFFERENCE seed %d:" % seed, " ".join(args), {k: v for k, v in env.items() if k.startswith("PICKAXE_") and k != "PICKAXE_CACHE_DIR"}, flush=True)
             shutil.rmtree(d, ignore_errors=True)
@@ -132,7 +128,7 @@ def main():
     a.program, a.git = os.path.abspath(a.program), os.path.abspath(a.git)
     with multiprocessing.Pool(a.jobs) as pool:
         sums = [sum(x) for x in zip(*pool.map(work, [(a, k) for k in range(a.jobs)], chunksize=1))]
-    print("compared: %d, of them handed to git: %d, a program failed within a merge: %d" % (sums[0], sums[1], sums[3]))
+    print("compared: %d, of them handed to git: %d" % (sums[0], sums[1]))
     if sums[0] == sums[1]:
         print("NOTHING was compared")
     print("DIFFERENCES: %d" % sums[2])

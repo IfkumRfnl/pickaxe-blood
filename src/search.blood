@@ -1168,6 +1168,7 @@ priv fn Finder.show_part(
     mut f: Finder, mut h: History, mut index: Index, st: Store, q: Query, place: Place, limits: PathSpec, all: [u32], workers: u64,
     mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut hits: Vec<u32>, mut watch: Stopwatch,
 ) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    f.cut = .None
     // Of a common text there is more to read for each commit than its message. What the index does not know yet is searched all the same,
     // so that it has no holes.
     let heard: Vec<u32> = []
@@ -1196,7 +1197,6 @@ priv fn Finder.show_part(
     f.sifts = sifts
     f.wanted = if q.max_count < 0 || q.reverse || sifts || q.by_letter || q.shape.picks() || !q.git_does.is_empty() { 0 } else { std.num.max(q.max_count - (if shower is .Some(s) { s.shown } else { hits.len().to_i64() }), 0).to_u64() }
     let found: Vec<u32> = []
-    f.cut = .None
     if some.len() > 0 { found = f.batch(mut h, mut index, st, q, place, limits, some, workers, mut watch)? }
     if f.cut is .Some(c) {
         let end: u64 = 0
@@ -1894,7 +1894,8 @@ priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [
             continue
         }
         if out.ok || !lossy(out.err).ends_with(CONVERTER_FAILED) { fail Handoff { why: "git log did not take the commits" } }
-        if to - from == 1 { trouble = out.err.clone(); break }
+        // Of a merge it may have shown what it found beside another parent.
+        if to - from == 1 { if !out.out.is_empty() { fail Handoff { why: "a converter fails within a merge" } }; trouble = out.err.clone(); break }
         // The first bad one is among these.
         step = if halving { (to - from) / 2 } else { 1 }
         halving = true

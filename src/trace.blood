@@ -127,7 +127,8 @@ priv fn Tracer.compare_file(mut t: Tracer, st: Store, mut s: Sheet, i: u64, q: Q
     let b: [u8] = if b_at.there { t.reader.data[b_at.slot].view_of() } else { b_own.view_of() }
     if a.len() > XDIFF_MAX_SIZE || b.len() > XDIFF_MAX_SIZE { fail NeedsGit { why: "a very large file" } }
     let d = differs_of(mut t.hunker, a, b, near, q.drift, q.version)?
-    if d.whole && counts && !q.apart {
+    // What a program makes of a file is not known here.
+    if d.whole && counts && !q.apart && (try t.painter.converts(s, x)) is .Ok(false) {
         let compared = false
         // Where that is not certain it will come up again.
         if (try t.painter.is_hit(a, b, mut compared)) is .Ok(hit) {

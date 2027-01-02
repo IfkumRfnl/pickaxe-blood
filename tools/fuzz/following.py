@@ -19,12 +19,13 @@ from common import base_env, new_scratch, pick
 from compare import options, run_seeds, summary
 from gen_query import Query
 from graphs import write_graph
+from lines import CONVERTERS
 
 START = 1700000000
 FOLDERS = [b"", b"", b"a/", b"a/b/", b"c/", b"a b/", b"c/d/e/"]
 NAMES = [b"x.c", b"y.c", b"x.h", b"main.c", b"z.t", b"Makefile", b"\xc3\xbc.c", b"w[1].c", b"q\"q", b"s*", b"g"]
 WORDS = [b"foo", b"foo", b"bar", b"baz", b"return", b"int", b"x", b"}", b"", b"  if", b"else", b"f\xc3\xb6o"]
-RULES = [b"*.c -diff", b"*.c diff", b"*.h diff", b"a/** -diff", b"x.c binary", b"c/* diff", b"*.t diff=up", b"*.c diff=bin", b"* !diff"]
+RULES = [b"*.c -diff", b"*.c diff", b"*.h diff", b"a/** -diff", b"x.c binary", b"c/* diff", b"*.t diff=up", b"*.c diff=up", b"*.c diff=bad", b"*.c diff=bin", b"* !diff"]
 FILES = [b"a/x.c"]      # those of the repository at hand
 
 
@@ -152,7 +153,7 @@ def build(rng, root, git, long=False):
     for d in ("objects/info", "objects/pack", "refs/heads"):
         os.makedirs(os.path.join(top, d))
     config = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n" + rng.choice(["", "", "", "[diff]\n\trenameLimit = %d\n" % rng.choice([0, 1, 2, 3, 4]), "[diff]\n\trenames = %s\n" % rng.choice(["false", "copies"])])
-    config += rng.choice(["", "", "[log]\n\tfollow = %s\n" % rng.choice(["true", "true", "false", "1", "yes", "merges"])]) + rng.choice(["", "[diff \"bin\"]\n\tbinary = true\n", "[diff \"up\"]\n\ttextconv = tr a-z A-Z <\n"])
+    config += rng.choice(["", "", "[log]\n\tfollow = %s\n" % rng.choice(["true", "true", "false", "1", "yes", "merges"])]) + rng.choice(["", "[diff \"bin\"]\n\tbinary = true\n", CONVERTERS])
     for name, text in (("HEAD", "ref: refs/heads/t%d\n" % (count - 1)), ("config", config),
                        ("packed-refs", "# pack-refs with: peeled fully-peeled sorted \n" + "".join(sorted(("%s refs/heads/t%d\n" % (c, i) for i, c in enumerate(commits)), key=lambda x: x[41:-1])))):
         with open(os.path.join(top, name), "w") as f:
@@ -182,7 +183,7 @@ SHOWS = [[], [], [], ["--name-status"], ["--raw"], ["-p"], ["--stat"], ["--summa
 
 
 def question(rng, n, *_):
-    look = rng.choice(["-Sfoo", "-Sfoo", "-Gfoo", "-G.", "-G.", "-G.", "-Sint", "-S1", "-S2", "-Gbar$", "-G^foo", "-Sreturn", "-Snothing"])
+    look = rng.choice(["-Sfoo", "-Sfoo", "-Gfoo", "-G.", "-G.", "-G.", "-Sint", "-S1", "-S2", "-Gbar$", "-G^foo", "-Sreturn", "-Snothing", "-SFOO", "-GBAR"])
     path = rng.choice(FILES) if rng.random() < 0.95 else rng.choice([b"a", b"a/b", b"c", b"nope", b".", b"*.c", b"a/", b":(top)a/x.c", b":/x.c", b":(literal)s*", b":(icase)A/X.C", b":(glob)a/*", b":!a"])
     ref = lambda: rng.choice(["t%d" % (n - 1), "t%d" % (n - 1), "t%d" % rng.randrange(n), "HEAD"]) + (walks.steps(rng, n) if rng.random() < 0.15 else "")
     revs = rng.choice([[], [], [], [], [ref()], [ref()], [ref() + ".." + ref()], [ref(), "^" + ref()], ["--all"], ["--all"], [ref(), "--not", ref()], [ref(), ref()], ["--since=%d" % (START + rng.randrange(n) * 10)], ["--until=%d" % (START + rng.randrange(n) * 10)],

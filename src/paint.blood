@@ -166,6 +166,11 @@ pub fn Painter.about(mut p: Painter, path: [u8], mode: u32) -> About needs { std
     found
 }
 
+/// Whether a program converts one of the versions.
+pub fn Painter.converts(mut p: Painter, s: Sheet, x: Row) -> bool needs { std.sys.Fs } fails { NeedsGit } {
+    (x.old_mode != 0 && p.about(s.old_name(x), x.old_mode)?.kind == AS_CONVERTED) || (x.new_mode != 0 && p.about(s.name(x), x.new_mode)?.kind == AS_CONVERTED)
+}
+
 /// The state of a pair that is left out, as nothing about it has changed.
 const UNCHANGED: u8 = 0
 

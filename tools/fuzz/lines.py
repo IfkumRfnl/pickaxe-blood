@@ -27,7 +27,9 @@ START = 1700000000
 NAMES = [b"x.c", b"x.c", b"y.c", b"a/x.c", b"a/b/z.c", b"m.py", b"a/m.py", b"t.txt", b"Makefile", b"\xc3\xbc.c", b"a b.c", b"w[1].c", b"s*.c", b"a", b"q.rs"]
 ODD = [b":x"]
 THINGS = [b"foo", b"bar", b"baz", b"x", b"y", b"count"]
-RULES = [b"*.c diff=cpp", b"*.c diff=cpp", b"*.py diff=python", b"*.py diff=python", b"*.rs diff=rust", b"*.txt -diff", b"*.c -diff", b"*.txt diff", b"*.c diff=own", b"*.txt diff=up", b"*.py binary", b"* diff=default", b"*.c diff=nobody", b"a/** !diff"]
+RULES = [b"*.c diff=cpp", b"*.c diff=cpp", b"*.py diff=python", b"*.py diff=python", b"*.rs diff=rust", b"*.txt -diff", b"*.c -diff", b"*.txt diff", b"*.c diff=own", b"*.txt diff=up", b"*.py binary", b"* diff=default", b"*.c diff=up", b"*.c diff=bad", b"*.c diff=nobody", b"a/** !diff"]
+# One whose text has words of its own, and one that fails now and then.
+CONVERTERS = "[diff \"up\"]\n\ttextconv = tr a-z A-Z <\n" + "[diff \"bad\"]\n\ttextconv = \"f() { grep -q baz \\\"$1\\\" && exit 1; cat \\\"$1\\\"; }; f\"\n"
 FILES = {}      # by commit: the lines of each file in the repository at hand
 CWDS = [b""]
 
@@ -207,7 +209,7 @@ def build(rng, root, git):
         os.makedirs(os.path.join(top, d))
     CWDS = [b""] * 8 + [b"a", b"a/b"]
     config = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n" + "[diff \"own\"]\n\txfuncname = \"%s\"\n" % rng.choice(["^[a-z].*$", "^(int|struct) .*$", "!^int\\n^.*[({]$", "^.*}$"])
-    config += rng.choice([""] * 6 + ["[diff]\n\trenameLimit = %d\n" % rng.choice([0, 1, 2, 3]), "[diff]\n\trenames = %s\n" % rng.choice(["false", "copies"]), "[diff \"default\"]\n\txfuncname = ^in\n"][:9 if rng.random() < 0.2 else 8]) + rng.choice(["", "", "[diff \"up\"]\n\ttextconv = tr a-z A-Z <\n"])
+    config += rng.choice([""] * 6 + ["[diff]\n\trenameLimit = %d\n" % rng.choice([0, 1, 2, 3]), "[diff]\n\trenames = %s\n" % rng.choice(["false", "copies"]), "[diff \"default\"]\n\txfuncname = ^in\n"][:9 if rng.random() < 0.2 else 8]) + rng.choice(["", "", CONVERTERS])
     for name, text_ in (("HEAD", "ref: refs/heads/t%d\n" % (count - 1)), ("config", config),
                         ("packed-refs", "# pack-refs with: peeled fully-peeled sorted \n" + "".join(sorted(("%s refs/heads/t%d\n" % (c, i) for i, c in enumerate(commits)), key=lambda x: x[41:-1])))):
         with open(os.path.join(top, name), "w") as f:
@@ -276,7 +278,7 @@ def ranges(rng, at):
 def question(rng, n, *_):
     at = pick(rng, [(6, n - 1), (2, rng.randrange(n)), (1, max(0, n - 1 - rng.randrange(9)))])
     lines, cwd = ranges(rng, at)
-    look = rng.choice(["-G.", "-G.", "-G.", "-G^", "-G", "-Sfoo", "-Sfoo", "-Sreturn", "-S}", "-S ", "-Sint", "-G^$", "-Gbar", "-Snothing", "-Gx|y"])
+    look = rng.choice(["-G.", "-G.", "-G.", "-G^", "-G", "-Sfoo", "-Sfoo", "-Sreturn", "-S}", "-S ", "-Sint", "-G^$", "-Gbar", "-Snothing", "-Gx|y", "-SFOO", "-GBAR"])
     look = "-G." if look == "-G" else look
     name = "t%d" % at
     ref = lambda: "t%d" % rng.randrange(n)
