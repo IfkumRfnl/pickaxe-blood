@@ -85,7 +85,6 @@ test "%N where there are no notes" {
     for x in [("--notes", true), ("--standard-notes", false), ("--no-standard-notes", false), ("--no-notes", false)] {
         let s = Style.new(PrettyConfig {})?
         assert s.option(x.0)?
-        assert (Format.compile(s)?.notes_refs().len() > 0) == x.1
-        assert Format.compile(s)?.notes_refs().len() == if x.1 { 6 } else { 0 }
+        assert Format.compile(s)?.shows_notes() == x.1
     }
 }

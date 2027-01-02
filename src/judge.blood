@@ -119,9 +119,9 @@ pub fn Case.count(k: Case, list: [u8], add: u32, mut t: Tally) {
     let o = k.options
     for i in 0..list.len() / 12 {
         let path = nth(list, i * 3)
-        if o.inside[path.to_u64()] == 0 { continue }
         let old = nth(list, i * 3 + 1)
         let new = nth(list, i * 3 + 2)
+        if !is_inside(o.inside, path, old, new) { continue }
         if old == 0 || new == 0 {
             if old == 0 { t.came += add } else { t.went += add }
             let f = old | new
@@ -456,7 +456,7 @@ pub fn Judge.commit(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u
         for i in 0..ps.len() / 12 {
             let old = nth(ps, i * 3 + 1)
             let new = nth(ps, i * 3 + 2)
-            if k.options.inside[nth(ps, i * 3).to_u64()] == 0 || old == 0 || new == 0 { continue }
+            if old == 0 || new == 0 || !is_inside(k.options.inside, nth(ps, i * 3), old, new) { continue }
             let v = if k.options.turned { j.pair(h, st, k, settled, new, old, nth(ps, i * 3), nth(ps, i * 3))? } else { j.pair(h, st, k, settled, old, new, nth(ps, i * 3), nth(ps, i * 3))? }
             if v == .Yes { return .Yes }
             if v == .AskGit { ask = true }
@@ -484,7 +484,7 @@ priv fn Judge.moved(mut j: Judge, h: History, st: Store, k: Case, settled: Map<u
         let path = nth(ps, i * 3)
         let old = nth(ps, i * 3 + (if o.turned { 2 } else { 1 }))
         let new = nth(ps, i * 3 + (if o.turned { 1 } else { 2 }))
-        if o.inside[path.to_u64()] == 0 { continue }
+        if !is_inside(o.inside, path, old, new) { continue }
         if new == 0 { j.gone.push(rename_file(h, path, old, o.stored_kind(path), mut j.names)); j.gone_file.push(old); j.gone_path.push(path) }
         else if old == 0 { j.come.push(rename_file(h, path, new, o.stored_kind(path), mut j.names)); j.come_file.push(new); j.come_path.push(path) }
         else if o.copies && pairing {

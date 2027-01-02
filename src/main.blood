@@ -223,6 +223,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
         Style.new(PrettyConfig {
             pretty: config.text("format.pretty"), date: config.text("log.date"), decorate: config.text("log.decorate"),
             abbrev_commit: config.flag("log.abbrevcommit", false)?, mailmap: config.flag("log.mailmap", true)?, signatures: config.flag("log.showsignature", false)?, own_formats: own, colours: Colours.read(config)?,
+            rules: RefRules.new(config),
         })?
     } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" }, Handoff { why } => fail Handoff { why } }
     let shape = Shape.new(config)?

@@ -427,7 +427,6 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
     if !c.local { fail Handoff { why: "git does not trust this repository" } }
     for k in c.keys { if !k.contains(".") { fail Handoff { why: "a setting stands outside any section" } } }
     let _ = c.flag("log.follow", false)?
-    if !c.flag("log.showroot", true)? { fail Handoff { why: "log.showRoot is off" } }
     let _ = c.pairing()?
     let _ = c.rename_limit()?
     let _ = c.abbrev()?
@@ -437,14 +436,7 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
         c.refuse_odd(i)?
         // This is the driver of all files that have none.
         if k.starts_with("diff.default.") && !k.ends_with("funcname") && !k.ends_with(".wordregex") { fail Handoff { why: "$k is set" } }
-        if (k == "i18n.logoutputencoding" || k == "i18n.commitencoding") && !is_utf8_name(v) { fail Handoff { why: "$k is not UTF-8" } }
-        if k == "log.diffmerges" || k == "diff.orderfile" || k == "log.excludedecoration" || k == "log.initialdecorationset" {
-            fail Handoff { why: "$k is set" }
-        }
-        if k == "core.bigfilethreshold" || k == "diff.ignoresubmodules" || (k.starts_with("submodule.") && k.ends_with(".ignore")) {
-            fail Handoff { why: "$k is set" }
-        }
-        if k == "notes.displayref" || k == "core.notesref" { fail Handoff { why: "$k is set" } }
+        if k == "diff.orderfile" || k == "core.bigfilethreshold" { fail Handoff { why: "$k is set" } }
         if k.starts_with("remote.") && (k.ends_with(".promisor") || k.ends_with(".partialclonefilter")) { fail Handoff { why: "this is a partial clone" } }
         if k.starts_with("extensions.") {
             let w = lower_text(v)
@@ -453,7 +445,36 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
             if !known { fail Handoff { why: "the repository uses $k" } }
         }
     }
+    // In which encoding messages are written only matters where nothing is said about the one in which they are shown.
+    for k in ["i18n.logoutputencoding", "i18n.commitencoding"] { if c.get(k) is .Some(v) { if !is_utf8_name(v) { fail Handoff { why: "$k is not UTF-8" } }; break } }
 }
+
+/// The newest git whose source was read for the names of settings. Names that it does not know it passes over, and a later one may know them.
+const LAST_READ: u64 = 2_098
+
+/// Settings that say yes or no. Without a value they say yes.
+priv const FLAGS: [str; 44] = [
+    "core.bare", "core.filemode", "core.ignorecase", "core.symlinks", "core.logallrefupdates", "core.quotepath", "core.trustctime", "core.precomposeunicode", "core.protecthfs", "core.protectntfs",
+    "core.ignorestat", "core.usenanosec", "core.preloadindex", "core.commitgraph", "core.multipackindex", "core.warnambiguousrefs", "core.sparsecheckout", "core.sparsecheckoutcone", "core.usereplacerefs",
+    "core.autocrlf", "core.safecrlf", "core.lockfilepid", "diff.renames", "diff.noprefix", "diff.mnemonicprefix", "diff.indentheuristic", "diff.trustexitcode", "diff.autorefreshindex",
+    "diff.suppressblankempty", "diff.relative", "diff.colormoved", "log.abbrevcommit", "log.mailmap", "log.showsignature", "log.showroot", "log.follow", "log.decorate", "extensions.worktreeconfig",
+    "user.useconfigonly", "feature.manyfiles", "feature.experimental", "index.skiphash", "index.threads", "branch.autosetupmerge",
+]
+
+/// Whether `git log` takes a setting without a value: one that says yes or no, or one that it never reads.
+priv fn may_stand_alone(k: str, dots: u64) -> bool {
+    if FLAGS.any({ name => name == k }) || k.starts_with("advice.") || (k.starts_with("color.") && dots == 1) { return true }
+    if k.starts_with("diff.") && dots > 1 { return k.ends_with(".binary") || k.ends_with(".cachetextconv") || k.ends_with(".trustexitcode") }
+    !["core.", "user.", "author.", "committer.", "i18n.", "branch.", "push.default", "attr.", "color.", "diff.", "log.", "format.", "grep.", "pager.", "pack.", "sparse.", "index.", "mailmap.", "notes.", "commitgraph.", "feature.",
+        "gc.writecommitgraph", "fetch.writecommitgraph", "fetch.negotiationalgorithm", "pretty.", "trailer.", "gpg.", "extensions.", "remote.", "safe.", "include.", "includeif.", "trace2."].any({ s => k.starts_with(s) })
+        && !(k.starts_with("submodule.") && k.ends_with(".ignore"))
+}
+
+/// What `log.diffMerges` can say: what `-m` means then.
+priv const MERGE_WORDS: [str; 13] = ["off", "none", "1", "first-parent", "separate", "c", "combined", "cc", "dense-combined", "r", "remerge", "m", "on"]
+
+/// Whether git knows from this which changes of submodules to leave out.
+priv fn is_when_ignored(v: str) -> bool { v == "all" || v == "none" || v == "dirty" || v == "untracked" }
 
 /// Whether git reads a number in another way than we do: with a zero in front it has the base 8.
 priv fn is_octal(v: str) -> bool { v.len() > 1 && v.byte(0) == '0' }
@@ -527,17 +548,18 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
     let dots: u64 = 0
     for n in 0..k.len() { if k.byte(n) == '.' { dots += 1 } }
     let ok = true
+    let known = c.version <= LAST_READ
     if c.alone[i] {
-        let flags = ["core.bare", "core.filemode", "core.ignorecase", "core.symlinks", "core.logallrefupdates", "log.abbrevcommit", "log.mailmap", "log.showsignature", "diff.renames", "extensions.worktreeconfig"]
-        if !flags.any({ name => name == k }) { fail Handoff { why: "the setting $k has no value" } }
+        if !may_stand_alone(k, dots) { fail Handoff { why: "the setting $k has no value" } }
     }
     if k.starts_with("diff.") && dots > 1 {
         if is_diff_colour(k) { ok = is_colour(v) }
-        else if k.ends_with(".cachetextconv") { let _ = read_flag(k, v)? }
+        else if k.ends_with(".cachetextconv") || k.ends_with(".trustexitcode") { let _ = read_flag(k, v)? }
         else if k.ends_with(".binary") { ok = w == "auto" || w == "true" || w == "false" }
-        else { ok = k.ends_with(".textconv") || k.ends_with(".command") || k.ends_with(".xfuncname") || k.ends_with(".funcname") || k.ends_with(".wordregex") }
+        else { ok = k.ends_with(".textconv") || k.ends_with(".command") || k.ends_with(".xfuncname") || k.ends_with(".funcname") || k.ends_with(".wordregex") || (known && !k.ends_with(".algorithm")) }
     } else if k.starts_with("diff.") {
-        if k == "diff.noprefix" || k == "diff.mnemonicprefix" || k == "diff.indentheuristic" || k == "diff.trustexitcode" || k == "diff.autorefreshindex" || k == "diff.suppressblankempty" { let _ = read_flag(k, v)? }
+        if k == "diff.suppress-blank-empty" { ok = false }
+        else if k == "diff.noprefix" || k == "diff.mnemonicprefix" || k == "diff.indentheuristic" || k == "diff.trustexitcode" || k == "diff.autorefreshindex" || k == "diff.suppressblankempty" { let _ = read_flag(k, v)? }
         else if k == "diff.context" || k == "diff.interhunkcontext" || k == "diff.statgraphwidth" || k == "diff.statnamewidth" || k == "diff.renamelimit" { ok = is_size(v) && v.len() < 9 && size_value(v) < 1 << 31 }
         else if k == "diff.color" { ok = is_when(w) }
         else if k == "diff.algorithm" { ok = w == "myers" || w == "default" || w == "minimal" || w == "patience" || w == "histogram" }
@@ -547,11 +569,13 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         else if k == "diff.colormovedws" { ok = v == "no" || v == "ignore-space-change" || v == "ignore-space-at-eol" || v == "ignore-all-space" || v == "allow-indentation-change" }
         else if k == "diff.renames" { ok = w == "copies" || w == "copy"; if !ok { let _ = read_flag(k, v)?; ok = true } }
         else if k == "diff.srcprefix" || k == "diff.dstprefix" { ok = !v.starts_with("/") }
-        else { ok = k == "diff.wordregex" || k == "diff.relative" || k == "diff.dirstat" || k == "diff.tool" || k == "diff.guitool" || k == "diff.external" }
+        else if k == "diff.ignoresubmodules" { ok = is_when_ignored(v) }
+        else { ok = known || k == "diff.wordregex" || k == "diff.relative" || k == "diff.dirstat" || k == "diff.tool" || k == "diff.guitool" || k == "diff.external" }
     } else if k.starts_with("log.") {
         for name in ["abbrevcommit", "showroot", "showsignature", "mailmap"] { if k == "log.$name" { let _ = read_flag(k, v)? } }
-        ok = k == "log.date" || k == "log.decorate" || k == "log.abbrevcommit" || k == "log.showroot" || k == "log.showsignature" || k == "log.follow" || k == "log.mailmap"
+        ok = known || k == "log.excludedecoration" || k == "log.initialdecorationset" || k == "log.date" || k == "log.decorate" || k == "log.abbrevcommit" || k == "log.showroot" || k == "log.showsignature" || k == "log.follow" || k == "log.mailmap"
         if k == "log.graphindent" { let _ = read_flag(k, v)?; ok = true }
+        if k == "log.diffmerges" { ok = MERGE_WORDS.any({ x => x == v }) }
         if k == "log.graphcolors" { ok = v.split(",").all({ x => !x.is_empty() && is_colour(x) }) }
         // Any number but 0 means yes. What is none of its words git passes over.
         if k == "log.decorate" && !v.is_empty() && v != "0" && v != "1" { let c = v.byte(0); ok = !((c >= '0' && c <= '9') || c == '-' || c == '+' || is_space(c)) }
@@ -570,7 +594,9 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         if k == "core.checkstat" { ok = w == "default" || w == "minimal" }
         if k == "core.createobject" { ok = v == "rename" || v == "link" }
         if k == "core.disambiguate" { ok = ["none", "commit", "committish", "tree", "treeish", "blob"].any({ x => x == v }) }
-        if k == "core.maxtreedepth" || k == "core.lockfilepid" { ok = false }
+        // This program goes down almost as far as git does by itself.
+        if k == "core.maxtreedepth" { ok = is_size(v) && size_value(v) >= 2048 && size_value(v) < 1 << 31 }
+        if k == "core.lockfilepid" { let _ = read_flag(k, v)? }
         if k == "core.fsync" { ok = is_kept_safe(v) }
         if k == "core.fsyncmethod" { ok = v == "fsync" || v == "writeout-only" || v == "batch" }
         for name in ["packedgitwindowsize", "packedgitlimit", "deltabasecachelimit"] { if k == "core.$name" && !is_size(v) { ok = false } }
@@ -581,13 +607,15 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         // Other names git passes over, but not here.
         if k.starts_with("color.grep.") && !["context", "filename", "function", "linenumber", "column", "matchcontext", "matchselected", "selected", "separator", "match"].any({ s => s == k[11..] }) { ok = false }
     } else if k.starts_with("format.") {
-        ok = k == "format.pretty" || !(k == "format.filenamemaxlength" || k == "format.encodeemailheaders")
+        // The second is about letters.
+        if k == "format.filenamemaxlength" { ok = is_size(v) && size_value(v) < 1 << 31 } else if k == "format.encodeemailheaders" { ok = read_flag(k, v)? }
     } else if k.starts_with("grep.") {
         if k == "grep.patterntype" { ok = v == "default" || v == "basic" || v == "extended" || v == "fixed" || v == "perl" }
         else if k == "grep.extendedregexp" || k == "grep.linenumber" || k == "grep.column" || k == "grep.fullname" { let _ = read_flag(k, v)? }
-        else { ok = false }
+        else { ok = known }
     }
-    else if k == "user.useconfigonly" || k.starts_with("feature.") || k.starts_with("advice.") { let _ = read_flag(k, v)? }
+    else if k.starts_with("feature.") { if k == "feature.manyfiles" || k == "feature.experimental" { let _ = read_flag(k, v)? } else { ok = known } }
+    else if k == "user.useconfigonly" || k.starts_with("advice.") { let _ = read_flag(k, v)? }
     else if k == "pager.color" || k == "sparse.expectfilesoutsideofpatterns" || k == "gc.writecommitgraph" || k == "fetch.writecommitgraph" || k == "index.sparse" || k == "index.skiphash" { let _ = read_flag(k, v)? }
     else if k == "branch.autosetupmerge" { if v != "always" && v != "inherit" && v != "simple" { let _ = read_flag(k, v)? } }
     else if k == "branch.autosetuprebase" { ok = v == "never" || v == "local" || v == "remote" || v == "always" }
@@ -598,10 +626,14 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
     else if k == "commitgraph.generationversion" || k == "commitgraph.changedpathsversion" { ok = v == "-1" || v == "1" || v == "2" }
     else if k == "fetch.negotiationalgorithm" { ok = v == "default" || v == "consecutive" || v == "skipping" || v == "noop" }
     // The second names a tree that attributes are read from.
-    else if k == "index.maxpathlen" || k == "attr.tree" { ok = false }
+    else if k == "index.maxpathlen" { ok = is_size(v) && size_value(v) < 1 << 31 }
+    else if k == "attr.tree" { ok = false }
+    else if k.starts_with("submodule.") && k.ends_with(".ignore") && dots > 1 { ok = is_when_ignored(v) }
     // Read when git needs its index, which nobody knows beforehand.
     else if k == "index.threads" { if !is_size(v) { let _ = read_flag(k, v)? } }
     else if k == "index.version" { ok = v == "2" || v == "3" || v == "4" }
+    // git would write into one of its streams, or complain.
+    else if k.starts_with("trace2.") && k.ends_with("target") { ok = v == "" || w == "0" || w == "false" || is_absolute(v) || v.starts_with("af_unix:") }
     if !ok { fail Handoff { why: "the setting $k is unusual" } }
 }
 

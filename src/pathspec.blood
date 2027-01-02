@@ -15,13 +15,22 @@ struct PathItem {
     one_star: bool
 }
 
-/// `within`: all names have to begin like this, whatever the items say. `--relative` puts it there, and no walk ever has it.
-pub struct PathSpec { items: Vec<PathItem>, excludes: bool, within: Vec<u8> = [] }
+/// `within`: all names have to begin like this, whatever the items say. `--relative` puts it there, and no walk ever has it. Nor has one
+/// `links`, which says which submodules are left out.
+pub struct PathSpec { items: Vec<PathItem>, excludes: bool, within: Vec<u8> = [], links: Option<LinkRules> = .None }
 
 pub fn PathSpec.none() -> PathSpec { PathSpec { items: [], excludes: false } }
 
 @inline
-pub fn PathSpec.is_empty(p: PathSpec) -> bool { p.items.len() == 0 && p.within.len() == 0 }
+pub fn PathSpec.is_empty(p: PathSpec) -> bool { p.items.len() == 0 && p.within.len() == 0 && p.links is .None }
+
+/// Whether the change of this file is one of a submodule that is left out.
+@inline
+pub fn PathSpec.leaves_out(p: PathSpec, path: [u8], old: u32, new: u32) -> bool { if p.links is .Some(r) { only_links(old, new) && r.leave_out(path) } else { false } }
+
+/// Paths by number, as far as limits cover them: 0 for those that they do not, 1 for all others, and 2 where submodules are left out.
+@inline
+pub fn is_inside(inside: [u8], path: u32, old: u32, new: u32) -> bool { let k = inside[path.to_u64()]; k == 1 || (k == 2 && !only_links(old, new)) }
 
 /// Whether a name in it has characters beyond ASCII.
 pub fn PathSpec.is_beyond_ascii(p: PathSpec) -> bool { p.items.any { x => x.text.any { c => c >= 128 } } }
@@ -172,7 +181,8 @@ priv fn PathItem.covers(i: PathItem, path: [u8], link: bool) -> bool {
 }
 
 pub fn PathSpec.matches(p: PathSpec, path: [u8], link: bool) -> bool {
-    if p.within.len() > 0 { if !starts_with_at(path, 0, p.within) { return false }; if p.items.len() == 0 { return true } }
+    if p.within.len() > 0 && !starts_with_at(path, 0, p.within) { return false }
+    if p.items.len() == 0 { return true }
     p.items.any { i => !i.exclude && i.covers(path, link) } && !(p.excludes && p.items.any { i => i.exclude && i.covers(path, link) })
 }
 
@@ -181,8 +191,8 @@ pub fn PathSpec.may_hold(p: PathSpec, dir: [u8]) -> bool {
     if p.within.len() > 0 {
         let n = std.num.min(p.within.len(), dir.len())
         if !std.bytes.eq(p.within[0..n], dir[0..n]) { return false }
-        if p.items.len() == 0 { return true }
     }
+    if p.items.len() == 0 { return true }
     for i in p.items {
         if i.exclude { continue }
         let n = std.num.min(i.plain, dir.len())

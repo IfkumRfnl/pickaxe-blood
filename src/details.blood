@@ -29,6 +29,8 @@ pub struct Details {
     /// The settings name a program that shows patches, which only counts with `--ext-diff`.
     programs: bool = false
     external: bool = false
+    /// What `--ignore-submodules` says, see `LinkRules`.
+    leaves: str = ""
     /// `--exit-code`: there is one for the last commit.
     says: bool = false
     /// `--quiet` counts as a `-s` in front of all others. Whether one of those came that take the place of a `-s`.
@@ -111,6 +113,8 @@ pub fn Shape.detail(mut s: Shape, a: str) -> bool {
     if a == "--submodule=short" { s.modules = false; return true }
     if a == "--no-color-moved" || a == "--color-moved=no" || a == "--color-moved=false" { s.moved = false; return true }
     if a == "--color-moved" || ["true", "default", "plain", "blocks", "zebra", "dimmed-zebra", "dimmed_zebra"].any({ w => a == "--color-moved=$w" }) { s.moved = true; return true }
+    if a == "--ignore-submodules" { s.more.leaves = "all"; return true }
+    if a.starts_with("--ignore-submodules=") { s.more.leaves = a[20..].clone(); return is_when_ignored(s.more.leaves) }
     if a == "--ext-diff" { s.more.external = true; return !s.more.programs }
     if a == "--exit-code" { s.more.says = true; return true }
     if a == "--no-exit-code" { s.more.says = false; return true }

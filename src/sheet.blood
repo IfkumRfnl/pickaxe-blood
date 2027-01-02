@@ -107,8 +107,8 @@ pub fn Sheet.of(h: History, list: [u8], inside: [u8], counts: Counts, records: R
     let none: [u8; 20] = [0; 20]
     for i in 0..list.len() / 12 {
         let path = nth(list, i * 3).to_u64()
-        if inside[path] == 0 { continue }
         let (old, new) = (nth(list, i * 3 + 1), nth(list, i * 3 + 2))
+        if !is_inside(inside, nth(list, i * 3), old, new) { continue }
         let (a, b) = ((old & BLOB_MASK).to_u64(), (new & BLOB_MASK).to_u64())
         s.add(h.paths.at(path), git_mode(old), if old == 0 { none[0..] } else { h.blobs.id(a) }, git_mode(new), if new == 0 { none[0..] } else { h.blobs.id(b) })
         let r = s.rows[s.rows.len() - 1]

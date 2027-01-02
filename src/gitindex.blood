@@ -3,10 +3,13 @@ namespace pickaxe
 
 /// The folders whose .gitattributes the index lists, each with a slash at its end. `.None` when that cannot be told, and none
 /// when there is no index.
-pub fn index_rules(path: str) -> Option<Vec<Vec<u8>>> needs { std.sys.Fs } { staged(path, b".gitattributes", false) }
+pub fn index_rules(path: str) -> Option<Vec<Vec<u8>>> needs { std.sys.Fs } { let unsettled = false; staged(path, b".gitattributes", false, mut unsettled) }
 
-/// The same for files of any name. `top`: only the first folder is of interest.
-priv fn staged(path: str, last: [u8], top: bool) -> Option<Vec<Vec<u8>>> needs { std.sys.Fs } {
+/// Whether a merge has left a file in the first folder unsettled. Also true when it cannot be told.
+pub fn is_unsettled(path: str, name: [u8]) -> bool needs { std.sys.Fs } { let unsettled = false; let known = staged(path, name, true, mut unsettled) is .Some(_); unsettled || !known }
+
+/// The same for files of any name. `top`: only the first folder is of interest. `unsettled`: a merge has left several versions of one.
+priv fn staged(path: str, last: [u8], top: bool, mut unsettled: bool) -> Option<Vec<Vec<u8>>> needs { std.sys.Fs } {
     let out: Vec<Vec<u8>> = []
     let b = std.bytes.Bytes.new()
     try { std.sys.Fs.read_into(path, mut b)? } catch { std.sys.IoError { kind, .. } => return if is_absent(kind) { .Some(move out) } else { .None } }
@@ -50,7 +53,7 @@ priv fn staged(path: str, last: [u8], top: bool) -> Option<Vec<Vec<u8>>> needs {
         at = if version == 4 { nul + 1 } else { at + (nul - at + 8) / 8 * 8 }
         if top && std.bytes.cmp(name, last) is .Greater { return .Some(move out) }
         let n = name.len() - std.num.min(last.len(), name.len())
-        if name.len() >= last.len() && std.bytes.eq(name[n..], last) && (n == 0 || name[n - 1] == '/') { out.push(name[0..n].to_vec()) }
+        if name.len() >= last.len() && std.bytes.eq(name[n..], last) && (n == 0 || name[n - 1] == '/') { out.push(name[0..n].to_vec()); if (flags & 0x3000) != 0 { unsettled = true } }
     }
     // What may be left out has a capital letter. `link` is an index in two files, `sdir` one with whole folders instead of what is in them,
     // and at anything else git gives up.
@@ -77,7 +80,8 @@ pub fn index_may_list(path: str, names: [[u8]]) -> Vec<bool> needs { std.sys.Fs 
             if d.len() < 12 { continue }
             if starts_with_at(d, 0, b"DIRC\x00\x00\x00\x04") {
                 std.sys.Fs.close_quiet(move fd)
-                return [match staged(path, n, true) { .Some(folders) => folders.any({ f => f.len() == 0 }), .None => true } for n in names]
+                let unsettled = false
+                return [match staged(path, n, true, mut unsettled) { .Some(folders) => folders.any({ f => f.len() == 0 }), .None => true } for n in names]
             }
             if !starts_with_at(d, 0, b"DIRC") || std.bytes.load_u32_be(d, 4) < 2 || std.bytes.load_u32_be(d, 4) > 3 { break }
             left = std.bytes.load_u32_be(d, 8).to_u64()

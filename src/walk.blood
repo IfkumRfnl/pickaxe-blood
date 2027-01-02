@@ -32,6 +32,8 @@ pub struct WalkOptions {
     max_parents: u64 = std.u64.MAX
     /// Merges are looked at as well, see `src/merges.blood`.
     merges: bool = false
+    /// `log.showRoot` is off: a commit without parents has no diff.
+    rootless: bool = false
     /// The whole list is made before anything is shown, even if nothing is excluded: some options need that.
     limited: bool = false
     /// `--left-only` and `--right-only`, which do nothing without such a list.
@@ -69,6 +71,10 @@ pub struct WalkOptions {
     /// `-L`: some lines are followed, and all commits have a say in where they were, those that are not shown as well.
     lines: bool = false
 }
+
+/// Whether a commit that is shown with so many parents has a diff. Merges have none of their own, except with --first-parent.
+@inline
+pub fn WalkOptions.compares(o: WalkOptions, parents: u64) -> bool { (o.merges || parents < 2) && (parents > 0 || !o.rootless) }
 
 /// Whether an option of `src/sides.blood` needs the whole list before anything is shown.
 @inline

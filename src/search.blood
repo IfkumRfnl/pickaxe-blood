@@ -299,13 +299,16 @@ pub struct Question {
 /// Makes the filter for messages ready.
 pub fn Question.listen(mut x: Question, q: Query, mut style: Style, place: Place, st: Store, mut r: Reader) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { Handoff } {
     if q.wish.is_empty() { return }
-    if q.wish.patterns.any({ p => p.0 == .Message }) && style.shows_notes() { for name in places_of_notes() { if x.refs.lookup(name)? is .Some(_) { fail Handoff { why: "git searches the notes as well" } } } }
+    // git searches the notes as well.
+    let notes = NoteBook.none()
+    if q.wish.patterns.any({ p => p.0 == .Message }) && style.shows_notes() { notes = NoteBook.open(style.notes, place.config, x.refs, mut r, st)?; notes.open_all(mut r, st)? }
     let people: Option<Mailmap> = .None
     if q.wish.names_people() && style.maps_people() {
-        refuse_odd_mailmap(q, place, x.refs)?
+        refuse_odd_mailmap(q, place, st, x.refs, mut r)?
         people = .Some(load_mailmap(place, st, x.refs, mut r)?)
     }
     let s = Sieve.new(q.wish, place, move people, style.maps_people(), st.sizes)?
+    if !notes.is_empty() { s.take_notes(move notes, style.notes) }
     let faults = s.let_git_read(cache_home() ?? "")?
     if style.finds is .Some(_) { style.know_faults(faults) }
     x.notes.hear(s)
@@ -347,7 +350,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     if !repo.work_tree.is_empty() { refs.follow_head()? }
     // git looks for HEAD by name when no revision is given, and for `HEAD:.gitmodules` when it meets a submodule.
     if place.config.flag("core.warnambiguousrefs", true)? { refs.refuse_second_head()? }
-    refuse_modules(place, refs, st, mut r)?
+    let links = read_modules(place, q.shape.more.leaves, refs, st, mut r)?
 
     // Names to commits, and bare words to paths.
     let paths: Vec<str> = q.paths.clone()
@@ -474,7 +477,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     if walk.from_bottoms && !named.flags.any({ f => (f & BOTTOM) != 0 }) { fail Handoff { why: "--ancestry-path, and nothing is excluded" } }
     if walk.edge && q.full_diff && !limits.is_empty() { fail Handoff { why: "--full-diff with commits at the edge" } }
     let labels: Vec<u8> = []
-    if walk.labels { let all: Vec<Ref> = []; let on = Oids.new(); let _ = label_commits(st, refs, mut r, mut all, mut on)?; labels = on.raw.clone() }
+    if walk.labels { let all: Vec<Ref> = []; let on = Oids.new(); let _ = label_commits(q.labels, st, refs, mut r, mut all, mut on)?; labels = on.raw.clone() }
     walk.version = place.config.version
     walk.dated = (place.config.get("commitgraph.generationversion") ?? "2") == "2"
     // The way to a commit leads over those that come after it, and a walk that starts there alone meets none of them. What a
@@ -485,6 +488,8 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     if q.whole && !limits.is_empty() { fail Handoff { why: "merges that are compared under path limits" } }
     let scope = if q.full_diff { PathSpec.none() } else { limits.clone() }
     scope.within = q.shape.more.within.clone()
+    if links is .Some(_) && (q.follows || q.lines.len() > 0 || q.merges == .Together || q.shape.harder) { fail Handoff { why: "submodules are left out of something else than a plain diff" } }
+    scope.links = links
     // git goes by the files that --relative leaves out, and by all files where any may have been copied or be the older name of one that is
     // followed. One of them may be a submodule.
     if scope.within.len() > 0 || q.shape.harder || q.follows { st.note_link() }
@@ -630,7 +635,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let ends_at_hit = false
     if std.mem.replace(mut rim, .None) is .Some(x) {
         x.note_given(commits)
-        commits.retain { c => trail.has_diff(h, c, walk.merges) }
+        commits.retain { c => trail.has_diff(h, c, walk) }
         ends_at_hit = q.max_count >= 0 && !q.reverse && commits.len() > 0
         // With `--reverse -n3` git goes to the third commit and no further.
         let stops = q.reverse && q.max_count >= 0 && x.given.len().to_i64() == q.max_count
@@ -640,7 +645,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         rim = .Some(move x)
         if q.reverse { commits.reverse() }
     }
-    commits.retain { c => trail.has_diff(h, c, walk.merges) }
+    commits.retain { c => trail.has_diff(h, c, walk) }
     if commits.len() == 0 && q.git_does.is_empty() {
         // git reads the pattern for a commit that changes nothing here as well, and stops if it is none.
         if any { let _ = make_probe(q, st.sizes)? }
@@ -664,7 +669,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     finder.known = move known
     finder.sieve = move sieve
     // Mostly the files that are searched are those that the walk went by.
-    if !q.full_diff && scope.within.is_empty() { finder.case.options.inside = move inside; finder.covers = covers }
+    if !q.full_diff && scope.within.is_empty() && scope.links is .None { finder.case.options.inside = move inside; finder.covers = covers }
     limits = move scope
     let hits: Vec<u32> = []
     let searched = try {
@@ -747,7 +752,7 @@ priv fn covered(h: History, limits: PathSpec) -> Vec<u8> fails { Handoff } {
     for p in 0..h.paths.len() {
         let yes = limits.matches(h.paths.at(p), false)
         if link[p] && limits.matches(h.paths.at(p), true) != yes { fail Handoff { why: SLASH_AFTER_LINK } }
-        inside.push(if yes { 1 } else { 0 })
+        inside.push(if !yes { 0 } else if limits.links is .Some(r) && link[p] && r.leave_out(h.paths.at(p)) { 2 } else { 1 })
     }
     inside
 }
@@ -1653,27 +1658,6 @@ priv fn all_have_messages(h: History, st: Store, hits: [u32], raw_body: bool) ->
     true
 }
 
-/// Git leaves submodules out of diffs when .gitmodules says `ignore`, and stops at one that it
-/// cannot read.
-priv fn refuse_modules(place: Place, refs: Refs, st: Store, mut r: Reader) needs { std.sys.Fs } fails { Handoff } {
-    if place.repo.work_tree.is_empty() { return }
-    let text: Vec<u8> = []
-    if read_file("${place.repo.work_tree}/.gitmodules") is .Some(d) { text = d }
-    else {
-        // Then it is the one in the index that counts, or the one in HEAD.
-        if index_may_list("${place.repo.git_dir}/index", [b".gitmodules"])[0] { fail Handoff { why: ".gitmodules is missing" } }
-        let .Some(oid) = refs.resolve("HEAD")? else { return }
-        let slot = r.load_oid(st, oid)?
-        let id: Vec<u8> = []
-        if r.kinds[slot] != KIND_COMMIT || !push_unhex_oid(r.data[slot], 5, mut id) { fail Handoff { why: "a commit is damaged" } }
-        slot = r.load_oid(st, id)?
-        id.clear()
-        if tree_find(r.data[slot], b".gitmodules", mut id)? { fail Handoff { why: ".gitmodules is missing" } }
-        return
-    }
-    if !plain_modules(text) { fail Handoff { why: ".gitmodules is unusual" } }
-}
-
 /// As soon as git has met a submodule it has its index at hand, and takes attributes from there that are nowhere else: in a sparse
 /// checkout, or where somebody has deleted a file. Then it should do the talking.
 pub fn Finder.mind_rules(mut f: Finder, st: Store, h: History, repo: Repo) needs { std.sys.Fs } fails { Handoff } {
@@ -1699,41 +1683,6 @@ pub fn Finder.lacks_rules(mut f: Finder, repo: Repo) -> bool needs { std.sys.Fs 
     } else { true }
     f.ruled = !f.lacking
     f.lacking
-}
-
-/// Whether every line is empty, a comment, a section or a simple setting that is not `ignore`, and git has nothing to say about it: a
-/// name that leads out of its folder and a value that looks like an option are passed over with a warning, and others end git.
-pub fn plain_modules(text: [u8]) -> bool {
-    let at: u64 = 0
-    while at < text.len() {
-        let end = std.bytes.find_byte(text, at, text.len(), '\n')
-        let line = text[at..end]
-        at = end + 1
-        let i: u64 = 0
-        let n = line.len()
-        while i < n && (line[i] == ' ' || line[i] == '\t') { i += 1 }
-        while n > i && (line[n - 1] == ' ' || line[n - 1] == '\t' || line[n - 1] == '\r') { n -= 1 }
-        if i == n || line[i] == '#' || line[i] == ';' { continue }
-        if line[i] == '[' {
-            if !starts_with_at(line, i, b"[submodule \"") || n < i + 15 || line[n - 1] != ']' || line[n - 2] != '"' { return false }
-            for k in i + 12..n - 2 { if line[k] == '"' || line[k] == '\\' || (line[k] == '.' && line[k + 1] == '.') { return false } }
-            continue
-        }
-        let from = i
-        while i < n && (lower_byte(line[i]) >= 'a' && lower_byte(line[i]) <= 'z' || i > from && (line[i] == '-' || line[i] >= '0' && line[i] <= '9')) { i += 1 }
-        let key = line[from..i]
-        if i == from || same_text(key, b"ignore", true) { return false }
-        while i < n && (line[i] == ' ' || line[i] == '\t') { i += 1 }
-        if i == n || line[i] != '=' { return false }
-        for k in i..n { if line[k] == '"' || line[k] == '\\' || line[k] == 0 { return false } }
-        i += 1
-        while i < n && (line[i] == ' ' || line[i] == '\t') { i += 1 }
-        let value = lossy(line[i..n])
-        let yes_or_no = ["true", "false", "yes", "no", "on", "off", "1", "0"].any({ w => w == value })
-        if value.starts_with("-") || (same_text(key, b"update", true) && !["none", "checkout", "rebase", "merge"].any({ w => w == value })) { return false }
-        if (same_text(key, b"shallow", true) && !yes_or_no) || (same_text(key, b"fetchrecursesubmodules", true) && !yes_or_no && value != "on-demand") { return false }
-    }
-    true
 }
 
 /// Lets git print the commits we found, with the options we do not have. To show a patch takes git longer
@@ -1839,14 +1788,15 @@ priv fn env_or_empty(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(n
 struct Label { commit: u32, ref: u32, kind: RefKind }
 
 /// The names git puts on commits, in the order it finds them.
-priv fn label_commits(st: Store, refs: Refs, mut r: Reader, mut all: Vec<Ref>, mut named: Oids) -> Vec<Label> needs { std.sys.Fs } fails { Handoff } {
+priv fn label_commits(rules: RefRules, st: Store, refs: Refs, mut r: Reader, mut all: Vec<Ref>, mut named: Oids) -> Vec<Label> needs { std.sys.Fs } fails { Handoff } {
     all = refs.all()?
     if refs.resolve("HEAD")? is .Some(oid) { all.push(Ref { name: "HEAD", oid, target: "" }) }
     let out: Vec<Label> = []
+    rules.refuse_odd()?
     for i in 0..all.len() {
         let name = all[i].name
-        let kind: RefKind = if name == "HEAD" { .Head } else if name.starts_with("refs/heads/") { .Branch } else if name.starts_with("refs/tags/") { .Tag }
-            else if name.starts_with("refs/remotes/") { .Remote } else if name == "refs/stash" { .Stash } else if name.starts_with("refs/stash/") { .Other } else { continue }
+        if !rules.take(name) { continue }
+        let kind = kind_of_ref(name)
         let what = st.kind(all[i].oid)?
         if what == 0 { what = r.kinds[r.load_oid(st, all[i].oid)?] }
         if what == KIND_COMMIT { out.push(Label { commit: named.add(all[i].oid, 0).0, ref: i.to_u32(), kind }) }
@@ -1861,46 +1811,6 @@ priv fn label_commits(st: Store, refs: Refs, mut r: Reader, mut all: Vec<Ref>, m
         all.push(Ref { name: "grafted", oid: own_oid(st.cut.id(i)), target: "" })
     }
     out
-}
-
-/// Leaves a mailmap that git complains about to git, which reads it even when no name is printed.
-priv fn refuse_odd_mailmap(q: Query, place: Place, refs: Refs) needs { std.sys.Fs } fails { Handoff } {
-    if place.config.get("mailmap.blob") is .Some(_) { fail Handoff { why: "mailmap.blob is set" } }
-    if place.repo.work_tree.is_empty() {
-        // There git asks for HEAD:.mailmap.
-        if q.revs.len() > 0 && place.config.flag("core.warnambiguousrefs", true)? { refs.refuse_second_head()? }
-        return
-    }
-    let path = "${place.repo.work_tree}/.mailmap"
-    let kind = try { std.sys.Fs.stat(path)?.kind } catch { std.sys.IoError { .. } => return }
-    if kind is .Symlink { fail Handoff { why: "the mailmap is a link" } }
-    // One that does not open has git complain as well.
-    let _ = read_if_there(path)?
-}
-
-priv fn load_mailmap(place: Place, st: Store, refs: Refs, mut r: Reader) -> Mailmap needs { std.sys.Fs } fails { Handoff } {
-    let m = Mailmap.new()
-    if place.repo.work_tree.is_empty() {
-        // There git reads HEAD:.mailmap.
-        if place.config.get("mailmap.file") is .Some(_) { fail Handoff { why: "mailmap.file is set" } }
-        let .Some(oid) = refs.resolve("HEAD")? else { return m }
-        let slot = r.load_oid(st, oid)?
-        let id: Vec<u8> = []
-        if r.kinds[slot] != KIND_COMMIT || !push_unhex_oid(r.data[slot], 5, mut id) { fail Handoff { why: "a commit is damaged" } }
-        slot = r.load_oid(st, id)?
-        id.clear()
-        if !tree_find(r.data[slot], b".mailmap", mut id)? { return m }
-        slot = r.load_oid(st, id)?
-        if r.kinds[slot] != KIND_BLOB { fail Handoff { why: "the mailmap is no file" } }
-        try { m.add(r.data[slot])? } catch { Unsupported { what } => fail Handoff { why: "$what" } }
-        return m
-    }
-    let path = "${place.repo.work_tree}/.mailmap"
-    if read_if_there(path)? is .Some(d) {
-        try { m.add(d)? } catch { Unsupported { what } => fail Handoff { why: "$what" } }
-    }
-    if place.config.get("mailmap.file") is .Some(_) { fail Handoff { why: "mailmap.file is set" } }
-    m
 }
 
 /// How wide a table may be: what COLUMNS says, or 80. On a terminal it says how wide that is, see `Search.run`.
@@ -1953,6 +1863,7 @@ struct Shower {
     trail: Trail
     /// For signatures, if they are shown.
     sealer: Option<Sealer>
+    notes: NoteBook
     /// For `-g`: the entry of a reflog for each commit of the history at hand.
     entries: Vec<LogShown> = []
 }
@@ -1963,16 +1874,16 @@ pub fn Shower.new(
     let f = try { Format.compile(style)? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }
     f.read_trailers(place.config)?
     if q.walk.draws && f.pads.any({ p => p.column }) { fail Handoff { why: "a format counts columns beside a graph" } }
-    for name in f.notes_refs() { if refs.lookup(name)? is .Some(_) { fail Handoff { why: "there are notes to show" } } }
+    let notes = if f.shows_notes() { NoteBook.open(style.notes, place.config, refs, mut r, st)? } else { NoteBook.none() }
     if !f.locale().is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), env_or_empty("LC_TIME"), env_or_empty("LANG"), env_or_empty("LANGUAGE")) {
         fail Handoff { why: "dates depend on the language" }
     }
-    if style.mailmap || f.uses_mailmap() { refuse_odd_mailmap(q, place, refs)? }
+    if style.mailmap || f.uses_mailmap() { refuse_odd_mailmap(q, place, st, refs, mut r)? }
     let people = if f.uses_mailmap() { load_mailmap(place, st, refs, mut r)? } else { Mailmap.new() }
     let want = f.wants()
     let all: Vec<Ref> = []
     let named = Oids.new()
-    let labels: Vec<Label> = if want.refs { label_commits(st, refs, mut r, mut all, mut named)? } else { [] }
+    let labels: Vec<Label> = if want.refs { label_commits(q.labels, st, refs, mut r, mut all, mut named)? } else { [] }
     let head_target = ""
     if want.refs {
         let _ = refs.resolve("HEAD")?
@@ -1982,7 +1893,7 @@ pub fn Shower.new(
     let least: Option<u64> = if q.abbrev is .Some(n) { .Some(n) } else { place.config.abbrev()? }
     let printer = Printer.new(place.now)
     let sealer: Option<Sealer> = if f.shows_signatures() || f.asks_for_seals() { .Some(Sealer.new(place.config, style.colours, f.shows_signatures(), f.asks_for_seals())) } else { .None }
-    Shower { sealer: move sealer, format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, sources: [], names: [], shown: 0, last: NONE, press: .None, packs: names.to_vec(), homes: from.to_vec(), columns: if q.shape.stat { columns_wanted()? } else { 80 }, past: [], trail: Trail.new(DrawingStyle.of(q, place.config)?) }
+    Shower { sealer: move sealer, notes: move notes, format: move f, printer: move printer, people: move people, all: move all, named: move named, labels: move labels, head_target, abbrev: move abbrev, least, flags: move flags, sources: [], names: [], shown: 0, last: NONE, press: .None, packs: names.to_vec(), homes: from.to_vec(), columns: if q.shape.stat { columns_wanted()? } else { 80 }, past: [], trail: Trail.new(DrawingStyle.of(q, place.config)?) }
 }
 
 /// Tells it how the walk has reached the next commits: their number is their place in `list`. `names`: those of the tips.
@@ -2272,6 +2183,8 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             }
         }
         r.tidy()
+        let notes: Vec<u8> = []
+        if !s.notes.is_empty() { s.notes.push(mut r, st, oid, s.format.kind is .User, mut notes)?; r.tidy() }
         let short = if want.oid_short { s.abbrev.length(st, oid, s.least) } else { 0 }
         let tree_short = if want.tree_short { s.abbrev.length(st, tree, s.least) } else { 0 }
         let slot = r.load_oid(st, oid)?
@@ -2297,7 +2210,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             parent_shorts: shorts, refs: here, mark, from: if parent == 0 { nobody } else { h.parent_id(k, parent - 1) }, from_short: if parent == 0 { 0 } else { s.short_of(st, h.parent_id(k, parent - 1)) },
             at_edge: at_edge && !q.walk.draws, kids, kid_shorts,
             joined: n < painted.len() && painted[n].bare && q.shape.shows(), source: if k < s.sources.len() && s.sources[k] != NONE { s.names[s.sources[k].to_u64()] } else { "" },
-            seals, entry: if k < s.entries.len() { .Some(s.entries[k].line()) } else { .None },
+            seals, entry: if k < s.entries.len() { .Some(s.entries[k].line()) } else { .None }, notes,
         }
         if q.walk.draws {
             let text = std.bytes.Bytes.new()

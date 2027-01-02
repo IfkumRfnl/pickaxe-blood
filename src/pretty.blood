@@ -29,6 +29,8 @@ pub struct PrettyConfig {
     /// `log.showSignature`
     pub signatures: bool = false
     pub colours: Colours = Colours {}
+    /// `log.excludeDecoration` and `log.initialDecorationSet`
+    pub rules: RefRules = RefRules {}
 }
 
 /// The output options so far. Options change it in the order given, exactly as they change git's
@@ -47,9 +49,8 @@ pub struct Style {
     priv date_given: bool
     priv refs: RefStyle
     priv refs_given: bool
-    /// Whether notes are shown, once an option has had a say, and whether the usual ones are among them.
-    priv notes: Option<bool>
-    priv usual_notes: bool
+    priv rules: RefRules
+    priv notes: NoteWords = NoteWords {}
     priv nul: bool
     priv mailmap: bool
     priv own_formats: bool
@@ -88,8 +89,7 @@ pub fn Style.new(config: PrettyConfig) -> Style fails { Unsupported } {
     let s = Style {
         kind: .Medium, user: [], terminator: false, pretty_given: false,
         abbrev_commit: config.abbrev_commit, abbrev_given: false, tabs: .None, tabs_default: 8,
-        date: DateMode.normal(), date_given: false, refs: .Off, refs_given: false,
-        notes: .None, usual_notes: true, nul: false, mailmap: config.mailmap, own_formats: config.own_formats, colours: config.colours.clone(), finds: .None, sides: false, pluses: false, source: false, kin: false, kids: false, signatures: config.signatures,
+        date: DateMode.normal(), date_given: false, refs: .Off, refs_given: false, rules: config.rules.clone(), nul: false, mailmap: config.mailmap, own_formats: config.own_formats, colours: config.colours.clone(), finds: .None, sides: false, pluses: false, source: false, kin: false, kids: false, signatures: config.signatures,
     }
     if config.pretty is .Some(v) { s.pretty(v)? }
     if config.date is .Some(v) { s.date = s.date_mode(v)? }
@@ -131,11 +131,7 @@ pub fn Style.option(mut s: Style, arg: [u8]) -> bool fails { Unsupported } {
     if arg == b"--no-decorate" { s.refs = .Off; s.refs_given = true; return true }
     if arg == b"--expand-tabs" { s.tabs = .Some(8); return true }
     if arg == b"--no-expand-tabs" { s.tabs = .Some(0); return true }
-    if arg == b"--notes" || arg == b"--show-notes" { s.notes = .Some(true); s.usual_notes = true; return true }
-    if arg == b"--no-notes" { s.notes = .Some(false); s.usual_notes = true; return true }
-    // The first of these keeps git from showing notes if nobody has asked for any, and the second is only about which ones it shows.
-    if arg == b"--standard-notes" { s.notes = .Some(s.notes ?? false); s.usual_notes = true; return true }
-    if arg == b"--no-standard-notes" { s.usual_notes = false; return true }
+    if s.notes.option(lossy(arg)) || s.rules.option(lossy(arg)) { return true }
     if arg == b"--mailmap" || arg == b"--use-mailmap" { s.mailmap = true; return true }
     if arg == b"--no-mailmap" || arg == b"--no-use-mailmap" { s.mailmap = false; return true }
     if arg == b"--no-color" || arg == b"--color=never" { s.colours.when = .Never; return true }
@@ -167,9 +163,12 @@ pub fn Style.know_letters(mut s: Style, sure: bool, readings: PerlReadings) { if
 /// The same for `Finds.know_faults`.
 pub fn Style.know_faults(mut s: Style, faults: u32) { if std.mem.take(mut s.finds) is .Some(f) { f.know_faults(faults); s.finds = .Some(move f) } }
 
+/// After the last option.
+pub fn Style.settle(mut s: Style) { s.notes.settle() }
+
 /// Whether names count as the mailmap has them, and whether notes are shown, which `--grep` searches as well then.
 pub fn Style.maps_people(s: Style) -> bool { s.mailmap }
-pub fn Style.shows_notes(s: Style) -> bool { s.notes ?? (!s.pretty_given || pretty_asks_for_notes(s.user)) }
+pub fn Style.shows_notes(s: Style) -> bool { s.notes.may_have_some() && (s.notes.shown ?? (!s.pretty_given || pretty_asks_for_notes(s.user))) }
 
 /// A value of `--date`. What stands behind an `auto:` counts for a terminal and in a pager only.
 priv fn Style.date_mode(s: Style, value: [u8]) -> DateMode fails { Unsupported } {
@@ -179,8 +178,8 @@ priv fn Style.date_mode(s: Style, value: [u8]) -> DateMode fails { Unsupported }
 }
 
 /// Options that change what a commit header looks like in ways not ported.
-priv const PRETTY_REFUSED: [str; 12] = [
-    "--notes", "--show-notes", "--log-size",
+priv const PRETTY_REFUSED: [str; 10] = [
+    "--log-size",
     "--graph", "--parents", "--children", "--left-right", "--cherry", "--boundary",
     "--show-linear-break", "--color", "--encode-email-headers",
 ]
@@ -258,6 +257,7 @@ priv enum PrettyWhat {
     Committer
     Encoding
     RawBody
+    Notes
     Subject
     Slug
     Body
@@ -391,22 +391,8 @@ pub fn Format.wants(f: Format) -> Wants { f.wants }
 /// True when names or addresses are printed as a mailmap has them: load it if there is one.
 pub fn Format.uses_mailmap(f: Format) -> bool { f.mailmap }
 
-/// Where git looks for notes when it shows them, and no name when it does not. If one of them exists the search is
-/// for git: `refs/notes/commits`, or what `core.notesRef`, `notes.displayRef`, `GIT_NOTES_REF` or
-/// `GIT_NOTES_DISPLAY_REF` name.
-///
-/// The same names as git looks for when it is given the first of them: a branch can have a name like a ref for notes.
-pub fn Format.notes_refs(f: Format) -> Vec<str> {
-    if f.notes { places_of_notes() } else { [] }
-}
-
-/// All refs that git may take for the one with the notes, the usual one first.
-pub fn places_of_notes() -> Vec<str> {
-    let names: Vec<str> = ["refs/notes/commits"]
-    for place in ["refs/", "refs/tags/", "refs/heads/", "refs/remotes/"] { names.push("${place}refs/notes/commits") }
-    names.push("refs/remotes/refs/notes/commits/HEAD")
-    names
-}
+/// Whether what the notes of a commit say is printed.
+pub fn Format.shows_notes(f: Format) -> bool { f.notes }
 
 /// Takes in what the settings say about trailers, if the format has any.
 pub fn Format.read_trailers(mut f: Format, c: Config) needs { std.sys.Env } fails { Handoff } {
@@ -444,8 +430,8 @@ pub fn Format.compile(s: Style) -> Format fails { Unsupported } {
     if s.date.needs_zone() && !(std.os.target() is .Linux | .MacOs) { fail Unsupported { what: "local dates on this system" } }
     // git looks for `%N` in the last user format, even when a named one is in use by now.
     let asked = pretty_asks_for_notes(s.user)
-    f.has_notes = s.notes ?? (!s.pretty_given || asked)
-    f.notes = f.has_notes && s.usual_notes && (asked || !(f.kind is .User))
+    f.has_notes = s.notes.shown ?? (!s.pretty_given || asked)
+    f.notes = f.has_notes && s.notes.may_have_some()
     let open = f.keep(" (")
     let close = f.keep(")")
     let comma = f.keep(", ")
@@ -478,7 +464,7 @@ pub fn Format.compile(s: Style) -> Format fails { Unsupported } {
                 .LogPerson => { if op.part == 'N' || op.part == 'E' { f.mailmap = true } }
                 .Selector | .LongSelector => { if f.ops.any({ o => o.what is .Author | .Committer && (o.part == 'r' || o.part == 'h') }) && s.date.locale() is .Time { fail Unsupported { what: "relative dates beside strftime ones" } } }
                 .Seal => { f.wants.raw = true; f.seals = true }
-                .Nothing | .Text | .Oid | .Mark | .Source | .Wrap | .Reset | .LogMessage => {}
+                .Nothing | .Text | .Notes | .Oid | .Mark | .Source | .Wrap | .Reset | .LogMessage => {}
             }
         }
         // Refs are loaded only for a format that prints them, and then whatever --decorate says.
@@ -664,8 +650,7 @@ priv fn Format.one(mut f: Format, mut pad: PrettyPad, s: [u8], i: u64) -> Pretty
         'd' => return PrettyOne { used: 1, op: PrettyOp { what: .Refs, from: 0 } },
         'D' => return PrettyOne { used: 1, op: PrettyOp { what: .Refs, from: 1 } },
         'S' => return pretty_step(1, .Source),
-        // Where git has notes to show this is left to it, see `Format.notes_refs`.
-        'N' => return pretty_nothing(if f.has_notes { 1 } else { 0 }),
+        'N' => return if f.has_notes { pretty_step(1, .Notes) } else { pretty_nothing(0) },
         'G' => return if pretty_among("G?SKFPT", c1) { PrettyOne { used: 2, op: PrettyOp { what: .Seal, part: c1 } } } else { fail Unsupported { what: "something else about signatures" } },
         // Reflog placeholders print nothing without --walk-reflogs.
         'g' => {
@@ -1030,6 +1015,8 @@ pub struct Commit {
     pub kid_shorts: [u8] = []
     /// The entry of a reflog that names it, for `-g`.
     pub entry: Option<LogLine> = .None
+    /// What its notes say, as `NoteBook.push` has it.
+    pub notes: [u8] = []
 }
 
 /// An entry of a reflog, as `LogShown` has it.
@@ -1184,11 +1171,13 @@ priv fn Printer.named(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut
     if oneline {
         let _ = pretty_push_subject(mut out, msg, at)
         pretty_trim(mut out, base)
+        out.push_bytes(c.notes)
         return base
     }
     pretty_push_body(mut out, msg, at, f)?
     pretty_trim(mut out, base)
     out.push_byte('\n')
+    out.push_bytes(c.notes)
     base
 }
 
@@ -1577,6 +1566,7 @@ priv fn pretty_push_field(
             if parts.blank >= parts.msg.len() { fail NeedsGit { why: "%B without a message" } }
             out.push_bytes(parts.msg[parts.blank + 1..])
         }
+        .Notes => out.push_bytes(c.notes),
         .Subject => { let _ = pretty_push_subject(mut out, parts.msg, parts.subject) }
         .Slug => pretty_push_slug(mut out, parts.msg, parts.subject),
         .Body => out.push_bytes(parts.msg[parts.body..]),

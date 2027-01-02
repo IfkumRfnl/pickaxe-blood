@@ -20,11 +20,18 @@ pub struct MergeWords {
     implies: bool = false
     /// The history is not simplified under path limits. Once an option has said so, no other takes it back.
     whole: bool = false
+    /// `log.diffMerges`: what `-m` and `on` mean, or nothing for the usual.
+    usual: str = ""
 }
 
 /// Takes in one of these options. False when it is none of them, or one that only git knows.
 pub fn MergeWords.option(mut m: MergeWords, a: str) -> bool {
     let value: str = if a.starts_with("--diff-merges=") { a[14..].clone() } else { "" }
+    if (a == "-m" || value == "m" || value == "on") && !m.usual.is_empty() && m.usual != "m" && m.usual != "on" {
+        let known = m.option("--diff-merges=${m.usual}")
+        if a == "-m" { m.implies = false }
+        return known
+    }
     if a == "-m" || value == "m" || value == "on" || value == "separate" { m.how = .Each }
     else if a == "-c" || a == "--cc" || value == "c" || value == "cc" || value == "combined" || value == "dense-combined" { m.how = .Together }
     else if a == "--dd" || value == "1" || value == "first-parent" { m.how = .First }

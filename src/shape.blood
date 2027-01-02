@@ -65,6 +65,9 @@ pub struct Shape {
     /// `--word-diff`, and what a word is to `--word-diff-regex`.
     words: WordMarks = .None
     word: Option<str> = .None
+    /// `log.diffMerges`, see `MergeWords`; and `log.showRoot` is off.
+    usual_merges: str = ""
+    rootless: bool = false
     /// The rest, see `src/details.blood`.
     more: Details = Details {}
 }
@@ -104,6 +107,8 @@ pub fn Shape.new(c: Config) -> Shape fails { Handoff } {
     if c.get("diff.submodule") is .Some(v) { s.modules = v != "short" }
     if c.get("core.whitespace") is .Some(v) { s.blanks = blanks_from(v, c.version) }
     if c.get("diff.wserrorhighlight") is .Some(v) { s.marks = marks_from(v) ?? MARK_NEW }
+    s.usual_merges = c.get("log.diffmerges") ?? ""
+    s.rootless = !c.flag("log.showroot", true)?
     if c.get("diff.colormoved") is .Some(v) { s.moved = v != "no" && v != "false" }
     s
 }
