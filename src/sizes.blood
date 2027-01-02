@@ -25,6 +25,8 @@ pub struct Sizes {
     /// What a commit takes at least when it is compared from the packs, in bytes unpacked, where it is asked whether that is less than to read the
     /// blocks that it needs.
     each: u64
+    /// So many bytes of the index for each commit make a text a common one.
+    common: u64
     /// With path limits, more text than this to read is a reason to try once more without the index.
     much: u64
     /// How much a search with path limits may cost without the index, in percent of what it costs with it.
@@ -115,6 +117,8 @@ pub struct Sizes {
     messages: u64
     unread: u64
     unaided: u64
+    /// How long the first hits may wait for others whose signatures can be checked at the same time, or 0.
+    gather: u64
     /// Cells in a table of the regular expressions, and bytes that are printed at once.
     cells: u64
     print: u64
@@ -123,7 +127,7 @@ pub struct Sizes {
 pub fn Sizes.usual() -> Sizes {
     Sizes {
         slice: 262_144, columns: 512, enough: 32, rows: 4096,
-        block: 131_072, big: 1_048_576, huge: 8_388_608, room: 40, worth: 4_000_000, part: 24_000_000, each: 50_000, much: 8_000_000, price: 100,
+        block: 131_072, big: 1_048_576, huge: 8_388_608, room: 40, worth: 4_000_000, part: 24_000_000, each: 50_000, common: 1024, much: 8_000_000, price: 100,
         chain: 8, tail: 64_000_000, age: 600, limit: 4_000_000_000, texts: 64_000_000,
         group: 96, window: 16_384, near: 2048, far: 512, crowd: 500,
         first: 256, first_later: 8192, many: 10_000, single: 64, every: 512, alone: 500_000,
@@ -131,7 +135,8 @@ pub fn Sizes.usual() -> Sizes {
         look: 1_500_000, glance: 300_000, heavy: 8_000_000, bet: 4_000_000, patience: 2_000_000, stretch: 50_000_000, vast: 1_000_000_000, soon: 5_000_000, moved: 40, bulk: 10_000_000, asks: 100, sheet: 100,
         // To start a process takes much longer on Windows.
         shown: if std.os.target() is .Windows { 8_000_000 } else { 1_500_000 },
-        canvas: 1_000_000, drift: 100, memory: 0, spare: 8_000_000, refs: 100_000, ends: 1_024, messages: 512, unread: 1024, unaided: 1_500_000, cells: 1 << 18, print: 32_768,
+        canvas: 1_000_000, drift: 100, memory: 0, spare: 8_000_000, refs: 100_000, ends: 1_024, messages: 512, unread: 1024, unaided: 1_500_000,
+        gather: if std.os.target() is .Windows { 15_000_000 } else { 0 }, cells: 1 << 18, print: 32_768,
     }
 }
 
@@ -147,14 +152,14 @@ pub fn Sizes.read() -> Sizes needs { std.sys.Env } {
     let u = Sizes.usual()
     let s = Sizes {
         slice: setting("PICKAXE_SLICE", u.slice), columns: setting("PICKAXE_COLUMNS", u.columns), enough: setting("PICKAXE_ENOUGH", u.enough), rows: setting("PICKAXE_ROWS", u.rows),
-        block: setting("PICKAXE_BLOCK", u.block), big: setting("PICKAXE_BIG_FILE", u.big), huge: setting("PICKAXE_HUGE_FILE", u.huge), room: setting("PICKAXE_ROOM", u.room), worth: setting("PICKAXE_WORTH", u.worth), part: setting("PICKAXE_PART", u.part), each: setting("PICKAXE_EACH", u.each), much: setting("PICKAXE_MUCH", u.much), price: setting("PICKAXE_PRICE", u.price),
+        block: setting("PICKAXE_BLOCK", u.block), big: setting("PICKAXE_BIG_FILE", u.big), huge: setting("PICKAXE_HUGE_FILE", u.huge), room: setting("PICKAXE_ROOM", u.room), worth: setting("PICKAXE_WORTH", u.worth), part: setting("PICKAXE_PART", u.part), each: setting("PICKAXE_EACH", u.each), common: setting("PICKAXE_COMMON", u.common), much: setting("PICKAXE_MUCH", u.much), price: setting("PICKAXE_PRICE", u.price),
         chain: setting("PICKAXE_CHAIN", u.chain), tail: setting("PICKAXE_TAIL", u.tail), age: setting("PICKAXE_AGE", u.age), limit: setting("PICKAXE_LIMIT", u.limit), texts: setting("PICKAXE_TEXTS", u.texts),
         group: setting("PICKAXE_GROUP", u.group), window: setting("PICKAXE_WINDOW", u.window), near: setting("PICKAXE_NEIGHBOUR", u.near), far: setting("PICKAXE_FAR", u.far), crowd: setting("PICKAXE_CROWD", u.crowd),
         first: setting("PICKAXE_BATCH", u.first), first_later: setting("PICKAXE_BATCH", u.first_later), many: setting("PICKAXE_MANY", u.many),
         single: setting("PICKAXE_SINGLE", u.single), every: setting("PICKAXE_EVERY", u.every), alone: setting("PICKAXE_ALONE", u.alone),
         ahead: setting("PICKAXE_AHEAD", u.ahead), rounds: setting("PICKAXE_ROUNDS", u.rounds), steps: setting("PICKAXE_STEPS", u.steps), stage: setting("PICKAXE_STAGE", u.stage), pause: setting("PICKAXE_PAUSE", u.pause), samples: setting("PICKAXE_SAMPLES", u.samples), long: setting("PICKAXE_LONG", u.long), few: setting("PICKAXE_FEW", u.few), row: setting("PICKAXE_ROW", u.row),
         look: setting("PICKAXE_LOOK", u.look), glance: setting("PICKAXE_GLANCE", u.glance), heavy: setting("PICKAXE_HEAVY", u.heavy), bet: setting("PICKAXE_BET", u.bet), patience: setting("PICKAXE_PATIENCE", u.patience), stretch: setting("PICKAXE_STRETCH", u.stretch), shown: setting("PICKAXE_SHOWN", u.shown), vast: setting("PICKAXE_VAST", u.vast), soon: setting("PICKAXE_SOON", u.soon), moved: setting("PICKAXE_MOVED", u.moved), bulk: setting("PICKAXE_BULK", u.bulk), asks: setting("PICKAXE_ASKS", u.asks), sheet: setting("PICKAXE_SHEET", u.sheet),
-        canvas: setting("PICKAXE_CANVAS", u.canvas), drift: setting("PICKAXE_DRIFT", u.drift), memory: setting("PICKAXE_MEMORY", u.memory), spare: setting("PICKAXE_SPARE", u.spare), refs: setting("PICKAXE_REFS", u.refs), ends: setting("PICKAXE_ENDS", u.ends), messages: setting("PICKAXE_MESSAGES", u.messages), unread: setting("PICKAXE_UNREAD", u.unread), unaided: setting("PICKAXE_UNAIDED", u.unaided), cells: setting("PICKAXE_CELLS", u.cells), print: setting("PICKAXE_PRINT", u.print),
+        canvas: setting("PICKAXE_CANVAS", u.canvas), drift: setting("PICKAXE_DRIFT", u.drift), memory: setting("PICKAXE_MEMORY", u.memory), spare: setting("PICKAXE_SPARE", u.spare), refs: setting("PICKAXE_REFS", u.refs), ends: setting("PICKAXE_ENDS", u.ends), messages: setting("PICKAXE_MESSAGES", u.messages), unread: setting("PICKAXE_UNREAD", u.unread), unaided: setting("PICKAXE_UNAIDED", u.unaided), gather: setting("PICKAXE_GATHER", u.gather), cells: setting("PICKAXE_CELLS", u.cells), print: setting("PICKAXE_PRINT", u.print),
     }
     // The one that is meant for users.
     let mb = setting("PICKAXE_CACHE_MB", 0)

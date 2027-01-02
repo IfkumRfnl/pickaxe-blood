@@ -497,7 +497,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
 /// Answers a question with the index, and with the history of the whole repository.
 pub fn run_search(q: Query, move question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], store: IndexFiles, files: [[u8]], mut r: Reader, mut sink: Sink, move known: Known, mut shows: Shows) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
-    // Nobody waits for the process that writes the index, and others want to get on. So it takes half of the cores.
+    // Nobody waits for the process that writes the index, and others want to get on. Where it has no lower priority it takes half of the cores.
     let workers = if store.scribe == .Keeper && std.os.target() is .Windows { (std.tasks.Tasks.width() + 1) / 2 } else { std.tasks.Tasks.width() }
     let near = st.sizes.near
     let watch = Stopwatch.start()
@@ -651,6 +651,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         shower = .Some(move s)
     }
     let finder = Finder.new(q, place, move records, near, st.sizes, if store.home.is_empty() { "" } else { store.dir }, writes)?
+    if writes && store.holds { finder.writer.path = part_file(store.dir, true) }
     std.mem.swap(mut finder.case.converted, mut known.converted)
     finder.known = move known
     finder.sieve = move sieve
@@ -816,7 +817,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
         whole_records: Records.new(), keep: 0, pending: [], unkept: [], asked: [], reach: [], later: [], steady: false, covers: (0, 0, 0), last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, late: false, lookers: [],
-        writer: Writer.new(dir, if keeps { part_file(dir) } else { "" }, sizes),
+        writer: Writer.new(dir, if keeps { part_file(dir, false) } else { "" }, sizes),
     }
 }
 
@@ -857,7 +858,7 @@ priv fn Finder.go(
         for b in todo { much += b.1.text.to_u64() }
         // Of a rare text there is little to read for each commit, and to pick its blocks for every batch takes longer than to
         // read them all. When all hits of a common one are wanted, somebody may read them as they come, and go away.
-        let common = much / std.num.max(commits.len(), 1) >= 1024
+        let common = much / std.num.max(commits.len(), 1) >= st.sizes.common
         if common && much >= (if !q.reverse { st.sizes.part / 6 } else { st.sizes.part }) {
             // A common text: its newest hits are found long before all of that is read, so each batch reads what it needs.
             index.rest(mut h, mut f.case.records, workers)?
@@ -1068,7 +1069,7 @@ pub fn Finder.show_some(
     let known = [f.known.of(h.commits.id(c.to_u64())) for c in batch]
     if q.merges.is_wide() { index.rest(mut h, mut f.case.records, workers)?; f.settle_merges(h, st, q, place, limits, batch, mut known, workers)? }
     if f.pending.len() > 0 { f.cover(h, limits)? }
-    if f.pending.len() > 0 && !f.case.options.loose && f.reads_more_than(h, st, batch) {
+    if f.pending.len() > 0 && !f.case.options.loose && f.reads_more_than(h, st, batch, heard.len() > 0) {
         f.settle_these(h, st, q, place, limits, batch, mut known, workers)?
         watch.lap("compared from the packs")
     }
@@ -1349,11 +1350,13 @@ const AGAIN: u64 = 2
 
 /// Whether the blocks that these commits need take longer to read than the commits to compare. For a common word and the commits of one author
 /// that is most of the index, for some megabytes of files.
-priv fn Finder.reads_more_than(f: Finder, h: History, st: Store, batch: [u32]) -> bool {
-    let price = batch.len() * f.each(h, st)
+priv fn Finder.reads_more_than(f: Finder, h: History, st: Store, batch: [u32], chosen: bool) -> bool {
+    // Commits that a filter has chosen are few, and hardly any two of them have a block in common. Of the first ones in a row many a block is read
+    // again for what comes next, and a hit among them is counted from it when it is printed.
+    let price = batch.len() * f.each(h, st) * (if chosen { QUICKER } else { 5 })
     let all: u64 = 0
     for b in f.pending { all += b.1.text.to_u64() }
-    if all / QUICKER <= price { return false }
+    if all <= price { return false }
     let wanted: Vec<bool> = Vec.filled(h.blobs.len() + 1, false)
     let there = [c for c in batch if h.done.byte(c.to_u64()) != 0]
     // What the index lacks is searched in any case, and written down as well if this run does that.
@@ -1373,7 +1376,7 @@ priv fn Finder.reads_more_than(f: Finder, h: History, st: Store, batch: [u32]) -
     below.push(n)
     let text: u64 = 0
     for b in f.pending { if b.1.last.to_u64() + 1 < below.len() && b.1.first <= b.1.last && below[b.1.last.to_u64() + 1] > below[b.1.first.to_u64()] { text += b.1.text.to_u64() } }
-    text / QUICKER > price
+    text > price
 }
 
 /// So much quicker is a byte of text from the index than one that has to be unpacked from the packs, with all that belongs to it. Measured for
@@ -1860,8 +1863,11 @@ priv fn refuse_odd_mailmap(q: Query, place: Place, refs: Refs) needs { std.sys.F
         if q.revs.len() > 0 && place.config.flag("core.warnambiguousrefs", true)? { refs.refuse_second_head()? }
         return
     }
-    let link = try { std.sys.Fs.stat("${place.repo.work_tree}/.mailmap")?.kind is .Symlink } catch { std.sys.IoError { .. } => false }
-    if link { fail Handoff { why: "the mailmap is a link" } }
+    let path = "${place.repo.work_tree}/.mailmap"
+    let kind = try { std.sys.Fs.stat(path)?.kind } catch { std.sys.IoError { .. } => return }
+    if kind is .Symlink { fail Handoff { why: "the mailmap is a link" } }
+    // One that does not open has git complain as well.
+    let _ = read_if_there(path)?
 }
 
 priv fn load_mailmap(place: Place, st: Store, refs: Refs, mut r: Reader) -> Mailmap needs { std.sys.Fs } fails { Handoff } {

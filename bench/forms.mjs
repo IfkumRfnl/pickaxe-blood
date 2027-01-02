@@ -44,9 +44,14 @@ const all = flag("--all");
 const seconds = Number(take("--time", 50));
 const keep = take("--cache", "");
 
+// The settings of nobody. Git for Windows cannot open the device that is always empty.
+const nothing = path.join(mkdtempSync(path.join(os.tmpdir(), "pickaxe-nothing-")), "config");
+writeFileSync(nothing, "");
+process.on("exit", () => rmSync(path.dirname(nothing), { recursive: true, force: true }));
+
 const base = {
   ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|PICKAXE|LC_|LANG|TZ|COLUMNS|TERM$|PAGER)/.test(k))),
-  GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull, LC_ALL: locale, TZ: "UTC",
+  GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: nothing, LC_ALL: locale, TZ: "UTC",
 };
 if (path.isAbsolute(git)) base.PATH = path.dirname(git) + path.delimiter + process.env.PATH;
 const said = (dir, ...args) => spawnSync(git, ["-C", dir, ...args], { env: base, maxBuffer: 1 << 30 }).stdout.toString("latin1");

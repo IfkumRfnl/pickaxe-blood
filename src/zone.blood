@@ -35,6 +35,8 @@ pub enum ZoneSource {
     File
     /// Windows, which has no such file: `zone_offset` knows the rules of this year.
     Clock
+    /// Windows with the one value of `TZ` that scripts set: nothing else has to be asked.
+    Utc
     /// Windows with a zone that is not known here. But there each moment has a local time of its own, together with whether it is summer.
     Hidden
     Nowhere
@@ -59,6 +61,7 @@ pub fn Zone.nowhere(now: i64) -> Zone { Zone { source: .Nowhere, now } }
 pub fn Zone.find(now: i64, apple: bool) -> Zone needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let name = std.sys.Env.var("TZ")
     if std.os.target() is .Windows {
+        if name == .Some("UTC") { return Zone { source: .Utc, now } }
         // What stands in `TZ` there goes by rules of its own.
         return Zone { source: if name is .Some(_) || (try zone_asked(now)) is .Err(_) { .Hidden } else { .Clock }, now }
     }
@@ -253,6 +256,7 @@ pub fn Zone.shift(z: Zone, t: i64) -> Shift needs { std.sys.Clock } fails { Uncl
     zone_check(t)?
     match z.source {
         .File => z.checked(t)?,
+        .Utc => Shift { seconds: 0, summer: false },
         .Clock => {
             // The C library of Windows takes this year's rules for every year.
             let here = zone_asked(z.now)?
@@ -305,6 +309,7 @@ pub fn Zone.moment(z: Zone, wall: i64, like: Option<Shift>) -> i64 needs { std.s
         for near in [t - 86400, t, t + 86400] { if z.shift(near)?.seconds != ahead { fail Unclear { why: "a time near a change of the clocks" } } }
         return t
     }
+    if z.source is .Utc { zone_check(wall)?; return wall }
     if !(z.source is .File) { fail Unclear { why: "no local time zone" } }
     let found: Vec<(i64, Shift)> = []
     z.try_shift(wall, z.shifts, mut found)

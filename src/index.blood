@@ -156,11 +156,13 @@ pub linear struct IndexFiles {
     maps: Vec<std.ReadMap>
     /// Who writes down what a search finds out.
     scribe: Scribe
+    /// This process holds the lock.
+    holds: bool
 }
 
 pub fn IndexFiles.new(home: str, repo: Repo, scribe: Scribe) -> IndexFiles {
     let real = repo.common_dir == repo.git_dir && repo.seen.any { x => x.0 == repo.git_dir && (x.1.kind is .Dir) }
-    IndexFiles { home: home.clone(), dir: "", common_dir: repo.common_dir.clone(), real, head: .None, opened: false, names: [], maps: Vec.new_linear<std.ReadMap>(), scribe }
+    IndexFiles { home: home.clone(), dir: "", common_dir: repo.common_dir.clone(), real, head: .None, opened: false, names: [], maps: Vec.new_linear<std.ReadMap>(), scribe, holds: false }
 }
 
 /// Works out the folder: one for all worktrees of a repository.
@@ -196,7 +198,7 @@ pub fn IndexFiles.forget(s: IndexFiles) needs { std.sys.Fs } { if !s.dir.is_empt
 
 /// The same index for somebody else, with nothing opened.
 pub fn IndexFiles.twin(s: IndexFiles) -> IndexFiles {
-    IndexFiles { home: s.home.clone(), dir: s.dir.clone(), common_dir: s.common_dir.clone(), real: s.real, head: s.head.clone(), opened: false, names: [], maps: Vec.new_linear<std.ReadMap>(), scribe: s.scribe }
+    IndexFiles { home: s.home.clone(), dir: s.dir.clone(), common_dir: s.common_dir.clone(), real: s.real, head: s.head.clone(), opened: false, names: [], maps: Vec.new_linear<std.ReadMap>(), scribe: s.scribe, holds: false }
 }
 
 pub fn IndexFiles.release(move s: IndexFiles) {
@@ -878,7 +880,7 @@ priv fn Writer.shed(mut w: Writer, h: History, size: u64, wanted: u64) needs { s
         total -= len.to_u64()
     }
     let old = match (try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(w.path))) { .Ok(m) => move m, .Err(_) => { w.failed = true; return } }
-    let slim = Writer.new(w.dir, part_file(w.dir), w.sizes)
+    let slim = Writer.new(w.dir, part_file(w.dir, w.path.starts_with("${w.dir}/$OWN")), w.sizes)
     let moved = try slim.during() { desk => {
         let d = old.view_of()
         for i in 0..w.blocks.len() { if w.blocks[i].len > 0 { w.blocks[i].from = desk.write(piece(d, w.blocks[i].from, w.blocks[i].len)) } }
@@ -902,8 +904,19 @@ pub fn place_file(dir: str, name: str, data: [u8]) needs { std.sys.Fs } fails { 
     if !there { std.sys.Fs.remove(part) ?? (); fail std.sys.io(.Other { code: 0 }, name) }
 }
 
-/// A name for the file that is being written.
-pub fn part_file(dir: str) -> str needs { std.sys.Clock } { "$dir/${hex64(checksum(dir, std.perf.now_ns() ^ std.sys.Clock.wall().ns.to_u64()))}.part" }
+/// A name for the file that is being written. `own`: by whoever holds the lock.
+pub fn part_file(dir: str, own: bool) -> str needs { std.sys.Clock } {
+    let name = "${hex64(checksum(dir, std.perf.now_ns() ^ std.sys.Clock.wall().ns.to_u64()))}.part"
+    if own { "$dir/$OWN$name" } else { "$dir/$name" }
+}
+
+/// Nobody else writes such a file, so for the next one who gets the lock it is what somebody left who was ended.
+pub const OWN: str = "own-"
+
+/// Removes those.
+pub fn sweep_own(dir: str) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(dir) ?? [] { if e.name.starts_with(OWN) && e.name.ends_with(".part") { std.sys.Fs.remove("$dir/${e.name}") ?? () } }
+}
 
 priv fn write_index(dir: str, z: Sizes, names: Vec<str>, file: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     std.sys.Fs.rename(file, "$dir/${names[names.len() - 1]}")?

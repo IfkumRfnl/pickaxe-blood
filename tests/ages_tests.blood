@@ -163,6 +163,17 @@ test "Windows" {
     } }
 }
 
+test "Windows with TZ=UTC" {
+    // Whatever the clock of the machine says, it is read as with the rule for UTC.
+    for now in [1_796_126_400i64, 1_798_620_400, 1_709_164_800, 951_782_400] {
+        for text in ["2.weeks", "yesterday", "noon", "tea", "midnight", "2026-07-01", "2026-07-01 12:00", "2026-12-02", "1 month ago", "400.days.ago", "last friday", "Nov 2008 12:00", "2026-07-01T12:00:00Z", "@1200000000", "1969-12-31", "2100-01-01", "100 years ago", "now", "never", "12/25", "3pm yesterday"] {
+            let want = provide { std.sys.Host } { provide { Utc } { read_as(text, now, 2_098, Zone.ruled("UTC0", now)) } }
+            let got = provide { std.sys.Host } { provide { Central } { read_as(text, now, 2_098, Zone { source: .Utc, now }) } }
+            assert got == want
+        }
+    }
+}
+
 test "the clock says something else" {
     // The rules are those of Berlin, the machine is in London, and has the same time as long as nobody looks at the summer.
     let now: i64 = 1_798_620_400

@@ -56,6 +56,7 @@ SETTINGS = {
     "PICKAXE_PRICE": _some("1", "10", "50", "300", "3000", "1000000"),
     "PICKAXE_PART": _some("1", "1", "500", "5000"),
     "PICKAXE_EACH": [(3, None), (4, "1"), (2, "100")],
+    "PICKAXE_COMMON": [(2, None), (3, "1"), (2, "40")],
     # Segments: how many are merged, and how large they are at most; when a file goes that none names; all indexes together.
     "PICKAXE_CHAIN": _some("1", "2", "3"),
     "PICKAXE_TAIL": _some("1", "5000", usual=4),
@@ -104,6 +105,7 @@ SETTINGS = {
     "PICKAXE_MESSAGES": [(3, None), (2, "1"), (2, "5"), (1, "40")],
     "PICKAXE_UNREAD": [(2, None), (3, "1"), (3, "4"), (2, "20")],
     "PICKAXE_UNAIDED": [(3, None), (3, "1"), (2, "3000")],
+    "PICKAXE_GATHER": [(3, None), (2, "1"), (3, "15000000")],
     "PICKAXE_STRETCH": [(2, None), (4, "1"), (2, "3000"), (2, "30000")],
     "BLOOD_THREADS": [(6, None), (1, "2"), (1, "9")],
     # From which size of the packs on a search for all hits looks at the newest first, and what is worth a git of its own.
