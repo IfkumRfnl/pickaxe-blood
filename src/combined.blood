@@ -1,0 +1,343 @@
+/// One file of a merge beside what every parent has in its place: the patch for `-c` and `--cc`. A port of git's combine-diff.c.
+///
+/// Each parent is compared with the merge, without context. What a parent has and the merge has not hangs in front of the line of the
+/// merge that comes next. Where several parents had the same lines there, those become one, with a sign for each of them. With `--cc`
+/// a hunk is left out in which the merge took what one of two versions had.
+///
+/// git has a list with pointers in both directions for every line of the merge. Here a line is a number, and only the few that something
+/// hangs on have a list.
+namespace pickaxe
+
+/// git gives each parent a bit of an `int`, and needs two more of a number that has 32 on Windows. Merges with more go to git.
+pub const MOST_PARENTS: u64 = 30
+/// How many pairs of lines git compares, and remembers, to find out which of the lost lines are the same. Beyond that it runs out of memory.
+const MOST_LOST_PAIRS: u64 = 200_000_000
+
+/// A line that the merge has not: where its text is, and a bit for each parent that has it.
+@derive(Copy) priv struct LostLine { from: u32, to: u32, parents: u32 }
+
+@inline
+priv fn LostLine.of(x: LostLine, text: [u8]) -> [u8] from { text } { text[x.from.to_u64()..x.to.to_u64()] }
+
+/// What counts when two lost lines are compared: `-w` and its like, and whether `-b` was given beside `-w`. Then git's rule here is another
+/// one than that of its diff.
+@derive(Copy) pub struct LostRule { pub blanks: Blanks = .Nothing, pub amount: bool = false }
+
+/// A file of a merge, whose text is `d` in all that follows.
+pub struct Combined {
+    priv parents: u64
+    priv lines: u64
+    /// Where the lines begin, and the end of the last one.
+    priv starts: Vec<u32>
+    /// For each line, and for the place behind the last one: a bit for each parent that has not got it, one for a line that is shown, and
+    /// one for a line that is shown without what hangs on it.
+    priv marks: Vec<u32>
+    /// The number of the line in each parent with which a hunk would begin there, for one more place.
+    priv numbers: Vec<u32>
+    /// What hangs on a line: one more than its place in `lists`, or 0.
+    priv hooks: Vec<u32>
+    priv lists: Vec<Vec<LostLine>>
+    priv text: Vec<u8>
+}
+
+pub fn Combined.new(d: [u8], parents: u64) -> Combined {
+    let starts: Vec<u32> = []
+    let n = xdiff_split_lines(d, 0, d.len(), mut starts)
+    Combined { parents, lines: n, starts, marks: Vec.filled(n + 1, 0), numbers: Vec.filled((n + 2) * parents, 0), hooks: Vec.filled(n + 1, 0), lists: [], text: [] }
+}
+
+/// Takes in parent number `n`, from 0 on: its text, and where that differs from the merge.
+pub fn Combined.add(mut c: Combined, n: u64, a: [u8], changes: [Change], rule: LostRule) fails { NeedsGit } {
+    let bit = 1u32 << n.to_u32()
+    let starts: Vec<u32> = []
+    if changes.any({ x => x.gone > 0 }) { let _ = xdiff_split_lines(a, 0, a.len(), mut starts) }
+    for x in changes {
+        if x.skipped { continue }
+        for i in x.b.to_u64()..(x.b + x.come).to_u64() { c.marks[i] |= bit }
+        if x.gone == 0 { continue }
+        let fresh: Vec<LostLine> = Vec.with_capacity(x.gone.to_u64())
+        for i in x.a.to_u64()..(x.a + x.gone).to_u64() {
+            let (from, to) = (starts[i].to_u64(), starts[i + 1].to_u64())
+            let begin = c.text.len()
+            // Nothing says that the last line of a file is unfinished.
+            c.text.push_bytes(a[from..if a[to - 1] == '\n' { to - 1 } else { to }])
+            if c.text.len() > 0xffff_ffff { fail NeedsGit { why: "a very large file" } }
+            fresh.push(LostLine { from: begin.to_u32(), to: c.text.len().to_u32(), parents: bit })
+        }
+        let at = x.b.to_u64()
+        if c.hooks[at] == 0 { c.lists.push(move fresh); c.hooks[at] = c.lists.len().to_u32(); continue }
+        let k = c.hooks[at].to_u64() - 1
+        c.lists[k] = join_lost(c.text, c.lists[k], fresh, bit, rule)?
+    }
+    let number: u32 = 1
+    for i in 0..c.lines + 1 {
+        c.numbers[i * c.parents + n] = number
+        if c.hooks[i] != 0 { for x in c.lists[c.hooks[i].to_u64() - 1] { if (x.parents & bit) != 0 { number += 1 } } }
+        if i < c.lines && (c.marks[i] & bit) == 0 { number += 1 }
+    }
+    c.numbers[(c.lines + 1) * c.parents + n] = number
+}
+
+/// The same for a parent with the same file as parent `other`.
+pub fn Combined.add_same(mut c: Combined, n: u64, other: u64) {
+    let (bit, theirs) = (1u32 << n.to_u32(), 1u32 << other.to_u32())
+    for i in 0..c.lines + 1 { if (c.marks[i] & theirs) != 0 { c.marks[i] |= bit } }
+    for i in 0..c.lines + 2 { c.numbers[i * c.parents + n] = c.numbers[i * c.parents + other] }
+    for k in 0..c.lists.len() { for i in 0..c.lists[k].len() { let x = c.lists[k][i]; if (x.parents & theirs) != 0 { x.parents |= bit; c.lists[k][i] = x } } }
+}
+
+/// git's `match_string_spaces`. It is not the rule of the diff: that one knows `-w` alone when `-b` is given as well.
+pub fn same_lost(a: [u8], b: [u8], rule: LostRule) -> bool {
+    if rule.blanks == .Nothing { return std.bytes.eq(a, b) }
+    let (x, y) = (a.len(), b.len())
+    while x > 0 && is_blank(a[x - 1]) { x -= 1 }
+    while y > 0 && is_blank(b[y - 1]) { y -= 1 }
+    if rule.blanks != .All && rule.blanks != .Amount { return std.bytes.eq(a[0..x], b[0..y]) }
+    while x > 0 && y > 0 {
+        x -= 1
+        y -= 1
+        if is_blank(a[x]) || is_blank(b[y]) {
+            if (rule.amount || rule.blanks == .Amount) && (!is_blank(a[x]) || !is_blank(b[y])) { return false }
+            while x > 0 && is_blank(a[x]) { x -= 1 }
+            while y > 0 && is_blank(b[y]) { y -= 1 }
+        }
+        if a[x] != b[y] { return false }
+    }
+    if rule.blanks == .All {
+        while x > 0 && is_blank(a[x - 1]) { x -= 1 }
+        while y > 0 && is_blank(b[y - 1]) { y -= 1 }
+    }
+    x == 0 && y == 0
+}
+
+const BOTH: u8 = 0
+const OLD_ONLY: u8 = 1
+const NEW_ONLY: u8 = 2
+
+/// git's `coalesce_lines`: puts the lines that one more parent has lost among those that are there. What both have is found as the longest
+/// common sequence, and where there are several of those it matters which one.
+priv fn join_lost(text: [u8], base: [LostLine], fresh: [LostLine], bit: u32, rule: LostRule) -> Vec<LostLine> fails { NeedsGit } {
+    let (n, m) = (base.len(), fresh.len())
+    // From the end on, in reverse. As long as the last lines are equal git goes by them, whatever is in front of them.
+    let out: Vec<LostLine> = Vec.with_capacity(n + m)
+    let (i, j) = (n, m)
+    while i > 0 && j > 0 && same_lost(base[i - 1].of(text), fresh[j - 1].of(text), rule) {
+        i -= 1
+        j -= 1
+        out.push(LostLine { parents: base[i].parents | bit, ..base[i] })
+    }
+    if i > 0 && j > 0 {
+        if i.saturating_mul(j) > MOST_LOST_PAIRS { fail NeedsGit { why: "very many lines that several parents have lost" } }
+        let wide = j + 1
+        // Which way leads back from a pair, and how many lines are common up to it, for two rows.
+        let ways: Vec<u8> = Vec.filled((i + 1) * wide, NEW_ONLY)
+        let above: Vec<u32> = Vec.filled(wide, 0)
+        let here: Vec<u32> = Vec.filled(wide, 0)
+        for p in 0..i + 1 { ways[p * wide] = OLD_ONLY }
+        for p in 1..i + 1 {
+            for q in 1..wide {
+                if same_lost(base[p - 1].of(text), fresh[q - 1].of(text), rule) { here[q] = above[q - 1] + 1; ways[p * wide + q] = BOTH }
+                else if here[q - 1] >= above[q] { here[q] = here[q - 1] }
+                else { here[q] = above[q]; ways[p * wide + q] = OLD_ONLY }
+            }
+            std.mem.swap(mut above, mut here)
+        }
+        while i != 0 || j != 0 {
+            let way = ways[i * wide + j]
+            if way == NEW_ONLY { j -= 1; out.push(fresh[j]); continue }
+            i -= 1
+            if way == BOTH { j -= 1; out.push(LostLine { parents: base[i].parents | bit, ..base[i] }) } else { out.push(base[i]) }
+        }
+    }
+    while i > 0 { i -= 1; out.push(base[i]) }
+    while j > 0 { j -= 1; out.push(fresh[j]) }
+    out.reverse()
+    out
+}
+
+/// git's `adjust_hunk_tail`. A line that is only shown for what hangs on it is context itself.
+priv fn Combined.tail(c: Combined, all: u32, begin: u64, at: u64) -> u64 { if begin + 1 <= at && (c.marks[at - 1] & all) == 0 { at - 1 } else { at } }
+
+/// The next line from number `from` on that is marked, or is not; one behind the last place if there is none.
+priv fn Combined.next(c: Combined, mark: u32, from: u64, marked: bool) -> u64 {
+    let i = from
+    while i <= c.lines && ((c.marks[i] & mark) != 0) != marked { i += 1 }
+    i
+}
+
+/// git's `make_hunks`: marks the lines that are shown. False when there are none. `dense`: for `--cc`.
+pub fn Combined.choose(mut c: Combined, context: u64, dense: bool) -> bool {
+    let mark = 1u32 << c.parents.to_u32()
+    let all = mark - 1
+    let end = c.lines + 1
+    for i in 0..end { if (c.marks[i] & all) != 0 || c.hooks[i] != 0 { c.marks[i] |= mark } }
+    if !dense { return c.surround(context) }
+    let i: u64 = 0
+    while true {
+        i = c.next(mark, i, true)
+        if i >= end { break }
+        let j = i + 1
+        while j < end {
+            if (c.marks[j] & mark) == 0 {
+                // Is there another one within the context?
+                let ahead = std.num.min(c.tail(all, i, j) + context, end)
+                let goes_on = false
+                while ahead > 0 {
+                    ahead -= 1
+                    if j > ahead { break }
+                    if (c.marks[ahead] & mark) != 0 { goes_on = true; break }
+                }
+                if !goes_on { break }
+                j = ahead
+            }
+            j += 1
+        }
+        // The parents from which the merge differs, line by line. If those are always the same, and not all of them, there were two versions
+        // and it has one of them.
+        let same: u32 = 0
+        let differs = false
+        let k = i
+        while k < j && !differs {
+            let mine = c.marks[k] & all
+            if mine != 0 { if same == 0 { same = mine } else if same != mine { differs = true; break } }
+            if c.hooks[k] != 0 {
+                for x in c.lists[c.hooks[k].to_u64() - 1] { if same == 0 { same = x.parents } else if same != x.parents { differs = true; break } }
+            }
+            k += 1
+        }
+        if !differs && same != all { for k in i..j { c.marks[k] &= ~mark } }
+        i = j
+    }
+    c.surround(context)
+}
+
+/// git's `give_context`: marks the lines around those that are marked.
+priv fn Combined.surround(mut c: Combined, context: u64) -> bool {
+    let mark = 1u32 << c.parents.to_u32()
+    let all = mark - 1
+    let alone = mark << 1
+    let end = c.lines + 1
+    let i = c.next(mark, 0, true)
+    if i >= end { return false }
+    while i < end {
+        for j in (if context < i { i - context } else { 0 })..i { if (c.marks[j] & mark) == 0 { c.marks[j] |= alone }; c.marks[j] |= mark }
+        let done = false
+        while true {
+            let j = c.next(mark, i, false)
+            if j >= end { done = true; break }
+            let k = c.next(mark, j, true)
+            j = c.tail(all, i, j)
+            if k < j + context {
+                // The gap is small.
+                while j < k { c.marks[j] |= mark; j += 1 }
+                i = k
+                continue
+            }
+            i = k
+            let to = std.num.min(j + context, end)
+            while j < to { c.marks[j] |= mark; j += 1 }
+            break
+        }
+        if done { break }
+    }
+    true
+}
+
+/// What the text of a combined patch goes into. `margins`: if they are wanted, all places where the lines of a graph go. git forgets
+/// them in front of some lines, and in one case puts them twice.
+pub struct CombinedText { pub out: std.bytes.Bytes, pub margins: Vec<u64>, pub wanted: bool }
+
+pub fn CombinedText.margin(mut t: CombinedText) { if t.wanted { t.margins.push(t.out.len()) } }
+
+/// A line up to a NUL, if there is one in it, and the reset in front of a carriage return. `known`: as `printf` is told its length, it looks for that
+/// at the end of the line itself.
+priv fn CombinedText.line(mut t: CombinedText, line: [u8], known: bool, reset: str) {
+    let nul = std.bytes.find_byte(line, 0, line.len(), 0)
+    let end = if known { line.len() } else { nul }
+    let carriage = end > 0 && line[end - 1] == '\r'
+    if carriage { end -= 1 }
+    t.out.push_bytes(line[0..std.num.min(end, nul)])
+    t.out.push_str(reset)
+    if carriage { t.out.push_byte('\r') }
+    t.out.push_byte('\n')
+}
+
+/// How wide git's numbers are here.
+@overflow(wrap)
+priv fn less(a: u64, b: u64) -> u64 { if std.os.target() is .Windows { (a - b) & 0xffff_ffff } else { a - b } }
+
+/// Appends the hunks: git's `dump_sline`. `context`: as it was for `choose`. `k`: the colours, or nothing.
+pub fn Combined.print(c: Combined, d: [u8], context: u64, k: Option<view Colours>, mut t: CombinedText) {
+    let (frag, func, new, old, plain, reset): (view str, view str, view str, view str, view str, view str) = match k {
+        .Some(x) => (x.frag, x.func, x.new, x.old, x.context, RESET),
+        .None => ("", "", "", "", "", ""),
+    }
+    let mark = 1u32 << c.parents.to_u32()
+    let all = mark - 1
+    let alone = mark << 1
+    let end = c.lines + 1
+    let at: u64 = 0
+    while true {
+        // The text behind the hunk's head is the last of the lines that were left out which begins like a function.
+        let head: Option<u64> = .None
+        while at < end && (c.marks[at] & mark) == 0 {
+            if at < c.lines { let b = d[c.starts[at].to_u64()]; if (b | 0x20 >= 'a' && b | 0x20 <= 'z') || b == '_' || b == '$' { head = .Some(c.starts[at].to_u64()) } }
+            at += 1
+        }
+        if at >= end { break }
+        let to = c.next(mark, at + 1, false)
+        let shown = to - at
+        if to > c.lines { shown -= 1 }
+        // Without context the lines that something hangs on are not shown, and git takes the last place for one of them.
+        let hidden: u64 = 0
+        if context == 0 { for j in at..to { if (c.marks[j] & all) == 0 { hidden += 1 } } }
+        t.margin()
+        t.out.push_str(frag)
+        for _ in 0..c.parents + 1 { t.out.push_byte('@') }
+        for n in 0..c.parents {
+            let from = c.numbers[at * c.parents + n].to_u64()
+            t.out.push_str(" -")
+            t.out.push_u64(from)
+            t.out.push_byte(',')
+            t.out.push_u64(less(c.numbers[to * c.parents + n].to_u64() - from, hidden))
+        }
+        t.out.push_str(" +")
+        t.out.push_u64(at + 1)
+        t.out.push_byte(',')
+        t.out.push_u64(less(shown, hidden))
+        t.out.push_byte(' ')
+        for _ in 0..c.parents + 1 { t.out.push_byte('@') }
+        if head is .Some(from) {
+            // git leaves out the last letter.
+            let last: u64 = 0
+            for i in 0u64..40 {
+                if from + i >= d.len() || d[from + i] == 0 || d[from + i] == '\n' { break }
+                if !is_blank(d[from + i]) { last = i }
+            }
+            if last > 0 { t.out.push_str(reset); t.out.push_str(plain); t.out.push_byte(' '); t.out.push_str(reset); t.out.push_str(func) }
+            t.out.push_bytes(d[from..from + last])
+        }
+        t.out.push_str(reset)
+        t.out.push_byte('\n')
+        while at < to {
+            let i = at
+            at += 1
+            if c.hooks[i] != 0 && (c.marks[i] & alone) == 0 {
+                for x in c.lists[c.hooks[i].to_u64() - 1] {
+                    t.margin()
+                    t.out.push_str(old)
+                    for n in 0..c.parents { t.out.push_byte(if (x.parents & (1u32 << n.to_u32())) != 0 { '-' } else { ' ' }) }
+                    t.line(c.text[x.from.to_u64()..x.to.to_u64()], false, reset)
+                }
+            }
+            if i == c.lines { break }
+            t.margin()
+            let mine = c.marks[i] & all
+            if mine == 0 && context == 0 { continue }
+            t.out.push_str(if mine == 0 { plain } else { new })
+            for n in 0..c.parents { t.out.push_byte(if (mine & (1u32 << n.to_u32())) != 0 { '+' } else { ' ' }) }
+            let (from, stop) = (c.starts[i].to_u64(), c.starts[i + 1].to_u64())
+            t.line(d[from..if d[stop - 1] == '\n' { stop - 1 } else { stop }], true, reset)
+        }
+    }
+}

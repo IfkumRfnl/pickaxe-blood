@@ -34,6 +34,11 @@ pub struct Details {
     /// `--quiet` counts as a `-s` in front of all others. Whether one of those came that take the place of a `-s`.
     quiet: bool = false
     spoken: bool = false
+    /// `-b`, whatever stands beside it.
+    amount: bool = false
+    /// A merge beside all of its parents: without what one of two versions had (`--cc`), and with the names in all of them (`--combined-all-paths`).
+    dense: bool = false
+    all_paths: bool = false
 }
 
 /// As the settings have them.
@@ -71,7 +76,7 @@ pub fn Shape.detail(mut s: Shape, a: str) -> bool {
     if a == "-W" || a == "--function-context" { s.hunks.functions = true; return true }
     if a == "--no-function-context" { s.hunks.functions = false; return true }
     if a == "-w" || a == "--ignore-all-space" { s.pass_over(.All); return true }
-    if a == "-b" || a == "--ignore-space-change" { s.pass_over(.Amount); return true }
+    if a == "-b" || a == "--ignore-space-change" { s.pass_over(.Amount); s.more.amount = true; return true }
     if a == "--ignore-space-at-eol" { s.pass_over(.AtEnd); return true }
     if a == "--ignore-cr-at-eol" { s.pass_over(.LastReturn); return true }
     if a == "--ignore-blank-lines" { s.hunks.skips_empty = true; return true }

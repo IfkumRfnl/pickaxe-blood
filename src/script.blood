@@ -60,13 +60,19 @@ priv fn Hunker.changes_of_runs(mut h: Hunker, above: i64) {
 }
 
 /// What differs between two files for somebody who shows nothing of it: git's `xdi_diff` with a function for hunks and no other option.
-pub fn Hunker.changes(mut h: Hunker, a: [u8], b: [u8], version: u32) -> Vec<Change> fails { NeedsGit } {
-    let o = HunkOptions { indent: false, context: 0, version }
+pub fn Hunker.changes(mut h: Hunker, a: [u8], b: [u8], version: u32) -> Vec<Change> fails { NeedsGit } { h.changes_with(a, b, HunkOptions { indent: false, context: 0, version })? }
+
+/// The same with these options, for somebody who shows it in another way. Without context each place is a hunk, unless it is marked as one that is
+/// left out.
+pub fn Hunker.changes_with(mut h: Hunker, a: [u8], b: [u8], o: HunkOptions) -> Vec<Change> fails { NeedsGit } {
     h.compare(a, b, o)?
-    h.changes.clear()
-    if h.simple { if h.gone + h.come > 0 { h.changes.push(Change { a: 0, b: 0, gone: h.gone.to_i64(), come: h.come.to_i64(), skipped: false }) } } else {
-        h.slide_both(a[0..h.a_len], b[0..h.b_len], o)
-        h.changes_of_runs(std.bytes.count_byte(a[0..h.middle.from], '\n').to_i64())
+    // Where some are left out they have been listed by now.
+    if !o.skips() {
+        h.changes.clear()
+        if h.simple { if h.gone + h.come > 0 { h.changes.push(Change { a: 0, b: 0, gone: h.gone.to_i64(), come: h.come.to_i64(), skipped: false }) } } else {
+            h.slide_both(a[0..h.a_len], b[0..h.b_len], o)
+            h.changes_of_runs(if h.tabled { h.above_lines.to_i64() } else { std.bytes.count_byte(a[0..h.middle.from], '\n').to_i64() })
+        }
     }
     std.mem.take(mut h.changes)
 }

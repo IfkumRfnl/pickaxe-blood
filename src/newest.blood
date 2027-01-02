@@ -311,11 +311,11 @@ priv const GIT_READS: u64 = 12_000
 /// and `asked`: those of them that git has read.
 priv fn next_question(all: u64, waited: u64, heard: u64, asked: u64) -> u64 { std.num.min(all * heard / (all.saturating_sub(waited) + asked * GIT_READS + 1), 16_384) }
 
-/// The tree of a commit and that of its first parent, if it has one, 20 bytes each; or those of all parents of a merge.
+/// The tree of a commit and that of its first parent, if it has one, 20 bytes each; or those of all parents of a merge, see `push_tree`.
 priv fn trees_of(s: LazyCommits, c: u32) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity(40)
     out.push_bytes(s.tree(c.to_u64()))
-    if s.every_parent { for n in 0..s.parent_count(c.to_u64()) { out.push_bytes(s.tree(s.parent(c.to_u64(), n).to_u64())) }; return out }
+    if s.every_parent { for n in 0..s.parent_count(c.to_u64()) { let p = s.parent(c.to_u64(), n).to_u64(); push_tree(mut out, s.tree(p), s.id(p)) }; return out }
     let p = s.first_shown(c)
     if p != NONE { out.push_bytes(s.tree(p.to_u64())) }
     out
