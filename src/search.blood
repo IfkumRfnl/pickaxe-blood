@@ -54,10 +54,23 @@ pub fn all_piped() -> std.sys.SpawnOptions {
     options
 }
 
+/// The same for a git that may start programs itself, as it does to convert a file. They share its console. Without one each of them gets its
+/// own, and what git for Windows converts documents with is a script that starts a dozen: 95 ms for each file.
+pub fn with_console() -> std.sys.SpawnOptions {
+    let options = all_piped()
+    options.detached = false
+    options
+}
+
 /// Runs git with `input` on its stdin. Git reads all of that before it prints. `vars`: see `Place.vars`; whoever asks about commits or
 /// files has to pass them on.
-pub fn run_and_read(dir: str, args: [str], input: [u8], vars: Option<Vec<str>>) -> GitSaid needs { std.sys.Process } fails { Handoff } {
-    let child = try { std.sys.spawn_io(git_command(dir, args, vars), all_piped())? } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
+pub fn run_and_read(dir: str, args: [str], input: [u8], vars: Option<Vec<str>>) -> GitSaid needs { std.sys.Process } fails { Handoff } { run_as(dir, args, input, vars, all_piped())? }
+
+/// The same where git looks into files, see `with_console`.
+pub fn run_on_files(dir: str, args: [str], input: [u8], vars: Option<Vec<str>>) -> GitSaid needs { std.sys.Process } fails { Handoff } { run_as(dir, args, input, vars, with_console())? }
+
+priv fn run_as(dir: str, args: [str], input: [u8], vars: Option<Vec<str>>, options: std.sys.SpawnOptions) -> GitSaid needs { std.sys.Process } fails { Handoff } {
+    let child = try { std.sys.spawn_io(git_command(dir, args, vars), options)? } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
     read_all(move child, input)?
 }
 
@@ -1817,7 +1830,7 @@ priv fn git_shows(q: Query, style: Style, place: Place, h: History, hits: [u32],
     let format: Option<Format> = if all && hits.len() > 1 { (try Format.compile(style)).ok() } else { .None }
     // Two gpg at once get in each other's way, and what they say of that would stand in the answer.
     let few = if format is .None || style.checks_signatures() { 1 } else { std.num.min(std.tasks.Tasks.width(), hits.len()) }
-    let parts: Vec<Result<GitSaid, Handoff>> = std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, hits[hits.len() * w / few..hits.len() * (w + 1) / few]), place.vars) }
+    let parts: Vec<Result<GitSaid, Handoff>> = std.tasks.run_workers(few) { w => try run_on_files(place.dir, args, hex_lines(h, hits[hits.len() * w / few..hits.len() * (w + 1) / few]), place.vars) }
     let said: Vec<GitSaid> = []
     for part in move parts { said.push((move part)?) }
     join_shown(place.dir, args, place.vars, hex_lines(h, hits), format, move said, mut sink)?
@@ -1838,7 +1851,7 @@ pub fn show_args(q: Query) -> Vec<str> {
 /// Prints what several gits have said about the commits in `lines`.
 pub fn join_shown(dir: str, args: [str], vars: Option<Vec<str>>, lines: [u8], format: Option<Format>, move said: Vec<GitSaid>, mut sink: Sink) -> u8 needs { std.sys.Process, std.sys.Stdio } fails { Handoff } {
     // One that shows nothing may have left out all of its commits, or shown them with an empty format.
-    if said.len() > 1 && said.any({ s => s.out.is_empty() }) { said = [run_and_read(dir, args, lines, vars)?] }
+    if said.len() > 1 && said.any({ s => s.out.is_empty() }) { said = [run_on_files(dir, args, lines, vars)?] }
     if said.any({ s => !s.ok || !s.quiet }) { fail Handoff { why: "git log did not take the commits" } }
     let printer = Printer.new(0)
     for s in said { sink.needed = both_limits(sink.needed, s.needed) }
@@ -1868,7 +1881,7 @@ priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [
     let end = doubtful.len()
     let halving = false
     while from < end {
-        let out = run_and_read(place.dir, args, hex_lines(h, doubtful[from..to]), place.vars)?
+        let out = run_on_files(place.dir, args, hex_lines(h, doubtful[from..to]), place.vars)?
         if out.ok && out.quiet {
             needed = both_limits(needed, out.needed)
             // With -z there is a NUL behind each.
@@ -2172,8 +2185,8 @@ priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, c
 /// Runs a git that prints commits with their signatures, if somebody asks for them. What gpg says only once is left out, see `take_alone`.
 priv fn Shower.have_git_show(s: Shower, place: Place, args: [str], input: [u8]) -> GitSaid needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Handoff } {
     let had_to = s.is_due()
-    let said = run_and_read(place.dir, args, input, place.vars)?
-    if had_to && !s.is_due() { run_and_read(place.dir, args, input, place.vars)? } else { said }
+    let said = run_on_files(place.dir, args, input, place.vars)?
+    if had_to && !s.is_due() { run_on_files(place.dir, args, input, place.vars)? } else { said }
 }
 
 /// Whether gpg has something to do before it checks a signature.
