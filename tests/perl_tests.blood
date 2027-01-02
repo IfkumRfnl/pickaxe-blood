@@ -154,8 +154,34 @@ test "perl: patterns that lose a match in the machine code of some versions" {
     // And what has to come at the very beginning is taken for the first character of a match.
     for p in ["(?=b)", "\\b(?=b)b", "(?<!a)(?!b)(?=c).", "a|(?=b)[bc]", "((?=b).)c", "(?i)(?=.*b)"] { assert perl_risks(p)? == FAULT_AHEAD }
     for p in ["^(?=b).", "a(?=b)", "(?!b).", "(?<=a)b", "\\d(?=b)", "(a)(?=b)"] { assert perl_risks(p)? == 0 }
+    assert perl_risks("(\\w+ x)|b")? & FAULT_SKIP != 0 && perl_risks("a|^\\d+")? & FAULT_SKIP != 0 && perl_risks("a\\w+|b")? & FAULT_SKIP == 0 && perl_risks("\\w+ (a|b)")? == 0
     // And most patterns run no risk.
     for p in ["^(?!Merge|Revert).*fix", "fix(?=a|b)", "a(?=b?c+).+", "fix", "\\bfix(es|ed)?\\b", "fix.*crash", "^(feat|fix)!?: x", "#\\d+", "#\\d{4}", "^\\S+$", "(a|b)x{1}", "\\w{2}"] { assert perl_risks(p)? == 0 }
+}
+
+/// Whether the match in this line is certain with a library that makes this mistake, and whether its place is known then as well.
+priv fn perl_safe(pattern: [u8], line: [u8], fault: u32) -> bool fails { RegexError } {
+    let p = PerlPattern.new(pattern, false, WHO_KNOWS, 1 << 14)?
+    assert p.risks & fault != 0
+    p.faults = fault
+    let m = p.find(line, 0, false)
+    assert m.verdict != .No && (m.verdict == .Yes) == (p.matches(mut p.scratch(), line) == .Yes)
+    m.verdict == .Yes
+}
+
+test "perl: a match is safe when the library comes to it without going anywhere twice" {
+    // The second word, or the one after it, is where the library would come back to `.*`.
+    assert perl_safe(b"(added|add).*[a-z]+", b"added it", FAULT_CHOICE)? && perl_safe(b"(added|add).*[a-z]+", b"add it", FAULT_CHOICE)? && !perl_safe(b"(added|add).*[a-z]+", b"added", FAULT_CHOICE)?
+    assert perl_safe(b"(a|b) .*c", b"a c", FAULT_CHOICE)? && perl_safe(b"(a|b) .*\\d", b"a c b 1", FAULT_RANGE)? && !perl_safe(b"(a|b) \\w*\\d", b"a c b 1", FAULT_CHOICE)?
+    assert perl_safe(b"-?\\d+0", b"release 20", FAULT_RANGE)? && !perl_safe(b"-?\\d+0", b"release 2.00", FAULT_RANGE)?
+    // The first way through the pattern, or another one.
+    assert perl_safe(b"(GH-|#)\\d{2}", b"see GH-12", FAULT_COUNT)? && !perl_safe(b"(GH-|#)\\d{2}", b"see #12", FAULT_COUNT)? && perl_safe(b"x?yz[a-c]{0,2}", b"xyzab", FAULT_NONE)? && !perl_safe(b"x?yz[a-c]{0,2}", b"yz", FAULT_NONE)?
+    // So far behind its beginning no characters of a match are collected.
+    assert perl_safe(b"abcdefghijklm(n|o)p{2}", b"abcdefghijklmopp", FAULT_COUNT)? && !perl_safe(b"abcdefghijk(n|o)p{2}", b"abcdefghijkopp", FAULT_COUNT)?
+    // What digits in front of it have been passed over.
+    assert perl_safe(b"(\\d+;7*)|9", b"9", FAULT_SKIP)? && perl_safe(b"(\\d+;7*)|9", b"8;", FAULT_SKIP)? && perl_safe(b"(\\d+;7*)|[a9]", b"88 a", FAULT_SKIP)? && !perl_safe(b"(\\d+;7*)|9", b"89", FAULT_SKIP)?
+    // Beyond ASCII in every way to read it, and never beside something that looks around.
+    assert perl_safe(b"(fixes|fix).*\\w$", "it fixes \u{f6} x", FAULT_CHOICE)? && !perl_safe(b"(fixes|fix).*(?=x)", b"fixes x", FAULT_CHOICE)?
 }
 
 test "perl: what git's answer to the probes says" {
