@@ -38,7 +38,7 @@ class Lines:
         self.long = rng.sample(LONG, rng.choice([1, 2, 4, len(LONG)]))
         self.share = rng.choice([0.1, 0.4, 0.7, 0.95])
         self.indents = rng.sample(INDENTS, rng.choice([1, 2, 5, len(INDENTS)]))
-        self.odd = rng.random() < 0.15
+        self.odd = rng.random() < 0.25
         self.count = 0
 
     def one(self):
@@ -52,7 +52,7 @@ class Lines:
             line = rng.choice(self.long)
         if self.odd and rng.random() < 0.1:
             at = rng.randrange(len(line) + 1)
-            line = line[:at] + rng.choice([b"\0", b"\x0c", b"\xff", b"\r", b"\x0b"]) + line[at:]
+            line = line[:at] + rng.choice([b"\0", b"\0", b"\x0c", b"\xff", b"\r", b"\x0b"]) + line[at:]
         return rng.choice(self.indents) + line
 
     def some(self, most):
@@ -181,7 +181,7 @@ def question(rng):
         args.append(pick(rng, [(9, lambda: b"--color-moved-ws=" + blanks(rng)), (1, lambda: b"--no-color-moved-ws")])())
     for chance, choices in ((0.3, [b"-U0", b"-U1", b"-U2", b"-U9"]), (0.12, [b"--ws-error-highlight=all", b"--ws-error-highlight=old", b"--ws-error-highlight=none"]), (0.1, [b"--histogram", b"--patience", b"--minimal"]),
                             (0.12, [b"-w", b"-b", b"--ignore-space-at-eol", b"--ignore-blank-lines", b"-I}"]), (0.05, [b"-W"]), (0.05, [b"--inter-hunk-context=3"]), (0.12, [b"-R"]), (0.05, [b"--word-diff", b"--word-diff=porcelain", b"--color-words"]),
-                            (0.08, [b"--stat", b"--numstat", b"--raw"]), (0.1, [b"-a"]), (0.1, [b"--no-renames", b"-C", b"-M20%"]), (0.06, [b"--output-indicator-new=>", b"--output-indicator-old=<"]), (0.06, [b"--diff-filter=M", b"--diff-filter=AD"]),
+                            (0.08, [b"--stat", b"--numstat", b"--raw"]), (0.25, [b"-a"]), (0.1, [b"--no-renames", b"-C", b"-M20%"]), (0.06, [b"--output-indicator-new=>", b"--output-indicator-old=<"]), (0.06, [b"--diff-filter=M", b"--diff-filter=AD"]),
                             (0.06, [b"--graph"]), (0.05, [b"--reverse"]), (0.05, [b"--pickaxe-all"]), (0.06, [b"--relative=d"]), (0.1, [b"-n3", b"-n1"])):
         if rng.random() < chance:
             args.append(rng.choice(choices))
@@ -240,7 +240,7 @@ def main():
                     count["DIFFERENT"] += 1
                     a, b = want.out, got.out
                     k = next((n for n in range(min(len(a), len(b))) if a[n] != b[n]), min(len(a), len(b)))
-                    print("DIFFERENT seed %d question %d %s %s\n  settings %s\n  attributes %r\n  git  %r\n  ours %r\n  exit %s and %s; stderr %r and %r" % (seed, i, git, quote_all(args), items, rules, a[max(0, k - 200):k + 60], b[max(0, k - 200):k + 60], want.code, got.code, want.err[:200], got.err[:200]), flush=True)
+                    print("DIFFERENT after %d comparisons: seed %d question %d %s %s\n  settings %s\n  attributes %r\n  git  %r\n  ours %r\n  exit %s and %s; stderr %r and %r" % (count["comparisons"], seed, i, git, quote_all(args), items, rules, a[max(0, k - 200):k + 60], b[max(0, k - 200):k + 60], want.code, got.code, want.err[:200], got.err[:200]), flush=True)
                 if time.time() > end or count["DIFFERENT"] >= 10:
                     break
             shutil.rmtree(root, ignore_errors=True)

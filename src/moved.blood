@@ -338,16 +338,8 @@ priv fn MovedLines.follow(x: MovedLines, i: u64, to: u64, p: u64) -> u64 {
     most
 }
 
-/// The same for the lines behind `i`, when these `n` are known to be those from `p` on. Without its first line a block goes on as far as
-/// before, unless that was the only one that said how far it is shifted.
-priv fn MovedLines.follow_on(x: MovedLines, i: u64, to: u64, p: u64, n: u64) -> u64 {
-    if x.one.indents.len() == 0 || x.one.indents[i] == NO_INDENT { return n - 1 }
-    for k in i + 1..i + n { if x.one.indents[k] != NO_INDENT { return n - 1 } }
-    x.follow(i + 1, to, p + 1)
-}
-
-/// The longest block that begins with line `i` of a run that ends at `to`: how many lines, and where they come from. `hint`: one that is known,
-/// or 0 and 0.
+/// The longest block that begins with line `i` of a run that ends at `to`: how many lines, and where they come from. `hint`: one that is
+/// known and may be too short, or 0 and 0.
 priv fn MovedLines.longest(mut x: MovedLines, i: u64, to: u64, came: bool, hint: (u64, u64)) -> (u64, u64) {
     if !x.one.has_twin(i, came) { return (0, 0) }
     if !x.many && x.patience == 0 {
@@ -406,7 +398,8 @@ priv fn MovedLines.mark_blocks(mut x: MovedLines, r: MovedRun, m: Moved, mut out
         let (n, place) = x.longest(i, r.to, r.came, hint)
         if x.letters[i + n] - x.letters[i] < BLOCK_LETTERS {
             touches = false
-            hint = if n > 1 { (x.follow_on(i, r.to, place, n), place + 1) } else { (0, 0) }
+            // Without its first line a block goes on at least as far.
+            hint = if n > 1 { (n - 1, place + 1) } else { (0, 0) }
             i += 1
             continue
         }
