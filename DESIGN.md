@@ -1215,7 +1215,7 @@ What surprised, each with a test or in the fuzzer:
 - Links and submodules go by the attribute of their path here, which they do nowhere else. `-a`, `-W`, `--word-diff`, `--submodule`, `--output-indicator-new` and the colours for blanks have no effect, `--relative` shows whole names, and git says nothing about too many files for renames.
 - `-R` shows the file of the first parent as the result, beside that of the merge, as often as the merge has parents.
 
-What is left to git: a file that a program converts, as git has to run that program in any case; a merge of more than 30 parents, for which git's bits run out; one where the lines that were lost make more than 200 million pairs; and the whole question with `-I`, where git ends at the first merge.
+What is left to git: a file that a program converts, as git has to run that program in any case; a merge of more than 30 parents, for which git's bits run out; one where the lines that were lost make more than 200 million pairs; and the whole question with `-I`, where git ends at the first merge, or with a graph under paths or with `--simplify-by-decoration`. There git compares a merge with the parents that the graph gives it, and one that is left with a single parent is no merge any more.
 
 ### Other orders, other parents and graphs
 

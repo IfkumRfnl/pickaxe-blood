@@ -486,6 +486,8 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     // git stops at a pattern that it cannot read, whether it is needed or not.
     if q.shape.more.patterns.len() > 0 { let _ = ignored_lines(q, st.sizes)? }
     if q.whole && !limits.is_empty() { fail Handoff { why: "merges that are compared under path limits" } }
+    // There git compares a merge with the parents that the graph gives it, and one that is left with a single parent is none any more.
+    if q.merges.is_wide() && walk.kin && (walk.labels || !limits.is_empty()) { fail Handoff { why: "merges beside the parents that a graph gives them" } }
     let scope = if q.full_diff { PathSpec.none() } else { limits.clone() }
     scope.within = q.shape.more.within.clone()
     // git goes by the files that --relative leaves out, and by all files where any may have been copied or be the older name of one that is
