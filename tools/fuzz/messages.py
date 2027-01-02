@@ -6,7 +6,7 @@
 git reads the message before it compares anything, so a filter decides which commits count for -n, --skip and --reverse, which of them
 can fail, and which have too many files for renames. The messages have lines that look like headers, bytes that are no text, other
 encodings, a NUL, no body or no end; the people have odd names, two addresses or none; a mailmap gives some of them other ones. The files
-come, go and move as in settling.py. Each question is asked in every way that the program has. Saved differences: compare.py replay.
+come, go and move as in settling.py. Each question is asked in every way that the program has. With --colours all questions are about what a filter marks in colours. Saved differences: compare.py replay.
 
 Patterns of Perl need a git that was built with the library for them; the others stop at one. Run both: no switch says which one it is, and
 the program has to find out.
@@ -191,7 +191,54 @@ def everyday_question(rng, n):
     return Query(a)
 
 
+def marked_pattern(rng, people, extended):
+    """A POSIX pattern whose matches have a length to get wrong: alternatives, repetitions, ends of words and of the line."""
+    def text():
+        if people:
+            return rng.choice([b"Ann", b"Bee", b"Bob", b"ex", b"example", b"@", b"org", b"J", b"rgen", b"M\xc3\xbcll", b"<", b">", b"com"])
+        return rng.choice([b"fix", b"fi", b"ix", b"the", b"th", b"bug", b"foo", b"o", b"es", b"add", b"a", b"b", b"ab", b" ", b"#1", b"\xc3\xbc", b"WIP", b"encod"])
+    kind = lambda: rng.choice([b".", b"[a-z]", b"[^ ]", b"[[:alpha:]]", b"[0-9]", b"[^a-f]", b"\\w", b"\\W", b"\\s", text(), text()])
+    times = lambda: rng.choice([b"*", b"*", b"*", b"+", b"?", b"{2}", b"{1,3}", b"{0,2}"]) if extended else rng.choice([b"*", b"*", b"*", b"\\+", b"\\?", b"\\{1,2\\}"])
+    def piece(depth=0):
+        k = rng.random()
+        if k < 0.35:
+            return text()
+        if k < 0.65:
+            return kind() + times()
+        if k < 0.75:
+            return rng.choice([b"^", b"$", b"\\b", b"\\<", b"\\>", b"\\B"])
+        if k < 0.95 and depth < 2:
+            parts = [b"".join(piece(depth + 1) for _ in range(rng.choice([1, 1, 2]))) for _ in range(rng.choice([1, 2, 2, 3]))]
+            open_, bar, close = (b"(", b"|", b")") if extended else (b"\\(", b"\\|", b"\\)")
+            return open_ + bar.join(parts) + close + rng.choice([b"", b"", times()])
+        return kind()
+    bar = b"|" if extended else b"\\|"
+    return bar.join(b"".join(piece() for _ in range(rng.choice([1, 2, 2, 3]))) for _ in range(rng.choice([1, 1, 1, 2, 3])))
+
+
+def marked_question(rng, n):
+    """Everything in colours, with patterns for which that is not easy to tell."""
+    extended, a = rng.random() < 0.6, [rng.choice([b"-G.", b"-G.", b"-G.", b"-Sfoo", b"-Gfoo"]), b"--color=always"]
+    if extended:
+        a.append(rng.choice([b"-E", b"-E", b"--extended-regexp"]))
+    for _ in range(rng.choice([1, 1, 1, 2, 2, 3])):
+        who = rng.choice([b"--grep", b"--grep", b"--grep", b"--author", b"--committer"])
+        value = marked_pattern(rng, who != b"--grep", extended) if rng.random() < 0.85 else pattern(rng, who != b"--grep")
+        a.append(who + b"=" + value)
+    for chance, more in ((0.2, [b"-i"]), (0.1, [b"--all-match"]), (0.1, [b"--invert-grep"]), (0.1, [b"-n%d" % rng.choice([1, 2, 3, 9])]), (0.1, [b"--no-mailmap"]), (0.15, [rng.choice([b"--expand-tabs=4", b"--no-expand-tabs", b"--expand-tabs=1"])]), (0.1, [b"--reverse"]), (0.1, [b"-p"]), (0.05, [b"-g"]), (0.05, [b"--graph"]), (0.05, [b"-z"]), (0.05, [b"--stat"])):
+        if rng.random() < chance:
+            a += more
+    a += rng.choice([[], [], [b"--pretty=full"], [b"--pretty=fuller"], [b"--pretty=short"], [b"--pretty=medium", b"-s"]])
+    rng.shuffle(a)
+    return Query(a)
+
+
+MARKED = "--colours" in sys.argv
+
+
 def question(rng, n, *_):
+    if MARKED or rng.random() < 0.15:
+        return marked_question(rng, n)
     if build.everyday and rng.random() < 0.8:
         return everyday_question(rng, n)
     perl = rng.random() < 0.3
@@ -227,7 +274,7 @@ def question(rng, n, *_):
 
 
 def main():
-    sys.argv.insert(1, "walks")
+    sys.argv = [sys.argv[0], "walks"] + [a for a in sys.argv[1:] if a != "--colours"]
     if "--seed" in sys.argv:
         at = sys.argv.index("--seed")
         sys.argv[at:at + 2] = ["--seeds", "%s:1000000000000" % sys.argv[at + 1]]

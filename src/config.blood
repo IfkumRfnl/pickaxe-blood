@@ -268,7 +268,7 @@ pub fn switched_on(name: str) -> bool needs { std.sys.Env } fails { Unusual } {
 }
 
 /// The home directory as git sees it. On Windows git works it out if nobody has set it.
-priv fn home_for_git() -> Option<str> needs { std.sys.Env, std.sys.Fs } fails { Unusual } {
+pub fn home_for_git() -> Option<str> needs { std.sys.Env, std.sys.Fs } fails { Unusual } {
     let h = variable("HOME")?
     if h is .None && std.os.target() is .Windows {
         if variable("HOMEDRIVE")? is .Some(drive) { if variable("HOMEPATH")? is .Some(path) { if is_dir("$drive$path") { h = .Some("$drive$path") } } }
@@ -447,7 +447,7 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
         // This is the driver of all files that have none.
         if k.starts_with("diff.default.") && !k.ends_with("funcname") && !k.ends_with(".wordregex") { fail Handoff { why: "$k is set" } }
         if (k == "i18n.logoutputencoding" || k == "i18n.commitencoding") && !is_utf8_name(v) { fail Handoff { why: "$k is not UTF-8" } }
-        if k == "log.diffmerges" || k == "diff.orderfile" || k == "log.excludedecoration" || k == "log.initialdecorationset" {
+        if k == "log.diffmerges" || k == "log.excludedecoration" || k == "log.initialdecorationset" {
             fail Handoff { why: "$k is set" }
         }
         if k == "core.bigfilethreshold" || k == "diff.ignoresubmodules" || (k.starts_with("submodule.") && k.ends_with(".ignore")) {

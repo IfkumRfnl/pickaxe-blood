@@ -47,6 +47,9 @@ const keep = take("--cache", "");
 // The settings of nobody. Git for Windows cannot open the device that is always empty.
 const nothing = path.join(mkdtempSync(path.join(os.tmpdir(), "pickaxe-nothing-")), "config");
 writeFileSync(nothing, "");
+// For -O.
+const order = path.join(path.dirname(nothing), "order");
+writeFileSync(order, "test*\n*.md\nsrc/*\nlib/*\n");
 process.on("exit", () => rmSync(path.dirname(nothing), { recursive: true, force: true }));
 
 const base = {
@@ -95,9 +98,9 @@ function formsOf(w, x) {
     [w, "-n3", `--author=${x.author}`], [w, "-n1", `--author=${x.author}`], [w, "-n20", `--author=${x.author}`], [w, "-n3", `--author=${x.quiet}`], [w, "-n3", "--author=nobodyhere"], [w, "-n3", `--committer=${x.author}`],
     [w, "-n3", "--grep=fix"], [w, "-n3", "--grep=fix", "-i"], [w, "-n3", "-E", "--grep=fix|bug"], [w, "-n3", "-F", "--grep=fix("], [w, "-n3", "--invert-grep", "--grep=fix"], [w, "-n3", "--color=always", "--grep=fix"], [w, "-n3", "--color=always", `--author=${x.author}`, "-p"], [w, "-n3", "--grep=fix", `--author=${x.author}`], [w, "-n3", "--all-match", "--grep=fix", "--grep=the"],
     [w, "-n3", "--grep=fix", "--all"], [w, "-n3", `--author=${x.author}`, "-p"], [w, "-n3", `--author=${x.author}`, "--stat"], [w, "-n3", `--author=${x.author}`, "--", x.file], [w, "-n3", `--author=${x.author}`, "--", x.folder], [w, `--author=${x.author}`, o, "HEAD~50.."],
-    [w, `--author=${x.author}`, o, "|head -5"], [w, "--grep=fix", o, "|head -5"], [w, "-n3", "-P", "--grep=fix\\b"], [w, "-n3", "-P", "--grep=(?i)\\bfix(es|ed)?\\b.*\\w$"], [w, "-n20", "-P", "--grep=^\\w+: .*\\d", o], [w, o, "-P", "--grep=\\bfix\\b", "|head -5"], [w, "-n3", "-P", "--author=^\\w+ \\w"], [w, "-n3", "--color=always", "-P", "--grep=\\bfix\\b"], [w, "-n3", `--author=${x.author}`, "--reverse"], [w, "-n3", "--no-merges", `--author=${x.author}`], [w, "--author=nobodyhere", o, "HEAD~200.."],
+    [w, `--author=${x.author}`, o, "|head -5"], [w, "--grep=fix", o, "|head -5"], [w, "-n3", "-P", "--grep=fix\\b"], [w, "-n3", "-P", "--grep=(?i)\\bfix(es|ed)?\\b.*\\w$"], [w, "-n20", "-P", "--grep=^\\w+: .*\\d", o], [w, o, "-P", "--grep=\\bfix\\b", "|head -5"], [w, "-n3", "-P", "--author=^\\w+ \\w"], [w, "-n3", "--color=always", "-P", "--grep=\\bfix\\b"], [w, "-n1", "--color=always", "--grep=fix.*e"], [w, "-n3", "--color=always", "-E", "--grep=fix|bug"], [w, "-n3", "--color=always", `--author=${x.author.slice(0, 2)}.*${x.author.slice(-1)}`], [w, "-n3", "--color=always", "-P", "--grep=fix(?=es)"], [w, "-n3", `--author=${x.author}`, "--reverse"], [w, "-n3", "--no-merges", `--author=${x.author}`], [w, "--author=nobodyhere", o, "HEAD~200.."],
     // By what has changed.
-    [w, "-n3", "--diff-filter=A"], [w, "-n1", "--diff-filter=A", o], [w, "-n3", "--diff-filter=M"], [w, "-n3", "--diff-filter=D"], [w, "-n3", "--diff-filter=d"], [w, "-n3", "--diff-filter=AM", "--name-status"], [w, "-n3", "--diff-filter=R"], [w, "--diff-filter=A", o, "|head -5"], [w, "-n3", "--diff-filter=A", "--", x.folder],
+    [w, "-n3", "--diff-filter=A"], [w, "-n1", "--diff-filter=A", o], [w, "-n3", "--diff-filter=M"], [w, "-n3", "--diff-filter=D"], [w, "-n3", "--diff-filter=d"], [w, "-n3", "--diff-filter=AM", "--name-status"], [w, "-n3", "--diff-filter=R"], [w, "--diff-filter=A", o, "|head -5"], [w, "-n3", "--diff-filter=A", "--", x.folder], [w, "-n3", "--diff-filter=A*", "--name-status"], [w, "-n3", "-p", `-O${order}`], [w, "-n1", "--stat", `-O${order}`], [w, "-n3", "-p", "-D"], [w, "-n3", "-p", "--line-prefix=> "], [w, "-n3", "--graph", "--line-prefix=> "],
     // Stretches.
     [w, o, "HEAD~5.."], [w, o, "HEAD~30.."], [w, o, "HEAD~200.."], [w, o, "HEAD~3..."], [w, o, "HEAD~20...HEAD~5"], [w, "HEAD^!"], [w, "HEAD^@", "-n2"], [w, "HEAD^-"], [w, "HEAD", "^HEAD~8"], [w, "-n3", "--not", "HEAD~20", "--not", "HEAD"], [w, "-n3", "HEAD~100"],
     [w, o, "--reverse", "HEAD~5.."], [w, o, "--reverse", "HEAD~200.."], [w, "-p", "HEAD~5.."], [w, o, "HEAD~5..", "--", x.folder], [w, o, "HEAD~20...", "--", x.folder], [w, "-n3", "--reverse"], [w, "-n3", "--skip=5"],

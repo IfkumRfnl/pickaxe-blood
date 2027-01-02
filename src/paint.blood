@@ -11,8 +11,9 @@ namespace pickaxe
 pub struct Painted {
     /// Why git has to show this commit, or empty.
     why: str
-    /// How many files are shown.
+    /// How many files are shown, and how many of them only because another one of the commit is.
     files: u64
+    guests: u64 = 0
     /// See `Sheet.crowd`.
     crowd: u64
     /// `--raw` or names, and `--numstat`.
@@ -31,7 +32,7 @@ pub struct Painted {
 }
 
 /// Whether none of the files was one to show.
-pub fn Painted.is_blank(p: Painted) -> bool { p.files == 0 && p.why.is_empty() }
+pub fn Painted.is_blank(p: Painted) -> bool { p.files == p.guests && p.why.is_empty() }
 
 pub fn Painted.new() -> Painted {
     Painted { why: "", files: 0, crowd: 0, raw: std.bytes.Bytes.new(), numbers: std.bytes.Bytes.new(), stats: Stats.new(), summary: std.bytes.Bytes.new(), patch: std.bytes.Bytes.new(), folders: Folders.new(), parent: 0, others: [], bare: false }
@@ -44,6 +45,7 @@ pub fn Painted.join(mut p: Painted, move o: Painted) {
     p.crowd = o.crowd
     if p.files == 0 && p.why.is_empty() { p = move o; return }
     p.files += o.files
+    p.guests += o.guests
     p.raw.push_bytes(o.raw)
     p.numbers.push_bytes(o.numbers)
     p.stats.join(o.stats)
@@ -141,10 +143,16 @@ pub fn Painter.about(mut p: Painter, path: [u8], mode: u32) -> About needs { std
 /// The state of a pair that is left out, as nothing about it has changed.
 const UNCHANGED: u8 = 0
 
-/// Pairs the files that moved. Those that came take the place of the pair, and those that went are left out.
+/// Makes the list of files ready to be shown, once.
 pub fn Painter.pair_up(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) needs { std.sys.Fs } fails { NeedsGit } {
     if s.paired { return }
     s.paired = true
+    p.pair_moved(mut r, st, mut s)?
+    if p.shape.sorts() { p.shape.order.line_up(mut s) }
+}
+
+/// Pairs the files that moved. Those that came take the place of the pair, and those that went are left out.
+priv fn Painter.pair_moved(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) needs { std.sys.Fs } fails { NeedsGit } {
     if p.shape.more.turned { s.turn() }
     if !p.may_pair(s) { return }
     if s.parent is .Some(tree) { p.pair_with_all(mut r, st, mut s, tree)?; return }
@@ -328,7 +336,8 @@ pub fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x: 
     let old_about = p.about(s.old_name(x), x.old_mode)?
     let new_about = if x.was_from != x.from || x.old_mode == 0 { p.about(s.name(x), x.new_mode)? } else if is_regular(x.new_mode) == is_regular(x.old_mode) { old_about.clone() } else { p.about(s.name(x), x.new_mode)? }
     if old_about.kind == AS_CONVERTED || new_about.kind == AS_CONVERTED { p.paint_converted(mut r, st, s, x, old_about, new_about, mut out)?; return }
-    if !p.shape.takes(x.state) { return }
+    let guest = !p.shape.takes(x.state)
+    if guest && !p.shape.takes_guests() { return }
     // Where there is no file the id is null, and a broken tree can have that for a file as well.
     let same = x.old_mode != 0 && x.new_mode != 0 && std.bytes.eq(x.old, x.new)
     // Whether git takes a side for binary: known, or to be found out.
@@ -360,6 +369,7 @@ pub fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x: 
         }
     }
     out.files += 1
+    if guest { out.guests += 1 }
     // Whether a file is listed may depend on what differs in it.
     let by_content = p.shape.names_by_content()
     if !by_content { p.paint_names(st, s, x, true, mut out)? }
@@ -457,7 +467,8 @@ priv fn module_line(oid: [u8]) -> std.bytes.Bytes {
 priv fn Painter.paint_converted(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x: Row, old_about: About, new_about: About, mut out: Painted) needs { std.sys.Fs } fails { NeedsGit } {
     let old_made = old_about.kind == AS_CONVERTED
     let new_made = new_about.kind == AS_CONVERTED
-    if !p.shape.takes(x.state) { return }
+    let guest = !p.shape.takes(x.state)
+    if guest && !p.shape.takes_guests() { return }
     if !p.shape.all || p.shape.patch {
         if (old_made && x.old_text == 0) || (new_made && x.new_text == 0) { fail NeedsGit { why: "a file that is converted" } }
         // A file that nobody converts may have moved to or from such a name.
@@ -495,6 +506,7 @@ priv fn Painter.paint_converted(mut p: Painter, mut r: Reader, st: Store, s: She
         }
     }
     out.files += 1
+    if guest { out.guests += 1 }
     if p.shape.names_by_content() { fail NeedsGit { why: "a file that is converted and may not have changed" } }
     p.paint_names(st, s, x, true, mut out)?
     if p.shape.counts() { p.count_stored(mut r, st, s, x, old_about.stored, new_about.stored, mut out)? }
@@ -675,7 +687,8 @@ priv fn after_slash(name: [u8]) -> [u8] { if name.len() > 0 && name[0] == '/' { 
 
 /// The patch of a pair, in colour if there are any. `half`: of a file that turns into something else only the old side, 1, or the new one, 2.
 priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8], b: [u8], how: u8, rule: u32, compared: bool, half: u8, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { NeedsGit } {
-    if how == AS_BYTES && p.shape.more.binary { fail NeedsGit { why: "a binary patch" } }
+    let empties = p.shape.more.empties && (x.new_mode == 0 || half == 1)
+    if how == AS_BYTES && p.shape.more.binary && !empties { fail NeedsGit { why: "a binary patch" } }
     if !p.words.is_empty() { p.paint_words(st, s, x, a, b, how, rule, compared, half, mut out)?; return }
     let from = out.len()
     if !p.shape.colours.are_on() { p.paint_plain(st, s, x, a, b, how, rule, compared, half, mut out)?; p.shape.more.change_signs(mut out, from); return }
@@ -740,7 +753,7 @@ pub fn Painter.paint_plain(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8],
         out.push_byte('\n')
     }
     let content = how == AS_BYTES || ((how == AS_MADE || (how == AS_LINES && !(old_mode != 0 && new_mode != 0 && std.bytes.eq(old, new)))) && a.len() + b.len() > 0)
-    if !content { if !must { out.truncate(start) }; return }
+    if !content || (p.shape.more.empties && new_mode == 0) { if !must { out.truncate(start) }; return }
     let from = out.len()
     out.push_str(if how == AS_BYTES { "Binary files " } else { "--- " })
     let named = out.len()

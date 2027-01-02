@@ -14,6 +14,8 @@ pub const UNSURE_WALK: str = "a walk whose order depends on the version of git"
 /// Options and settings.
 pub struct DrawingStyle {
     pub on: bool = false
+    /// `--line-prefix`, in front of every line. git prints it where it draws, with a graph or without one.
+    pub margin: str = ""
     /// `--graph-lane-limit`, or 0.
     pub lanes: u64 = 0
     /// `--no-graph-indent`, `log.graphIndent`
@@ -423,6 +425,8 @@ priv fn Drawing.draw_collapsing(mut g: Drawing, mut s: Stroke) {
 
 /// `graph_next_line`: true when this was the line with the commit.
 priv fn Drawing.next_line(mut g: Drawing, mut out: std.bytes.Bytes) -> bool {
+    out.push_str(g.style.margin)
+    if !g.style.on { return true }
     let s = Stroke { out: std.mem.replace(mut out, std.bytes.Bytes.new()), width: 0 }
     let is_commit = g.stage == .Commit
     match g.stage {
@@ -442,6 +446,7 @@ priv fn Drawing.next_line(mut g: Drawing, mut out: std.bytes.Bytes) -> bool {
 /// `graph_padding_line`: goes on without the commit itself.
 priv fn Drawing.padding_line(mut g: Drawing, mut out: std.bytes.Bytes) {
     if g.stage != .Commit { let _ = g.next_line(mut out); return }
+    out.push_str(g.style.margin)
     let s = Stroke { out: std.mem.replace(mut out, std.bytes.Bytes.new()), width: 0 }
     for i in 0..g.lanes.len() {
         if g.cuts(i) { s.text("~ "); break }
@@ -574,8 +579,15 @@ pub fn Query.order_option(mut q: Query, a: str, mut style: Style) -> bool fails 
     false
 }
 
+/// What does not go together with `--line-prefix`, or is not done here.
+priv fn Query.refuse_beside_margin(q: Query) fails { Handoff } {
+    for i in 0..q.margin.len() { if q.margin.byte(i) < ' ' || q.margin.byte(i) > '~' { fail Handoff { why: "--line-prefix with more than plain letters" } } }
+    if q.logs || q.lines.len() > 0 || q.merges.is_wide() || !q.git_does.is_empty() || q.git_colours || q.shape.words != .None || (q.shape.nul && q.shape.shows()) { fail Handoff { why: "--line-prefix together with an option that prints in its own way" } }
+}
+
 /// After the last option.
 pub fn Query.settle_order(mut q: Query) fails { Handoff } {
+    if !q.margin.is_empty() { q.refuse_beside_margin()? }
     let d = q.drawing
     if q.walk.children && (q.walk.kin || d.on || q.walk.ties) { fail Handoff { why: "--children together with options that are about parents" } }
     if q.walk.children || q.walk.ties { q.walk.kin = true }
@@ -621,7 +633,7 @@ pub fn Query.looks_ahead(q: Query, shown: i64) -> u64 { if q.shape.version < 2_0
 /// With the settings.
 pub fn DrawingStyle.of(q: Query, c: Config) -> DrawingStyle fails { Handoff } {
     let d = q.drawing
-    let s = DrawingStyle { on: d.on, lanes: d.lanes, flat: d.flat, coloured: q.shape.colours.are_on(), first_parent: q.walk.first_parent, sided: d.sided, skip: std.num.max(q.skip, 0).to_u64(), version: q.shape.version }
+    let s = DrawingStyle { on: d.on, margin: q.margin.clone(), lanes: d.lanes, flat: d.flat, coloured: q.shape.colours.are_on(), first_parent: q.walk.first_parent, sided: d.sided, skip: std.num.max(q.skip, 0).to_u64(), version: q.shape.version }
     if !d.on { return s }
     if q.shape.version >= 2_056 && !d.asked_last && c.get("log.graphindent") is .Some(_) { s.flat = !c.flag("log.graphindent", true)? }
     let lines: Vec<str> = [x.clone() for x in USUAL_LINES]

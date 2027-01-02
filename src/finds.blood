@@ -1,37 +1,46 @@
-/// In colours git marks what `--author`, `--committer` and `--grep` have found: the people, and the lines of the message. For texts
-/// without operators the places are easy to tell: the first one from the left, and the longest where two begin together, as in git's
-/// `append_line_with_color` and `grep_next_match`. A pattern of Perl says itself where its match ends. Where any other pattern has
-/// operators git prints the commits.
+/// In colours git marks what `--author`, `--committer` and `--grep` have found: the people, and the lines of the message. That is the first
+/// place from the left, and the longest where two patterns begin together, then the first one behind it, and so on, as in git's
+/// `append_line_with_color` and `grep_next_match`. Where a text without operators stands is easy to tell. A POSIX pattern takes the longest
+/// match that begins furthest to the left, see `Regex.find`, and one of Perl says itself where its match ends. Each search behind a match
+/// takes what is left of the line for a line of its own, but for `^`.
 namespace pickaxe
 
 priv struct MarkedText { field: Field, text: Vec<u8> }
+
+priv struct MarkedRegex { field: Field, re: Regex }
 
 priv struct MarkedPattern { field: Field, pattern: PerlPattern }
 
 pub struct Finds {
     priv texts: Vec<MarkedText>
+    priv regexes: Vec<MarkedRegex>
     priv patterns: Vec<MarkedPattern>
     priv fold: bool
     /// What a character is in this locale is known, so that no byte of ASCII is a part of another one.
     pub sure: bool
 }
 
-/// What a filter finds, or nothing when it has a pattern that is no plain text.
-pub fn Wish.finds(w: Wish) -> Option<Finds> {
-    let m = Finds { texts: [], patterns: [], fold: w.fold, sure: false }
+/// The tables of the POSIX patterns, for whoever prints.
+pub struct FindScratch { priv tables: Vec<RegexScratch> }
+
+pub fn FindScratch.none() -> FindScratch { FindScratch { tables: [] } }
+
+/// What a filter finds. `sure`: see `Finds.sure`. Fails where only git can say what a pattern means, or where its matches end.
+pub fn Wish.finds(w: Wish, syntax: Syntax, sure: bool, sizes: Sizes) -> Finds needs { std.sys.Env } fails { Handoff } {
+    let m = Finds { texts: [], regexes: [], patterns: [], fold: w.fold, sure }
     for p in w.patterns {
         let text = std.bytes.of_str(p.1)
-        if w.syntax == .Perl && text.any({ c => is_special(c) }) && !text.any({ c => c == '\n' }) && !(w.fold && follows_locale(text)) {
-            // Nobody has looked into the locale yet, so this is for all of them.
-            let pattern = try { PerlPattern.new(text, w.fold, PerlReadings { bytes: true, utf8: true }, 1 << 14)? } catch { RegexError.Unsupported { .. } => return .None }
-            if pattern.looks_around() { return .None }
+        if text.any({ c => c == '\n' }) { fail Handoff { why: "a pattern of several lines" } }
+        if w.fold && follows_locale(text) { fail Handoff { why: "-i with a text that is not ASCII" } }
+        if syntax == .Fixed || !text.any({ c => is_special(c) }) { m.texts.push(MarkedText { field: p.0, text: move text }); continue }
+        if syntax == .Perl {
+            let pattern = try { PerlPattern.new(text, w.fold, perl_readings(), sizes.cells)? } catch { RegexError.Unsupported { .. } => fail Handoff { why: "a pattern of Perl that is not done here" } }
             m.patterns.push(MarkedPattern { field: p.0, pattern: move pattern })
             continue
         }
-        if text.any({ c => c >= 128 || c == '\n' || (is_special(c) && w.syntax != .Fixed) }) { return .None }
-        m.texts.push(MarkedText { field: p.0, text: move text })
+        m.regexes.push(MarkedRegex { field: p.0, re: posix_filter(text, w.fold, syntax == .Basic, false, sizes)? })
     }
-    .Some(move m)
+    m
 }
 
 /// Where the text stands in the line from `at` on.
@@ -45,7 +54,7 @@ priv fn Finds.find(m: Finds, line: [u8], at: u64, text: [u8]) -> Option<u64> {
 }
 
 /// The next place in the line that a pattern for this field has found.
-priv fn Finds.next(m: Finds, line: [u8], at: u64, field: Field) -> Option<(u64, u64)> fails { NeedsGit } {
+priv fn Finds.next(m: Finds, mut x: FindScratch, line: [u8], at: u64, field: Field) -> Option<(u64, u64)> fails { NeedsGit } {
     if at >= line.len() { return .None }
     let best: Option<(u64, u64)> = .None
     for t in m.texts {
@@ -55,28 +64,25 @@ priv fn Finds.next(m: Finds, line: [u8], at: u64, field: Field) -> Option<(u64, 
         if best is .Some(b) { if i > b.0 || (i == b.0 && end < b.1) { continue } }
         best = .Some((i, end))
     }
-    for p in m.patterns {
-        if p.field != field { continue }
-        let found = p.pattern.find(line, at, at > 0)
-        if found.verdict == .Unsure { fail NeedsGit { why: "a mark in a line that locales read in different ways" } }
-        if found.verdict == .No { continue }
-        if best is .Some(b) { if found.start > b.0 || (found.start == b.0 && found.end < b.1) { continue } }
-        best = .Some((found.start, found.end))
-    }
+    while x.tables.len() < m.regexes.len() { x.tables.push(m.regexes[x.tables.len()].re.scratch()) }
+    for k in 0..m.regexes.len() { if m.regexes[k].field == field { nearer(mut best, m.regexes[k].re.find_mark(mut x.tables[k], line, at))? } }
+    for p in m.patterns { if p.field == field { nearer(mut best, p.pattern.find(line, at, at > 0))? } }
     best
 }
 
-/// Takes in how this locale reads a byte beyond ASCII. `sure`: that is known for certain.
-pub fn Finds.know_letters(mut m: Finds, sure: bool, readings: PerlReadings) {
-    m.sure = sure
-    for p in mut m.patterns { p.pattern.readings = readings }
+/// Takes in what another pattern has found, if that begins before `best`, or there and is not shorter.
+priv fn nearer(mut best: Option<(u64, u64)>, found: RegexMatch) fails { NeedsGit } {
+    if found.verdict == .Unsure { fail NeedsGit { why: "a mark in a line that locales read in different ways" } }
+    if found.verdict == .No { return }
+    if best is .Some(b) { if found.start > b.0 || (found.start == b.0 && found.end < b.1) { return } }
+    best = .Some((found.start, found.end))
 }
 
 /// Takes in which mistakes git's library for patterns of Perl makes.
 pub fn Finds.know_faults(mut m: Finds, faults: u32) { for p in mut m.patterns { p.pattern.faults = faults } }
 
 /// Appends a line, or a part of one that git looks at on its own.
-pub fn Finds.push(m: Finds, mut out: std.bytes.Bytes, line: [u8], field: Field, k: Colours) fails { NeedsGit } {
+pub fn Finds.push(m: Finds, mut x: FindScratch, mut out: std.bytes.Bytes, line: [u8], field: Field, k: Colours) fails { NeedsGit } {
     if m.texts.any({ t => t.field == field }) && line.any({ c => c >= 128 }) {
         // To some libraries the sign for kelvin is a `k` and the long s an `s`.
         let odd = !m.sure || (try std.text.from_utf8_slice(line)) is .Err(_)
@@ -84,12 +90,12 @@ pub fn Finds.push(m: Finds, mut out: std.bytes.Bytes, line: [u8], field: Field, 
         if odd { fail NeedsGit { why: "a mark in a line that locales read in different ways" } }
     }
     let at: u64 = 0
-    while m.next(line, at, field)? is .Some(x) {
+    while m.next(mut x, line, at, field)? is .Some(one) {
         // An empty one is no reason to go on.
-        if x.0 == x.1 { break }
-        push_coloured(mut out, k.around, line[at..x.0])
-        push_coloured(mut out, k.found, line[x.0..x.1])
-        at = x.1
+        if one.0 == one.1 { break }
+        push_coloured(mut out, k.around, line[at..one.0])
+        push_coloured(mut out, k.found, line[one.0..one.1])
+        at = one.1
     }
     if at == 0 { out.push_bytes(line) } else { push_coloured(mut out, k.around, line[at..]) }
 }
