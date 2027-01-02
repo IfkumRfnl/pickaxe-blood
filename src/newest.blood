@@ -179,7 +179,7 @@ priv fn Newest.is_in_work(l: Newest, i: u64) -> bool { i < l.sent && i < l.tried
 priv fn Newest.fill(mut l: Newest, want: u64, most: u64, skip: i64, crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
     let (chunk, asks) = (l.chunk, l.asks)
     // Where a filter leaves few of them, the first that it lets through is looked at before others are looked for.
-    while l.queue.len() < want && !l.ended && !l.broken && l.work() <= most && (l.chunk == chunk && l.asks == asks || l.queue.len() <= l.front.at) { l.walk_on(skip, crew) }
+    while l.queue.len() < want && !l.ended && !l.broken && l.work() <= most && !l.is_early_to_ask() && (l.chunk == chunk && l.asks == asks || l.queue.len() <= l.front.at) { l.walk_on(skip, crew) }
     while l.front.state.len() < l.queue.len() { l.front.state.push(OPEN); if l.ledger is .Some(_) { l.look_for_twin() } }
 }
 
@@ -299,6 +299,9 @@ priv fn Newest.listen(mut l: Newest, crew: Option<view Crew>) -> bool needs { st
     l.asks = std.num.max(l.asks, next_question(std.perf.now_ns() - l.since, waited, l.used + list.len(), asked))
     true
 }
+
+/// Whether the next commit is one for git to judge, and there are others still to compare. They may be all that is wanted.
+priv fn Newest.is_early_to_ask(l: Newest) -> bool { l.queue.len() > l.front.at && l.used < l.walk.out.len() && l.commits.heard(l.walk.out[l.used]) == DOUBTED }
 
 /// What git takes to read a message, in nanoseconds.
 priv const GIT_READS: u64 = 12_000
@@ -589,7 +592,7 @@ priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stak
     }
     // Under path limits the walk is work, too.
     let free = !l.commits.has_limits()
-    let walks = !free && !l.ended && !l.broken && l.queue.len() < l.sent + l.window && (l.out < l.window || l.front.at >= l.queue.len()) && !enough && !last
+    let walks = !free && !l.ended && !l.broken && l.queue.len() < l.sent + l.window && (l.out < l.window || l.front.at >= l.queue.len()) && !enough && !last && !l.is_early_to_ask()
     let painting = l.apart is .Some(_) && paints
     if (l.apart is .None || painting) && !last && (!enough || l.sent <= l.front.at) {
         if walks { l.walk_on(skip, .Some(crew)); l.fill(0, 0, skip, .None) } else if free || l.sent >= l.queue.len() { l.fill(l.sent + (if free { l.window } else { 1 }), most, skip, .Some(crew)) }
