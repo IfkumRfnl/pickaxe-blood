@@ -119,8 +119,16 @@ test "perl: what looks around in a line beyond ASCII" {
     assert perl_yes(b"fix(?!x)", b"fix\r") && perl_no(b"fix(?!\\s)", b"fix\r") && perl_unsure(b"fix(?=.)", b"fix\r")
 }
 
-test "perl: where a match is that looks around nobody says" {
-    for p in ["fix(?=\\w)", "(?<!x)fix", "^(?!a).*fix"] { assert PerlPattern.new(std.bytes.of_str(p), false, WHO_KNOWS, 1 << 14)?.find(b"it fixes", 0, false).verdict == .Unsure }
+test "perl: what is looked for around a match is no part of it" {
+    assert perl_spans(b"fix(?=\\w)", b"fix fixes")? == "4-7" && perl_spans(b"(?<!x)fix", b"xfix fix")? == "5-8" && perl_spans(b"^(?!a).*fix", b"it fixes")? == "0-6" && perl_spans(b"^(?!a).*fix", b"a fix")? == ""
+    // Each alternative behind has a length of its own, and none begins in front of the line.
+    assert perl_spans(b"(?<=ab|c)x", b"x abx cx bx")? == "4-5 7-8" && perl_spans(b"(?<!ab|c)x", b"x abx cx bx")? == "0-1 10-11"
+    // What has been found at one place may be looked for again at another.
+    assert perl_spans(b"(?:a(?=.*c))+", b"aabaca")? == "0-2 3-4" && perl_spans(b"(?:(?!fix).)+", b"a fix b")? == "0-2 3-7"
+    // A character may have several bytes.
+    assert perl_spans(b"(?<=x)fix(?= )", "\u{e9}xfix ")? == "3-6" && perl_spans(b"(?<=.)fix", "\u{e9}fix")? == "2-5"
+    // Where the library may have lost it nobody says.
+    assert PerlPattern.new(b"(?=j)[i-k]?j", false, WHO_KNOWS, 1 << 14)?.find(b"j", 0, false).verdict == .Unsure
 }
 
 test "perl: the first way that leads to a match, and not the longest" {
@@ -143,6 +151,7 @@ test "perl: a line beyond ASCII counts when it is the same in every way to read 
 
 test "perl: a carriage return may be the end of a line" {
     assert perl_yes(b"crash", b"a crash\r") && perl_unsure(b"crash$", b"a crash\r") && perl_no(b"crash$", b"a crash \r") && perl_yes(b"a.crash", b"a crash\r") && perl_unsure(b"h.", b"a crash\r")
+    assert perl_spans(b".|[:\\r]^", b"\r")? == "unsure" && perl_spans(b".|a", b"\ra")? == "unsure"
 }
 
 test "perl: a line that is too much for the library" {

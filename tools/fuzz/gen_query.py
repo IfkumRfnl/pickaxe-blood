@@ -347,6 +347,7 @@ class Maker:
         maybe(0.02, b"-s", b"--no-patch", b"--quiet")
         maybe(0.11 if limited else 0.08, lambda: [rng.choice([b"--since=", b"--since=", b"--after=", b"--until=", b"--before="]) + self.when()])
         maybe(0.02, lambda: [b"--since", self.when()], lambda: [b"--since-as-filter=" + self.when()], lambda: [b"--until", self.when(), b"--after=" + self.when()])
+        maybe(0.02, lambda: prints.sorting(rng), lambda: prints.margin(rng), lambda: prints.letters(rng), b"-D")
         maybe(0.04, lambda: [b"--diff-filter=" + rng.choice([b"A", b"D", b"M", b"AM", b"R", b"d", b"C", b"T", b"a", b"AD", b"RC", b"mr", b"*", b"Z", b"X", b"", b"A*M", b"acdmrtuxb"])])
         maybe(0.05, lambda: [b"--author=" + rng.choice([person().split(b" <")[0] or b"x", b"example.com", b"bob", b"A U", b"^A", b"nobody", b"\\(Thor\\|Bob\\)"])])
         maybe(0.01, lambda: [b"--committer=" + person().split(b" <")[0]])
@@ -434,6 +435,9 @@ class Maker:
             args = self.lines(own, cwd) + args
         own = random.Random("orders %r" % args)
         more, lines = orders.some(own, self.version, bool(paths)) if own.random() < self.ordered else ([], [])
+        if more and own.random() < 0.2:   # a graph and other parents ask the filter as well
+            person, word = own.choice(repo.people or [b"A <a@b>"]), own.choice(repo.words or [b"foo"])
+            args = own.choice([[b"--author=" + person.split(b" <")[0]], [b"--author=" + person.partition(b"<")[2][:4]], [b"--committer=" + person[:3]], [b"--grep=" + word], [b"--grep=" + word, b"--invert-grep"], [b"--grep=e", b"--grep=" + word, b"--all-match"]]) + args
         args = [a.encode() for g in more for a in g] + [a for a in args if not (more and a == b"--reverse" and own.random() < 0.8)]
         own = random.Random(repr(args))
         variables, items = pager.some(own)

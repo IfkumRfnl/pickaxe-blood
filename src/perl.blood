@@ -126,7 +126,7 @@ priv fn perl_least(tree: Vec<RxTree>, root: u32) -> u64 {
     std.num.max(found.pop() ?? 1, 1)
 }
 
-/// Whether it looks around. Then it is known whether there is a match, but not where: what it looks for is a part of it here.
+/// Whether it looks around. Then what it looks for is a part of the match in `plain`, and only `find_around` knows where the match is.
 pub fn PerlPattern.looks_around(p: PerlPattern) -> bool { p.tries is .Some(_) }
 
 /// The program that says in how many ways the library goes through the pattern.
@@ -342,12 +342,14 @@ priv fn perl_reading(number: u64) -> PerlReading { match number / 2 { 0 => .Byte
 priv fn PerlPattern.other(p: PerlPattern, mut x: PerlScratch, number: u64) -> u64 {
     if x.others.find_index({ o => o.number == number }) is .Some(i) { return i }
     let made = (try p.program(perl_reading(number), number % 2 == 1, false)).ok()
-    // Behind the last carriage return of a line a `^` would be at the end, where there is none.
-    if number % 2 == 1 { if made is .Some(m) { if m.re.nodes.any({ n => n.end && n.constraint & RX_PREV_NEWLINE != 0 }) { made = .None } } }
+    if number % 2 == 1 { if made is .Some(m) { if m.ends_at_front() { made = .None } } }
     let tables = if made is .Some(m) { m.re.scratch() } else { p.plain.re.scratch() }
     x.others.push(PerlOther { number, program: move made, tries: .None, tables: move tables })
     x.others.len() - 1
 }
+
+/// Whether a match may end with a `^`. Behind the last carriage return of a line that would be at the end, where there is none.
+priv fn PerlProgram.ends_at_front(p: PerlProgram) -> bool { p.re.nodes.any({ n => n.end && n.constraint & RX_PREV_NEWLINE != 0 }) }
 
 /// What all ways to read the line agree on.
 priv fn PerlPattern.settle(p: PerlPattern, mut x: PerlScratch, line: [u8]) -> RegexVerdict {
@@ -366,18 +368,20 @@ priv fn PerlPattern.settle(p: PerlPattern, mut x: PerlScratch, line: [u8]) -> Re
 /// The first match in `line[from..]`, taken as a text of its own. `goes_on`: something stands in front of it, so `^` is not here.
 pub fn PerlPattern.find(p: PerlPattern, line: [u8], from: u64, goes_on: bool) -> RegexMatch {
     let unsure = RegexMatch { verdict: .Unsure, start: from, end: from }
-    if p.looks_around() { return unsure }
     let rest = line[from..]
     let .Some(ways) = p.ways(rest) else { return unsure }
     // A `\Z` is in front of the last carriage return, which is a part of the match here.
     if p.near_end && ways.any({ w => w % 2 == 1 }) { return unsure }
     let found = unsure
     for k in 0..ways.len() {
-        let one = if ways[k] == 0 { p.find_in(p.plain, rest, goes_on) } else {
+        let one = if ways[k] == 0 { p.find_in(p.plain, p.tried(), rest, goes_on) } else {
             let program = p.program(perl_reading(ways[k]), ways[k] % 2 == 1, false) catch { RegexError.Unsupported { .. } => return unsure }
             // An empty match behind the last carriage return is where no `^` is.
-            if ways[k] % 2 == 1 && program.re.facts.can_match_empty { return unsure }
-            p.find_in(program, rest, goes_on)
+            if ways[k] % 2 == 1 && (program.re.facts.can_match_empty || program.ends_at_front()) { return unsure }
+            if !p.looks_around() { p.find_in(program, program, rest, goes_on) } else {
+                let tries = p.program(perl_reading(ways[k]), ways[k] % 2 == 1, true) catch { RegexError.Unsupported { .. } => return unsure }
+                p.find_in(program, tries, rest, goes_on)
+            }
         }
         if one.verdict == .Unsure || k > 0 && one != found { return unsure }
         found = one
@@ -385,9 +389,11 @@ pub fn PerlPattern.find(p: PerlPattern, line: [u8], from: u64, goes_on: bool) ->
     RegexMatch { verdict: found.verdict, start: from + found.start, end: from + found.end }
 }
 
-priv fn PerlPattern.find_in(p: PerlPattern, program: PerlProgram, line: [u8], goes_on: bool) -> RegexMatch {
+/// `tries`: the program that says in how many ways the library goes through the pattern.
+priv fn PerlPattern.find_in(p: PerlPattern, program: PerlProgram, tries: PerlProgram, line: [u8], goes_on: bool) -> RegexMatch {
     let unsure = RegexMatch { verdict: .Unsure, start: 0, end: 0 }
-    if line.len() > p.safe && !p.is_done(program, line) { return unsure }
+    if line.len() > p.safe && !p.is_done(tries, line) { return unsure }
+    if p.looks_around() { let found = program.find_around(line, goes_on); return if found.verdict == .Yes && p.may_be_lost() { unsure } else { found } }
     let found = program.find(line, goes_on)
     if found.verdict == .Yes && p.may_be_lost() && !program.is_safe(line, goes_on, p.faults) { unsure } else { found }
 }

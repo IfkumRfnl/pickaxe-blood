@@ -3,6 +3,8 @@
 patches.py and history.py ask with all of them; the others take a few options from here for their own questions.
 """
 import os
+import random
+import tempfile
 
 import pager
 from common import pick, quote_all
@@ -77,8 +79,45 @@ def ignored(rng):
     return pick(rng, [(5, [b"-I" + x]), (1, [b"-I", x]), (1, [b"--ignore-matching-lines=" + x])])
 
 
-# What changes the look of those, each with its own chance.
+def order_files():
+    """Files for -O. Each question names one by its path, so they lie where they can be found again."""
+    lines = [b"*.c", b"*.h", b"*.txt", b"src/*", b"src", b"lib", b"d/", b"*e*", b"[a-f]*", b"[!a-m]*", b"*/*", b"f?", b"*", b"README*", b"\\*", b"test*/*", b"*.js", b"b", b"a/b", b"# no", b"", b"*.py\r", b"n[0-4]", b"[", b"*1"]
+    rng, folder, out = random.Random(5), os.path.join(tempfile.gettempdir(), "pickaxe-orders"), []
+    os.makedirs(folder, exist_ok=True)
+    for i in range(12):
+        name = os.path.join(folder, "%d" % i)
+        text = b"\n".join(rng.choice(lines) for _ in range(rng.choice([1, 2, 3, 4, 8]))) + rng.choice([b"\n", b"\n", b""])
+        if not os.path.exists(name):
+            with open("%s.%d" % (name, os.getpid()), "wb") as f:
+                f.write(text)
+            os.replace("%s.%d" % (name, os.getpid()), name)
+        out.append(name.encode())
+    return out
+
+
+ORDERS = order_files()
+
+
+def sorting(rng):
+    """In which order the files come."""
+    name = rng.choice(ORDERS) if rng.random() < 0.95 else rng.choice([b"/dev/null", b"/nowhere/order", b".order"])
+    return [b"-O" + name] if rng.random() < 0.8 else [b"-O", name]
+
+
+def letters(rng):
+    """Which kinds of files have to be among the hits."""
+    return [b"--diff-filter=" + rng.choice([b"A*", b"M*", b"*D", b"R*", b"a*", b"m*", b"*", b"AD*", b"C*", b"T*", b"*mA", b"A", b"d", b"AM", b"R"])]
+
+
+def margin(rng):
+    """What stands in front of each line, and often a graph behind that."""
+    return [b"--line-prefix=" + rng.choice([b"> ", b"> ", b"XX", b"|", b"    ", b"", b"\t", b"\xc3\xbc", b"%s", b"-"])] + [b"--graph"] * (rng.random() < 0.35)
+
+
+# What changes the look of those, each with its own chance. FUZZ_FILING=10 makes those about the order of files and the like ten times as many.
+FILING = float(os.environ.get("FUZZ_FILING", 1))
 MANNERS = [
+    (0.03 * FILING, sorting), (0.03 * FILING, lambda rng: [rng.choice([b"-D", b"-D", b"--irreversible-delete"])]), (0.02 * FILING, letters), (0.02 * FILING, margin),
     (0.06, lambda rng: [b"--full-index"]), (0.05, lambda rng: [b"--no-prefix"]), (0.03, lambda rng: [b"--default-prefix"]),
     (0.05, lambda rng: [b"--src-prefix=" + rng.choice(PREFIXES)]), (0.05, lambda rng: [b"--dst-prefix=" + rng.choice(PREFIXES)]),
     (0.11, lambda rng: [rng.choice([b"--minimal", b"--patience", b"--histogram", b"--diff-algorithm=myers", b"--diff-algorithm=minimal", b"--diff-algorithm=patience",
@@ -110,9 +149,9 @@ RARE, RARELY = [merges, merges, dirstat, ignored, lambda rng: [b"-R"], lambda rn
 # What git may go on doing itself. The way there has to be clean: nothing printed before, and the rest of the answer the same.
 # Two blanks lie between two arguments.
 STAYS = [b"--check",
-         b"--diff-filter=A", b"--diff-filter=d", b"--diff-filter=M", b"--diff-filter=R", b"--diff-filter=C", b"--diff-filter=T", b"--author=Bob", b"--grep=e", b"--invert-grep", b"--color=always", b"--color-moved-ws=no", b"--textconv", b"-B", b"-C  -C", b"-D",
-         b"--remerge-diff", b"--diff-merges=remerge", b"--combined-all-paths  --cc", b"--anchored=foo", b"--line-prefix=> ", b"--ws-error-highlight=all",
-         b"--ignore-submodules", b"--patch-with-stat  --patch-with-raw", b"--graph", b"--log-size", b"-O.order", b"--rotate-to=b", b"--skip-to=b", b"--ita-visible-in-index"]
+         b"--diff-filter=A", b"--diff-filter=d", b"--diff-filter=M", b"--diff-filter=R", b"--diff-filter=C", b"--diff-filter=T", b"--author=Bob", b"--grep=e", b"--invert-grep", b"--color=always", b"--color-moved-ws=no", b"--textconv", b"-B", b"-C  -C",
+         b"--remerge-diff", b"--diff-merges=remerge", b"--combined-all-paths  --cc", b"--anchored=foo", b"--ws-error-highlight=all",
+         b"--ignore-submodules", b"--patch-with-stat  --patch-with-raw", b"--graph", b"--log-size", b"--rotate-to=b", b"--skip-to=b", b"--ita-visible-in-index"]
 WRONG = [b"-Ux", b"-U", b"-U-1", b"--unified=", b"--unified", b"--stat=x", b"--stat=-1", b"--stat-width=x", b"--abbrev=x", b"-Mx", b"-M%", b"--diff-algorithm=nope", b"--diff-algorithm", b"--inter-hunk-context=-1",
          b"--inter-hunk-context", b"--name-only  --name-status", b"--name-only  -s", b"--no-patch=x", b"--numstat=1", b"--raw=x", b"--src-prefix", b"--no-stat", b"--no-raw", b"--no-numstat", b"--no-unified", b"--no-minimal",
          b"--no-histogram", b"--no-full-index", b"--stat-count", b"--patc", b"--sho", b"--summ", b"--compact", b"--no-pre", b"--full-in", b"-pu", b"-ps", b"-up",

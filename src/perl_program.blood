@@ -10,14 +10,17 @@ priv enum PerlDo { Take, Fork, Ask, Look, End }
 @derive(Copy)
 priv struct PerlStep { what: PerlDo, arg: u32, next: u32, other: u32 }
 
-/// How a tree is laid out: as it is, from its end to its beginning, or as the library goes through it, which tries on its own what it looks for.
+/// How a tree is laid out: as it is, from its end to its beginning, as the library goes through it, which tries on its own what it looks for, or
+/// with each of these beside the rest, see `PerlProgram.find_around`.
 @derive(Copy, Eq)
-priv enum PerlLay { Usual, Back, Tries }
+priv enum PerlLay { Usual, Back, Tries, Beside }
 
 struct PerlSteps {
     steps: Vec<PerlStep>
     /// What gives nothing back: its set, and where it goes on.
     kept: Vec<(u32, u32)>
+    /// Laid out `Beside`: the alternatives of each `Look`, how many characters further back they begin, and where.
+    looks: Vec<Vec<(u64, u32)>> = []
     how: PerlLay
     /// The symbols of each set, and those of any character.
     accepts: Vec<[u64; 4]>
@@ -114,6 +117,11 @@ priv fn perl_program(x: PerlParser, root: u32, whole_fold: bool, tries: bool) ->
     // Behind the end of the pattern any character may be taken.
     if looks { accepts.push(b.all) }
     perl_columns(x, accepts, mut out.re)
+    if looks && !tries {
+        let beside = PerlSteps { steps: [], kept: [], how: .Beside, accepts: b.accepts.clone(), all: b.all }
+        out.begin = beside.lay(x.p, root, RX_NONE, true, 0)?
+        b = move beside
+    }
     for i in out.re.start_from..out.re.start_to { if out.re.nodes[out.re.closure[i].to_u64()].end { out.re.facts.can_match_empty = true } }
     out.order = move b
     out
