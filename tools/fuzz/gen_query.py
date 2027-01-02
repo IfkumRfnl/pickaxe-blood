@@ -388,6 +388,8 @@ class Maker:
               b"--no-prefix", b"--src-prefix=x/", b"--line-prefix=> ", b"-Ifoo", b"--check", b"--anchored=foo", b"--relative", b"--relative=src",
               b"--output-indicator-new=>", b"--exit-code", b"--skip-to=main.c", b"--rotate-to=main.c", b"--ignore-submodules", b"--submodule=log", b"--full-diff",
               b"--root", b"-t", b"-r", b"--pickaxe-regex", b"--no-pickaxe-all", b"--no-pickaxe-regex", b"--ita-invisible-in-index", b"--max-depth=1")
+        maybe(0.02, [b"-p", b"--color", b"--color-moved"], [b"-p", b"--color", b"--color-moved=blocks"], [b"-p", b"--color", b"--color-moved=dimmed-zebra", b"--color-moved-ws=allow-indentation-change"],
+              [b"-p", b"--color", b"--color-moved", b"--color-moved-ws", b"ignore-all-space"], [b"-p", b"--color", b"--color-moved=plain", b"--color-moved-ws=ignore-space-change"])
         maybe(0.02, b"--color=always", b"--color", b"--no-color", b"--graph", b"--log-size", b"--encoding=ISO-8859-1", b"--encoding=UTF-8", b"--encoding=none", b"--notes",
               b"--no-notes", b"--show-notes", b"--standard-notes", b"--no-standard-notes", b"--show-signature", b"--no-mailmap", b"--use-mailmap", b"--expand-tabs=4", b"--no-expand-tabs", b"--relative-date", b"--show-notes=other",
               b"--no-show-signature", b"--ignore-missing", b"--no-indent-heuristic", b"--end-of-options")

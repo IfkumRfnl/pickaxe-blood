@@ -582,7 +582,7 @@ pub fn Query.order_option(mut q: Query, a: str, mut style: Style) -> bool fails 
 /// What does not go together with `--line-prefix`, or is not done here.
 priv fn Query.refuse_beside_margin(q: Query) fails { Handoff } {
     for i in 0..q.margin.len() { if q.margin.byte(i) < ' ' || q.margin.byte(i) > '~' { fail Handoff { why: "--line-prefix with more than plain letters" } } }
-    if q.logs || q.lines.len() > 0 || q.merges.is_wide() || !q.git_does.is_empty() || q.git_colours || q.shape.words != .None || (q.shape.nul && q.shape.shows()) { fail Handoff { why: "--line-prefix together with an option that prints in its own way" } }
+    if q.logs || q.lines.len() > 0 || q.merges.is_wide() || !q.git_does.is_empty() || q.shape.words != .None || (q.shape.nul && q.shape.shows()) { fail Handoff { why: "--line-prefix together with an option that prints in its own way" } }
 }
 
 /// After the last option.
@@ -605,7 +605,7 @@ pub fn Query.settle_order(mut q: Query) fails { Handoff } {
     }
     if q.walk.edge {
         // git would not know that these stand at the edge.
-        if !q.git_does.is_empty() || q.git_colours { fail Handoff { why: "git has to print commits at the edge" } }
+        if !q.git_does.is_empty() { fail Handoff { why: "git has to print commits at the edge" } }
         if q.shape.more.says || q.walk.sources { fail Handoff { why: "--boundary together with --exit-code or names" } }
         if d.on && q.shape.version >= 2_056 && q.max_count > 0 {
             // For a graph git fetches two commits ahead. It takes that for the end of the walk once there are as many as are wanted, whether
@@ -617,7 +617,7 @@ pub fn Query.settle_order(mut q: Query) fails { Handoff } {
     }
     if !q.walk.kin { return }
     q.walk.hears = !q.wish.is_empty()
-    if !q.git_does.is_empty() || q.git_colours { fail Handoff { why: "git has to print a part of a graph, or parents" } }
+    if !q.git_does.is_empty() { fail Handoff { why: "git has to print a part of a graph, or parents" } }
     if q.full_diff { fail Handoff { why: "--full-diff with other parents" } }
     // The files that may have been copied are those of the parent that it has here, and the look knows those of the one it was made from.
     if q.shape.harder && q.paths.len() > 0 { fail Handoff { why: "copies of any file, and other parents under a path" } }

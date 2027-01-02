@@ -78,7 +78,7 @@ def look(rng):
         out.append(["--decorate"])
     if rng.random() < 0.35:
         out += rng.choice([[["-p"]], [["-p"]], [["--stat"]], [["--stat"], ["-p"]], [["--stat=%d" % rng.choice([20, 40, 60, 100])]], [["--name-only"]], [["--raw"]], [["--numstat"]], [["--shortstat"]], [["--summary"], ["--stat"]], [["-s"]], [["--name-status"]],
-                           [["--compact-summary"]], [["-p"], ["-U0"]], [["--raw"], ["-p"], ["--summary"]], [["-p"], ["--word-diff"]]])
+                           [["--compact-summary"]], [["-p"], ["-U0"]], [["-p"], ["--color"], ["--color-moved"]], [["--raw"], ["-p"], ["--summary"]], [["-p"], ["--word-diff"]]])
     if rng.random() < 0.03:
         out.append(["-z"])
     return out

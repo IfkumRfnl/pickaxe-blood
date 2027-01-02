@@ -112,8 +112,7 @@ pub fn Shape.detail(mut s: Shape, a: str) -> bool {
     }
     if a == "--submodule" || a == "--submodule=log" || a == "--submodule=diff" { s.modules = true; return true }
     if a == "--submodule=short" { s.modules = false; return true }
-    if a == "--no-color-moved" || a == "--color-moved=no" || a == "--color-moved=false" { s.moved = false; return true }
-    if a == "--color-moved" || ["true", "default", "plain", "blocks", "zebra", "dimmed-zebra", "dimmed_zebra"].any({ w => a == "--color-moved=$w" }) { s.moved = true; return true }
+    if s.moved.option(a) { return true }
     if a == "--ext-diff" { s.more.external = true; return !s.more.programs }
     if a == "--exit-code" { s.more.says = true; return true }
     if a == "--no-exit-code" { s.more.says = false; return true }
