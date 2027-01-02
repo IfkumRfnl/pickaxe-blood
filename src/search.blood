@@ -472,6 +472,8 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
         direct.push(behind == 0)
     }
     if walk.from_bottoms && !named.flags.any({ f => (f & BOTTOM) != 0 }) { fail Handoff { why: "--ancestry-path, and nothing is excluded" } }
+    // What a merge is compared with that has lost a parent there decides about the exit code as well.
+    if walk.kin && q.shape.more.says && !limits.is_empty() { fail Handoff { why: "--exit-code with other parents under paths" } }
     if walk.edge && q.full_diff && !limits.is_empty() { fail Handoff { why: "--full-diff with commits at the edge" } }
     let labels: Vec<u8> = []
     if walk.labels { let all: Vec<Ref> = []; let on = Oids.new(); let _ = label_commits(st, refs, mut r, mut all, mut on)?; labels = on.raw.clone() }
@@ -547,7 +549,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let (ranks, authors) = h.numbers_for(mut walk, st, place.config, workers)?
     // What the messages say of each commit, where the walk has to know.
     let said: Vec<u8> = []
-    let counts = q.skip > 0 || (q.reverse && q.max_count >= 0) || walk.edge
+    let counts = q.skip > 0 || (q.reverse && q.max_count >= 0) || walk.edge || q.shape.more.says
     // One that speaks for a few commits only gets the others from a process that does nothing else.
     let writes = store.writes(st, h.len(), if known.slight { 0 } else { index.have.commits })
     sink.owes = !writes
@@ -2235,6 +2237,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
     let foreign: Vec<u32> = []
     let why_foreign = ""
     let table = std.bytes.Bytes.new()
+    let no_files = Painted.new()
     for n in 0..hits.len() {
         let c = hits[n]
         if q.max_count >= 0 && !q.reverse && s.shown >= q.max_count { break }
@@ -2310,18 +2313,23 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         if q.walk.draws {
             let text = std.bytes.Bytes.new()
             s.trail.reach(st, h, k, if q.max_count < 0 || q.walk.edge { -1 } else { q.max_count - s.shown })?
-            let first = s.shown == 1
-            let cut = try { s.printer.bare(s.format, one, s.people, mut text)? } catch { NeedsGit { why } => fail Handoff { why } }
+            s.trail.drawing.is_left = k < s.flags.len() && (s.flags[k] & LEFT) != 0
             let signature: [u8] = nobody
             if seals.len() > 0 && s.format.shows_signatures() { signature = seals[0].lines }
-            s.trail.weave(s.format, first, text, cut, signature, mut sink.out)
-            if complains { sink.complain(seals[0], s.trail.drawing.sealed)?; if sink.closed { return true } }
-            if n < painted.len() && q.shape.shows() {
+            // A merge comes once for each parent that it is compared with, and the second time the graph has nothing to say about it any more.
+            for turn in 0..1 + (if n < painted.len() { painted[n].others.len() } else { 0 }) {
+                let p: view Painted = if n >= painted.len() { no_files } else if turn == 0 { painted[n] } else { painted[n].others[turn - 1] }
+                text.clear()
+                table.clear()
+                let cut = try { if turn == 0 { s.printer.bare(s.format, one, s.people, mut text)? } else { s.printer.bare(s.format, Commit { from: h.parent_id(k, p.parent - 1), from_short: s.short_of(st, h.parent_id(k, p.parent - 1)), joined: false, ..one }, s.people, mut text)? } } catch { NeedsGit { why } => fail Handoff { why } }
+                s.trail.weave(s.format, s.shown == 1 && turn == 0, text, cut, signature, mut sink.out)
+                if complains { sink.complain(seals[0], s.trail.drawing.sealed)?; if sink.closed { return true } }
+                if n >= painted.len() || !q.shape.shows() { continue }
                 let margin = s.trail.drawing.margin()
-                try { if q.shape.stat { painted[n].stats.print(q.shape, s.columns - s.trail.drawing.margin_width(margin).to_i64(), mut table)? } } catch { NeedsGit { why } => fail Handoff { why } }
+                try { if q.shape.stat { p.stats.print(q.shape, s.columns - s.trail.drawing.margin_width(margin).to_i64(), mut table)? } } catch { NeedsGit { why } => fail Handoff { why } }
                 let files = std.bytes.Bytes.new()
-                if !(s.format.kind is .Oneline) && !s.format.blank { files.push_str(if q.shape.stat && q.shape.patch { "---\n" } else { "\n" }) }
-                painted[n].print(q.shape, table, mut files)
+                if p.bare { if !s.format.blank { files.push_str("\n") } } else if !(s.format.kind is .Oneline) && !s.format.blank { files.push_str(if q.shape.stat && q.shape.patch { "---\n" } else { "\n" }) }
+                p.print(q.shape, table, mut files)
                 push_behind(mut sink.out, margin, files)
             }
             if sink.out.len() > std.num.min(sink.sent, st.sizes.print) { sink.flush(); if sink.closed { return true } }

@@ -20,6 +20,8 @@ pub struct Hearing {
     most: u64
     /// The walk itself has nothing more to give.
     over: bool
+    /// It goes down in another order, and has stopped in the middle of a step.
+    paused: bool
     /// For how many of the commits in `Walk.out` it is known to which parents there is a line.
     rows: u64
     /// Something has to be known that nobody has read.
@@ -27,7 +29,7 @@ pub struct Hearing {
 }
 
 pub fn Hearing.new(o: WalkOptions, limits: bool) -> Hearing {
-    Hearing { on: o.hears && o.kin && (o.draws || limits), strict: limits || o.first_parent, asked: [], at: 0, most: 1, over: false, rows: 0, unknown: false }
+    Hearing { on: o.hears && o.kin && (o.draws || limits), strict: limits || o.first_parent, asked: [], at: 0, most: 1, over: false, paused: false, rows: 0, unknown: false }
 }
 
 /// How many wait.
@@ -58,8 +60,11 @@ pub fn Walk.let_in<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
     }
     if w.kin.turn != NONE { return true }
     if w.hearing.over { return w.comes_to_an_end(s, o) }
-    !w.down.on || w.go_down(s, o)
+    !w.down.on || w.go_on_down(s, o)
 }
+
+/// Goes on with a step that has waited.
+pub fn Walk.go_on_down<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool { w.hearing.paused = false; w.go_down(s, o) }
 
 /// The parents to which there is a line if their messages are among those that are asked for. With `--boundary` a line leads to all of them.
 pub fn Walk.lines_in_question(w: Walk) -> Vec<u32> {

@@ -49,6 +49,18 @@ def graph(rng, version):
     return out
 
 
+def filters(rng):
+    """Filters for messages that leave many, few or none of the commits that walks.py makes, whose messages are `m0`, `m1` and so on."""
+    out = [rng.choice(["--grep=[0-4]$", "--grep=[13579]$", "--grep=[02468]$", "--grep=[0-8]$", "--grep=m[1-3]", "--grep=7", "--grep=m1", "--grep=more", "--grep=m", "--grep=[05]$", "--grep=nothing", "--author=A", "--author=C", "--author=C", "--committer=C <c", "--committer=nobody", "--grep=^m.$"])]
+    if rng.random() < 0.25:
+        out.append("--invert-grep")
+    if rng.random() < 0.15:
+        out += filters(rng)
+    if rng.random() < 0.1:
+        out.append(rng.choice(["--all-match", "-i", "-E"]))
+    return out
+
+
 def look(rng):
     """What a commit looks like beside a graph."""
     out = [pick(rng, [(3, ["--oneline"]), (4, ["--format=" + rng.choice(FORMATS)]), (2, ["--format=format:" + rng.choice(FORMATS)]), (2, []), (1, ["--pretty=" + rng.choice(["short", "full", "fuller", "raw", "medium", "oneline", "reference"])])])]

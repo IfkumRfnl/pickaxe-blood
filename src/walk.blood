@@ -467,6 +467,7 @@ pub fn Walk.leap<S: Commits>(mut w: Walk, s: S, c: u32) {
 /// Goes on by one commit, which may add one to `out`; false at the end.
 pub fn Walk.step<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
     if w.is_waiting() { return w.let_in(s, o) }
+    if w.hearing.paused { return w.go_on_down(s, o) }
     if w.kin.turn != NONE {
         // One of the parents, or of their parents, that nobody has looked at yet.
         w.process(s, w.kin.at.to_u64())

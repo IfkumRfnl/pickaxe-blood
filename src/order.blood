@@ -233,7 +233,8 @@ pub fn Walk.go_down<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
             // One that was only skipped git does show then.
             if w.down.given[c] { if o.skips { w.down.unsure = true }; continue }
             w.show(s, o, c.to_u32())
-            if w.kin.turn != NONE || w.out.len() == w.sides.stop || w.is_waiting() { return true }
+            if w.kin.turn != NONE || w.out.len() == w.sides.stop { return true }
+            if w.is_waiting() { w.hearing.paused = true; return true }
             continue
         }
         let c = w.down.ready.take()

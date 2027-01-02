@@ -23,6 +23,8 @@ pub struct DrawingStyle {
     pub kinds: u64 = 12
     pub coloured: bool = false
     pub first_parent: bool = false
+    /// `--left-right`: a commit is shown as `<` or `>`.
+    pub sided: bool = false
     /// How many commits stand before the first one, which the graph never sees.
     pub skip: u64 = 0
     pub version: u64 = 0
@@ -93,6 +95,7 @@ pub struct Drawing {
     commit: u32
     parents: Vec<u32>
     at_edge: bool
+    is_left: bool
     /// How many commits it has taken in.
     at: u64
     width: u64
@@ -127,7 +130,7 @@ pub struct Drawing {
 pub fn Drawing.new(move style: DrawingStyle) -> Drawing {
     let (kinds, skip) = (style.kinds, style.skip)
     Drawing {
-        style: move style, commit: NONE, parents: [], at_edge: false, at: skip, width: 0, row: 0, stage: .Padding, before: .Padding, column: 0, column_before: 0, layout: 0, added: 0, added_before: 0,
+        style: move style, commit: NONE, parents: [], at_edge: false, is_left: false, at: skip, width: 0, row: 0, stage: .Padding, before: .Padding, column: 0, column_before: 0, layout: 0, added: 0, added_before: 0,
         lanes: [], next: [], mapping: [], old: [], mapped: 0, colour: kinds - 1, is_root: false, depth: 0, cascades: false, had_lane: false, open: false, sealed: (0, 0),
     }
 }
@@ -320,7 +323,7 @@ priv fn Drawing.draw_commit(mut g: Drawing, mut s: Stroke) {
                 s.blanks(room)
                 g.width += room
             }
-            s.text(if g.at_edge { "o" } else { "*" })
+            s.text(if g.at_edge { "o" } else if !g.style.sided { "*" } else if g.is_left { "<" } else { ">" })
             if g.cuts(i) { s.blanks(1); break }
             if g.parents.len() > 2 { g.draw_octopus(mut s) }
         } else if g.cuts(i) { s.text("~ "); seen = true; break }
@@ -527,7 +530,7 @@ pub fn Drawing.margin_width(g: Drawing, margin: [u8]) -> u64 {
 
 /// What the command line says about the graph. `asked_last`: about its indent after the last `--graph`, else a setting counts.
 @derive(Copy)
-pub struct DrawingAsked { on: bool = false, lanes: u64 = 0, limited: bool = false, flat: bool = false, asked: bool = false, asked_last: bool = false }
+pub struct DrawingAsked { on: bool = false, lanes: u64 = 0, limited: bool = false, flat: bool = false, asked: bool = false, asked_last: bool = false, sided: bool = false }
 
 /// The options that decide in which order commits come, which parents they have, and whether they are drawn.
 pub fn Query.order_option(mut q: Query, a: str, mut style: Style) -> bool fails { Handoff } {
@@ -608,7 +611,8 @@ pub fn Query.settle_order(mut q: Query) fails { Handoff } {
     if q.shape.harder && q.paths.len() > 0 { fail Handoff { why: "copies of any file, and other parents under a path" } }
     // Between changed words git does not go on with the lines of the graph everywhere.
     if d.on && q.shape.patch && q.shape.words != .None { fail Handoff { why: "a graph beside changed words" } }
-    if q.merges.is_wide() || q.shape.more.says || q.cherry { fail Handoff { why: "other parents or a graph together with options for merges or sides" } }
+    // A merge that has lost a parent has another number of comparisons as well.
+    if q.merges.is_wide() && (q.walk.ties || !d.on) { fail Handoff { why: "other parents together with options for merges" } }
 }
 
 /// How many commits behind a hit git wants to know before it draws that one, once there have been `shown` hits, this one included.
@@ -617,7 +621,7 @@ pub fn Query.looks_ahead(q: Query, shown: i64) -> u64 { if q.shape.version < 2_0
 /// With the settings.
 pub fn DrawingStyle.of(q: Query, c: Config) -> DrawingStyle fails { Handoff } {
     let d = q.drawing
-    let s = DrawingStyle { on: d.on, lanes: d.lanes, flat: d.flat, coloured: q.shape.colours.are_on(), first_parent: q.walk.first_parent, skip: std.num.max(q.skip, 0).to_u64(), version: q.shape.version }
+    let s = DrawingStyle { on: d.on, lanes: d.lanes, flat: d.flat, coloured: q.shape.colours.are_on(), first_parent: q.walk.first_parent, sided: d.sided, skip: std.num.max(q.skip, 0).to_u64(), version: q.shape.version }
     if !d.on { return s }
     if q.shape.version >= 2_056 && !d.asked_last && c.get("log.graphindent") is .Some(_) { s.flat = !c.flag("log.graphindent", true)? }
     let lines: Vec<str> = [x.clone() for x in USUAL_LINES]
