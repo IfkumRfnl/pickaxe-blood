@@ -464,6 +464,7 @@ priv fn stops_at_one(more: Vec<str>) -> bool fails { Handoff, Unsupported } {
     for a in more { args.push(a.clone()) }
     let style = Style.new(PrettyConfig {})?
     let q = Query.parse(args, mut style, Shape.new(Config.parse(b""))?)?
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("LC_ALL", "C.UTF-8")]) ?? std.sys.EnvMap.empty()) } { q.settle_marks(mut style, Config.parse(b""), Sizes.usual())? }
     assert !q.has_enough(0)
     q.has_enough(1)
 }
@@ -482,7 +483,9 @@ test "-n: a hit is only enough when git will not leave it out" {
     // git only shows what it is given here. Where it looks at the letters again, it may drop a hit.
     assert stops_at_one(["-W", "--stat"])? && stops_at_one(["-W", "-p"])? && stops_at_one(["-p", "--word-diff", "--grep=x"])?
     assert stops_at_one(["--diff-filter=A", "-p", "-W"])? && stops_at_one(["--diff-filter", "A", "-p", "--word-diff"])? && stops_at_one(["-m"])?
-    assert stops_at_one(["--color=always", "--grep=a.b"])? && !stops_at_one(["--color=always", "--grep=a.b", "--diff-filter=A"])? && !stops_at_one(["--diff-filter=A*"])?
+    assert stops_at_one(["--color=always", "--grep=a\nb"])? && !stops_at_one(["--color=always", "--grep=a\nb", "--diff-filter=A"])? && !stops_at_one(["--color=always", "--grep=a\nb", "--diff-filter=A*"])?
+    // These are printed here.
+    assert stops_at_one(["--color=always", "--grep=a.b", "--diff-filter=A"])? && stops_at_one(["--diff-filter=A*"])? && stops_at_one(["-O/dev/null", "-D", "-p"])?
 }
 
 /// What is looked for with these options, and whether anything else was found in them.
