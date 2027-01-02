@@ -407,7 +407,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
                 if st.locate(ref.oid) == 0 { let _ = r.load_oid(st, ref.oid)?; r.tidy() }
                 continue
             }
-            if peel_to_commit(mut r, st, ref.oid)? is .Some(c) { if q.logs { if std.bytes.eq(c, ref.oid) && n >= q.logs_from { logs.push(LogName.plain(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() })) }; r.tidy(); continue }; if named.keeps_names { named.call(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() }) }; named.add(c, if std.bytes.eq(c, ref.oid) { flags } else { flags | BEHIND_TAG }) }
+            if peel_to_commit(mut r, st, ref.oid)? is .Some(c) { if q.logs { if std.bytes.eq(c, ref.oid) && n >= q.logs_from { logs.push(LogName.plain(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() })) }; r.tidy(); continue }; if named.keeps_names { named.call(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() }) }; named.add(c, if std.bytes.eq(c, ref.oid) { flags } else { flags | BEHIND_TAG }) } else if flags == 0 { named.asides = true }
             r.tidy()
         }
         if a.kind == .All {
@@ -450,6 +450,8 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
             if q.logs { let one = refs.log_name(place.config, q.fallback, place.now)?; if named.flags.len() > 0 && named.flags[0] == 0 { logs.push(move one) } }
         }
     }
+
+    if named.asides && q.lines.len() > 0 { fail Handoff { why: "lines of a file, and something named that is no commit" } }
 
     // The limits.
     let limits = PathSpec.none()
