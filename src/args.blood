@@ -466,8 +466,9 @@ pub fn Query.refuse_still(q: Query, o: WalkOptions, x: Named) fails { Handoff } 
         else if o.draws || o.kin || o.edge || o.children || o.onward || o.ties || o.labels { "what hangs on the commits of a walk" }
         else if q.lines.len() > 0 || q.follows || q.logs { "another walk" }
         else if q.shape.more.says { "--exit-code" }
-        // Without a commit-graph an order makes git list all commits before it shows one. It leaves out the old ones while it lists, and here it lists nothing.
-        else if o.max_age != -1 && o.order != .Dates { "an order and --since" }
+        // Without a commit-graph an order makes git list all commits before it shows one. Here it lists nothing, and what it would have done
+        // while it lists is not done: to leave out the old ones, and those that a path limit passes over.
+        else if o.order != .Dates { "an order" }
         else { "" }
     if !why.is_empty() { fail Handoff { why: "--no-walk together with $why" } }
 }
