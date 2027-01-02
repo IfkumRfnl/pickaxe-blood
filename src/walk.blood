@@ -68,6 +68,8 @@ pub struct WalkOptions {
     edge: bool = false
     /// `-L`: some lines are followed, and all commits have a say in where they were, those that are not shown as well.
     lines: bool = false
+    /// There is a filter for messages beside `kin`: see `Hearing`.
+    hears: bool = false
 }
 
 /// Whether an option of `src/sides.blood` needs the whole list before anything is shown.
@@ -93,6 +95,8 @@ pub trait Commits {
     /// The generation number, or `NO_RANK`; and the date of the author. Asked for in some orders only.
     fn rank(s: Self, c: u64) -> u64
     fn written(s: Self, c: u64) -> u64
+    /// What the filter for messages has said of it, see `src/messages.blood`. Asked with `WalkOptions.hears` only.
+    fn said(s: Self, c: u64) -> u8
 }
 
 /// The commits of a [[History]].
@@ -104,9 +108,11 @@ pub struct AllCommits {
     /// Per commit, for the orders that go by them.
     ranks: [u64]
     authors: [u64]
+    /// The same for what has been heard of them, or nothing when nobody asks.
+    said: [u8]
 }
 
-pub fn AllCommits.new(h: view History, sums: [u64], ranks: [u64] = [], authors: [u64] = []) -> AllCommits { AllCommits { h, sums, ranks, authors } }
+pub fn AllCommits.new(h: view History, sums: [u64], ranks: [u64] = [], authors: [u64] = [], said: [u8] = []) -> AllCommits { AllCommits { h, sums, ranks, authors, said } }
 
 impl Commits for AllCommits {
     @inline
@@ -125,6 +131,7 @@ impl Commits for AllCommits {
     fn has_nothing(s: AllCommits, c: u64) -> bool { s.sums[c] == 0 }
     fn rank(s: AllCommits, c: u64) -> u64 { if s.ranks.len() > 0 { s.ranks[c] } else { NO_RANK } }
     fn written(s: AllCommits, c: u64) -> u64 { s.authors[c] }
+    fn said(s: AllCommits, c: u64) -> u8 { if s.said.len() > 0 { s.said[c] } else { COUNTS } }
 }
 
 pub struct Walk {
@@ -147,6 +154,8 @@ pub struct Walk {
     down: Descent
     /// For the parents as they are drawn and printed.
     kin: Kin
+    /// For these together with a filter for messages.
+    hearing: Hearing
     /// For the options that ask how commits hang together.
     sides: Sides
     /// The commits that were named to be excluded.
@@ -209,6 +218,7 @@ pub fn Walk.take_first(mut w: Walk) -> Option<u32> { let c = w.get(); if c == NO
 
 /// The commit that the next step is about, or `NONE` when there is no next step.
 pub fn Walk.upcoming(w: Walk) -> u32 {
+    if w.is_waiting() { return w.hearing.asked[w.hearing.at] }
     if w.kin.turn != NONE { return w.kin.at }
     if w.down.on { return if w.down.explore.len() == 0 { NONE } else { w.down.explore[0].commit } }
     if w.heap.len() == 0 { NONE } else { w.heap[0].2 }
@@ -375,7 +385,7 @@ pub fn Walk.wanted<S: Commits>(w: Walk, s: S, o: WalkOptions, c: u64) -> bool {
 @inline
 pub fn Walk.show<S: Commits>(mut w: Walk, s: S, o: WalkOptions, c: u32) {
     if !w.wanted(s, o, c.to_u64()) { return }
-    if w.kin.on { w.begin_kin(s, o, c) } else { w.give(c) }
+    if w.hearing.on { w.hearing.asked.push(c); if w.down.on { w.down.given[c.to_u64()] = true } } else if w.kin.on { w.begin_kin(s, o, c) } else { w.give(c) }
 }
 
 /// Takes a commit in as it is now.
@@ -409,7 +419,7 @@ pub fn Walk.start<S: Commits>(s: S, tips: [Tip], read: [u32], o: WalkOptions) ->
     let n = s.size()
     let w = Walk {
         flags: Vec.filled(n, 0), only: Vec.filled(n, NONE), first_parent: o.first_parent, whole: o.whole, sparse: o.sparse, pulls: o.pulls,
-        limited: o.limited || (o.order != .Dates && !o.ranked), sided: tips.any({ t => (t.flags & LEFT) != 0 }), sources: if o.sources { Vec.filled(n, NONE) } else { [] }, shown: [], down: Descent.new(o.order != .Dates && o.ranked, o.order), kin: Kin.new(o), sides: Sides.new(), bottoms: [], asked: [], heap: [], counter: 0, lowest: std.i64.MAX,
+        limited: o.limited || (o.order != .Dates && !o.ranked), sided: tips.any({ t => (t.flags & LEFT) != 0 }), sources: if o.sources { Vec.filled(n, NONE) } else { [] }, shown: [], down: Descent.new(o.order != .Dates && o.ranked, o.order), kin: Kin.new(o), hearing: Hearing.new(o, s.has_limits()), sides: Sides.new(), bottoms: [], asked: [], heap: [], counter: 0, lowest: std.i64.MAX,
         out: [], list: [], slop: SLOP, date: std.i64.MAX, cached: NONE,
     }
     if o.order != .Dates || o.kin { w.make_room(n) }
@@ -456,6 +466,7 @@ pub fn Walk.leap<S: Commits>(mut w: Walk, s: S, c: u32) {
 
 /// Goes on by one commit, which may add one to `out`; false at the end.
 pub fn Walk.step<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
+    if w.is_waiting() { return w.let_in(s, o) }
     if w.kin.turn != NONE {
         // One of the parents, or of their parents, that nobody has looked at yet.
         w.process(s, w.kin.at.to_u64())
@@ -480,14 +491,13 @@ pub fn Walk.step<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
             if o.children { w.sides.kids = w.count_children(s, list) }
         }
         for c in list { w.show(s, o, c) }
-        w.end_kin(s, o)
-        return false
+        return w.comes_to_an_end(s, o)
     }
     let c = w.get()
-    if c == NONE { return false }
+    if c == NONE { return w.comes_to_an_end(s, o) }
     w.lowest = std.num.min(w.lowest, s.date(c.to_u64()))
     // They come by their dates, so all that are left are older still.
-    if o.max_age != -1 && s.date(c.to_u64()) < o.max_age { w.heap.clear(); return false }
+    if o.max_age != -1 && s.date(c.to_u64()) < o.max_age { w.heap.clear(); return w.comes_to_an_end(s, o) }
     w.process(s, c.to_u64())
     w.show(s, o, c)
     true

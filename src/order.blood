@@ -233,11 +233,11 @@ pub fn Walk.go_down<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
             // One that was only skipped git does show then.
             if w.down.given[c] { if o.skips { w.down.unsure = true }; continue }
             w.show(s, o, c.to_u32())
-            if w.kin.turn != NONE || w.out.len() == w.sides.stop { return true }
+            if w.kin.turn != NONE || w.out.len() == w.sides.stop || w.is_waiting() { return true }
             continue
         }
         let c = w.down.ready.take()
-        if c == NONE { w.down.explore.clear(); w.end_kin(s, o); return false }
+        if c == NONE { w.down.explore.clear(); return w.comes_to_an_end(s, o) }
         w.down.degree[c.to_u64()] = 0
         if o.max_age != -1 && s.date(c.to_u64()) < o.max_age { continue }
         w.down.next = c
@@ -340,7 +340,7 @@ pub fn Question.is_listed(x: Question, w: Walk, o: WalkOptions) -> bool { (o.ord
 
 /// Makes the whole list for such a walk. `there`: an index knows all commits. False if that index is the better way, or under path limits,
 /// where the direct way compares all commits at once.
-pub fn LazyCommits.list_all(mut s: LazyCommits, mut w: Walk, question: Question, o: WalkOptions, there: bool, forced: bool) -> bool needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+pub fn LazyCommits.list_all(mut s: LazyCommits, mut w: Walk, question: Question, o: WalkOptions, there: bool, forced: bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     if !question.is_listed(w, o) || (forced && !question.limits.is_empty()) { return true }
     // Of what `--simplify-by-decoration` leaves an index knows nothing.
     if (there && !o.labels) || !question.limits.is_empty() { return false }
@@ -349,7 +349,7 @@ pub fn LazyCommits.list_all(mut s: LazyCommits, mut w: Walk, question: Question,
     while true {
         let c = s.next(mut w, o)?
         if c != NONE { s.prepare(mut w, o, c.to_u64(), .None)? }
-        if !w.step(s, o) { return true }
+        if !w.step(s, o) || w.hearing.over { return true }
     }
     true
 }

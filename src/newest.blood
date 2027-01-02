@@ -212,6 +212,7 @@ priv fn Newest.move_on(mut l: Newest, wanted: u64) {
 
 /// Goes on with the walk by one step.
 priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
+    if l.walk.is_waiting() && !l.listen(crew) { return }
     if !l.walked && !l.go_a_step(crew) {
         // What it has given before that is still to be looked at.
         l.walked = true
@@ -219,7 +220,7 @@ priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs 
         if l.broken { return }
         l.cut_short = true
     }
-    if l.commits.ear is .Some(_) && !l.listen(crew) { return }
+    if l.commits.ear is .Some(_) && !l.walk.hearing.on && !l.listen(crew) { return }
     while l.used < l.walk.out.len() {
         // Going backwards, `-n` counts the commits that are looked at.
         if l.first >= 0 && l.passed >= std.num.max(skip, 0) + l.first { l.ended = true; return }
@@ -242,9 +243,13 @@ priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs 
 }
 
 /// One step of the walk itself; false when it has met something that git may have to say something about.
-priv fn Newest.go_a_step(mut l: Newest, crew: Option<view Crew>) -> bool needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } {
+priv fn Newest.go_a_step(mut l: Newest, crew: Option<view Crew>) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
     l.steps += 1
     if l.ledger is .Some(_) { return l.go_by_an_entry(crew) }
+    if l.walk.is_waiting() {
+        if !l.walk.step(l.commits, l.options) { l.walked = true }
+        return !l.walk.is_unsure()
+    }
     // Comparing ahead of the walk is a bet as well: a part of what it has done so far, and nothing where nobody helps.
     l.commits.reach = if l.commits.helpers == 0 { 1 } else { std.num.clamp(l.steps / 64, 1, l.commits.st.sizes.ahead) }
     let .Ok(c) = try l.commits.next(mut l.walk, l.options) else { return false }
@@ -279,29 +284,52 @@ priv fn Newest.go_by_an_entry(mut l: Newest, crew: Option<view Crew>) -> bool ne
 /// Reads the messages of the next commits, when there are enough of them or no more will come. A few at first, as the first may do, and
 /// then more and more. What those say that only git can judge waits until it is its turn, and for some more. False when it is too early for that.
 priv fn Newest.listen(mut l: Newest, crew: Option<view Crew>) -> bool needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let ready = l.walk.out.len() - l.used
-    let next = if ready == 0 { COUNTS } else { l.commits.heard(l.walk.out[l.used]) }
+    let waits = l.walk.hearing.on
+    let all_there = l.walked || l.walk.hearing.over
+    let ready = if waits { l.walk.hearing.count() } else { l.walk.out.len() - l.used }
+    let next = if ready == 0 { COUNTS } else { l.commits.heard(l.unheard(0)) }
+    // git would stop there.
+    if waits && next == UNREAD { l.broken = true; return false }
     if next != UNHEARD && next != DOUBTED { return true }
     let some = if next == DOUBTED { l.asks } else { l.chunk }
-    if ready < some && !l.walked { return false }
+    if ready < some && !all_there {
+        if !waits { return false }
+        // Where the walk may go on meanwhile it does.
+        if !l.walk.hearing.strict { l.walk.hearing.most = some; return true }
+    }
     // Whoever wants all hits of a stretch wants all of its messages.
-    if l.walked && l.wants_all { some = ready }
+    if all_there && l.wants_all { some = ready }
     // What has been read anyway is part of the question.
-    if next == DOUBTED { while some < ready && l.commits.heard(l.walk.out[l.used + some]) != UNHEARD { some += 1 } }
-    let list = l.walk.out[l.used..l.used + std.num.min(ready, some)].to_vec()
+    if next == DOUBTED { while some < ready && l.commits.heard(l.unheard(some)) != UNHEARD { some += 1 } }
+    let list = if waits { l.commits.to_hear(l.walk, some) } else { l.walk.out[l.used..l.used + std.num.min(ready, some)].to_vec() }
     let before = l.commits.work()
     l.commits.hear(list, crew)
     // All commits are there, and every way has to read what they say.
-    if l.walked && !l.glances { l.owed += l.commits.work() - before }
-    if next == UNHEARD { l.chunk = std.num.min(some * 2, 4096); return true }
+    if all_there && !l.glances { l.owed += l.commits.work() - before }
+    if next == UNHEARD {
+        l.chunk = std.num.min(some * 2, 4096)
+        if !waits { return true }
+        if !l.walk.hearing.strict { l.walk.hearing.most = l.chunk }
+        let got = l.commits.heard(l.unheard(0))
+        if got == UNREAD { l.broken = true; return false }
+        return got != DOUBTED
+    }
     if (try l.commits.clear_doubts(list)) is .Err(e) { l.refusal = .Some(e); l.broken = true; return false }
     let (asked, waited) = l.commits.doubts()
-    l.asks = std.num.max(l.asks, next_question(std.perf.now_ns() - l.since, waited, l.used + list.len(), asked))
+    l.asks = std.num.max(l.asks, next_question(std.perf.now_ns() - l.since, waited, l.messages() + list.len(), asked))
     true
 }
 
+/// The commit that is number `i` of those that somebody still has to hear.
+@inline
+priv fn Newest.unheard(l: Newest, i: u64) -> u32 { if l.walk.hearing.on { l.walk.hearing.asked[l.walk.hearing.at + i] } else { l.walk.out[l.used + i] } }
+
+/// How many messages have had a say so far.
+@inline
+priv fn Newest.messages(l: Newest) -> u64 { if l.walk.hearing.on { l.walk.hearing.at } else { l.used } }
+
 /// Whether the next commit is one for git to judge, and there are others still to compare. They may be all that is wanted.
-priv fn Newest.is_early_to_ask(l: Newest) -> bool { l.queue.len() > l.front.at && l.used < l.walk.out.len() && l.commits.heard(l.walk.out[l.used]) == DOUBTED }
+priv fn Newest.is_early_to_ask(l: Newest) -> bool { l.queue.len() > l.front.at && (if l.walk.hearing.on { l.walk.is_waiting() } else { l.used < l.walk.out.len() }) && l.commits.heard(l.unheard(0)) == DOUBTED }
 
 /// What git takes to read a message, in nanoseconds.
 priv const GIT_READS: u64 = 12_000
@@ -628,9 +656,10 @@ priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stak
 /// graph does not say.
 priv fn Newest.way_to_the_end(l: Newest, commits: u64) -> u64 {
     let own = l.commits.own(l.walk)
-    let all = if l.walked { l.walk.out.len() } else if own > 0 { own } else { commits }
-    let left = all - std.num.min(l.used, all)
-    left * MESSAGE + left * (l.queue.len() + 1) / (l.used + 8) * EACH
+    let (used, there) = if l.walk.hearing.on { (l.walk.hearing.at, if l.walk.hearing.over { l.walk.hearing.asked.len() } else { 0 }) } else { (l.used, if l.walked { l.walk.out.len() } else { 0 }) }
+    let all = if there > 0 || l.walked { there } else if own > 0 { own } else { commits }
+    let left = all - std.num.min(used, all)
+    left * MESSAGE + left * (l.queue.len() + 1) / (used + 8) * EACH
 }
 
 /// How much has been unpacked that another way would not have to.
@@ -1112,10 +1141,13 @@ priv fn Newest.edge_first(
     l.commits.show_edge(mut l.walk, given, end, end, stops, q, question, place, st, mut finder, mut shower, mut r, mut sink, mut watch)?
 }
 
-/// Goes on with the walk until it is two commits past the last one that is settled, as a graph needs them. False if that does not work.
-priv fn Newest.looks_beyond(mut l: Newest, skip: i64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
+/// How many of the hits that stand in front are certain.
+priv fn Newest.sure_in_front(l: Newest) -> i64 { let n: i64 = 0; for i in l.told..l.front.at { if l.front.state[i] == HIT { n += 1 } }; n }
+
+/// Goes on with the walk until it is so many commits past the last one that is settled, as a graph needs them. False if that does not work.
+priv fn Newest.looks_beyond(mut l: Newest, skip: i64, more: u64) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
     if l.front.at == l.told { return true }
-    while l.places[l.front.at - 1].to_u64() + 2 >= l.walk.out.len() && !l.ended && !l.broken { l.walk_on(skip, .None) }
+    while l.places[l.front.at - 1].to_u64() + more >= l.walk.out.len() && !l.ended && !l.broken { l.walk_on(skip, .None) }
     l.fill(0, 0, skip, .None)
     !l.broken
 }
@@ -1138,7 +1170,7 @@ priv fn Newest.deliver(
         }
         finder.mind_rules(st, l.commits.files, place.repo)?
     }
-    if q.walk.draws && !l.looks_beyond(q.skip) { l.stuck = true; return false }
+    if q.walk.draws && !l.looks_beyond(q.skip, q.looks_ahead(l.found(finder, shower).to_i64() + l.sure_in_front())) { l.stuck = true; return false }
     let list: Vec<u32> = []
     let at: Vec<u64> = []
     let hard = false
@@ -1242,7 +1274,10 @@ priv fn Newest.show_list(
         shower = .Some(move s)
     } }
     if l.walk.knows_ways() { tell_ways(mut shower, l.walk, list, question.names) }
-    if q.walk.draws { if std.mem.replace(mut shower, .None) is .Some(s) { s.trail.follow(l.walk, list); shower = .Some(move s) } }
+    if q.walk.draws {
+        l.commits.hear_lines(mut l.walk, .None)?
+        if std.mem.replace(mut shower, .None) is .Some(s) { s.trail.follow(l.walk, list); shower = .Some(move s) }
+    }
     if l.ledger is .Some(_) { l.tell_entries(mut shower, question.refs, at)? }
     if l.options.children { if std.mem.replace(mut shower, .None) is .Some(s) { s.trail.name_kids(l.commits, l.walk, list); shower = .Some(move s) } }
     let batch = [i.to_u32() for i in 0..list.len()]

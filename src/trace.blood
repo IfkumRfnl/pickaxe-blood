@@ -595,7 +595,7 @@ priv fn Sheet.may_hit(s: Sheet) -> bool { s.rows.any { x => (x.known & (OLD_COUN
 struct TraceOrder { walk: Walk, used: u64, size: u64, more: bool }
 
 /// The next commit in that order that one of its children has told something, or `NONE`.
-priv fn Trace.next_told(mut t: Trace, mut w: TraceOrder, st: Store, o: WalkOptions) -> u32 needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+priv fn Trace.next_told(mut t: Trace, mut w: TraceOrder, st: Store, o: WalkOptions) -> u32 needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     while true {
         while w.used < w.walk.out.len() {
             let c = w.walk.out[w.used]

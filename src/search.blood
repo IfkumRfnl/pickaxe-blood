@@ -545,6 +545,9 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let points: Vec<(u32, bool)> = []
     for i in 0..direct.len() { let c = h.commits.find(waypoints, i * 20); if c != NONE { points.push((c, direct[i])) } }
     let (ranks, authors) = h.numbers_for(mut walk, st, place.config, workers)?
+    // What the messages say of each commit, where the walk has to know.
+    let said: Vec<u8> = []
+    let counts = q.skip > 0 || (q.reverse && q.max_count >= 0) || walk.edge
     // One that speaks for a few commits only gets the others from a process that does nothing else.
     let writes = store.writes(st, h.len(), if known.slight { 0 } else { index.have.commits })
     sink.owes = !writes
@@ -556,18 +559,22 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let covers = (0u64, 0u64, 0u64)
     let rim: Option<Rim> = .None
     if limits.is_empty() {
-        let (list, w) = walk_commits(h, tips, read, walk, [], ranks, authors, points)
+        // Where the messages have a say in a graph, the row of a hit can wait until there is one.
+        let (drawn, later) = (walk.hears && walk.draws, !walk.first_parent && !counts)
+        let (list, w) = if drawn && later { walk_unheard(h, tips, read, walk, ranks, authors, points) } else if drawn && sieve is .Some(s) { walk_and_hear(h, st, s, tips, read, walk, [], ranks, authors, points, mut said, workers)? } else { walk_commits(h, tips, read, walk, [], ranks, authors, points) }
+        if drawn && !later { sieve = .None; watch.lap("messages") }
         trail.take_all(h, w, list, [])?
         if walk.children { trail.kids = std.mem.replace(mut w.sides.kids, Kids.new()) }
         looked = move list
-        if w.sided { flags = if walk.edge { w.flags.clone() } else { std.mem.take(mut w.flags) } }
-        sources = std.mem.take(mut w.sources)
-        if walk.edge { w.out = looked.clone(); rim = .Some(Rim.new(move w, tips, read, [])) }
+        if w.sided { flags = if walk.edge || drawn { w.flags.clone() } else { std.mem.take(mut w.flags) } }
+        sources = if drawn { w.sources.clone() } else { std.mem.take(mut w.sources) }
+        if walk.edge { w.out = looked.clone(); rim = .Some(Rim.new(move w, tips, read, [], move said)) }
+        else if drawn && later { if sieve is .Some(s) { trail.listener = .Some(Listener.new(move w, s.clone(), std.mem.take(mut ranks), std.mem.take(mut authors))) } }
     } else {
         // Which commits are looked at depends on the files of those passed on the way. A walk without
         // limits passes nearly all of them. But where dates run backwards, git may stop later when
         // there are limits, so this goes on until a walk stays among the commits that are known.
-        let (_, wide) = walk_commits(h, tips, read, walk, [], ranks, authors, points)
+        let (_, wide) = walk_commits(h, tips, read, WalkOptions { hears: false, ..walk }, [], ranks, authors, points)
         let passes = in_order(wide.asked, h.len())
         st.is_heard()?
         index.rest(mut h, mut records, workers)?
@@ -588,18 +595,19 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
             covers = history_of_paths(h)
             let sums = path_sums(h, passes, edges, inside)
             st.is_heard()?
-            let (list, w) = walk_commits(h, tips, read, walk, sums, ranks, authors, points)
+            let (list, w) = if walk.hears && sieve is .Some(s) { walk_and_hear(h, st, s, tips, read, walk, sums, ranks, authors, points, mut said, workers)? } else { walk_commits(h, tips, read, walk, sums, ranks, authors, points) }
             let more = false
             let within: Vec<bool> = Vec.filled(h.len(), false)
             for c in passes { within[c.to_u64()] = true }
             for c in w.asked { if !within[c.to_u64()] { passes.push(c); more = true } }
             if more { passes = in_order(passes, h.len()); continue }
+            if walk.hears { sieve = .None }
             trail.take_all(h, w, list, sums)?
             if walk.children { trail.kids = std.mem.replace(mut w.sides.kids, Kids.new()) }
             looked = move list
             if w.sided { flags = if walk.edge { w.flags.clone() } else { std.mem.take(mut w.flags) } }
             sources = std.mem.take(mut w.sources)
-            if walk.edge { w.out = looked.clone(); rim = .Some(Rim.new(move w, tips, read, move sums)) }
+            if walk.edge { w.out = looked.clone(); rim = .Some(Rim.new(move w, tips, read, move sums, std.mem.take(mut said))) }
             break
         }
     }
@@ -610,7 +618,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     // every commit looked at and otherwise only those shown.
     // The filter for messages comes before that. Without an index only what it leaves has to be searched. With one nearly everything is
     // known by the time the hits are, and there are fewer of those to ask about.
-    if sieve is .Some(s) { if (!writes && index.have.commits == 0) || q.skip > 0 || (q.reverse && q.max_count >= 0) || walk.edge {
+    if sieve is .Some(s) { if (!writes && index.have.commits == 0) || counts {
         looked = s.choose(st, h, looked, workers)?
         sieve = .None
         watch.lap("messages")
@@ -2301,8 +2309,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         }
         if q.walk.draws {
             let text = std.bytes.Bytes.new()
-            let row = s.trail.row_of[k]
-            s.trail.drawing.reach(s.trail.rows, row.to_u64(), if q.max_count < 0 || q.walk.edge { -1 } else { q.max_count - s.shown })
+            s.trail.reach(st, h, k, if q.max_count < 0 || q.walk.edge { -1 } else { q.max_count - s.shown })?
             let first = s.shown == 1
             let cut = try { s.printer.bare(s.format, one, s.people, mut text)? } catch { NeedsGit { why } => fail Handoff { why } }
             let signature: [u8] = nobody
