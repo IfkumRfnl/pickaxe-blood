@@ -46,10 +46,11 @@ pub fn git_command(dir: str, args: [str], vars: Option<Vec<str>>) -> std.sys.Com
 }
 
 /// For a program whose streams are all ours. In a group of its own, which on Windows ends with it, and with it whatever it has started. But gpg
-/// leaves a service behind that keeps the keys, and where that is gone the next one waits for it for seconds.
+/// leaves a service behind that keeps the keys, and where that is gone the next one waits for it for seconds. And it needs no console there:
+/// one that nobody sees would be made for it, in 7 ms, and git takes care itself that what it starts opens none.
 pub fn all_piped() -> std.sys.SpawnOptions {
     let options = std.sys.SpawnOptions.piped()
-    if std.os.target() is .Windows { options.own_group = false }
+    if std.os.target() is .Windows { options.own_group = false; options.detached = true }
     options
 }
 
