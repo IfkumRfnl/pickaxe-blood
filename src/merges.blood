@@ -83,12 +83,7 @@ pub fn Painter.paint_merge(mut p: Painter, mut r: Reader, st: Store, limits: Pat
                 let s = sheet_of_trees(mut r, st, two, limits) catch { Handoff { why } => fail NeedsGit { why } }
                 if p.shape.all {
                     // All files are shown, but only against a parent that has a hit among them.
-                    let twin = s.clone()
-                    p.shape.all = false
-                    let some = p.paint_whole(mut r, st, mut twin)
-                    p.shape.all = true
-                    if !some.why.is_empty() { fail NeedsGit { why: some.why.clone() } }
-                    if some.files == 0 { continue }
+                    if !(p.has_hit(mut r, st, mut s) catch { Handoff { why } => fail NeedsGit { why } }) { continue }
                 }
                 let got = p.paint_whole(mut r, st, mut s)
                 if !got.why.is_empty() { fail NeedsGit { why: got.why.clone() } }
@@ -126,11 +121,17 @@ pub fn Finder.settle_these(mut f: Finder, h: History, st: Store, q: Query, place
     // Where attributes are missing on the disk it matters whether there are submodules, and a hit may have a folder that nobody has opened.
     let lacks = f.lacks_rules(place.repo)
     if list.len() == 0 || (lacks && st.has_folded()) { return }
+    let before = f.looked()
     f.settle(h, st, q, place, limits, batch, list, false, mut known, workers)?
+    f.unpacked += f.looked() - before
+    f.taken += list.len()
     if lacks && st.has_folded() { for i in list { known[i] = OPEN }; return }
     // Whoever prints a hit has to know that nobody has counted what is in its files.
     for i in list { if known[i] == HIT || known[i] == MISS { f.known.note(h.commits.id(batch[i].to_u64()), known[i]) } else { known[i] = OPEN } }
 }
+
+/// How much those who compare commits from the packs have unpacked so far.
+priv fn Finder.looked(f: Finder) -> u64 { let sum: u64 = 0; for x in f.lookers { sum += x.judge.reader.work }; sum }
 
 /// `list`: the places in `batch`.
 priv fn Finder.settle(mut f: Finder, h: History, st: Store, q: Query, place: Place, limits: PathSpec, batch: [u32], list: [u64], blank: bool, mut known: Vec<u8>, workers: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {

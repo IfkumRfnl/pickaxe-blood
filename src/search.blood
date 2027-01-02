@@ -845,8 +845,18 @@ struct Finder {
     sieve: Option<Sieve>
     /// It is asked about the hits alone, and not about all commits before they are searched.
     late: bool
+    /// Nobody has asked it yet about the batch at hand.
+    sifts: bool
+    /// How many commits it has been asked about before they were searched, and how many of them it wants.
+    offered: u64
+    passed: u64
+    /// So many hits of the batch at hand are wanted, if that is known and no more than that has to be searched. 0 otherwise.
+    wanted: u64
     /// For merges that are compared with several parents: one for each core.
     lookers: Vec<Looker>
+    /// How many commits have been compared from the packs instead of the index, and how much was unpacked for them.
+    taken: u64
+    unpacked: u64
 }
 
 /// `dir` is where the index is, or empty. `keeps`: write down what is found out, for the index.
@@ -868,7 +878,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
-        whole_records: Records.new(), keep: 0, pending: [], unkept: [], asked: [], reach: [], later: [], steady: false, covers: (0, 0, 0), last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, late: false, lookers: [],
+        whole_records: Records.new(), keep: 0, pending: [], unkept: [], asked: [], reach: [], later: [], steady: false, covers: (0, 0, 0), last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, late: false, sifts: false, offered: 0, passed: 0, wanted: 0, lookers: [], taken: 0, unpacked: 0,
         writer: Writer.new(dir, if keeps { part_file(dir, false) } else { "" }, sizes),
     }
 }
@@ -954,7 +964,7 @@ priv fn Finder.go(
         if at != early && cut == end { size *= 4 }
         // When the last hit that is wanted seems far away, or all are wanted, the rest of the index is read in one go.
         if f.pending.len() > 0 && at > first * 4 && !(q.max_count >= 0 && at / (f.sure + 1) < commits.len() / 2 / std.num.max(q.max_count.to_u64(), 1)) {
-            if f.sieve is .Some(_) && !f.late { f.late = f.hears_longer(commits.len() - at) }
+            if f.sieve is .Some(_) && !f.late { f.late = f.hears_longer(h, st, commits.len() - at) }
             // A filter for messages may leave a few far apart, and whoever reads the first five wants no more.
             if f.late || f.sieve is .None || has_plenty(shower) { size = commits.len() }
         }
@@ -1134,6 +1144,8 @@ pub fn Finder.show_some(
     if sifts && !f.late && f.pending.len() > 0 && !all.any({ c => h.done.byte(c.to_u64()) == 0 }) {
         if std.mem.replace(mut f.sieve, .None) is .Some(s) { heard = s.choose(st, h, all, workers)?; f.sieve = .Some(move s) }
         sifts = false
+        f.offered += all.len()
+        f.passed += heard.len()
         if heard.len() == 0 { return false }
         // Nobody needs what is in the index for the others.
         if heard.len() < all.len() / 2 { f.last = false }
@@ -1150,6 +1162,8 @@ pub fn Finder.show_some(
     let some: Vec<u32> = []
     for i in 0..batch.len() { if known[i] == OPEN { some.push(batch[i]) } }
     f.doubtful.clear()
+    f.sifts = sifts
+    f.wanted = if q.max_count < 0 || q.reverse || sifts || q.by_letter || q.shape.picks() || !q.git_does.is_empty() { 0 } else { std.num.max(q.max_count - (if shower is .Some(s) { s.shown } else { hits.len().to_i64() }), 0).to_u64() }
     let found: Vec<u32> = []
     if some.len() > 0 { found = f.batch(mut h, mut index, st, q, place, limits, some, workers, mut watch)? }
     if some.len() < batch.len() {
@@ -1372,6 +1386,9 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
     f.case.silent = Set.new()
     let touched: Vec<bool> = []
     let got = Texts.All
+    let crowded: Vec<(u64, u64)> = []
+    let verdicts: Vec<Verdict> = []
+    let enough = false
     if f.converts {
         touched = f.case.with_converted(h, these, st.sizes.many, workers)
         // Without a single hit only these commits can be one, and those that git may say something about.
@@ -1379,14 +1396,25 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
             for c in batch { if touched[c.to_u64()] || !f.case.options.is_easy(h, c.to_u64()) { few.push(c) } }
             batch = few
         }
-        let wanted = f.case.wanted_texts(h, batch, touched)
-        if f.case.options.attrs is .Some(a) { got = f.case.converted.fetch(h, a, place, wanted, f.writer.dir, st.sizes.texts) }
-        f.case.has_texts = got != .None
-        f.case.find_silent(h, wanted)
-        watch.lap("converted files")
+        // A program that converts a file takes longer than all the rest, and git runs none for what comes after the last hit that is wanted.
+        let front: u64 = 0
+        while front < batch.len() && !touched[batch[front].to_u64()] { front += 1 }
+        if f.wanted > 0 && front >= f.wanted && front < batch.len() && !f.case.options.loose && !f.case.options.harder {
+            verdicts = judge_all(h, st, f.case, batch[0..front], workers, .None, mut crowded)?
+            let sure: u64 = 0
+            for v in verdicts { if v == .Yes { sure += 1 } }
+            enough = sure >= f.wanted
+            if enough { batch = batch[0..front] } else { crowded.clear() }
+        }
+        if !enough {
+            let wanted = f.case.wanted_texts(h, batch, touched)
+            if f.case.options.attrs is .Some(a) { got = f.case.converted.fetch(h, a, place, wanted, f.writer.dir, st.sizes.texts) }
+            f.case.has_texts = got != .None
+            f.case.find_silent(h, wanted)
+            watch.lap("converted files")
+        }
     }
-    let crowded: Vec<(u64, u64)> = []
-    let verdicts = judge_all(h, st, f.case, batch, workers, mut crowded)?
+    if !enough { verdicts = if f.sifts && f.sieve is .Some(s) { judge_all(h, st, f.case, batch, workers, .Some(s), mut crowded)? } else { judge_all(h, st, f.case, batch, workers, .None, mut crowded)? } }
     if f.case.options.harder { f.look_harder(h, st, q, place, limits, batch, mut verdicts, mut crowded)? }
     for m in crowded { f.crowded.push((batch[m.0], m.1)) }
     let hits: Vec<u32> = []
@@ -1405,30 +1433,37 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
 /// What it takes to compare a commit from the packs, in bytes unpacked.
 priv fn Finder.each(f: Finder, h: History, st: Store) -> u64 {
     let each = std.num.max(st.packed() / std.num.max(h.len(), 1) * UNPACKED, st.sizes.each)
-    // What the first look has met says more about those that are asked for.
-    if f.known.settled >= 4 { std.num.clamp(f.known.spent / f.known.settled, st.sizes.each, each) } else { each }
+    // What the first look has met says more about those that are asked for, and what has been compared that way in this search says most.
+    let looked = if f.known.settled >= 4 { std.num.clamp(f.known.spent / f.known.settled, st.sizes.each, each) } else { each }
+    (f.unpacked + looked * 4) / (f.taken + 4)
 }
 
-/// Whether it takes longer to read the messages of the commits that are left than to search all that the index has and to read those of the hits
-/// alone. All of them are judged then, and where most have the text that is what takes longest, so this is for one that is not that common.
-priv fn Finder.hears_longer(f: Finder, left: u64) -> bool {
+/// Whether it takes longer to read the messages of the commits that are left, and then what the index has for those that count, than to search all
+/// that the index has and to read the messages of the hits alone. Each version builds on older ones, so a few hundred commits need most blocks
+/// already, but hardly ever more than three in four. How many a filter lets through the first batches have shown. `left`: how many are left.
+priv fn Finder.hears_longer(f: Finder, h: History, st: Store, left: u64) -> bool {
     let .Some(w) = f.known.weight else { return false }
-    if w.part > 90 { return false }
-    let price: u64 = 0
-    for b in f.pending { price += if b.1.len == 0 { b.1.text.to_u64() * AGAIN } else { b.1.text.to_u64() / QUICKER } }
-    left * HEARD > price
+    let all: u64 = 0
+    for b in f.pending { all += if b.1.len == 0 { b.1.text.to_u64() * AGAIN * QUICKER } else { b.1.text.to_u64() } }
+    let chosen = left * f.passed / std.num.max(f.offered, 1)
+    let heard = left * HEARD + std.num.min(all / 4 * 3, chosen * f.each(h, st) * QUICKER)
+    // Where a text is common, many commits have it in a file that they change, and of those `-G` needs the message before it compares anything.
+    let hits = left * w.part / 100 / (if f.case.options.lines { 1 } else { 4 })
+    heard > all + left * TALLIED + hits * HEARD
 }
 
-/// A message on its own, in the same unit, and a byte of a text that is too large for the index to keep.
-const HEARD: u64 = 4_000
+/// A message on its own, in bytes of text from the index; to count what a commit has; and a byte of a text that is too large for the index to keep.
+const HEARD: u64 = 8_000
+const TALLIED: u64 = 1_600
 const AGAIN: u64 = 2
 
 /// Whether the blocks that these commits need take longer to read than the commits to compare. For a common word and the commits of one author
 /// that is most of the index, for some megabytes of files.
 priv fn Finder.reads_more_than(f: Finder, h: History, st: Store, batch: [u32], chosen: bool) -> bool {
     // Commits that a filter has chosen are few, and hardly any two of them have a block in common. Of the first ones in a row many a block is read
-    // again for what comes next, and a hit among them is counted from it when it is printed.
-    let price = batch.len() * f.each(h, st) * (if chosen { QUICKER } else { 5 })
+    // again for what comes next, and a hit among them is counted from it when it is printed. But batch after batch they come to need the same
+    // blocks. So once the packs have cost as much as those do, that was enough.
+    let price = (f.unpacked + batch.len() * f.each(h, st)) * (if chosen { QUICKER } else { 5 })
     let all: u64 = 0
     for b in f.pending { all += b.1.text.to_u64() }
     if all <= price { return false }

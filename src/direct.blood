@@ -104,8 +104,9 @@ priv fn LazyCommits.so_far(mut c: LazyCommits, w: Walk, count: u64, before: u64,
 /// `.None`. The same when all before it have `most` together, so that what they cost is known before the rest is begun. What is known of a commit is not searched again. A file that is in no pack has to be opened for that, which takes
 /// about as long as to search a small one, so no more than `few` of those are.
 priv fn heavy_one(mut r: Reader, st: Store, h: History, list: [u32], known: Known, much: u64, most: u64, mut few: u64) -> Option<(u64, u64)> needs { std.sys.Fs } {
-    // What a commit found is mostly what the one before it left.
-    let last: (u32, u64) = (NONE, 0)
+    // What a commit found is mostly what the one before it left, and commits that each bring a whole folder bring mostly the same files. One more
+    // than the weight of each, or 0.
+    let weights: Vec<u64> = Vec.filled(h.blobs.len(), 0)
     let all: u64 = 0
     for i in 0..list.len() {
         if known.of(h.commits.id(i)) != OPEN { continue }
@@ -115,14 +116,13 @@ priv fn heavy_one(mut r: Reader, st: Store, h: History, list: [u32], known: Know
             for side in 1u64..3 {
                 let file = nth(files, k * 3 + side)
                 if file == 0 || (file >> BLOB_BITS) == MODE_GITLINK { continue }
-                let b = file & BLOB_MASK
-                if b != last.0 {
-                    let id = h.blobs.id(b.to_u64())
+                let b = (file & BLOB_MASK).to_u64()
+                if weights[b] == 0 {
+                    let id = h.blobs.id(b)
                     if st.locate(id) == 0 { if few == 0 { continue }; few -= 1 }
-                    let weight = r.weigh(st, id)
-                    if side == 1 { last = (b, weight) }
-                    sum += weight
-                } else { sum += last.1 }
+                    weights[b] = r.weigh(st, id) + 1
+                }
+                sum += weights[b] - 1
             }
         }
         if sum >= much || (all > 0 && all + sum > most) { return .Some((i, sum)) }

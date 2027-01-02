@@ -626,8 +626,9 @@ priv fn settle_pairs(h: History, st: Store, k: Case, commits: [(u64, Tally)], wo
 }
 
 /// Judges many commits on all cores. Answers one verdict each, in order. `crowded` gets the commits
-/// with too many files for renames, and the limit that they needed.
-pub fn judge_all(h: History, st: Store, k: Case, commits: [u32], workers: u64, mut crowded: Vec<(u64, u64)>) -> Vec<Verdict> needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+/// with too many files for renames, and the limit that they needed. To compare a commit takes longer than to read its message, so those that
+/// `sieve` does not want are a miss without that.
+pub fn judge_all(h: History, st: Store, k: Case, commits: [u32], workers: u64, sieve: Option<view Sieve>, mut crowded: Vec<(u64, u64)>) -> Vec<Verdict> needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let out: Vec<Verdict> = Vec.filled(commits.len(), .No)
     // What the numbers settle, commit by commit; then the rest.
     let hard: Vec<(u64, Tally)> = []
@@ -651,6 +652,19 @@ pub fn judge_all(h: History, st: Store, k: Case, commits: [u32], workers: u64, m
             if v is .None || t.is_crowded(k.options) { hard.push((commits[i].to_u64(), t)); places.push(i) }
         }
     }
+    if sieve is .Some(s) { if hard.len() > 0 {
+        let wanted: Set<u32> = Set.new()
+        for c in s.choose(st, h, [x.0.to_u32() for x in hard], workers)? { wanted.insert(c) }
+        let n: u64 = 0
+        for i in 0..hard.len() {
+            if !wanted.contains(hard[i].0.to_u32()) { out[places[i]] = .No; continue }
+            hard[n] = hard[i]
+            places[n] = places[i]
+            n += 1
+        }
+        hard.truncate(n)
+        places.truncate(n)
+    } }
     if hard.len() == 0 { return out }
     let settled = settle_pairs(h, st, k, hard, workers)?
     let next = std.sync.Atomic.new(0u64)
