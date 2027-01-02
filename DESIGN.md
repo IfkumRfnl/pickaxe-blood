@@ -602,7 +602,19 @@ Ten random rows in each cell, on the machine of the benchmark. In rust, beside o
 - **People as the mailmap has them,** with what git does there: behind a line that it has changed it goes on one byte too far and may take the first lines of the message for a part of the header, and before 2.51 it stopped at the first person whom the mailmap leaves alone, so a committer counted by another name only if the author did.
 - **A sign for kelvin** is a `k` to a git that was built with the library of Perl, and none to others, when the case does not matter. Nobody can see from outside which one it is, so a line with such a letter is one that git is asked about.
 - **Messages are read while their commits are read.** Without a commit-graph each commit has to be unpacked anyway, and then the filter hears it on the spot. After a thousand of them, or after the first millisecond and a half where each hangs on a long chain of changes, all cores read those that lie behind this one in the pack, and hear them as well. With a graph they are read ahead, a few at first and then more and more. What every way to the answer has to read does not count when this one is weighed against the index.
-- **Where the filter leaves little to compare** the first look goes on to the end of the history: what that costs can be told from how many commits it has let through so far. With an index and all hits wanted, the hits are found first and their messages read afterwards, as there are fewer of those.
+- **Where the filter leaves little to compare** the first look goes on to the end of the history: what that costs can be told from how many commits it has let through so far.
+- **With an index and all hits wanted** the first look is a glance that goes on only while one hit comes after the other, as the index begins with the newest commits as well. For a rare text the hits are found first and their messages read afterwards, as there are fewer of those. For a common one it is the other way round: the filter hears all messages, and only what is left is compared.
+- **And what is left is mostly compared from the packs.** The commits of one author lie far apart, hardly two of them in one block of the index, so for 340 commits of 33,513 a third of it would have to be read, 437 MB, to compare 1,769 files. What both ways cost was measured for authors with 60 to 2,700 commits in five repositories, by making the program go each of them: a byte from the index takes 0.2 ns on four cores, and one that has to be unpacked from the packs 0.35 to 0.5. Where the index is read after all, it is for the blocks that these commits need, and not for all that is left, as it used to be for whatever came last in a search.
+- **The other way round where that is less:** if many commits pass, and the text is not in nearly all blocks, the rest of the index is searched in one go, and only the hits are heard.
+
+| All hits with a whole index | git | The version before (`b43f2f5`) | Now |
+|---|--:|--:|--:|
+| OpenCV, `-Sreturn --author='Roman Donchenko'`, 340 commits, 30 hits | 531 ms | 691 ms | 101 ms |
+| OpenCV, `-Sif --author='Alexander Alekhin'`, 2,724 commits | 3.3 s | 1.3 s | 0.32 s |
+| OpenCV, a word that is nowhere, `--author='Dmitry Kurtaev'` | 742 ms | 280 ms | 55 ms |
+| git, `-Gerror --author=Derrick` | 1.4 s | 1.0 s | 0.22 s |
+| Homebrew, `-Sif --author=MikeMcQuaid` | 516 ms | 192 ms | 79 ms |
+| a TypeScript project, `-Sif --author=Theo` | 12.9 s | 0.62 s | 0.38 s |
 
 **Patterns of Perl** (`-P`, `grep.patternType=perl`) are matched here as well, by the same tables (`src/perl.blood`). For a filter only yes or no counts, and then `a*?b` is `a*b`, and which alternative comes first is all the same. The parser is one of its own, as `\d`, `(?i)` and `{` mean something else there, and so is the step from the tree to the automaton: the one for glibc has glibc's oddities in it, `(^b){2}` and "bb" for one. What nobody here can know is which library that is, and how it was built:
 
