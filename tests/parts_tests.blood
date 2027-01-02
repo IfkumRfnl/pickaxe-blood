@@ -378,7 +378,9 @@ test "revisions: a file with the name of a branch may be meant as the branch" {
     let id = "0123456789012345678901234567890123456789"
     let refs = Refs { git_dir: "/nowhere", common_dir: "/nowhere", packed: std.bytes.of_str("$id refs/heads/na\u{ef}ve\n$id refs/tags/(x)\n$id refs/remotes/\u{e9}/HEAD\n"), mark: "", sorted: false, long: false, second_head: false, head: .None, tip: .None }
     provide { std.sys.MemFs } {
-        for w in ["na\u{ef}ve", "heads/na\u{ef}ve", "refs/heads/na\u{ef}ve", "(x)", "\u{e9}"] { assert refs.expand(w, true)? is .Some(_) }
+        assert refs.expand("(x)", true)? is .Some(_)
+        // Another disk may write these in another way, and then git is asked.
+        for w in ["na\u{ef}ve", "heads/na\u{ef}ve", "refs/heads/na\u{ef}ve", "\u{e9}"] { assert if std.os.linux() { refs.expand(w, true)? is .Some(_) } else { (try refs.expand(w, true)) is .Err(_) } }
         for w in ["(y)", "./na\u{ef}ve", "../(x)", "a b/(x)", "src/", ".gitignore", "HEAD:(y)", "(y)~1", "*.c"] { assert refs.expand(w, true)? is .None }
     }
 }
