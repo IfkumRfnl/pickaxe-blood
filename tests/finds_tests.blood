@@ -47,6 +47,14 @@ test "colours: a pattern takes the longest match that begins first" {
     assert in_colour(["-E", "--author=^A.n", "--author=b.b@"], b"Ann <bob@x> Ann", .Author) == "<Ann> <<bob@>x> Ann"
 }
 
+test "colours: what a pattern of Perl looks for around a match is not marked" {
+    assert in_colour(["-P", "--grep=fix(?=es)"], b"fix fixes", .Message) == "fix <fix>es" && in_colour(["-P", "--grep=(?<!pre)fix\\w*"], b"prefix fixes", .Message) == "prefix <fixes>"
+    assert in_colour(["-P", "--grep=^(?!Merge).*?b"], b"abab", .Message) == "<ab>ab" && in_colour(["-P", "--grep=^(?!Merge).*?b"], b"Merge b", .Message) == "Merge b"
+    assert in_colour(["-P", "--grep=(?<=a|bc)x(?!y)"], b"x ax bcx cx axy", .Message) == "x a<x> bc<x> cx axy"
+    // Behind a match nothing stands in front of the rest.
+    assert in_colour(["-P", "--grep=a|(?<!a)b"], b"abab", .Message) == "<a><b><a><b>" && in_colour(["-P", "--grep=a|(?<=a)b"], b"abab", .Message) == "<a>b<a>b"
+}
+
 test "colours: behind a match a line begins anew, but not for ^" {
     assert in_colour(["--grep=^f"], b"ffix", .Message) == "<f>fix" && in_colour(["--grep=x$"], b"xfix", .Message) == "xfi<x>"
     // Nobody remembers that a word has begun already.

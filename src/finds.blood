@@ -35,7 +35,6 @@ pub fn Wish.finds(w: Wish, syntax: Syntax, sure: bool, sizes: Sizes) -> Finds ne
         if syntax == .Fixed || !text.any({ c => is_special(c) }) { m.texts.push(MarkedText { field: p.0, text: move text }); continue }
         if syntax == .Perl {
             let pattern = try { PerlPattern.new(text, w.fold, perl_readings(), sizes.cells)? } catch { RegexError.Unsupported { .. } => fail Handoff { why: "a pattern of Perl that is not done here" } }
-            if pattern.looks_around() { fail Handoff { why: "the place of a pattern that looks around" } }
             m.patterns.push(MarkedPattern { field: p.0, pattern: move pattern })
             continue
         }
