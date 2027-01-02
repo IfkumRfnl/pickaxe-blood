@@ -126,7 +126,9 @@ priv fn PerlParser.item(mut x: PerlParser, nest: u64) -> u32 fails { RegexError 
         let look = x.looks()
         if look is .Some(_) { if x.inside { rx_refuse("something that looks around inside another")? }; x.inside = true }
         else if x.ahead(0) == '?' { if !x.flags()? { x.p.at += 1; return RX_NONE } }
+        x.course.enter()
         let body = x.alternatives(nest + 1)?
+        x.course.behind = before.behind
         if x.ahead(0) != ')' { rx_refuse("an unmatched (")? }
         x.p.at += 1
         x.fold = fold
