@@ -297,8 +297,8 @@ priv fn Newest.listen(mut l: Newest, crew: Option<view Crew>) -> bool needs { st
         // Where the walk may go on meanwhile it does.
         if !l.walk.hearing.strict { l.walk.hearing.most = some; return true }
     }
-    // Whoever wants all hits of a stretch wants all of its messages.
-    if all_there && l.wants_all { some = ready }
+    // Whoever wants all hits of a stretch wants all of its messages. Beside a graph it may be the whole history that is there.
+    if l.walked && l.wants_all { some = ready }
     // What has been read anyway is part of the question.
     if next == DOUBTED { while some < ready && l.commits.heard(l.unheard(some)) != UNHEARD { some += 1 } }
     let list = if waits { l.commits.to_hear(l.walk, some) } else { l.walk.out[l.used..l.used + std.num.min(ready, some)].to_vec() }
