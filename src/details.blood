@@ -41,7 +41,10 @@ pub struct Details {
 /// As the settings have them.
 pub fn Details.new(c: Config) -> Details fails { Handoff } {
     let d = Details { relative: c.flag("diff.relative", false)?, programs: c.keys.any { k => k == "diff.external" || (k.starts_with("diff.") && k.ends_with(".command")) } }
-    if c.get("diff.dirstat") is .Some(v) { if !d.read_dirs(v) { fail Handoff { why: "the setting diff.dirstat is unusual" } } }
+    // git goes through all values, one on top of the other, and speaks of every bad one.
+    for i in 0..c.keys.len() {
+        if c.keys[i] == "diff.dirstat" && !d.read_dirs(c.values[i]) { fail Handoff { why: "the setting diff.dirstat is unusual" } }
+    }
     d
 }
 

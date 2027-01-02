@@ -328,8 +328,9 @@ pub fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x: 
     let old_about = p.about(s.old_name(x), x.old_mode)?
     let new_about = if x.was_from != x.from || x.old_mode == 0 { p.about(s.name(x), x.new_mode)? } else if is_regular(x.new_mode) == is_regular(x.old_mode) { old_about.clone() } else { p.about(s.name(x), x.new_mode)? }
     if p.options.big is .Some(most) && (p.options.lines || p.shape.patch || p.shape.counts() || p.shape.more.dirs || p.shape.names_by_content()) {
-        if (is_regular(x.old_mode) && old_about.stored == AS_AUTO && (x.known & OLD_BINARY) == 0 && size_there(mut r, st, x.old_mode, x.old)? > most)
-            || (is_regular(x.new_mode) && new_about.stored == AS_AUTO && (x.known & NEW_BINARY) == 0 && size_there(mut r, st, x.new_mode, x.new)? > most) { fail NeedsGit { why: "a file from core.bigFileThreshold on" } }
+        // The target of a symbolic link counts as well, and only a submodule has no size.
+        if (x.old_mode != 0o160000 && old_about.stored == AS_AUTO && (x.known & OLD_BINARY) == 0 && size_there(mut r, st, x.old_mode, x.old)? > most)
+            || (x.new_mode != 0o160000 && new_about.stored == AS_AUTO && (x.known & NEW_BINARY) == 0 && size_there(mut r, st, x.new_mode, x.new)? > most) { fail NeedsGit { why: "a file from core.bigFileThreshold on" } }
     }
     if old_about.kind == AS_CONVERTED || new_about.kind == AS_CONVERTED { p.paint_converted(mut r, st, s, x, old_about, new_about, mut out)?; return }
     if !p.shape.takes(x.state) { return }
