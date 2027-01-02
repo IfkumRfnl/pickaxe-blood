@@ -16,7 +16,7 @@ pub const FAULT_COUNT: u32 = 4
 pub const FAULT_NONE: u32 = 8
 /// `(?=j)[i-k]?j` is not found in "j": it takes the first character that has to come for the one in front of the last.
 pub const FAULT_AHEAD: u32 = 16
-/// `(\d+;7*)|9` is not found in "89": where the first alternative has failed, the next one is not tried again before the end of the digits.
+/// `(\d+;7*)|9` is not found in "89": where that has failed, nothing is tried again before the end of the digits.
 pub const FAULT_SKIP: u32 = 32
 /// What is not known for certain may have all of them.
 pub const ALL_FAULTS: u32 = 63
@@ -138,11 +138,12 @@ struct PerlCourse {
     looked: bool = false
     /// Something stands in front of this place that is no `\b` and does not look around.
     begun: bool = false
-    /// Something that takes a character does.
+    /// Something that takes a character does, in this group, or in front of it.
     moved: bool = false
+    behind: bool = false
     /// How many single characters repeat without a limit, a few times, or up to a few times.
     runs: u32 = 0
-    /// How many of the first kind with nothing in front of them.
+    /// How many of the first kind with nothing in front of them in their group.
     heads: u32 = 0
     counts: u32 = 0
     nones: u32 = 0
@@ -176,7 +177,7 @@ fn PerlCourse.repeat(mut c: PerlCourse, low: i64, high: i64) {
     if high == -1 && !c.looked {
         if c.choice { c.risks |= FAULT_CHOICE }
         if c.choice || c.repeats { c.risks |= FAULT_RANGE }
-        if c.choice && !c.moved { c.risks |= FAULT_SKIP }
+        if !c.moved && (c.choice || c.behind) { c.risks |= FAULT_SKIP }
         if !c.moved { c.heads += 1 }
         c.runs += 1
     }
@@ -184,6 +185,12 @@ fn PerlCourse.repeat(mut c: PerlCourse, low: i64, high: i64) {
     if low > 1 { if open { c.risks |= FAULT_COUNT }; c.counts += 1 }
     if low == 0 && high > 1 { if open { c.risks |= FAULT_NONE }; c.nones += 1 }
     c.pass(low)
+}
+
+/// At the beginning of a group.
+fn PerlCourse.enter(mut c: PerlCourse) {
+    c.behind = c.behind || c.moved
+    c.moved = false
 }
 
 fn PerlCourse.repeat_group(mut c: PerlCourse, low: i64, high: i64, before: PerlCourse) {

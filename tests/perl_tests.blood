@@ -154,7 +154,7 @@ test "perl: patterns that lose a match in the machine code of some versions" {
     // And what has to come at the very beginning is taken for the first character of a match.
     for p in ["(?=b)", "\\b(?=b)b", "(?<!a)(?!b)(?=c).", "a|(?=b)[bc]", "((?=b).)c", "(?i)(?=.*b)"] { assert perl_risks(p)? == FAULT_AHEAD }
     for p in ["^(?=b).", "a(?=b)", "(?!b).", "(?<=a)b", "\\d(?=b)", "(a)(?=b)"] { assert perl_risks(p)? == 0 }
-    assert perl_risks("(\\w+ x)|b")? & FAULT_SKIP != 0 && perl_risks("a|^\\d+")? & FAULT_SKIP != 0 && perl_risks("a\\w+|b")? & FAULT_SKIP == 0 && perl_risks("\\w+ (a|b)")? == 0
+    assert perl_risks("(\\w+ x)|b")? & FAULT_SKIP != 0 && perl_risks("a|^\\d+")? & FAULT_SKIP != 0 && perl_risks("a(\\w+ )x")? & FAULT_SKIP != 0 && perl_risks("a\\w+|b")? & FAULT_SKIP == 0 && perl_risks("(a\\w+ )b")? == 0 && perl_risks("\\w+ (a|b)")? == 0
     // And most patterns run no risk.
     for p in ["^(?!Merge|Revert).*fix", "fix(?=a|b)", "a(?=b?c+).+", "fix", "\\bfix(es|ed)?\\b", "fix.*crash", "^(feat|fix)!?: x", "#\\d+", "#\\d{4}", "^\\S+$", "(a|b)x{1}", "\\w{2}"] { assert perl_risks(p)? == 0 }
 }

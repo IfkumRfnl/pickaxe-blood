@@ -383,7 +383,7 @@ static void sample(const Part *p)
 	}
 }
 
-/* `(\d+;7*)|9`: a group at the beginning that begins with a repetition. */
+/* `(\d+;7*)|9`: a group that begins with a repetition. */
 static Part *head_group(Part *p)
 {
 	Part *g = part(GROUP, rnd(2) ? "(" : "(?:"), *q = part(ROW, "");
@@ -391,7 +391,7 @@ static Part *head_group(Part *p)
 	q->kid[q->kids++] = kind(1, 5);
 	if (rnd(4)) q->kid[q->kids++] = part(TEXT, rnd(2) ? ONE(between) : ONE(words));
 	if (rnd(2)) q->kid[q->kids++] = kind(1, 15);
-	insert(p, 0, g);
+	insert(p, rnd(2) ? 0 : rnd(p->kids + 1), g);
 	return p;
 }
 
