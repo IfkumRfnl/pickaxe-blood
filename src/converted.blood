@@ -194,7 +194,7 @@ pub fn Sheet.take_texts(mut s: Sheet, k: Case, h: History, list: [u8]) {
     let n: u64 = 0
     for i in 0..list.len() / 12 {
         let path = nth(list, i * 3)
-        if k.options.inside[path.to_u64()] == 0 { continue }
+        if !is_inside(k.options.inside, path, nth(list, i * 3 + 1), nth(list, i * 3 + 2)) { continue }
         n += 1
         if attrs.of(path) != AS_CONVERTED { continue }
         let x = s.rows[n - 1]

@@ -714,10 +714,9 @@ pub fn Trail.reach(mut t: Trail, st: Store, h: History, c: u64, left: i64) needs
     t.drawing.reach(t.rows, t.row_of[c].to_u64(), left)
 }
 
-/// Whether a commit has a diff of its own, which a merge has not, unless only its first parent counts or it is shown with a single one.
-pub fn Trail.has_diff(t: Trail, h: History, c: u32, first_parent: bool) -> bool {
-    if t.idle.contains(c) { return false }
-    first_parent || (if t.heirs.get_view(c) is .Some(list) { list.len() } else { h.parent_count(c.to_u64()) }) < 2
+/// Whether a commit has a diff of its own, see `WalkOptions.compares`: what counts are the parents that it is shown with.
+pub fn Trail.has_diff(t: Trail, h: History, c: u32, o: WalkOptions) -> bool {
+    !t.idle.contains(c) && o.compares(if t.heirs.get_view(c) is .Some(list) { list.len() } else { h.parent_count(c.to_u64()) })
 }
 
 /// Puts what `Printer.bare` and `Painted.print` have written beside the lines of the graph. `cut`: where the message

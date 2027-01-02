@@ -223,6 +223,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
         Style.new(PrettyConfig {
             pretty: config.text("format.pretty"), date: config.text("log.date"), decorate: config.text("log.decorate"),
             abbrev_commit: config.flag("log.abbrevcommit", false)?, mailmap: config.flag("log.mailmap", true)?, signatures: config.flag("log.showsignature", false)?, own_formats: own, colours: Colours.read(config)?,
+            rules: RefRules.new(config),
         })?
     } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" }, Handoff { why } => fail Handoff { why } }
     let shape = Shape.new(config)?
@@ -302,6 +303,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
             code = run_search(q, move question, style, place, st, names, from, store, files, mut r, mut sink, move known, mut shows)?
         }
         if unread is .Some(s) { s.have_read(st)? }
+        if scribe != .Keeper { refuse_complaints(q, style, place, st, mut r)? }
         .Ok(code)
     } catch { e => .Err(e) }
     let over = match answer { .Ok(_) => true, .Err(e) => e.why == HALTED }

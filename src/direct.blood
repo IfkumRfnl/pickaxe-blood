@@ -458,7 +458,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             if o.edge { given.push((used - 1).to_u32()) }
             if o.kin { commits.compare_heirs([c])? }
             // With these options git shows some that change nothing.
-            if (o.merges || parents < 2) && (!(o.kin || o.sparse) || commits.has_files(c)) { list.push(c); places.push(used - 1); ranks.push(counted - 1) }
+            if o.compares(parents) && (!(o.kin || o.sparse) || commits.has_files(c)) { list.push(c); places.push(used - 1); ranks.push(counted - 1) }
         }
         if q.max_count == 0 && q.git_does.is_empty() { return .Some(0) }
         if o.edge && q.reverse && !sink.closed { let (end, stops) = end_backwards(q, given, walk.out.len()); commits.show_edge(mut walk, given, end, end, stops, q, question, place, st, mut finder, mut shower, mut r, mut sink, mut watch)? }

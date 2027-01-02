@@ -212,7 +212,7 @@ priv fn walk_trees(
                     let yes = limits.matches(w.path, false)
                     let link = (use_a && ea.mode == MODE_GITLINK) || (use_b && eb.mode == MODE_GITLINK)
                     if link && limits.matches(w.path, true) != yes { fail Handoff { why: SLASH_AFTER_LINK } }
-                    if !yes { continue }
+                    if !yes || (link && limits.leaves_out(w.path, if use_a { ea.mode << BLOB_BITS } else { 0 }, if use_b { eb.mode << BLOB_BITS } else { 0 })) { continue }
                 }
                 if (out.pairs.len() - first) / 3 >= cap { out.pairs.truncate(first); return false }
                 let was: u32 = if use_a { out.file(x, ea)? } else { 0 }

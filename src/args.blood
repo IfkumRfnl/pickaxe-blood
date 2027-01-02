@@ -94,6 +94,8 @@ pub struct Query {
     drawing: DrawingAsked = DrawingAsked {}
     /// `--line-prefix`
     margin: str = ""
+    /// Which refs stand beside a commit, and count for `--simplify-by-decoration`.
+    labels: RefRules = RefRules {}
     /// `-g`: the entries of reflogs, and not a history.
     logs: bool = false
     /// Only what stands behind the last `-g` names a reflog. git goes by nothing that came before it.
@@ -226,7 +228,8 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     // Whether git could leave out some of the hits if it is to print them.
     let drops = false
     let now = Stance {}
-    let merges = MergeWords {}
+    let merges = MergeWords { usual: q.shape.usual_merges.clone() }
+    q.walk.rootless = q.shape.rootless
     let (picks, marks) = (false, false)
     // After `--end-of-options`.
     let names_only = false
@@ -276,6 +279,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
         else if q.names_refs(args, mut i, mut now)? {}
         // No git prints beside this one then.
         else if long_value(args, mut i, "--line-prefix")? is .Some(v) { q.margin = v }
+        else if a == "--root" { choosing = false; q.walk.rootless = false }
         else if a == "--left-only" { q.walk.left_only = true }
         else if a == "--right-only" { q.walk.right_only = true }
         else if a == "--cherry-pick" { picks = true }
@@ -329,7 +333,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
             choosing = false
             // `--date` and the filters may have their value in the next argument.
             let one = a.clone()
-            if a == "--date" || a == "--author" || a == "--committer" || a == "--grep" || a == "--grep-reflog" || a == "--diff-filter" || a == "--word-diff-regex" {
+            if a == "--date" || a == "--author" || a == "--committer" || a == "--grep" || a == "--grep-reflog" || a == "--diff-filter" || a == "--word-diff-regex" || a == "--decorate-refs" || a == "--decorate-refs-exclude" {
                 i += 1
                 if i >= args.len() || args[i].starts_with("-") { fail Handoff { why: "$a needs a value" } }
                 one = "$a=${args[i]}"
@@ -359,6 +363,9 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     if q.walk.left_only && q.walk.right_only || picks && marks { fail Handoff { why: "two options about sides that git does not take together" } }
     q.cherry = picks || marks
     style.pluses = marks
+    style.settle()
+    q.labels = style.rules.clone()
+    q.labels.refuse_odd()?
     q.walk.sources = style.asks_source()
     q.walk.backwards = q.reverse
     q.walk.skips = q.skip > 0
@@ -392,6 +399,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     if q.pickaxe_regex && q.look == .Lines { fail Handoff { why: "-G and --pickaxe-regex are both given" } }
     if q.logs { q.refuse_beside_logs(style)? }
     q.settle_lines()?
+    if q.walk.rootless && (q.lines.len() > 0 || q.follow is .Some(true) || q.shape.more.says) { fail Handoff { why: "log.showRoot is off, and -L, --follow or --exit-code" } }
     if q.lines.len() > 0 && style.checks_signatures() { fail Handoff { why: "-L together with a signature" } }
     q
 }

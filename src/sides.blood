@@ -386,7 +386,7 @@ pub fn LazyCommits.edge_to_compare(s: LazyCommits, w: Walk, o: WalkOptions) -> V
     let out: Vec<u32> = []
     for c0 in w.sides.tail {
         let c = c0.to_u64()
-        if w.only[c] != NONE || (s.parent_count(c) > 1 && !o.merges) || (s.has_limits() && s.parent_count(c) == 1 && !o.ties && s.same(c, 0)) { continue }
+        if w.only[c] != NONE || !o.compares(s.parent_count(c)) || (s.has_limits() && s.parent_count(c) == 1 && !o.ties && s.same(c, 0)) { continue }
         out.push(c0)
     }
     out
@@ -445,7 +445,7 @@ pub fn Rim.go_beyond(mut x: Rim, h: History, ranks: [u64], authors: [u64], q: Qu
     x.close(h, ranks, authors, end, over && from + q.beyond == end, mut s.trail)
     let out = [x.walk.out[i] for i in from..end]
     for c in x.walk.sides.tail { if x.walk.only[c.to_u64()] == NONE { out.push(c) } }
-    out.retain { c => s.trail.has_diff(h, c, x.walk.sides.options.merges) }
+    out.retain { c => s.trail.has_diff(h, c, x.walk.sides.options) }
     shower = .Some(move s)
     out
 }
@@ -470,7 +470,7 @@ pub fn LazyCommits.show_edge(
     let o = question.walk
     s.close(mut w, question, given, end, stops)?
     let list: Vec<u32> = []
-    for i in from..end { let c = w.out[i]; if s.parents_shown(w, i) < 2 || o.merges { list.push(c) } }
+    for i in from..end { let c = w.out[i]; if o.compares(s.parents_shown(w, i)) { list.push(c) } }
     let edge = s.edge_to_compare(w, o)
     let at_edge: Set<u32> = Set.new()
     for c in edge { list.push(c); at_edge.insert(c) }

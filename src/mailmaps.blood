@@ -1,0 +1,62 @@
+/// Where mailmaps come from: `.mailmap` in the working tree or in HEAD, `mailmap.blob` and `mailmap.file`. What is in them is for `src/mailmap.blood`.
+namespace pickaxe
+
+/// Leaves a mailmap that git complains about to git, which reads it even when no name is printed.
+pub fn refuse_odd_mailmap(q: Query, place: Place, st: Store, refs: Refs, mut r: Reader) needs { std.sys.Env, std.sys.Fs } fails { Handoff } {
+    if place.config.get("mailmap.blob") is .Some(_) || place.config.get("mailmap.file") is .Some(_) { let _ = load_mailmap(place, st, refs, mut r)? }
+    if place.repo.work_tree.is_empty() {
+        // There git asks for HEAD:.mailmap.
+        if q.revs.len() > 0 && place.config.flag("core.warnambiguousrefs", true)? { refs.refuse_second_head()? }
+        return
+    }
+    let path = "${place.repo.work_tree}/.mailmap"
+    let kind = try { std.sys.Fs.stat(path)?.kind } catch { std.sys.IoError { .. } => return }
+    if kind is .Symlink { fail Handoff { why: "the mailmap is a link" } }
+    // One that does not open has git complain as well.
+    let _ = read_if_there(path)?
+}
+
+/// All of them in git's order, where later ones win: the one in the working tree, which a bare repository has not, one that is an object, which is the
+/// one in HEAD there if nobody says otherwise, and one from anywhere.
+pub fn load_mailmap(place: Place, st: Store, refs: Refs, mut r: Reader) -> Mailmap needs { std.sys.Env, std.sys.Fs } fails { Handoff } {
+    let m = Mailmap.new()
+    let bare = place.repo.work_tree.is_empty()
+    let top = if bare { place.repo.git_dir.clone() } else { place.repo.work_tree.clone() }
+    if !bare { if read_if_there("$top/.mailmap")? is .Some(d) { m.take(d)? } }
+    let object = place.config.get("mailmap.blob")
+    if object is .Some(_) && place.config.flag("core.warnambiguousrefs", true)? { refs.refuse_second_head()? }
+    let name = object ?? (if bare { "HEAD:.mailmap" } else { "" })
+    if !name.is_empty() { if file_in_head(name, st, refs, mut r)? is .Some(d) { m.take(d)? } }
+    if place.config.get("mailmap.file") is .Some(v) { if read_if_there(path_of_setting(v, top)?)? is .Some(d) { m.take(d)? } }
+    m
+}
+
+priv fn Mailmap.take(mut m: Mailmap, d: [u8]) fails { Handoff } { try { m.add(d)? } catch { Unsupported { what } => fail Handoff { why: "$what" } } }
+
+/// What `HEAD:PATH` holds, or nothing when there is no such file, which git does not mind.
+priv fn file_in_head(name: str, st: Store, refs: Refs, mut r: Reader) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handoff } {
+    if !name.starts_with("HEAD:") || name.len() == 5 || name.byte(5) == '.' && name.contains("./") || name.contains("//") || name.ends_with("/") { fail Handoff { why: "mailmap.blob is unusual" } }
+    let .Some(oid) = refs.resolve("HEAD")? else { return .None }
+    let slot = r.load_oid(st, oid)?
+    let id: Vec<u8> = []
+    if r.kinds[slot] != KIND_COMMIT || !push_unhex_oid(r.data[slot], 5, mut id) { fail Handoff { why: "a commit is damaged" } }
+    let path: str = name[5..].clone()
+    for part in path.split("/") {
+        slot = r.load_oid(st, id)?
+        if r.kinds[slot] != KIND_TREE { return .None }
+        id.clear()
+        if !tree_find(r.data[slot], std.bytes.of_str(part), mut id)? { return .None }
+    }
+    slot = r.load_oid(st, id)?
+    if r.kinds[slot] != KIND_BLOB { fail Handoff { why: "the mailmap is no file" } }
+    .Some(r.data[slot].clone())
+}
+
+/// The path that a setting names, seen from where git works.
+priv fn path_of_setting(v: str, top: str) -> str needs { std.sys.Env, std.sys.Fs } fails { Handoff } {
+    if v.is_empty() || v.starts_with("%(") || v.starts_with(":(") { fail Handoff { why: "the path in a setting is unusual" } }
+    if !v.starts_with("~") { return join(top, v) }
+    // What does not begin like this `Config.refuse_homeless` has left to git.
+    let home = try { home_for_git()? ?? "" } catch { Unusual { what } => fail Handoff { why: what } }
+    "$home${v[1..]}"
+}

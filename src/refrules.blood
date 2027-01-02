@@ -1,0 +1,59 @@
+/// Which refs stand beside a commit, with `--decorate` and for `--simplify-by-decoration`: `--decorate-refs`, `--decorate-refs-exclude`,
+/// `--clear-decorations`, `log.excludeDecoration` and `log.initialDecorationSet`.
+namespace pickaxe
+
+pub struct RefRules {
+    /// Patterns for those that are shown, and for those that are not. The last come from the settings, and give way to the first.
+    include: Vec<str> = []
+    exclude: Vec<str> = []
+    settled: Vec<str> = []
+    /// Without any pattern all refs are shown, and not only HEAD, branches, tags, those of remotes and the stash.
+    all: bool = false
+}
+
+/// As the settings have them.
+pub fn RefRules.new(c: Config) -> RefRules {
+    RefRules { settled: [c.values[i].clone() for i in 0..c.keys.len() if c.keys[i] == "log.excludedecoration"], all: c.get("log.initialdecorationset") == .Some("all") }
+}
+
+/// Takes in one of the options. False when it is none of them.
+pub fn RefRules.option(mut r: RefRules, a: str) -> bool {
+    if a.starts_with("--decorate-refs=") { r.include.push(a[16..].clone()) }
+    else if a.starts_with("--decorate-refs-exclude=") { r.exclude.push(a[24..].clone()) }
+    else if a == "--clear-decorations" { r.include.clear(); r.exclude.clear(); r.all = true }
+    else { return false }
+    true
+}
+
+/// Whether a ref fits a pattern, git's `normalize_glob_ref` and `match_ref_pattern`. Without a wildcard it means that ref, and all in the
+/// folder of that name.
+priv fn fits_ref(pattern: str, name: str) -> bool {
+    let full = if pattern.starts_with("refs/") || pattern == "HEAD" { pattern.clone() } else { "refs/$pattern" }
+    if full.ends_with("/") { full = full[0..full.len() - 1].clone() }
+    if has_wildcard(pattern) { return wild_match(full, name, false, false) }
+    name.starts_with(full) && (name.len() == full.len() || name.byte(full.len()) == '/')
+}
+
+pub fn has_wildcard(pattern: str) -> bool { pattern.contains("*") || pattern.contains("?") || pattern.contains("[") }
+
+/// Git dies of a pattern that begins with a slash.
+pub fn RefRules.refuse_odd(r: RefRules) fails { Handoff } {
+    if r.include.any({ p => p.starts_with("/") }) || r.exclude.any({ p => p.starts_with("/") }) || r.settled.any({ p => p.starts_with("/") }) { fail Handoff { why: "a pattern for refs begins with a slash" } }
+}
+
+/// Whether nobody has said anything about them.
+pub fn RefRules.is_usual(r: RefRules) -> bool { !r.all && r.include.len() == 0 && r.exclude.len() == 0 && r.settled.len() == 0 }
+
+/// git's `ref_filter_match`.
+pub fn RefRules.take(r: RefRules, name: str) -> bool {
+    if r.exclude.any({ p => fits_ref(p, name) }) { return false }
+    if r.include.len() > 0 { return r.include.any { p => fits_ref(p, name) } }
+    if r.settled.len() > 0 { return !r.settled.any({ p => fits_ref(p, name) }) }
+    r.all || r.exclude.len() > 0 || name == "HEAD" || name == "refs/stash" || ["refs/heads/", "refs/tags/", "refs/remotes/", "refs/stash/"].any({ s => name.starts_with(s) })
+}
+
+/// What kind of a name it is, which decides about its colour.
+pub fn kind_of_ref(name: str) -> RefKind {
+    if name == "HEAD" { .Head } else if name.starts_with("refs/heads/") { .Branch } else if name.starts_with("refs/tags/") { .Tag } else if name.starts_with("refs/remotes/") { .Remote }
+    else if name == "refs/stash" { .Stash } else { .Other }
+}

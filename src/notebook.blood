@@ -1,0 +1,227 @@
+/// The notes that git shows beside commits (`git notes`): which refs have them, and what they say. A port of the half of git's notes.c that
+/// reads.
+///
+/// A ref leads to a tree whose files are called after the commits. With many of them the first two digits are a folder, and so on. Like git
+/// this opens a folder only when somebody asks for a commit that may be in it.
+namespace pickaxe
+
+/// Which notes are asked for, by options and settings.
+pub struct NoteWords {
+    /// Whether they are shown, once an option has had a say.
+    shown: Option<bool> = .None
+    /// Whether the usual ones are among them: 1 is yes, 0 no, and -1 if no others are named.
+    usual: i64 = -1
+    /// `--notes=REF`, each as a full name.
+    named: Vec<str> = []
+    /// `--show-notes-by-default`
+    by_default: bool = false
+    /// These options as they were given.
+    args: Vec<str> = []
+}
+
+/// Takes in one of the options. False when it is none of them.
+pub fn NoteWords.option(mut w: NoteWords, a: str) -> bool {
+    if a == "--notes" || a == "--show-notes" { w.shown = .Some(true); w.usual = 1 }
+    else if a == "--no-notes" { w.shown = .Some(false); w.usual = -1; w.named.clear() }
+    // This one keeps git from showing notes if nobody has asked for any, and the next is only about which ones it shows.
+    else if a == "--standard-notes" { w.shown = .Some(w.shown ?? false); w.usual = 1 }
+    else if a == "--no-standard-notes" { w.usual = 0 }
+    else if a == "--show-notes-by-default" { w.by_default = true }
+    else if a.starts_with("--notes=") || a.starts_with("--show-notes=") {
+        let old = a.starts_with("--show-notes=")
+        let name: str = a[(if old { 13u64 } else { 8 })..].clone()
+        if old && w.usual < 0 { w.usual = 1 }
+        w.named.push(if name.starts_with("refs/notes/") { name.clone() } else if name.starts_with("notes/") { "refs/$name" } else { "refs/notes/$name" })
+        w.shown = .Some(true)
+    } else { return false }
+    w.args.push(a.clone())
+    true
+}
+
+/// After the last option.
+pub fn NoteWords.settle(mut w: NoteWords) { if w.by_default && w.shown is .None { w.shown = .Some(true); w.usual = 1 } }
+
+/// Whether the usual notes are shown where any are.
+pub fn NoteWords.takes_usual(w: NoteWords) -> bool { w.usual > 0 || (w.usual < 0 && w.named.len() == 0) }
+
+/// Whether there can be any to show.
+pub fn NoteWords.may_have_some(w: NoteWords) -> bool { w.takes_usual() || w.named.len() > 0 }
+
+/// The refs with the notes, in git's order.
+priv fn NoteWords.refs(w: NoteWords, c: Config, refs: Refs) -> Vec<str> needs { std.sys.Fs } fails { Handoff } {
+    let out: Vec<str> = []
+    let globs: Vec<str> = []
+    if w.takes_usual() {
+        out.push(c.get("core.notesref") ?? "refs/notes/commits")
+        for i in 0..c.keys.len() { if c.keys[i] == "notes.displayref" { globs.push(c.values[i].clone()) } }
+    }
+    for g in w.named { globs.push(g.clone()) }
+    for g in globs {
+        let found: Vec<str> = if has_wildcard(g) {
+            let full = if g.starts_with("refs/") { g.clone() } else { "refs/$g" }
+            [r.name.clone() for r in refs.under(plain_start(full))? if wild_match(full, r.name, false, false)]
+        } else {
+            // git says so when there is none.
+            if !is_plain_ref(g) || refs.resolve(g)? is .None { fail Handoff { why: "a ref for notes that is not there" } }
+            [g.clone()]
+        }
+        for name in found { if !out.contains(name) { out.push(name.clone()) } }
+    }
+    out
+}
+
+/// Whether a name can only be that of a ref, and not say anything else about a commit.
+priv fn is_plain_ref(name: str) -> bool { name.starts_with("refs/") && is_ref_name(name) }
+
+/// A folder that nobody has opened yet: how many bytes of an id lead there, and these.
+@derive(Copy)
+struct NoteFolder { id: [u8; 20], depth: u64, tree: [u8; 20] }
+
+/// The notes behind one ref.
+struct NoteTree {
+    name: str
+    commits: Oids
+    /// The file with the note of each of them, 20 bytes each.
+    files: Vec<u8>
+    folders: Vec<NoteFolder>
+    /// There are two notes for one commit, which git puts together.
+    double: bool
+}
+
+priv fn NoteTree.open(mut t: NoteTree, mut r: Reader, st: Store, f: NoteFolder) needs { std.sys.Fs } fails { Handoff } {
+    let slot = r.load_oid(st, f.tree)?
+    if r.kinds[slot] != KIND_TREE { fail Handoff { why: "a folder with notes is none" } }
+    let d: [u8] = r.data[slot]
+    let at: u64 = 0
+    while at < d.len() {
+        let e = tree_entry(d, at)?
+        at = e.id + 20
+        let name = d[e.name..e.id - 1]
+        // Anything else in there is no note.
+        if name.any({ c => hex_digit(c) > 15 }) { continue }
+        let id = f.id
+        if name.len() == 2 * (20 - f.depth) {
+            if e.mode != MODE_FILE && e.mode != MODE_EXEC { continue }
+            for i in f.depth..20 { id[i] = hex_digit(name[(i - f.depth) * 2]) * 16 + hex_digit(name[(i - f.depth) * 2 + 1]) }
+            let (n, fresh) = t.commits.add(id, 0)
+            if fresh { t.files.push_bytes(d[e.id..e.id + 20]) }
+            else if !std.bytes.eq(t.files[n.to_u64() * 20..n.to_u64() * 20 + 20], d[e.id..e.id + 20]) { t.double = true }
+        } else if name.len() == 2 && e.mode == MODE_DIR {
+            id[f.depth] = hex_digit(name[0]) * 16 + hex_digit(name[1])
+            t.folders.push(NoteFolder { id, depth: f.depth + 1, tree: own_oid(d[e.id..e.id + 20]) })
+        }
+    }
+    r.tidy()
+}
+
+/// The notes of all refs that are asked for.
+pub struct NoteBook { trees: Vec<NoteTree> }
+
+pub fn NoteBook.none() -> NoteBook { NoteBook { trees: [] } }
+
+/// Finds the refs, and reads the first folder of each.
+pub fn NoteBook.open(w: NoteWords, c: Config, refs: Refs, mut r: Reader, st: Store) -> NoteBook needs { std.sys.Fs } fails { Handoff } {
+    let b = NoteBook.none()
+    for name in w.refs(c, refs)? {
+        if !is_plain_ref(name) { fail Handoff { why: "core.notesRef is unusual" } }
+        let found = refs.resolve(name)?
+        // git looks for such a name in all places where a ref can be, and says so when there are two.
+        for place in ["refs/$name", "refs/tags/$name", "refs/heads/$name", "refs/remotes/$name", "refs/remotes/$name/HEAD"] { if refs.lookup(place)? is .Some(_) { fail Handoff { why: "a ref for notes that may mean another one" } } }
+        let .Some(id) = found else { continue }
+        let t = NoteTree { name: name.clone(), commits: Oids.new(), files: [], folders: [], double: false }
+        let tree = tree_behind(mut r, st, id)?
+        t.open(mut r, st, NoteFolder { id: [0; 20], depth: 0, tree })?
+        b.trees.push(move t)
+    }
+    b
+}
+
+/// The tree of a commit, or what it is a tag for.
+priv fn tree_behind(mut r: Reader, st: Store, id: [u8; 20]) -> [u8; 20] needs { std.sys.Fs } fails { Handoff } {
+    let at = id
+    for _ in 0u64..100 {
+        let slot = r.load_oid(st, at)?
+        let kind = r.kinds[slot]
+        if kind == KIND_TREE { return at }
+        let next: Vec<u8> = []
+        if !(if kind == KIND_COMMIT { push_unhex_oid(r.data[slot], 5, mut next) } else { kind == KIND_TAG && push_unhex_oid(r.data[slot], 7, mut next) }) { fail Handoff { why: "a ref for notes leads to no tree" } }
+        at = own_oid(next)
+        r.tidy()
+    }
+    fail Handoff { why: "a ref for notes leads to no tree" }
+}
+
+pub fn NoteBook.is_empty(b: NoteBook) -> bool { b.trees.len() == 0 }
+
+/// Opens all folders, for whoever asks about one commit after the other.
+pub fn NoteBook.open_all(mut b: NoteBook, mut r: Reader, st: Store) needs { std.sys.Fs } fails { Handoff } {
+    for t in mut b.trees {
+        while t.folders.try_pop() is .Some(f) { t.open(mut r, st, f)? }
+        if t.double { fail Handoff { why: "two notes for one commit" } }
+    }
+}
+
+/// The files with the notes of a commit, each with the number of its ref.
+priv fn NoteBook.files_of(b: NoteBook, id: [u8]) -> Vec<(u64, [u8; 20])> {
+    let out: Vec<(u64, [u8; 20])> = []
+    for k in 0..b.trees.len() {
+        let n = b.trees[k].commits.find(id, 0)
+        if n != NONE { out.push((k, own_oid(b.trees[k].files[n.to_u64() * 20..n.to_u64() * 20 + 20]))) }
+    }
+    out
+}
+
+/// Opens the folders that a commit may be in.
+priv fn NoteBook.open_for(mut b: NoteBook, mut r: Reader, st: Store, id: [u8]) needs { std.sys.Fs } fails { Handoff } {
+    for t in mut b.trees {
+        let i: u64 = 0
+        while i < t.folders.len() {
+            let f = t.folders[i]
+            if !std.bytes.eq(f.id[0..f.depth], id[0..f.depth]) { i += 1; continue }
+            // What is in it goes to the end of the list.
+            t.folders[i] = t.folders[t.folders.len() - 1]
+            t.folders.truncate(t.folders.len() - 1)
+            t.open(mut r, st, f)?
+        }
+        if t.double { fail Handoff { why: "two notes for one commit" } }
+    }
+}
+
+/// Appends what the notes of a commit say, git's `format_display_notes`. `bare`: for a placeholder and for filters, as it is; else behind a
+/// line that says where it comes from, and indented.
+pub fn NoteBook.push(mut b: NoteBook, mut r: Reader, st: Store, id: [u8], bare: bool, mut out: Vec<u8>) needs { std.sys.Fs } fails { Handoff } {
+    b.open_for(mut r, st, id)?
+    for one in b.files_of(id) { push_note(b.trees[one.0].name, mut r, st, one.1, bare, mut out)? }
+}
+
+/// The same for whoever has all folders open.
+pub fn NoteBook.push_bare(b: NoteBook, mut r: Reader, st: Store, id: [u8], mut out: Vec<u8>) needs { std.sys.Fs } fails { Handoff } {
+    for one in b.files_of(id) { push_note(b.trees[one.0].name, mut r, st, one.1, true, mut out)? }
+}
+
+/// Whether a commit has any. All folders have to be open.
+pub fn NoteBook.has(b: NoteBook, id: [u8]) -> bool { b.trees.any { t => t.commits.find(id, 0) != NONE } }
+
+priv fn push_note(ref: str, mut r: Reader, st: Store, file: [u8; 20], bare: bool, mut out: Vec<u8>) needs { std.sys.Fs } fails { Handoff } {
+    let slot = r.load_oid(st, file)?
+    if r.kinds[slot] != KIND_BLOB { return }
+    let d: [u8] = r.data[slot]
+    // git takes it for the end of a line there.
+    if std.bytes.find_byte(d, 0, d.len(), 0) < d.len() { fail Handoff { why: "a note with a NUL" } }
+    let end = if d.len() > 0 && d[d.len() - 1] == '\n' { d.len() - 1 } else { d.len() }
+    if !bare {
+        if ref == "refs/notes/commits" { out.push_bytes(b"\nNotes:\n") } else {
+            let name: str = ref[(if ref.starts_with("refs/notes/") { 11u64 } else { 5 })..]
+            out.push_bytes("\nNotes ($name):\n")
+        }
+    }
+    let at: u64 = 0
+    while at < end {
+        let line = std.bytes.find_byte(d, at, end, '\n')
+        if !bare { out.push_bytes(b"    ") }
+        out.push_bytes(d[at..line])
+        out.push('\n')
+        at = line + 1
+    }
+    r.tidy()
+}

@@ -431,16 +431,30 @@ test "refs: names that git refuses" {
     for bad in ["refs/heads/main 2", "refs/heads/x..y", "refs/heads/x~1", "refs/heads/.x", "refs/heads/x.lock", "refs/heads/x/", "refs/heads/x.", "refs/a@{b", "refs//a", "refs/a.lock/b", "refs/a*"] { assert !is_ref_name(bad) }
 }
 
-test "submodules: only a .gitmodules that is sure to change nothing" {
-    assert plain_modules(b"[submodule \"a/b\"]\n\tpath = a/b\n\turl = https://x/y.git\n# more\n\n")
-    assert !plain_modules(b"[submodule \"a\"]\n\tignore = all\n")
-    assert !plain_modules(b"[submodule \"a\"]\n\tIgnore=none\n")
-    assert !plain_modules(b"[[\n")
-    assert !plain_modules(b"[submodule \"a\"] ignore = all\n")
-    assert !plain_modules(b"[submodule \"a\"]\n\turl = x \\\n")
-    for name in ["", "..", "../a", "a/../b", "a\\..", "a/.."] { assert !plain_modules(std.bytes.of_str("[submodule \"$name\"]\n\tpath = a\n")) }
-    for line in ["url = -x", "path=--upload", "update = !rm", "update = ", "update = Merge", "shallow = perhaps", "fetchRecurseSubmodules = maybe"] { assert !plain_modules(std.bytes.of_str("[submodule \"a\"]\n\t$line\n")) }
-    for line in ["update = none", "Update=rebase", "shallow = true", "fetchRecurseSubmodules = on-demand", "branch = .", "path = a-b", "url = ../a.git", "url ="] { assert plain_modules(std.bytes.of_str("[submodule \"a.b\"]\n\t$line\n")) }
+/// Which submodules are left out under these settings, as `path:yes` or `path:no`, and a last `all`.
+priv fn left_out(text: str, settings: str, said: str) -> str {
+    let r = try { LinkRules.new(text, Config.parse(settings.replace(";", "\0")), said)? } catch { Handoff { .. } => return "git" }
+    let .Some(x) = r else { return "" }
+    "${std.text.join(["${lossy(n.0)}:${if n.1 { "yes" } else { "no" }}" for n in x.named], " ")}${if x.all { " all" } else { "" }}"
+}
+
+test "submodules: which .gitmodules git has something to say about" {
+    for good in ["[submodule \"a/b\"]\n\tpath = a/b\n\turl = \"https://x/y.git\"\n# more\n\n", "[submodule \"a\"] ignore = dirty\n", "[submodule \"a\"]\n\tignore = all\n", "[submodule]\n\tfetchJobs = x\n"] { assert left_out(good, "", "") == "" }
+    assert left_out("[[\n", "", "") == "git"
+    for name in ["", "..", "../a", "a/../b", "a\\\\..", "a/.."] { assert left_out("[submodule \"$name\"]\n\tpath = a\n", "", "") == "git" }
+    for line in ["url = -x", "path=--upload", "update = !rm", "update = ", "update = Merge", "shallow = perhaps", "fetchRecurseSubmodules = maybe", "ignore = All", "url"] { assert left_out("[submodule \"a\"]\n\t$line\n", "", "") == "git" }
+    for line in ["update = none", "Update=rebase", "shallow = true", "fetchRecurseSubmodules = on-demand", "branch = .", "path = a-b", "url = ../a.git", "url ="] { assert left_out("[submodule \"a.b\"]\n\t$line\n", "", "") == "" }
+}
+
+test "submodules: the nearest word about one counts" {
+    let text = "[submodule \"A\"]\n\tpath = lib/a\n\tignore = all\n[submodule \"b\"]\n\tpath = lib/b\n"
+    assert left_out(text, "", "") == "lib/a:yes"
+    assert left_out(text, "local;submodule.A.ignore\nnone;", "") == ""
+    assert left_out(text, "local;submodule.b.ignore\nall;", "") == "lib/a:yes lib/b:yes"
+    assert left_out(text, "local;submodule.A.ignore\ndirty;local;diff.ignoresubmodules\nall;", "") == "lib/a:no all"
+    // After the option git asks nobody else.
+    assert left_out(text, "local;diff.ignoresubmodules\nall;", "dirty") == ""
+    assert left_out(text, "", "all") == " all"
 }
 
 test "printing: the sum does not depend on the pieces" {

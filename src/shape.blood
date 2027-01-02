@@ -66,6 +66,9 @@ pub struct Shape {
     word: Option<str> = .None
     /// `-O`, `diff.orderFile`.
     order: FileOrder = FileOrder {}
+    /// `log.diffMerges`, see `MergeWords`; and `log.showRoot` is off.
+    usual_merges: str = ""
+    rootless: bool = false
     /// The rest, see `src/details.blood`.
     more: Details = Details {}
 }
@@ -107,6 +110,9 @@ pub fn Shape.new(c: Config) -> Shape fails { Handoff } {
     if c.get("diff.wserrorhighlight") is .Some(v) { s.marks = marks_from(v) ?? MARK_NEW }
     if c.get("diff.colormoved") is .Some(v) { s.moved.usual = moving_from(v) ?? .No; s.moved.how = s.moved.usual }
     if c.get("diff.colormovedws") is .Some(v) { let _ = s.moved.read_blanks(v) }
+    // `on` means what has been said before it.
+    for i in 0..c.keys.len() { if c.keys[i] == "log.diffmerges" && c.values[i] != "on" && c.values[i] != "m" { s.usual_merges = c.values[i].clone() } }
+    s.rootless = !c.flag("log.showroot", true)?
     s
 }
 

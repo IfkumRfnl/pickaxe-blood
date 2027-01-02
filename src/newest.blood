@@ -236,8 +236,7 @@ priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs 
         l.passed += 1
         if l.passed <= skip { continue }
         if l.options.edge { l.given.push((l.used - 1).to_u32()) }
-        // Merges have no diff of their own, except with --first-parent.
-        if l.options.merges || parents < 2 { l.queue.push(c); l.places.push((l.used - 1).to_u32()); l.ranks.push((l.passed - 1).to_u32()) }
+        if l.options.compares(parents) { l.queue.push(c); l.places.push((l.used - 1).to_u32()); l.ranks.push((l.passed - 1).to_u32()) }
     }
     if l.first >= 0 && l.passed >= std.num.max(skip, 0) + l.first { l.ended = true; return }
     if l.walked { if l.cut_short { l.broken = true } else { l.ended = true } }

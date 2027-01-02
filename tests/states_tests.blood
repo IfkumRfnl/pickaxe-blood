@@ -1,0 +1,111 @@
+/// Refs beside commits, which notes are shown, what `-m` means and which settings matter at all. `tools/fuzz/states.py` compares all of it
+/// with git.
+namespace pickaxe
+
+/// The settings in a text with one `key=value` or `key` a line.
+priv fn configured(text: str) -> Config {
+    let c = Config.none()
+    for l in text.split("\n") {
+        if l.is_empty() { continue }
+        let at = l.find("=") ?? l.len()
+        c.keys.push(l[0..at].clone())
+        c.values.push(if at < l.len() { l[at + 1..].clone() } else { "true" })
+        c.alone.push(at == l.len())
+    }
+    c.version = 2_098
+    c
+}
+
+/// Why git has to answer with these settings, or nothing.
+priv fn left_to_git(text: str) -> str { try { configured(text).refuse_special()?; "" } catch { Handoff { why } => why.clone() } }
+
+test "settings: names that git log does not know, or never reads" {
+    for s in ["diff.compactionheuristic=true", "diff.stat=x", "diff.image.prompt=false", "log.nothing=1", "grep.break=true", "feature.nothing=x", "core.maxtreedepth=4096", "index.maxpathlen=4096", "core.lockfilepid=true",
+        "push.autosetupremote", "alias.x", "color.ui", "diff.noprefix", "log.showroot", "diff.x.binary", "submodule.recurse", "core.bigfilethreshold=1m"] { assert left_to_git(s) == "" }
+    for s in ["log.date", "push.default", "pretty.x", "user.name", "submodule.a.ignore", "log.excludedecoration", "diff.ignoresubmodules", "core.bigfilethreshold"] { assert left_to_git(s) == "the setting $s has no value" }
+    for s in ["core.maxtreedepth=3", "index.maxpathlen=x", "diff.ignoresubmodules=x", "submodule.a.ignore=x", "log.diffmerges=x", "diff.x.algorithm=patience", "core.bigfilethreshold=x", "trace2.eventtarget=x"] { assert left_to_git(s) != "" }
+    // A later git may know more of them.
+    let c = configured("diff.stat=x\n")
+    c.version = 2_099
+    assert (try c.refuse_special()) is .Err(_)
+}
+
+test "settings: the encoding of messages counts where nothing is said about the one that is shown" {
+    assert left_to_git("i18n.commitencoding=gbk\ni18n.logoutputencoding=UTF8") == ""
+    assert left_to_git("i18n.commitencoding=gbk") == "i18n.commitencoding is not UTF-8"
+    assert left_to_git("i18n.commitencoding=utf-8\ni18n.logoutputencoding=gbk") == "i18n.logoutputencoding is not UTF-8"
+}
+
+/// Which of some refs are shown, by their short names.
+priv fn shown_refs(settings: str, options: [str]) -> str {
+    let r = RefRules.new(configured(settings))
+    for o in options { assert r.option(o) }
+    let names = ["HEAD", "refs/heads/main", "refs/heads/maint/x", "refs/notes/commits", "refs/prefetch/x", "refs/stash", "refs/tags/v1"]
+    let short = ["H", "m", "x", "n", "p", "s", "t"]
+    std.text.join([short[i].clone() for i in 0..names.len() if r.take(names[i])], "")
+}
+
+test "refs: which are shown" {
+    assert shown_refs("", []) == "Hmxst"
+    assert shown_refs("log.initialdecorationset=all", []) == "Hmxnpst"
+    assert shown_refs("log.initialdecorationset=All", []) == "Hmxst"
+    assert shown_refs("", ["--clear-decorations"]) == "Hmxnpst"
+    // With any pattern the usual ones are no longer all.
+    assert shown_refs("log.excludedecoration=refs/prefetch/*", []) == "Hmxnst"
+    assert shown_refs("", ["--decorate-refs-exclude=tags"]) == "Hmxnps"
+    // A name without a wildcard is a folder or a whole name, and not the beginning of one.
+    assert shown_refs("", ["--decorate-refs=heads/main"]) == "m"
+    assert shown_refs("", ["--decorate-refs=heads/"]) == "mx"
+    assert shown_refs("", ["--decorate-refs=heads/m*"]) == "mx"
+    assert shown_refs("", ["--decorate-refs=HEAD"]) == "H"
+    // What is asked for wins over the settings, and not over what is not wanted.
+    assert shown_refs("log.excludedecoration=refs/heads/main", ["--decorate-refs=heads/main"]) == "m"
+    assert shown_refs("", ["--decorate-refs=heads", "--decorate-refs-exclude=heads/main"]) == "x"
+    assert shown_refs("log.excludedecoration=tags", ["--decorate-refs=heads", "--clear-decorations"]) == "Hmxnps"
+}
+
+/// The refs with notes that these options ask for, before any is looked up; "-" for the usual ones.
+priv fn asked_notes(options: [str]) -> str {
+    let w = NoteWords {}
+    for o in options { assert w.option(o) }
+    w.settle()
+    if !(w.shown ?? true) { return "none" }
+    let out: Vec<str> = []
+    if w.takes_usual() { out.push("-") }
+    for n in w.named { out.push(n.clone()) }
+    std.text.join(out, " ")
+}
+
+test "notes: which are asked for" {
+    assert asked_notes([]) == "-"
+    assert asked_notes(["--notes=x"]) == "refs/notes/x"
+    assert asked_notes(["--notes=notes/x", "--notes=refs/notes/y"]) == "refs/notes/x refs/notes/y"
+    // The old spelling adds to the usual ones, as does the new one without a name.
+    assert asked_notes(["--show-notes=x"]) == "- refs/notes/x"
+    assert asked_notes(["--notes", "--notes=x"]) == "- refs/notes/x"
+    assert asked_notes(["--notes=x", "--no-notes"]) == "none"
+    assert asked_notes(["--notes=x", "--no-notes", "--notes"]) == "-"
+    assert asked_notes(["--no-standard-notes", "--notes=x"]) == "refs/notes/x"
+    assert asked_notes(["--standard-notes"]) == "none"
+    assert asked_notes(["--show-notes-by-default"]) == "-"
+    assert asked_notes(["--no-notes", "--show-notes-by-default"]) == "none"
+}
+
+test "merges: what -m means is up to log.diffMerges" {
+    for x in [("", Merges.Each, false), ("first-parent", Merges.First, false), ("cc", Merges.Together, false), ("off", Merges.Skipped, false)] {
+        let m = MergeWords { usual: x.0.clone() }
+        assert m.option("-m") && m.how == x.1 && m.implies == x.2
+        let n = MergeWords { usual: x.0.clone() }
+        // This one shows a patch where nothing else is asked for.
+        assert n.option("--diff-merges=on") && n.how == x.1 && n.implies == (x.1 != .Skipped)
+    }
+    assert Shape.new(configured("log.diffmerges=cc\nlog.diffmerges=on"))?.usual_merges == "cc"
+    let m = MergeWords { usual: "remerge" }
+    assert !m.option("-m") && m.option("--dd")
+}
+
+test "a commit without parents has no diff when log.showRoot is off" {
+    let o = WalkOptions { rootless: true }
+    assert !o.compares(0) && o.compares(1) && !o.compares(2)
+    assert WalkOptions {}.compares(0) && WalkOptions { merges: true }.compares(2)
+}
