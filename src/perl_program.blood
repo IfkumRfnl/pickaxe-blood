@@ -5,7 +5,7 @@ namespace pickaxe
 @derive(Copy, Eq)
 priv enum PerlDo { Take, Fork, Ask, Look, End }
 
-/// `arg` is the set of a `Take`, what an `Ask` asks of both sides, and the kind of a `Look`. A `Fork` tries `next` before `other`, and what a
+/// `arg` is the set of a `Take`, what an `Ask` asks of both sides, the kind of a `Look`, and for a `Fork` see perl_order.blood. A `Fork` tries `next` before `other`, and what a
 /// `Look` looks for begins at `other`.
 @derive(Copy)
 priv struct PerlStep { what: PerlDo, arg: u32, next: u32, other: u32 }
@@ -58,10 +58,10 @@ fn PerlSteps.lay(mut b: PerlSteps, p: RxParser, tree: u32, behind: u32, first: b
             .Alt => {
                 let left = b.lay(p, t.left, next, first, depth + 1)?
                 let right = b.lay(p, t.right, next, first, depth + 1)?
-                return b.add(.Fork, 0, left, right)
+                return b.add(.Fork, if t.left == RX_NONE { PERL_LATER } else { 0 }, left, right)
             }
             .Star => {
-                let fork = b.add(.Fork, 0, RX_NONE, RX_NONE)
+                let fork = b.add(.Fork, (if p.tree[t.left.to_u64()].kind == .Set { PERL_RUNS } else { 0 }) | (if t.arg == PERL_LAZY { PERL_LATER } else { 0 }), RX_NONE, RX_NONE)
                 let body = b.lay(p, t.left, fork, false, depth + 1)?
                 b.steps[fork.to_u64()].next = if t.arg == PERL_LAZY { next } else { body }
                 b.steps[fork.to_u64()].other = if t.arg == PERL_LAZY { body } else { next }
@@ -78,6 +78,9 @@ pub struct PerlProgram {
     pub re: Regex
     /// In how many ways each entry of `re.closure` is reached.
     priv ways: Vec<u64>
+    /// What `re` was made of, and where that begins.
+    order: PerlSteps
+    begin: u32
 }
 
 /// `whole_fold`: the case matters nowhere, so that the search for a literal can pass over it. `tries`: this is for counting the ways that the
@@ -101,6 +104,8 @@ priv fn perl_program(x: PerlParser, root: u32, whole_fold: bool, tries: bool) ->
             walk: rx_no_walk(), doubt: .Any, twin: [], around: []
         }
         ways: []
+        order: PerlSteps { steps: [], kept: [], how: .Usual, accepts: [], all: [0; 4] }
+        begin
     }
     perl_literals(x, root, whole_fold, mut out.re)
     out.nodes(b, begin)?
@@ -111,6 +116,7 @@ priv fn perl_program(x: PerlParser, root: u32, whole_fold: bool, tries: bool) ->
     if looks { accepts.push(b.all) }
     perl_columns(x, accepts, mut out.re)
     for i in out.re.start_from..out.re.start_to { if out.re.nodes[out.re.closure[i].to_u64()].end { out.re.facts.can_match_empty = true } }
+    out.order = move b
     out
 }
 

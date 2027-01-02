@@ -261,7 +261,7 @@ priv fn PerlPattern.is_done(p: PerlPattern, program: PerlProgram, line: [u8]) ->
 
 /// The column of the character at `at`, and its length.
 @inline
-priv fn PerlProgram.column(p: PerlProgram, line: [u8], at: u64) -> (u64, u64) {
+fn PerlProgram.column(p: PerlProgram, line: [u8], at: u64) -> (u64, u64) {
     let column = p.re.byte_columns[line[at].to_u64()].to_u64()
     if column == 0 { rx_wide_column(p.re, line, at) } else { (column, 1) }
 }
@@ -288,7 +288,21 @@ pub fn PerlPattern.gets_through(p: PerlPattern, mut x: PerlScratch, line: [u8]) 
 /// Whether a line that it gets through has a match.
 pub fn PerlPattern.matches(p: PerlPattern, mut x: PerlScratch, line: [u8]) -> RegexVerdict {
     let v = if p.is_odd(line) { p.settle(mut x, line) } else { p.plain.re.matches(mut x.plain, line) }
-    if v == .Yes && p.may_be_lost() { .Unsure } else { v }
+    if v == .Yes && p.may_be_lost() && !p.is_safe(mut x, line) { .Unsure } else { v }
+}
+
+/// Whether git does not pass over the match in this line after all, in whatever way it is read.
+priv fn PerlPattern.is_safe(p: PerlPattern, mut x: PerlScratch, line: [u8]) -> bool {
+    if p.looks_around() { return false }
+    let faults = p.risks & p.faults
+    if !p.is_odd(line) { return p.plain.is_safe(line, false, faults) }
+    let .Some(ways) = p.ways(line) else { return false }
+    for way in ways {
+        let i = p.other(mut x, way)
+        let .Some(m) = x.others[i].program else { return false }
+        if !m.is_safe(line, false, faults) { return false }
+    }
+    true
 }
 
 /// Whether git may pass over a match of this pattern.
@@ -369,13 +383,14 @@ pub fn PerlPattern.find(p: PerlPattern, line: [u8], from: u64, goes_on: bool) ->
         if one.verdict == .Unsure || k > 0 && one != found { return unsure }
         found = one
     }
-    if found.verdict == .Yes && p.may_be_lost() { return unsure }
     RegexMatch { verdict: found.verdict, start: from + found.start, end: from + found.end }
 }
 
 priv fn PerlPattern.find_in(p: PerlPattern, program: PerlProgram, line: [u8], goes_on: bool) -> RegexMatch {
-    if line.len() > p.safe && !p.is_done(program, line) { return RegexMatch { verdict: .Unsure, start: 0, end: 0 } }
-    program.find(line, goes_on)
+    let unsure = RegexMatch { verdict: .Unsure, start: 0, end: 0 }
+    if line.len() > p.safe && !p.is_done(program, line) { return unsure }
+    let found = program.find(line, goes_on)
+    if found.verdict == .Yes && p.may_be_lost() && !program.is_safe(line, goes_on, p.risks & p.faults) { unsure } else { found }
 }
 
 /// Goes along all ways at once, in the order in which the library would try them: what stands behind one that ends here does not count.

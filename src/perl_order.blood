@@ -1,0 +1,82 @@
+/// A match that the library of Perl finds for certain, although it makes mistakes with such a pattern, see perl_faults.blood.
+///
+/// Its machine code remembers of each `x*` how far that went the last time, and takes some later tries for hopeless. When it comes to one for
+/// the first time there is nothing to remember yet. So a match is safe when the way to it, in the order in which the library tries them all,
+/// comes to each `x*` on it before any other way has been there. The other mistakes are about the first characters of a match. They are
+/// collected from all ways through the pattern, and go wrong with the second one. So a match is safe as well whose first characters are those
+/// of the first way, which takes the first of several alternatives and whatever need not be there. And where the library skips what an `x*` has
+/// passed over, a match has to begin behind all that any of them has reached until then.
+namespace pickaxe
+
+// `PerlStep.arg` of a `Fork`.
+/// A single character that repeats without a limit.
+priv const PERL_RUNS: u32 = 1
+/// What need not be there is tried last.
+priv const PERL_LATER: u32 = 2
+
+/// So many characters of a match the library collects at most.
+priv const PERL_FIRST_ONES: u64 = 12
+/// For more than this it is quicker to ask git.
+priv const PERL_MOST_PLACES: u64 = 100_000
+
+/// A step to try at a place in the line, and the one before it. `fresh`: no `x*` on the way there had been tried before. `first`: it is the first way
+/// through the pattern.
+@derive(Copy)
+priv struct PerlTry { at: u32, place: u64, from: u32, fresh: bool, first: bool }
+
+/// Whether the library finds the match that is in this line, if it makes these mistakes. `goes_on`: something stands in front of the line.
+pub fn PerlProgram.is_safe(p: PerlProgram, line: [u8], goes_on: bool, faults: u32) -> bool {
+    let symbols: Vec<u64> = []
+    let at: u64 = 0
+    while at < line.len() {
+        let (column, len) = p.column(line, at)
+        if p.re.column_a[column] != p.re.column_b[column] || p.re.column_a[column] == RX_NO_SYMBOL { return false }
+        symbols.push(p.re.column_a[column].to_u64())
+        at += len
+    }
+    let steps = p.order.steps.view_of()
+    let places = symbols.len() + 1
+    if steps.len() * places > PERL_MOST_PLACES { return false }
+    // What has been tried once leads to nothing the second time either.
+    let tried: Vec<u64> = Vec.filled(steps.len() * places / 64 + 1, 0)
+    let run: Vec<bool> = Vec.filled(steps.len(), false)
+    let stack: Vec<PerlTry> = []
+    let passed: u64 = 0
+    for start in 0..places {
+        let skipped = passed
+        stack.push(PerlTry { at: p.begin, place: start, from: RX_NONE, fresh: true, first: true })
+        while stack.try_pop() is .Some(x) {
+            let bit = x.at.to_u64() * places + x.place
+            if tried[bit / 64] >> (bit % 64).to_u32() & 1 == 1 { continue }
+            tried[bit / 64] |= 1u64 << (bit % 64).to_u32()
+            let s = steps[x.at.to_u64()]
+            let way = PerlTry { at: s.next, from: x.at, ..x }
+            match s.what {
+                .End => return (start >= skipped || faults & FAULT_SKIP == 0) && (x.fresh || faults & (FAULT_CHOICE | FAULT_RANGE) == 0) && (x.first || faults & (FAULT_COUNT | FAULT_NONE) == 0),
+                .Take => { if x.place < symbols.len() && rx_bit(p.order.accepts[s.arg.to_u64()], symbols[x.place].to_u8()) {
+                    way.place += 1
+                    stack.push(way)
+                    let next = steps[s.next.to_u64()]
+                    if next.what == .Fork && next.arg & PERL_RUNS != 0 { passed = std.num.max(passed, way.place + 1) }
+                } }
+                .Ask => {
+                    let left = if x.place > 0 { p.re.around[symbols[x.place - 1]] } else if goes_on { RX_AT_BEGBUF } else { RX_AT_BEGBUF | RX_AT_NEWLINE }
+                    let right = if x.place < symbols.len() { p.re.around[symbols[x.place]] } else { RX_AT_NEWLINE | RX_AT_ENDBUF }
+                    if rx_left_fits(s.arg, left) && rx_right_fits(s.arg, right) { stack.push(way) }
+                }
+                .Fork => {
+                    // Back from the character that repeats it goes on with the same one.
+                    let same = s.arg & PERL_RUNS != 0 && x.from != RX_NONE && (x.from == s.next || x.from == s.other)
+                    if s.arg & PERL_RUNS != 0 && !same { way.fresh = x.fresh && !run[x.at.to_u64()]; run[x.at.to_u64()] = true }
+                    let near = x.place - start < PERL_FIRST_ONES && !same
+                    let second = PerlTry { at: s.other, ..way }
+                    if near { if s.arg & PERL_LATER != 0 { way.first = false } else { second.first = false } }
+                    stack.push(second)
+                    stack.push(way)
+                }
+                .Look => return false,
+            }
+        }
+    }
+    false
+}

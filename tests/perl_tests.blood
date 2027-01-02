@@ -132,7 +132,7 @@ test "perl: a line that is too much for the library" {
 /// Which mistakes of the library may hide a match of this pattern.
 priv fn perl_risks(pattern: str) -> u32 fails { RegexError } {
     let risks: u32 = 0
-    for fault in [FAULT_CHOICE, FAULT_RANGE, FAULT_COUNT, FAULT_NONE, FAULT_AHEAD] { let p = PerlPattern.new(std.bytes.of_str(pattern), false, WHO_KNOWS, 1 << 14)?; p.faults = fault; if p.may_be_lost() { risks |= fault } }
+    for fault in [FAULT_CHOICE, FAULT_RANGE, FAULT_COUNT, FAULT_NONE, FAULT_AHEAD, FAULT_SKIP] { let p = PerlPattern.new(std.bytes.of_str(pattern), false, WHO_KNOWS, 1 << 14)?; p.faults = fault; if p.may_be_lost() { risks |= fault } }
     risks
 }
 
@@ -162,9 +162,9 @@ test "perl: what git's answer to the probes says" {
     let all = ""
     for i in 0..PERL_PROBES.len() { all.push("${i + 1}:${PERL_PROBES[i].2}\n") }
     assert perl_probe_faults(std.bytes.of_str(all)) == .Some(0)
-    assert perl_probe_faults(b"1:control\n4:release 2.00\n5:abc xabak\n6:helper\n7:close #12\n8:yz\n9:uq\n10:j\n") == .Some(FAULT_CHOICE)
+    assert perl_probe_faults(b"1:control\n4:release 2.00\n5:abc xabak\n6:helper\n7:close #12\n8:yz\n9:uq\n10:j\n11:89\n") == .Some(FAULT_CHOICE)
     // One of two is enough.
-    assert perl_probe_faults(b"1:control\n2:added\n3:fixes\n4:release 2.00\n5:abc xabak\n7:close #12\n8:yz\n9:uq\n10:j\n") == .Some(FAULT_COUNT)
+    assert perl_probe_faults(b"1:control\n2:added\n3:fixes\n4:release 2.00\n5:abc xabak\n7:close #12\n8:yz\n9:uq\n10:j\n11:89\n") == .Some(FAULT_COUNT)
     for odd in ["", "2:added\n", "1:added\n", "1:control\n20:x\n", "control\n", "1:control\nwarning: x\n"] { assert perl_probe_faults(std.bytes.of_str(odd)) is .None }
 }
 
