@@ -852,6 +852,8 @@ struct Finder {
     passed: u64
     /// So many hits of the batch at hand are wanted, if that is known and no more than that has to be searched. 0 otherwise.
     wanted: u64
+    /// The first commit of the batch at hand that has not been judged, as there are enough hits before it.
+    cut: Option<u32>
     /// For merges that are compared with several parents: one for each core.
     lookers: Vec<Looker>
     /// How many commits have been compared from the packs instead of the index, and how much was unpacked for them.
@@ -878,7 +880,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
-        whole_records: Records.new(), keep: 0, pending: [], unkept: [], asked: [], reach: [], later: [], steady: false, covers: (0, 0, 0), last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, late: false, sifts: false, offered: 0, passed: 0, wanted: 0, lookers: [], taken: 0, unpacked: 0,
+        whole_records: Records.new(), keep: 0, pending: [], unkept: [], asked: [], reach: [], later: [], steady: false, covers: (0, 0, 0), last: false, near, crowded: [], needed: 0, doubtful: [], sure: 0, exact: false, converts: q.textconv && has_converters(place.config), known: Known.new(), work: 0, ruled: false, lacking: false, unlinked: 0, sieve: .None, late: false, sifts: false, offered: 0, passed: 0, wanted: 0, cut: .None, lookers: [], taken: 0, unpacked: 0,
         writer: Writer.new(dir, if keeps { part_file(dir, false) } else { "" }, sizes),
     }
 }
@@ -1137,6 +1139,22 @@ pub fn Finder.show_some(
     mut f: Finder, mut h: History, mut index: Index, st: Store, q: Query, place: Place, limits: PathSpec, all: [u32], workers: u64,
     mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut hits: Vec<u32>, mut watch: Stopwatch,
 ) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    let left = all
+    while !f.show_part(mut h, mut index, st, q, place, limits, left, workers, mut shower, mut r, mut sink, mut hits, mut watch)? {
+        // What looked like enough was not, as git did not agree with one of them.
+        let .Some(c) = f.cut else { return false }
+        let at: u64 = 0
+        while left[at] != c { at += 1 }
+        left = left[at..]
+    }
+    true
+}
+
+/// The same, but it ends at `cut` when there seem to be enough hits before that.
+priv fn Finder.show_part(
+    mut f: Finder, mut h: History, mut index: Index, st: Store, q: Query, place: Place, limits: PathSpec, all: [u32], workers: u64,
+    mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut hits: Vec<u32>, mut watch: Stopwatch,
+) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     // Of a common text there is more to read for each commit than its message. What the index does not know yet is searched all the same,
     // so that it has no holes.
     let heard: Vec<u32> = []
@@ -1165,7 +1183,14 @@ pub fn Finder.show_some(
     f.sifts = sifts
     f.wanted = if q.max_count < 0 || q.reverse || sifts || q.by_letter || q.shape.picks() || !q.git_does.is_empty() { 0 } else { std.num.max(q.max_count - (if shower is .Some(s) { s.shown } else { hits.len().to_i64() }), 0).to_u64() }
     let found: Vec<u32> = []
+    f.cut = .None
     if some.len() > 0 { found = f.batch(mut h, mut index, st, q, place, limits, some, workers, mut watch)? }
+    if f.cut is .Some(c) {
+        let end: u64 = 0
+        while batch[end] != c { end += 1 }
+        batch = batch[0..end]
+        some = [batch[i] for i in 0..end if known[i] == OPEN]
+    }
     if some.len() < batch.len() {
         let judged = std.mem.take(mut found)
         let at: u64 = 0
@@ -1404,7 +1429,7 @@ priv fn Finder.batch(mut f: Finder, mut h: History, mut index: Index, st: Store,
             let sure: u64 = 0
             for v in verdicts { if v == .Yes { sure += 1 } }
             enough = sure >= f.wanted
-            if enough { batch = batch[0..front] } else { crowded.clear() }
+            if enough { f.cut = .Some(batch[front]); batch = batch[0..front] } else { crowded.clear() }
         }
         if !enough {
             let wanted = f.case.wanted_texts(h, batch, touched)

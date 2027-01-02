@@ -1315,7 +1315,8 @@ priv fn Newest.show_list(
         st.talking.store(true, .Relaxed)
         if sink.closed { over = true }
     }
-    if over && l.options.edge { if shower is .Some(s) { if s.last != NONE { l.last = l.places[at[s.last.to_u64()]].to_u64() + 1 } } }
+    // Where git's own error has ended it nothing of this list need have been shown.
+    if over && !sink.closed && l.options.edge { if shower is .Some(s) { if s.last != NONE { l.last = l.places[at[s.last.to_u64()]].to_u64() + 1 } } }
     watch.lap("showing")
     over
 }

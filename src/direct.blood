@@ -508,7 +508,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             if std.mem.replace(mut shower, .None) is .Some(s) { s.trail.follow(walk, list); shower = .Some(move s) }
         }
         if finder.show_some(mut commits.files, mut index, st, q, place, question.scope, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)? {
-            if o.edge { if shower is .Some(s) { if s.last != NONE { last = .Some(places[s.last.to_u64()] + 1) } } }
+            if o.edge && !sink.closed { if shower is .Some(s) { if s.last != NONE { last = .Some(places[s.last.to_u64()] + 1) } } }
             break
         }
     }
