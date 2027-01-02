@@ -1009,31 +1009,35 @@ Outside of these tables it wins more, see below.
 
 ### Every form that people type
 
-`node bench/forms.mjs REPO --program pickaxe` times 190 forms of the question against git: options, ranges, formats, paths and pairs of them, with a common, a medium and a rare word, few hits and all, until the first byte and the last one, both programs in turns, and the outputs compared. It prints only those in which git is ahead, by a tenth and a millisecond. Five repositories, with the finished index and as the first search of all:
+`node bench/forms.mjs REPO --program pickaxe` times 265 forms of the question against git: options, ranges, formats, filters, paths and pairs of them, with a common, a medium and a rare word, few hits and all, until the first byte and the last one, both programs in turns, and the outputs compared. Where git is ahead or nearly, a form runs seven times. It prints only those in which git stays ahead, by a tenth and a millisecond. Six repositories, with the finished index and as the first search of all, git built with the library for patterns of Perl:
 
-| Repository | Index | Last line, mean | First line, mean | git ends sooner, answered here | git ends sooner, left to git | git begins sooner |
-|---|---|--:|--:|--:|--:|--:|
-| a small one, 400 commits | finished | 2.0x | 1.4x | 0 | 4 | 13 |
-|   | none yet | 1.7x | 1.3x | 0 | 5 | 13 |
-| express, 6,500 | finished | 1.7x | 1.5x | 4 | 4 | 12 |
-|   | none yet | 1.5x | 1.4x | 4 | 2 | 11 |
-| Homebrew, 55,000 | finished | 3.2x | 2.2x | 0 | 3 | 8 |
-|   | none yet | 3.0x | 2.0x | 1 | 3 | 8 |
-| git, 87,000 | finished | 2.4x | 1.5x | 3 | 2 | 12 |
-|   | none yet | 2.5x | 1.4x | 0 | 2 | 14 |
-| a TypeScript project, 80,000 | finished | 2.2x | 2.0x | 1 | 3 | 15 |
-|   | none yet | 2.2x | 1.9x | 0 | 3 | 11 |
+| Repository | Index | Last line, mean | First line, mean | git ends sooner | git begins sooner |
+|---|---|--:|--:|--:|--:|
+| a small one, 400 commits | finished | 2.2x | 1.4x | 0 | 12 |
+|   | none yet | 1.9x | 1.5x | 0 | 4 |
+| express, 6,500 | finished | 2.0x | 1.7x | 0 | 5 |
+|   | none yet | 1.9x | 1.7x | 0 | 3 |
+| Homebrew, 55,000 | finished | 3.6x | 2.4x | 0 | 5 |
+|   | none yet | 3.4x | 2.3x | 0 | 4 |
+| git, 87,000 | finished | 2.8x | 1.8x | 0 | 2 |
+|   | none yet | 2.7x | 1.7x | 0 | 1 |
+| OpenCV, 38,000 | finished | 2.5x | 2.1x | 0 | 2 |
+|   | none yet | 2.5x | 2.1x | 0 | 3 |
+| a TypeScript project, 80,000 | finished | 2.7x | 2.5x | 0 | 1 |
+|   | none yet | 2.7x | 2.5x | 0 | 1 |
 
-Of 950 with the finished index that leaves eight. That is with seven rounds of each, the tool's default. With three rounds, where chance has a larger say, it was 13. Four are in express: `--since=3.days --all` (4 ms against 5), `-n3 --pickaxe-all --name-only` (5 against 7), `-n3 --dirstat` (11 against 12) and `-n3 -C -C --name-status` (19 against 21). Three are in git's repository: `--all | head -5` (45 against 87), `-n3 -F --grep='fix('` (187 against 211) and `--author` with a name that nobody has over the last 200 commits (55 against 62). And one is a folder of the TypeScript project in five commits (3 against 4). Of 950 as the first search of all it leaves five: in express `--all | head -5` (17 against 25), `--since=3.days --all` (5 against 7), `-n3 --pickaxe-all --name-only` (6 against 8) and `-n3 --stat --relative=test/acceptance` (24 against 40), and in Homebrew `-n3 --author` with somebody who has few commits (333 against 395).
+So of 3,180 there is none left in which git ends sooner, where `b43f2f5` had 44 of 1,900. By less than that it is ahead in 124, in 120 of them because both are through after 2 to 6 ms: most of those are `-g`, `COMMIT^!` and dates since which hardly anything has happened. The largest lead is 0.8 ms, for `--boundary HEAD~100.. -- test` in express, 11.3 against 12.1.
 
-On a Windows laptop git was ahead of `8995852` in about half of ninety such forms in the TypeScript project, by up to a second.
+On a Windows laptop git was ahead of `8995852` in about half of ninety such forms in the TypeScript project, by up to a second. Of these 265 one is left there, `-n1 --show-signature`, see below.
 
 ### What could still be faster
 
 What the sweep still shows, and what else is known:
 
 - **A question with nothing to find in it,** as `--since=yesterday` after a quiet day: both programs are through as soon as they have started, and this one needs some tenths of a millisecond more for that.
-- **The first line, in a few forms.** git prints while it walks. This program is through long before it, but where the first hit is among the newest two or three commits, or where a filter for messages or `--reverse` lets the first commit wait, git's first line may be out 1 to 5 ms sooner in a small repository. The largest gaps are in a first search: `-n3 -F --grep='fix('` in Homebrew, 144 ms against 410, where the last line comes after 577 and 416, and `-n3 --committer=NAME` in git's repository, 86 against 307, last line 941 and 636. With an index `--since=3.days --all` in Homebrew has it after 133 ms, where git has it after 16 and `8995852` after 66. The last one comes after 142, 179 and 152.
+- **The first line, in a few forms.** git prints while it walks. This program is through long before it, but where the first hit is among the newest two or three commits, or where a filter for messages or `--reverse` lets the first commit wait, git's first line may be out 1 to 5 ms sooner in a small repository. The largest gaps in the sweep: `--reverse HEAD~200..` in Homebrew begins after 55 ms and git after 14, where the last line comes after 62 and 481, and `-n3 -F --grep='fix('` as the first search in OpenCV after 77 and 16, last line 87 and 295.
+- **One signature on Windows.** git brings a gpg along there that no other program can be sure to find, so a git has to be asked, which takes as long as a whole search by git: `-n1 --show-signature` 49 ms against 32. With three it is a draw, and with twenty 313 against 1,080.
+- **The very first search on a machine.** git's version and the place of its settings are known to git alone, so it is asked, once, and again after it has been updated. That takes as long as two starts of git, one beside the other, and a search that ends after the first commit is over in git by then: 1 to 7 ms later on an M2, some 50 on Windows.
 - **While the index is being written.** A search of the whole history that begins right after the first one shares the machine with whoever writes it. In git's own repository such a search for a common word takes 3.9 s, where `8995852` had its user wait 0.9 s longer for the first one and then needed 0.24. git takes 27 each time. Whoever reads the first answer for three seconds has the index.
 - **Patterns of Perl that only git can read.** It has to be started at least once for them: `-n3 -P --grep='(?<n>fix)\w'` in express prints its first line after 5 ms and its last after 20, git after 3 and 12. In git's repository it is 26 and 43 ms, and git 30 and 41.
 - **All hits of a common word** take 3 to 8% longer than in `8995852` where the newest commits get a glance first: 316 ms instead of 306 in Homebrew, 296 instead of 286 in git's repository. The first line comes sooner for it, after 15 ms instead of 34 there.
