@@ -22,6 +22,8 @@ pub struct Painted {
     stats: Stats
     summary: std.bytes.Bytes
     patch: std.bytes.Bytes
+    /// With colours for lines that moved: the files of which the patch has none yet, as git looks at all files of a commit together.
+    plain: Vec<Uncoloured>
     /// For `--dirstat`.
     folders: Folders
     /// Of a merge that is compared with several parents: which one this is about, from 1 on, and the same for the parents after it. Or a
@@ -35,7 +37,7 @@ pub struct Painted {
 pub fn Painted.is_blank(p: Painted) -> bool { p.files == p.guests && p.why.is_empty() }
 
 pub fn Painted.new() -> Painted {
-    Painted { why: "", files: 0, crowd: 0, raw: std.bytes.Bytes.new(), numbers: std.bytes.Bytes.new(), stats: Stats.new(), summary: std.bytes.Bytes.new(), patch: std.bytes.Bytes.new(), folders: Folders.new(), parent: 0, others: [], bare: false }
+    Painted { why: "", files: 0, crowd: 0, raw: std.bytes.Bytes.new(), numbers: std.bytes.Bytes.new(), stats: Stats.new(), summary: std.bytes.Bytes.new(), patch: std.bytes.Bytes.new(), plain: [], folders: Folders.new(), parent: 0, others: [], bare: false }
 }
 
 /// Takes over what comes behind it.
@@ -50,6 +52,7 @@ pub fn Painted.join(mut p: Painted, move o: Painted) {
     p.numbers.push_bytes(o.numbers)
     p.stats.join(o.stats)
     p.summary.push_bytes(o.summary)
+    for f in o.plain { p.plain.push(Uncoloured { from: f.from + p.patch.len(), ..f }) }
     p.patch.push_bytes(o.patch)
     p.folders.join(o.folders)
 }
@@ -66,6 +69,24 @@ pub fn Painted.print(p: Painted, s: Shape, table: [u8], mut out: std.bytes.Bytes
         if s.raw || s.counts() || !p.summary.is_empty() { out.push_byte(if s.nul { 0 } else { '\n' }) }
         out.push_bytes(p.patch)
     }
+}
+
+/// Gives the patch its colours, if it waits for them. All files of the commit have to be there.
+pub fn Painted.give_colours(mut p: Painted, s: Shape, sizes: Sizes) {
+    if p.plain.len() == 0 { return }
+    let files = std.mem.take(mut p.plain)
+    let patch = std.mem.replace(mut p.patch, std.bytes.Bytes.new()).into_vec()
+    let marks = s.moved.find(patch, files, sizes.twins)
+    let next: u64 = 0
+    let trouble = try {
+        for k in 0..files.len() {
+            let f = files[k]
+            let to = if k + 1 < files.len() { files[k + 1].from } else { patch.len() }
+            Tint { colours: s.colours, blanks: f.blanks, marks: s.marks, signs: s.more.signs, version: s.version }.push_marked(patch[f.from..to], f.ends, marks, mut next, mut p.patch)?
+        }
+        ""
+    } catch { NeedsGit { why } => why.clone() }
+    if !trouble.is_empty() { p = Painted.new(); p.why = move trouble }
 }
 
 /// What one core needs to paint.
@@ -430,13 +451,13 @@ pub fn Painter.paint_row(mut p: Painter, mut r: Reader, st: Store, s: Sheet, x: 
     if x.state == 'T' {
         // A file that turns into a link is shown as gone, and the link as new.
         p.whole_ids = ids || (bytes && old_binary)
-        p.paint_patch(st, s, x, a, none, if text || !old_binary { AS_LINES } else if a.len() > 0 { AS_BYTES } else { AS_EMPTY }, rule, false, 1, mut out.patch)?
+        p.paint_patch(st, s, x, a, none, if text || !old_binary { AS_LINES } else if a.len() > 0 { AS_BYTES } else { AS_EMPTY }, rule, false, 1, mut out)?
         p.whole_ids = ids || (bytes && new_binary)
-        p.paint_patch(st, s, x, none, b, if text || !new_binary { AS_LINES } else if b.len() > 0 { AS_BYTES } else { AS_EMPTY }, rule, false, 2, mut out.patch)?
+        p.paint_patch(st, s, x, none, b, if text || !new_binary { AS_LINES } else if b.len() > 0 { AS_BYTES } else { AS_EMPTY }, rule, false, 2, mut out)?
         return
     }
     let how = if text || !binary { AS_LINES } else if same || a_size + b_size == 0 { AS_EMPTY } else { AS_BYTES }
-    p.paint_patch(st, s, x, a, b, how, rule, compared, 0, mut out.patch)?
+    p.paint_patch(st, s, x, a, b, how, rule, compared, 0, mut out)?
 }
 
 /// How the content of a pair is shown: line by line, as binary files that differ, or not at all since it does not. `AS_MADE`: the lines
@@ -497,11 +518,11 @@ priv fn Painter.paint_converted(mut p: Painter, mut r: Reader, st: Store, s: She
             if !p.words.is_empty() { p.words[0].old = old_about.driver.clone(); p.words[0].new = new_about.driver.clone() }
             if x.state == 'T' {
                 // One side is a link or a submodule, which nobody converts.
-                p.paint_patch(st, s, x, a, none, if p.options.as_text || !old_binary { AS_MADE } else { AS_BYTES }, rule, false, 1, mut out.patch)?
-                p.paint_patch(st, s, x, none, b, if p.options.as_text || !new_binary { AS_MADE } else { AS_BYTES }, rule, false, 2, mut out.patch)?
+                p.paint_patch(st, s, x, a, none, if p.options.as_text || !old_binary { AS_MADE } else { AS_BYTES }, rule, false, 1, mut out)?
+                p.paint_patch(st, s, x, none, b, if p.options.as_text || !new_binary { AS_MADE } else { AS_BYTES }, rule, false, 2, mut out)?
             } else {
                 let same = x.old_mode != 0 && x.new_mode != 0 && std.bytes.eq(x.old, x.new)
-                p.paint_patch(st, s, x, a, b, if !binary { AS_MADE } else if same { AS_EMPTY } else { AS_BYTES }, rule, compared, 0, mut out.patch)?
+                p.paint_patch(st, s, x, a, b, if !binary { AS_MADE } else if same { AS_EMPTY } else { AS_BYTES }, rule, compared, 0, mut out)?
             }
         }
     }
@@ -686,12 +707,12 @@ priv fn Painter.paint_counts(mut p: Painter, s: Sheet, x: Row, binary: bool, com
 priv fn after_slash(name: [u8]) -> [u8] { if name.len() > 0 && name[0] == '/' { name[1..] } else { name } }
 
 /// The patch of a pair, in colour if there are any. `half`: of a file that turns into something else only the old side, 1, or the new one, 2.
-priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8], b: [u8], how: u8, rule: u32, compared: bool, half: u8, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { NeedsGit } {
+priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8], b: [u8], how: u8, rule: u32, compared: bool, half: u8, mut out: Painted) needs { std.sys.Fs } fails { NeedsGit } {
     let empties = p.shape.more.empties && (x.new_mode == 0 || half == 1)
     if how == AS_BYTES && p.shape.more.binary && !empties { fail NeedsGit { why: "a binary patch" } }
-    if !p.words.is_empty() { p.paint_words(st, s, x, a, b, how, rule, compared, half, mut out)?; return }
-    let from = out.len()
-    if !p.shape.colours.are_on() { p.paint_plain(st, s, x, a, b, how, rule, compared, half, mut out)?; p.shape.more.change_signs(mut out, from); return }
+    if !p.words.is_empty() { p.paint_words(st, s, x, a, b, how, rule, compared, half, mut out.patch)?; return }
+    let from = out.patch.len()
+    if !p.shape.colours.are_on() { p.paint_plain(st, s, x, a, b, how, rule, compared, half, mut out.patch)?; p.shape.more.change_signs(mut out.patch, from); return }
     let plain = std.bytes.Bytes.new()
     p.paint_plain(st, s, x, a, b, how, rule, compared, half, mut plain)?
     let .Some(attrs) = std.mem.replace(mut p.attrs, .None) else { fail NeedsGit { why: "the attributes are not known" } }
@@ -702,7 +723,11 @@ priv fn Painter.paint_patch(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8]
     let blanks = blanks_for(said, o.blanks, o.version)
     // A link never has a line break at its end. Before 2.54 git found fault with that.
     if half != 1 && x.new_mode == 0o120000 && o.version >= 2_054 { blanks &= std.u32.MAX ^ INCOMPLETE_LINE }
-    Tint { colours: o.colours, blanks, marks: o.marks, signs: o.more.signs, version: o.version }.push(plain, a, b, mut out)?
+    let t = Tint { colours: o.colours, blanks, marks: o.marks, signs: o.more.signs, version: o.version }
+    if o.moved.how == .No { t.push(plain, a, b, mut out.patch)?; return }
+    if plain.len() == 0 { return }
+    out.plain.push(Uncoloured { from, blanks, ends: t.ends(a, b) })
+    out.patch.push_bytes(plain)
 }
 
 pub fn Painter.paint_plain(mut p: Painter, st: Store, s: Sheet, x: Row, a: [u8], b: [u8], how: u8, rule: u32, compared: bool, half: u8, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { NeedsGit } {

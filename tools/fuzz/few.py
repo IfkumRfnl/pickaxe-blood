@@ -44,7 +44,7 @@ def q():
     w=rng.choice(words); a=[rng.choice(["-S"+w,"-S"+w,"-S"+w[:4],"-G"+w,"-G"+w[:4]+".*\\(","-G^ *"+w,"-G"+w+".*[0-9]+"])]
     # A look without a limit is one for `| head`.
     a+=[rng.choice(["-n%d"%rng.choice([1,1,2,3,5,5,10,20,60]),"-%d"%rng.randint(1,9)])] if rng.random()<(.25 if STRETCH else .85) else []
-    a+=rng.choice([["--oneline"],["--oneline"],["--format=%H"],[],["--oneline","-p"],["--stat"],["--oneline","--name-only"]])
+    a+=rng.choice([["--oneline"],["--oneline"],["--format=%H"],[],["--oneline","-p"],["-p","--color","--color-moved"],["--stat"],["--oneline","--name-only"]])
     a+=drops() if rng.random()<.45 else rng.choice([[],[],["--skip=%d"%rng.randint(1,40)],["--reverse"],["--reverse","--skip=%d"%rng.randint(1,30)],["--reverse","--first-parent"],["-i"],["--branches"],["--first-parent"]])
     if UNDER:
         a=a[:1]+rng.choice([["--format=%H"],["--oneline","--stat"]])+rng.choice([drops,drops,lambda: ["--reverse"],lambda: ["--reverse","--skip=%d"%rng.randint(1,30)],lambda: ["--reverse","-n%d"%rng.randint(20,900)],lambda: ["--dirstat"]])()

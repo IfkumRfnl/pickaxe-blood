@@ -82,8 +82,6 @@ pub struct Query {
     may_drop: bool = false
     /// What a filter has found in the messages is marked in colours.
     marks: bool = false
-    /// git prints the hits as well, but because of `diff.colorMoved`: it is given a few of them at a time, as they are found.
-    git_colours: bool = false
     /// The arguments without everything that chooses commits, for that same purpose.
     show_args: Vec<str>
     /// A `--` was given.
@@ -120,6 +118,8 @@ priv fn long_value(args: [str], mut i: u64, name: str) -> Option<str> fails { Ha
 /// Options for the shape of a diff or the choice of commits by message. Git is asked to apply
 /// these to the few commits that the search has found.
 priv fn git_can_finish(a: str) -> bool {
+    // What is not known here about these is a mistake.
+    if a.starts_with("--color-moved") || a.starts_with("--no-color-moved") { return false }
     if only_shows(a) { return true }
     for exact in ["--no-prefix", "--full-index", "--minimal", "--patience", "--histogram",
         "--pickaxe-all", "--no-ext-diff", "--full-diff", "--find-renames", "--no-indent-heuristic", "--indent-heuristic"] {
@@ -147,7 +147,7 @@ priv fn only_shows(a: str) -> bool {
         "--binary", "-D", "--irreversible-delete", "-W", "--function-context", "--no-prefix", "--default-prefix", "--full-index", "--no-full-index", "--minimal", "--patience", "--histogram", "--indent-heuristic", "--no-indent-heuristic", "--no-ext-diff"] {
         if a == exact { return true }
     }
-    for start in ["-O", "--dirstat", "--stat=", "--stat-", "--diff-algorithm=", "--src-prefix=", "--dst-prefix=", "--ws-error-highlight=", "--inter-hunk-context="] { if a.starts_with(start) { return true } }
+    for start in ["-O", "--dirstat", "--stat=", "--stat-", "--diff-algorithm=", "--src-prefix=", "--dst-prefix=", "--ws-error-highlight=", "--inter-hunk-context=", "--color-moved", "--no-color-moved"] { if a.starts_with(start) { return true } }
     is_about_words(a)
 }
 
@@ -257,7 +257,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
                 i += 1
                 if i >= args.len() || args[i].starts_with("-") { fail Handoff { why: "$a needs a value" } }
                 one = "$a=${args[i]}"
-            } else if a == "-O" || a == "--diff-merges" || a == "-I" || a == "--ignore-matching-lines" || a.starts_with("--output-indicator-") && !a.contains("=") {
+            } else if a == "-O" || a == "--diff-merges" || a == "-I" || a == "--ignore-matching-lines" || a == "--color-moved-ws" || a.starts_with("--output-indicator-") && !a.contains("=") {
                 i += 1
                 if i >= args.len() || args[i].starts_with("-") { fail Handoff { why: "$a needs a value" } }
                 one = if a == "-I" || a == "-O" { "$a${args[i]}" } else { "$a=${args[i]}" }
@@ -310,9 +310,6 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     if q.walk.sources && q.walk.first_parent && (q.walk.order != .Dates || q.drawing.on) { fail Handoff { why: "the names from which commits are reached by first parents in another order" } }
     // Then the last commit that git looks at decides, and with these options whatever it has seen before that.
     if q.shape.more.says && (q.merges.is_wide() || !q.git_does.is_empty() || q.shape.picks() || q.shape.goes_by_content() || q.shape.more.external) { fail Handoff { why: "--exit-code together with an option that may drop hits" } }
-    q.git_colours = q.git_does.is_empty() && q.shape.patch && q.shape.moved && q.shape.words == .None && style.colours.are_on()
-    // Of these git may leave some out, so it has to count them as well.
-    if q.git_colours && q.shape.picks() { q.git_colours = false; q.git_does = "colours for moved lines" }
     // Whatever git is to print, it looks at the files of each commit once more by its own rules.
     q.may_drop = drops
     q.weigh_drops()
@@ -339,7 +336,6 @@ pub fn Query.settle_marks(mut q: Query, mut style: Style, config: Config, sizes:
             // Of hits that git prints nobody here knows which was the last.
             if q.shape.more.says { fail Handoff { why: "--exit-code together with an option that may drop hits" } }
             q.git_does = e.why.clone()
-            q.git_colours = false
             q.weigh_drops()
             if q.logs { q.refuse_beside_logs(style)? }
         },
@@ -360,13 +356,13 @@ priv fn Query.refuse_beside_logs(q: Query, style: Style) fails { Handoff } {
         else if q.follow is .Some(true) { "--follow" }
         else if q.shape.more.says { "--exit-code" }
         // Git prints commits by their ids, and knows of no entry then.
-        else if !q.git_does.is_empty() || q.git_colours { "options for git to print" }
+        else if !q.git_does.is_empty() { "options for git to print" }
         else { "" }
     if !why.is_empty() { fail Handoff { why: "-g together with $why" } }
 }
 
 /// Whether the files of the hits are shown here, have a say in which hits count, or have to be known to show a merge for the right parents.
-pub fn Query.paints(q: Query) -> bool { q.git_does.is_empty() && !q.git_colours && (q.shape.shows() || q.shape.picks() || q.merges == .Each) }
+pub fn Query.paints(q: Query) -> bool { q.git_does.is_empty() && (q.shape.shows() || q.shape.picks() || q.merges == .Each) }
 
 /// Whether so many certain hits are all that git needs to print what is asked for.
 pub fn Query.has_enough(q: Query, sure: u64) -> bool { !q.git_drops && q.has_settled(sure) }
