@@ -101,9 +101,11 @@ fn PerlSteps.parts(b: PerlSteps, x: PerlPlace) -> Vec<PerlPart> {
     for n in x.never {
         let other = b.steps[n.to_u64()]
         for i in first..out.len() {
-            let part = PerlPart { end: false, asks: x.asks, accepts: perl_both(out[i].accepts, b.accepts[other.arg.to_u64()], false), next: out[i].next.clone() }
-            out[i].accepts = perl_both(out[i].accepts, b.accepts[other.arg.to_u64()], true)
+            let both = perl_both(out[i].accepts, b.accepts[other.arg.to_u64()], false)
+            if both == [0; 4] { continue }
+            let part = PerlPart { end: false, asks: x.asks, accepts: both, next: out[i].next.clone() }
             rx_insert(mut part.next.never, other.next)
+            out[i].accepts = perl_both(out[i].accepts, both, true)
             out.push(move part)
         }
     }
@@ -187,8 +189,9 @@ fn PerlParser.looks(mut x: PerlParser) -> Option<u32> {
 /// Something that looks around; `body` is what it looks for.
 fn PerlParser.look(mut x: PerlParser, kind: u32, body: u32) -> u32 fails { RegexError } {
     if body == RX_NONE { rx_refuse("a look for nothing")? }
-    // That an end of the line must not come is a question of its own.
-    if kind & PERL_NEVER != 0 { for id in rx_postorder(x.p.tree, body) { let t = x.p.tree[id.to_u64()]; if t.kind == .Anchor && (t.arg & ~RX_ANY_WORD != 0 || kind & PERL_BEHIND != 0) { rx_refuse("an end of the line that must not be there")? } } }
+    // Only for a `\b` it can be said what there is instead.
+    let allowed = if kind == PERL_NEVER { RX_ANY_WORD } else if kind == PERL_NEVER | PERL_BEHIND { 0 } else { ~0u32 }
+    if rx_postorder(x.p.tree, body).any({ id => x.p.tree[id.to_u64()].kind == .Anchor && x.p.tree[id.to_u64()].arg & ~allowed != 0 }) { rx_refuse("an end of the line that must not be there")? }
     if kind & PERL_BEHIND != 0 {
         let one = body
         while x.p.tree[one.to_u64()].kind == .Alt && x.p.tree[one.to_u64()].left != RX_NONE {

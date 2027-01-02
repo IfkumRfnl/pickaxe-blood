@@ -97,9 +97,9 @@ struct Newest {
     /// The walk itself has nothing more to give, but some of that may still be unheard. So many commits are heard at once next.
     walked: bool
     chunk: u64
-    /// Since when this look goes on, and how much of that git has been asked about messages, in nanoseconds.
+    /// The same for a question to git, and since when this look goes on, in nanoseconds.
+    asks: u64
     since: u64
-    waited: u64
     /// It was not the end of the history, but something that git may have to say something about.
     cut_short: bool
     /// git has something to say about what is asked of the messages.
@@ -173,9 +173,9 @@ priv fn Newest.is_in_work(l: Newest, i: u64) -> bool { i < l.sent && i < l.tried
 
 /// Goes on with the walk until so many commits wait, or so much has been unpacked in all.
 priv fn Newest.fill(mut l: Newest, want: u64, most: u64, skip: i64, crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } {
-    let chunk = l.chunk
+    let (chunk, asks) = (l.chunk, l.asks)
     // Where a filter leaves few of them, the first that it lets through is looked at before others are looked for.
-    while l.queue.len() < want && !l.ended && !l.broken && l.work() <= most && (l.chunk == chunk || l.queue.len() <= l.front.at) { l.walk_on(skip, crew) }
+    while l.queue.len() < want && !l.ended && !l.broken && l.work() <= most && (l.chunk == chunk && l.asks == asks || l.queue.len() <= l.front.at) { l.walk_on(skip, crew) }
     while l.front.state.len() < l.queue.len() { l.front.state.push(OPEN); if l.ledger is .Some(_) { l.look_for_twin() } }
 }
 
@@ -222,9 +222,9 @@ priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs 
         let c = l.walk.out[l.used]
         let parents = l.commits.parents_shown(l.walk, l.used)
         let heard = l.commits.heard(c)
-        if heard == UNHEARD { return }
+        if heard == UNHEARD || heard == DOUBTED { return }
         // git would stop there.
-        if heard == UNREAD || heard == DOUBTED { l.broken = true; return }
+        if heard == UNREAD { l.broken = true; return }
         l.used += 1
         if heard == LEFT_OUT { continue }
         l.passed += 1
@@ -273,37 +273,36 @@ priv fn Newest.go_by_an_entry(mut l: Newest, crew: Option<view Crew>) -> bool ne
 }
 
 /// Reads the messages of the next commits, when there are enough of them or no more will come. A few at first, as the first may do, and
-/// then more and more. False when it is too early for that.
+/// then more and more. What those say that only git can judge waits until it is its turn, and for some more. False when it is too early for that.
 priv fn Newest.listen(mut l: Newest, crew: Option<view Crew>) -> bool needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let ready = l.walk.out.len() - l.used
-    if ready == 0 || l.commits.heard(l.walk.out[l.used]) != UNHEARD { return true }
-    if ready < l.chunk && !l.walked { return false }
+    let next = if ready == 0 { COUNTS } else { l.commits.heard(l.walk.out[l.used]) }
+    if next != UNHEARD && next != DOUBTED { return true }
+    let some = if next == DOUBTED { l.asks } else { l.chunk }
+    if ready < some && !l.walked { return false }
     // Whoever wants all hits of a stretch wants all of its messages.
-    if l.walked && l.wants_all { l.chunk = ready }
-    let some = l.walk.out[l.used..l.used + std.num.min(ready, l.chunk)].to_vec()
+    if l.walked && l.wants_all { some = ready }
+    // What has been read anyway is part of the question.
+    if next == DOUBTED { while some < ready && l.commits.heard(l.walk.out[l.used + some]) != UNHEARD { some += 1 } }
+    let list = l.walk.out[l.used..l.used + std.num.min(ready, some)].to_vec()
     let before = l.commits.work()
-    l.commits.hear(some, crew)
+    l.commits.hear(list, crew)
     // All commits are there, and every way has to read what they say.
     if l.walked && !l.glances { l.owed += l.commits.work() - before }
-    if (try l.commits.clear_doubts(some)) is .Err(e) { l.refusal = .Some(e) }
-    l.chunk = std.num.min(l.chunk * 2, 4096)
-    let waited = l.commits.waited()
-    if waited > l.waited { l.chunk = std.num.max(l.chunk, chunk_for_git(std.perf.now_ns() - l.since, waited, l.used + some.len())) }
-    l.waited = waited
+    if next == UNHEARD { l.chunk = std.num.min(some * 2, 4096); return true }
+    if (try l.commits.clear_doubts(list)) is .Err(e) { l.refusal = .Some(e); l.broken = true; return false }
+    let (asked, waited) = l.commits.doubts()
+    l.asks = std.num.max(l.asks, next_question(std.perf.now_ns() - l.since, waited, l.used + list.len(), asked))
     true
-}
-
-/// How many commits are heard at once at first. Where all of them are questions for git there are some more.
-priv fn first_chunk(question: Question) -> u64 {
-    if question.limits.is_empty() { if question.hears_git() { 24 } else { 8 } } else if question.hears_git() { 4 } else { 1 }
 }
 
 /// What git takes to read a message, in nanoseconds.
 priv const GIT_READS: u64 = 12_000
 
-/// How many commits to hear at once after git had to be asked. To start it takes as long as to read hundreds of messages, or thousands of them on
-/// Windows. So the next time it is for as many as take as long as `all` until now, of which it was `waited` for git. `heard`: how many there were.
-priv fn chunk_for_git(all: u64, waited: u64, heard: u64) -> u64 { std.num.min(all / (all.saturating_sub(waited) / std.num.max(heard, 1) + GIT_READS), 16_384) }
+/// How many commits to wait for before git is asked again. To start it takes as long as to read hundreds of messages, or thousands of them on
+/// Windows. So the next time it is for as many as take as long as `all` until now, of which it was `waited` for git. `heard`: how many there were,
+/// and `asked`: those of them that git has read.
+priv fn next_question(all: u64, waited: u64, heard: u64, asked: u64) -> u64 { std.num.min(all * heard / (all.saturating_sub(waited) + asked * GIT_READS + 1), 16_384) }
 
 /// The tree of a commit and that of its first parent, if it has one, 20 bytes each; or those of all parents of a merge.
 priv fn trees_of(s: LazyCommits, c: u32) -> Vec<u8> {
@@ -723,7 +722,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         looker.painter = .Some(move p)
     }
     let l = Newest {
-        commits: move commits, walk: move walk, options: o, queue: [], places: [], ranks: [], walked: false, cut_short: false, chunk: first_chunk(question), since: std.perf.now_ns(), waited: 0, refusal: .None, passed: 0, given: [], last: std.u64.MAX, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
+        commits: move commits, walk: move walk, options: o, queue: [], places: [], ranks: [], walked: false, cut_short: false, chunk: if question.limits.is_empty() { 8 } else { 1 }, asks: if question.limits.is_empty() { 24 } else { 4 }, since: std.perf.now_ns(), refusal: .None, passed: 0, given: [], last: std.u64.MAX, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
         front: Front { state: [], at: 0, hits: 0 }, told: 0, waiting: 0, hits: [], looker: move looker,
         sent: 0, tried: [], hefts: [], shown: [], elsewhere: std.u64.MAX, sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0, awaits: "", owed: 0, glances: false, wants_all: q.max_count < 0, reads_ahead: graph.len() == 0 && question.logs is .None && (excludes || (question.limits.is_empty() && question.sieve is .Some(_))), ahead: st.sizes.unread, looked_at: 0, looks: 0,
         ledger: if question.logs is .Some(x) { .Some(Ledger.open(x, question.refs, place.config.flag("core.warnambiguousrefs", true)?)?) } else { .None }, twins: [],

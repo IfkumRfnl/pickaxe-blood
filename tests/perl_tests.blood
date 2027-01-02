@@ -83,6 +83,9 @@ test "perl: what comes may be read twice" {
     assert perl_yes(b"^(?!Merge).*fix", b"a fix") && perl_no(b"^(?!Merge).*fix", b"Merge fix") && perl_yes(b"^(?!Merge).*fix", b"Merfix") && perl_no(b"^(?!Merge|Revert).*fix", b"Revert a fix")
     assert perl_yes(b"^((?!fix).)*$", b"a bug") && perl_no(b"^((?!fix).)*$", b"a fix") && perl_yes(b"^((?!Ann).*)$", b"Bob") && perl_no(b"^((?!Ann).*)$", b"Ann Bee") && perl_no(b"^(?!.*fix).*bug", b"bug fix") && perl_yes(b"^(?!.*fix).*bug", b"a bug")
     assert perl_yes(b"^(?=.*fix)(?=.*bug)", b"bug fix") && perl_no(b"^(?=.*fix)(?=.*bug)", b"a fix") && perl_yes(b"\\b(?=\\w*x)b\\w+", b"a box") && perl_no(b"\\b(?=\\w*x)b\\w+", b"a bug") && perl_no(b"(?=a)(?!a)", b"aa") && perl_yes(b"a(?=.b)..c", b"axbc")
+    // Many things that must not come are no reason to tell all sets of them apart.
+    let many = b"^(?!(a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t|u|v|w|x|y)z)..$"
+    assert perl_yes(many, b"ab") && perl_no(many, b"az") && perl_yes(many, b"zz")
 }
 
 test "perl: what looks around in a line beyond ASCII" {

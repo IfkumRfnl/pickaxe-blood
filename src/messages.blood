@@ -343,14 +343,15 @@ pub struct Ear {
     pub work: u64
     /// How many messages `reader` has unpacked.
     priv alone: u64
-    /// How long git has been asked, in nanoseconds.
+    /// How many commits git has been asked about, and how long that took, in nanoseconds.
+    pub asked: u64
     pub waited: u64
 }
 
 pub fn Ear.new(move sieve: Sieve, sizes: Sizes) -> Ear {
     let scratch = sieve.scratch()
     // Its rounds are none of those in which trees are compared.
-    Ear { sieve: move sieve, scratch: move scratch, reader: Reader.new(sizes.reader(1_000_000)), said: [], rounds: 1 << 40, work: 0, alone: 0, waited: 0 }
+    Ear { sieve: move sieve, scratch: move scratch, reader: Reader.new(sizes.reader(1_000_000)), said: [], rounds: 1 << 40, work: 0, alone: 0, asked: 0, waited: 0 }
 }
 
 @inline
@@ -453,6 +454,7 @@ pub fn Ear.clear_doubts(mut e: Ear, st: Store, list: [u32], ids: [u8]) needs { s
     if list.len() == 0 { return }
     let since = std.perf.now_ns()
     let answers = e.sieve.ask(st, ids)?
+    e.asked += list.len()
     e.waited += std.perf.now_ns() - since
     // To start it costs a millisecond or two.
     e.work += 1_000_000 + list.len() * MESSAGE

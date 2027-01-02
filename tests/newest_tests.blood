@@ -29,10 +29,10 @@ test "front: a heavy commit holds everything up" {
 
 test "messages for git: the next question takes about as long as all before" {
     // 24 commits in 2.4 ms, of which git took 2, and then the same with a start that takes 16 ms.
-    assert chunk_for_git(2_400_000, 2_000_000, 24) == 83 && chunk_for_git(16_400_000, 16_000_000, 24) == 572
-    // Most of it is to read the messages by then.
-    assert chunk_for_git(60_000_000, 30_000_000, 3_000) == 2_727
-    assert chunk_for_git(3_000_000_000, 2_900_000_000, 100_000) == 16_384 && chunk_for_git(1_000, 2_000, 0) == 0
+    assert next_question(2_400_000, 2_000_000, 24, 24) == 83 && next_question(16_400_000, 16_000_000, 24, 24) == 572
+    // It had to read only one of them, or a great many.
+    assert next_question(2_400_000, 2_000_000, 24, 1) == 139 && next_question(60_000_000, 30_000_000, 3_000, 3_000) == 2_727
+    assert next_question(3_000_000_000, 2_900_000_000, 100_000, 100_000) == 16_384 && next_question(1_000, 2_000, 0, 0) == 0
 }
 
 test "stake: a rare text is worth next to nothing, a common one a part of what the index would cost" {

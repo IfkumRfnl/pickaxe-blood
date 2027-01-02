@@ -1,8 +1,9 @@
 /// The syntax of Perl, as PCRE2 reads it for `git log -P`: `--grep`, `--author` and `--committer` look for a pattern in one line at a time,
 /// and what ends a line is not in it. The tree is made of the same parts as that of regex_parse.blood.
 ///
-/// Only what every version of the library reads in the same way is done here, and nothing that a table of states cannot follow. What looks
-/// around, goes back to a group or cuts off ways that were open is for git: `(?=`, `(?<name>`, `\1`, `\K`, `(*SKIP)`, `\p{L}`, `x*+x`.
+/// Only what every version of the library reads in the same way is done here, and nothing that a table of states cannot follow. What goes back
+/// to a group or cuts off ways that were open is for git: `(?<name>`, `\1`, `\K`, `(*SKIP)`, `\p{L}`, `x*+x`. For `(?=` and its like see
+/// perl_around.blood.
 namespace pickaxe
 
 /// What a byte beyond ASCII is to the library. git asks for letters only since PCRE2 10.35, and only it knows which one it was built with.

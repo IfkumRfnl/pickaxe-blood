@@ -725,8 +725,8 @@ pub fn LazyCommits.clear_doubts(mut s: LazyCommits, list: [u32]) needs { std.sys
     if answer is .Err(e) { fail Handoff { why: e.why.clone() } }
 }
 
-/// How long git has been asked for that, in nanoseconds.
-pub fn LazyCommits.waited(s: LazyCommits) -> u64 { if s.ear is .Some(e) { e.waited } else { 0 } }
+/// How many commits it has been asked about for that, and how long that took, in nanoseconds.
+pub fn LazyCommits.doubts(s: LazyCommits) -> (u64, u64) { if s.ear is .Some(e) { (e.asked, e.waited) } else { (0, 0) } }
 
 /// Hands over what it has said.
 pub fn LazyCommits.take_told(mut s: LazyCommits) -> Answers {
