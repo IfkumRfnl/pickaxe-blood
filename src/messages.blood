@@ -502,6 +502,19 @@ pub fn Sieve.ask(s: Sieve, st: Store, ids: [u8]) -> Vec<bool> needs { std.sys.Pr
 
 /// Those of these commits that count, in the same order. git gets to every one of them, so none may be missing.
 pub fn Sieve.choose(s: Sieve, st: Store, h: History, list: [u32], workers: u64) -> Vec<u32> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
+    let said = s.judge(st, h, list, workers)?
+    [list[i] for i in 0..list.len() if said[i] == COUNTS]
+}
+
+/// The same for each of them, by its number in the history.
+pub fn Sieve.hear_all(s: Sieve, st: Store, h: History, list: [u32], workers: u64, mut all: Vec<u8>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
+    if list.len() == 0 { return }
+    let said = s.judge(st, h, list, workers)?
+    for i in 0..list.len() { all[list[i].to_u64()] = said[i] }
+}
+
+/// What the filter says of these commits, and git where only git can tell: `COUNTS` or `LEFT_OUT`.
+priv fn Sieve.judge(s: Sieve, st: Store, h: History, list: [u32], workers: u64) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
     let few = if list.len() < st.sizes.messages || s.foreign { 1 } else { workers }
     let parts: Vec<Vec<u8>> = std.tasks.run_workers(few) { w =>
         let ids: Vec<u8> = []
@@ -519,11 +532,6 @@ pub fn Sieve.choose(s: Sieve, st: Store, h: History, list: [u32], workers: u64) 
     }
     let answers: Vec<bool> = if open.len() > 0 { s.ask(st, open)? } else { [] }
     let n: u64 = 0
-    let out: Vec<u32> = []
-    for i in 0..list.len() {
-        let yes = said[i] == COUNTS
-        if said[i] == DOUBTED { yes = answers[n]; n += 1 }
-        if yes { out.push(list[i]) }
-    }
-    out
+    for i in 0..list.len() { if said[i] == DOUBTED { said[i] = if answers[n] { COUNTS } else { LEFT_OUT }; n += 1 } }
+    said
 }

@@ -130,6 +130,8 @@ pub struct LazyCommits {
     heirs: Map<u32, Vec<u32>>
     /// The filter for messages, if there is one, and what it has said so far.
     ear: Option<Ear>
+    /// So many messages are read together for a walk that waits for them, see `Hearing`.
+    hears_at_once: u64 = 8
 }
 
 const OTHER: u32 = 0x8000_0000
@@ -223,6 +225,7 @@ impl Commits for LazyCommits {
         s.layers[k].rank(at - s.layers[k].first, s.dated)
     }
     fn written(s: LazyCommits, c: u64) -> u64 { s.authors.get_cloned(c.to_u32()) ?? 0 }
+    fn said(s: LazyCommits, c: u64) -> u8 { s.heard(c.to_u32()) }
 }
 
 pub fn LazyCommits.id(s: LazyCommits, c: u64) -> [u8] {
@@ -815,8 +818,9 @@ pub fn LazyCommits.next_on_line(mut s: LazyCommits, c: u64, filter: Option<PathF
 
 /// The commit that the walk's next step is about, or `NONE`. As long as one commit is waiting alone, what changes nothing under the
 /// limits is passed over: those are nearly all commits of a history, and nobody has to give them a number or ask about their parents.
-pub fn LazyCommits.next(mut s: LazyCommits, mut w: Walk, o: WalkOptions) -> u32 needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+pub fn LazyCommits.next(mut s: LazyCommits, mut w: Walk, o: WalkOptions) -> u32 needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
     let c = w.upcoming()
+    if w.is_waiting() { s.hear_next(mut w)?; return c }
     if c == NONE && w.sides.due && w.list.len() > 0 { s.tie(mut w, o)? }
     if c == NONE || !w.is_single() || s.filter is .None || s.limits.is_empty() { return c }
     let from = s.from[c.to_u64()]
@@ -836,6 +840,7 @@ pub fn LazyCommits.next(mut s: LazyCommits, mut w: Walk, o: WalkOptions) -> u32 
 
 /// Gets ready for the walk's next step, which is about `c`.
 pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u64, crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    if w.is_waiting() { return }
     // Going down in another order, git comes to parents that it has not read, see `Walk.step_down`.
     if (s.state[c] & CHECKED) == 0 { s.read(c)? }
     if o.order == .Written { s.ask_author(c)? }

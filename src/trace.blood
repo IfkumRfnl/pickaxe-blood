@@ -579,7 +579,7 @@ pub fn trace_lines(q: Query, question: Question, style: Style, place: Place, st:
             let some: Vec<(u32, Sheet)> = []
             // One that is known to be no hit need not be looked at again.
             for x in move found { if x.sheet.may_hit() { let Doing { commit, sheet, .. } = move x; some.push((commit, move sheet)) } }
-            done = show_found(mut t.commits, everything, move some, q, place, st, mut press, mut shower, mut r, mut sink)? || done
+            done = show_found(mut t.commits, .None, everything, move some, q, place, st, mut press, mut shower, mut r, mut sink)? || done
         }
         watch.lap("searching")
     }
@@ -595,7 +595,7 @@ priv fn Sheet.may_hit(s: Sheet) -> bool { s.rows.any { x => (x.known & (OLD_COUN
 struct TraceOrder { walk: Walk, used: u64, size: u64, more: bool }
 
 /// The next commit in that order that one of its children has told something, or `NONE`.
-priv fn Trace.next_told(mut t: Trace, mut w: TraceOrder, st: Store, o: WalkOptions) -> u32 needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+priv fn Trace.next_told(mut t: Trace, mut w: TraceOrder, st: Store, o: WalkOptions) -> u32 needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     while true {
         while w.used < w.walk.out.len() {
             let c = w.walk.out[w.used]

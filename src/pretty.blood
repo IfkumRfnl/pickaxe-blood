@@ -159,6 +159,9 @@ pub fn Style.checks_signatures(s: Style) -> bool { s.signatures || std.bytes.fin
 /// Whether a commit has a mark in front of its id. A graph would draw it instead of its star.
 pub fn Style.has_marks(s: Style) -> bool { s.sides || s.pluses }
 
+/// Beside a graph the mark of a commit is the sign that stands for it there, and the plus of `--cherry-mark` is not shown. Answers whether the side is.
+pub fn Style.leave_marks_to_graph(mut s: Style) -> bool { let sides = s.sides; s.sides = false; s.pluses = false; sides }
+
 /// Whether git marks in colours what a filter has found: not in formats that pick single fields, nor in subjects.
 pub fn Style.shows_finds(s: Style) -> bool { s.colours.are_on() && !(s.kind is .User | .Oneline) }
 
