@@ -355,7 +355,7 @@ def save_failure(o, asker, query, original, index, no_git, kind, want, got, labe
         # The repository and its index go back to the place where the difference was found: an index belongs to a path.
         place = asker.repo.root and shlex.quote(asker.repo.root)
         restore = "rm -rf %s && mkdir -p %s && cp -a \"$(dirname \"$0\")/root\" %s || exit 2\n" % (place, shlex.quote(os.path.dirname(asker.repo.root)), place) if place else ""
-        after = "said=$?\nrm -rf %s && rmdir --ignore-fail-on-non-empty %s\nexit $said\n" % (place, shlex.quote(os.path.dirname(asker.repo.root))) if place else ""
+        after = "said=$?\nrm -rf %s && rmdir %s 2> /dev/null\nexit $said\n" % (place, shlex.quote(os.path.dirname(asker.repo.root))) if place else ""
         f.write("#!/bin/bash\n" + restore + line + "\n" + after)
     detail = ""
     if kind == "stdout":

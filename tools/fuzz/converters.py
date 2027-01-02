@@ -128,6 +128,10 @@ while left>0 and C["DIFFERENT"]<20:
         # A part of them in a pager: then the patches, which may be of converted files, are in colour.
         a=query(); more,items=pager.some(rng)
         if more or items: at=a.index("--") if "--" in a else len(a); a[at:at]=[os.fsdecode(x) for g in pager.options(rng) for x in g]
+        # The first commit is no hit then, unless --root says so.
+        if rng.random()<.1:
+            items=items+[("log.showRoot","no")]
+            if rng.random()<.7: a.insert(0,"--root")
         # Another program for some files, in front of `log`.
         front={}
         if rng.random()<.3:

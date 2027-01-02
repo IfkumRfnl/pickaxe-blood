@@ -168,6 +168,7 @@ def main():
     p.add_argument("--reasons", type=int, default=12)
     p.add_argument("--only", default="", help="a part of a name: each question has a setting like that, where there is one")
     o = p.parse_args()
+    o.save = os.path.abspath(o.save)
     git, program = find_git(o.git), os.path.abspath(o.program)
     first, last = map(int, o.seeds.split(":"))
     end, count, why, failed = time.time() + o.time, collections.Counter(), collections.Counter(), 0

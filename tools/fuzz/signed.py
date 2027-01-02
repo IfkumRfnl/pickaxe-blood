@@ -19,6 +19,7 @@ import subprocess
 import sys
 
 import gen_repo
+import prints
 import settling
 import walks
 from common import STREAMS, new_scratch, pick
@@ -181,8 +182,14 @@ def question(rng, n, *_):
                          (0.04, [b"--color-moved"]), (0.04, [b"--no-show-signature"]), (0.04, [b"--word-diff"]), (0.03, [b"--merges", b"-m"]), (0.03, [b"--minimal", b"--no-renames"]), (0.03, [b"--notes"])):
         if rng.random() < chance:
             a += more
+    # A root is no hit then, unless --root says so, and a git that prints one has to hear of that.
+    hides = rng.random() < 0.15
+    if hides and rng.random() < 0.7:
+        a.append(b"--root")
     rng.shuffle(a)
     one = {"FUZZ_STREAMS": rng.choice(STREAMS)} if rng.random() < 0.35 else {}
+    if hides:
+        one.update(prints.config_variables([("log.showRoot", "no")]))
     return Query(a + rng.choice([[], [], [], [], [b"t%d" % rng.randrange(n)], [b"--all"], [b"t%d..HEAD" % rng.randrange(n)]]), env=one)
 
 
