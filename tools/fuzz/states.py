@@ -33,7 +33,7 @@ WRONG = [("log.diffMerges", "x"), ("diff.ignoreSubmodules", "x"), ("submodule.m1
 
 def note(rng, words):
     w = lambda: b" ".join(rng.choice(words or [b"foo"]) for _ in range(rng.randint(1, 4)))
-    return pick(rng, [(6, w() + b"\n"), (2, w()), (3, w() + b"\n" + w() + b"\n"), (1, w() + b"\n\n" + w() + b"\n"), (1, w() + b"\n\n"), (0.7, b""), (0.7, b"\n"), (1, b"\t" + w() + b"  \n"), (0.3, w() + b"\0" + w() + b"\n"), (0.7, b"M\xc3\xbcller\n"), (1, b"Fix " + w() + b"\n")])
+    return pick(rng, [(6, w() + b"\n"), (2, w()), (3, w() + b"\n" + w() + b"\n"), (1, w() + b"\n\n" + w() + b"\n"), (1, w() + b"\n\n"), (0.7, b""), (0.7, b"\n"), (1, b"\t" + w() + b"  \n"), (0.3, w() + b"\0" + w() + b"\n"), (0.7, b"M\xc3\xbcller\n"), (1, b"Fix " + w() + b"\n"), (4, w() + b" noted\n")])
 
 
 def add_notes(rng, git, env, top, repo):
@@ -79,15 +79,26 @@ def add_states(rng, git, env, top, repo):
             with open(os.path.join(top, name), "wb") as f:
                 for p in rng.sample(people, min(len(people), 3)):
                     f.write(rng.choice([b"New %s %s\n" % (name.encode(), p), b"New <new@example.com> <%s>\n" % p.split(b"<")[1].split(b">")[0], b"# x\n"]))
+    if people and rng.random() < 0.3:    # one in HEAD as well, for `mailmap.blob`
+        g = lambda *a, **k: subprocess.run([git, *a], cwd=top, env={**env, "GIT_COMMITTER_DATE": "1700000999 +0000"}, capture_output=True, **k).stdout.strip()
+        text = b"".join(b"In HEAD %s\n" % p for p in rng.sample(people, min(len(people), 3)))
+        g("fast-import", "--quiet", "--force", input=b"commit refs/new/head\nauthor A U Thor <author@example.com> 1700000999 +0000\ncommitter A U Thor <author@example.com> 1700000999 +0000\ndata 6\nAdd it\nfrom %s\nM 100644 inline .mailmap\ndata %d\n%s\n" % (g("rev-parse", "HEAD"), len(text), text))
+        g("update-ref", "HEAD", "refs/new/head")
+        g("update-ref", "-d", "refs/new/head")
     return links, people
+
+
+BESIDE = {"log.diffMerges": [b"-m", b"-m", b"--diff-merges=on", b"--diff-merges=m"], "log.showRoot": [b"--reverse", b"--root", b"-n20"], "mailmap.": [b"--format=%h %aN <%aE>", b"--author=New", b"--use-mailmap"],
+          "log.excludeDecoration": [b"--decorate", b"--format=%h%d", b"--simplify-by-decoration"], "log.initialDecorationSet": [b"--decorate", b"--format=%h%d"], "core.notesRef": [b"--notes", b"--format=%h%N"],
+          "notes.": [b"--notes", b"--format=%h%N", b"--grep=e"], "core.bigFileThreshold": [b"-p", b"--stat", b"-G."], "diff.ignoreSubmodules": [b"-SSubproject", b"--raw"], "submodule.": [b"-SSubproject", b"--raw"]}
 
 
 def settings(rng):
     """[(name, value)] about this part, and some about printing."""
     table = [(4, lambda: [("log.excludeDecoration", rng.choice(PATTERNS)) for _ in range(rng.choice([1, 1, 2]))]), (3, lambda: [("log.initialDecorationSet", rng.choice(["all", "all", "All", "none"]))]),
              (3, lambda: [("core.notesRef", rng.choice(["refs/notes/review", "refs/notes/commits", "refs/notes/no", "refs/notes/zz"]))]), (5, lambda: [("notes.displayRef", rng.choice(["refs/notes/*", "refs/notes/*", "refs/notes/commits", "refs/notes/ai/*", "refs/n*/[rz]*", "refs/notes/nothing*"])) for _ in range(rng.choice([1, 1, 2]))]),
-             (5, lambda: [("diff.ignoreSubmodules", rng.choice(WHEN))]), (3, lambda: [("submodule.m%d.ignore" % rng.randrange(3), rng.choice(WHEN))]), (4, lambda: [("log.diffMerges", rng.choice(MERGES))]), (4, lambda: [("log.showRoot", rng.choice(["false", "false", "no", "true"]))]),
-             (3, lambda: [("mailmap.file", rng.choice(["one.map", "two.map", "no.map", "./one.map"]))]), (2, lambda: [("mailmap.blob", rng.choice(["HEAD:.mailmap", "HEAD:no/file", "HEAD:src"]))]), (6, lambda: [rng.choice(IDLE) for _ in range(rng.randint(1, 3))]),
+             (5, lambda: [("diff.ignoreSubmodules", rng.choice(WHEN))]), (3, lambda: [("submodule.m%d.ignore" % rng.randrange(3), rng.choice(WHEN))]), (4, lambda: [("log.diffMerges", rng.choice(MERGES + ["on", "m"])) for _ in range(rng.choice([1, 2, 2]))]), (4, lambda: [("log.showRoot", rng.choice(["false", "false", "no", "true"]))]),
+             (3, lambda: [("mailmap.file", rng.choice(["one.map", "two.map", "no.map", "./one.map"]))]), (2, lambda: [("mailmap.blob", rng.choice(["HEAD:.mailmap", "HEAD:no/file", "HEAD:src"]))]), (2, lambda: [("mailmap.blob", "HEAD:.mailmap"), ("mailmap.file", rng.choice(["one.map", "two.map"]))]), (6, lambda: [rng.choice(IDLE) for _ in range(rng.randint(1, 3))]),
              (4, lambda: [("core.bigFileThreshold", rng.choice(["0", "1", "50", "100", "300", "700", "2k", "20k", "1g", "512m", "600m"]))]),
              (2, lambda: [("i18n.commitEncoding", "gbk"), ("i18n.logOutputEncoding", rng.choice(["utf-8", "UTF8", "UTF-8"]))]), (3, lambda: [("log.decorate", rng.choice(["short", "full", "no", "true"]))]), (3, lambda: prints.settings(rng, 0)), (0.5, lambda: [rng.choice(WRONG)])]
     out = []
@@ -104,7 +115,7 @@ def options(rng, repo):
              (4, lambda: [b"--format=" + rng.choice([b"%N", b"%h%N", b"%h%+N", b"%h% N|", b"%h%-N|", b"[%<(20)%N]", b"[%<(10,trunc)%N]", b"%s%n%N%n%b", b"%w(30,2,4)%N", b"%D%n%N"])]),
              (5, lambda: [b"--decorate-refs=" + pattern()]), (4, lambda: [b"--decorate-refs-exclude=" + pattern()]), (1, lambda: [b"--decorate-refs", pattern() or b"tags"]), (2, lambda: [b"--clear-decorations"]), (8, lambda: [rng.choice([b"--decorate", b"--decorate=full", b"--format=%h%d", b"--format=%h %D", b"--oneline  --decorate"])]),
              (2, lambda: [b"--simplify-by-decoration"]), (5, lambda: [b"--ignore-submodules"]), (3, lambda: [b"--ignore-submodules=" + rng.choice(WHEN).encode()]), (4, lambda: [rng.choice([b"-m", b"--diff-merges=on", b"--diff-merges=m"])]), (1, lambda: [b"--root"]),
-             (4, lambda: [b"--grep=" + rng.choice((repo.words or [b"foo"]) + [b"Fix", b"^$", b"ller", b"foo.*bar"])]), (1, lambda: [b"--invert-grep"]), (1, lambda: [b"--all-match"]), (2, lambda: [b"--format=%aN %aE %cN"]), (1, lambda: [b"--use-mailmap"]), (1, lambda: [b"--no-mailmap"]),
+             (4, lambda: [b"--grep=" + rng.choice((repo.words or [b"foo"]) + [b"Fix", b"^$", b"ller", b"foo.*bar"])]), (4, lambda: [b"--grep=noted", rng.choice([b"--notes", b"--notes=*", b"--oneline", b"--format=%h%N", b"--all"])]), (1, lambda: [b"--invert-grep"]), (1, lambda: [b"--all-match"]), (2, lambda: [b"--format=%aN %aE %cN"]), (1, lambda: [b"--use-mailmap"]), (1, lambda: [b"--no-mailmap"]),
              (4, lambda: [b"-Sfoo" if not repo.words else b"-S" + rng.choice(repo.words)[:3]]), (3, lambda: [b"--graph"]), (2, lambda: [b"--color=always"]), (3, lambda: [b"--all"]), (2, lambda: [b"-g"]), (3, lambda: [b"--oneline"]), (2, lambda: [b"--pretty=" + rng.choice([b"raw", b"short", b"full", b"fuller", b"medium"])])]
     out = []
     for _ in range(pick(rng, [(3, 1), (4, 2), (3, 3), (1, 5)])):
@@ -181,6 +192,10 @@ def main():
                 if not o.only or any(o.only in x[0] for x in items):
                     break
                 items = settings(rng)
+            # Most of these settings matter only beside one option.
+            for name, words in BESIDE.items():
+                if rng.random() < 0.6 and any(x[0].startswith(name) for x in items):
+                    args.insert(0, rng.choice(words))
             front, variables, text = given(rng, items)
             with open(config, "w") as f:
                 f.write(text)

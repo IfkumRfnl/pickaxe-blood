@@ -1070,7 +1070,6 @@ priv fn Finder.leave_out(f: Finder, h: History, place: Place, q: Query, limits: 
     todo.retain { b => b.1.blob == NONE || b.1.blob.to_u64() >= wanted.len() || wanted[b.1.blob.to_u64()] }
 }
 
-/// Searches a batch of commits and shows the hits, or collects them. True when no more are wanted.
 /// Leaves those hits to git that have a file from `core.bigFileThreshold` on.
 priv fn Finder.doubt_big_ones(mut f: Finder, h: History, st: Store, found: [u32], most: u64, mut r: Reader) needs { std.sys.Fs } fails { Handoff } {
     let doubted: Set<u32> = Set.new()
@@ -1093,6 +1092,7 @@ priv fn Finder.doubt_big_ones(mut f: Finder, h: History, st: Store, found: [u32]
     f.doubtful = [c for c in found if doubted.contains(c)]
 }
 
+/// Searches a batch of commits and shows the hits, or collects them. True when no more are wanted.
 pub fn Finder.show_some(
     mut f: Finder, mut h: History, mut index: Index, st: Store, q: Query, place: Place, limits: PathSpec, all: [u32], workers: u64,
     mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut hits: Vec<u32>, mut watch: Stopwatch,
