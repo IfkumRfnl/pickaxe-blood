@@ -438,6 +438,30 @@ def trust(args, world):
                 world.write("home/.gitconfig", b"[safe]\n" + value + b"\n")
                 search([] if sure else None, "someone else has %s, %s" % (name, value.decode()))
                 search([] if sure else None, "someone else has %s, %s, again" % (name, value.decode()))
+            # Its settings name a program that turns files into text. That must not run before git trusts the repository, and here it never does.
+            mark = world.at("converted")
+            settings, rules = open(git_dir + "/config", "rb").read(), git_dir + "/info/attributes"
+            own_rules = open(rules, "rb").read() if os.path.exists(rules) else None
+            os.makedirs(git_dir + "/info", exist_ok=True)
+            open(git_dir + "/config", "ab").write(b"[diff \"loud\"]\ntextconv = echo >> %s; cat\n" % mark.encode())
+            open(rules, "wb").write(b"* diff=loud\n")
+            for query in (("-Sfoo",), ("-Gfoo", "-p"), ("-Sfoo", "-n1")):
+                search(None, "someone else has %s, with a converter" % name, query)
+                failed += os.path.exists(mark)
+                if os.path.exists(mark):
+                    print("DIFFERENCE trust: a converter has run for someone else's repository")
+                    os.unlink(mark)
+            world.write("home/.gitconfig", b"[safe]\ndirectory = *\n")
+            shutil.rmtree(world.at("notes"), ignore_errors=True)
+            search(None, "a converter in a repository that is trusted", ("-Gfoo",))
+            if not os.path.exists(mark):
+                failed += 1
+                print("DIFFERENCE trust: no converter has run where one should")
+            else:
+                os.unlink(mark)
+            world.write("home/.gitconfig", b"")
+            open(git_dir + "/config", "wb").write(settings)
+            open(rules, "wb").write(own_rules) if own_rules is not None else os.unlink(rules)
             # A repository cannot vouch for itself, not even by way of the user's file.
             world.write("etc/vouch", b"[safe]\ndirectory = *\n")
             world.write("home/.gitconfig", b"[includeIf \"gitdir:**\"]\npath = " + world.at("etc/vouch").encode() + b"\n")

@@ -42,11 +42,11 @@ pub fn Config.open(dir: str, repo: Repo, home: str, given: [(str, str)], doubt: 
             return c.with_attributes(git)
         }
         // Most likely git says what we have read. So the search begins, and prints nothing before git has said so. But no program is started
-        // that this repository names.
+        // that this repository names. Those that convert files are started by a git, which makes sure itself that it trusts the repository.
         if doubt is .Some(d) {
             let c = Config.parse(s.listing)
             c.version = git.version
-            if c.local && !has_converters(c) && !c.keys.any({ k => k.starts_with("gpg.") }) {
+            if c.local && !c.keys.any({ k => k.starts_with("gpg.") }) {
                 // Which git this is its note has said already.
                 let child = begin_settings(dir, given, false)?
                 std.sync.Shared.with_mutex(d) { mut x =>
