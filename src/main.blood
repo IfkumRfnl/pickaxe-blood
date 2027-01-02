@@ -153,8 +153,10 @@ priv fn git_from(args: [str], sent: u64, sum: u64, complained: u64, vars: Option
             from = 0
         }
         if !same || seen < sent { child.abort(); return .None }
-        let end = std.sys.IoChild.close(move child)?
-        let said: [u8] = end.stderr
+        let err = std.bytes.Bytes.new()
+        while (child.read_stderr_some(mut err) ?? 0) > 0 {}
+        let status = std.sys.IoChild.close_exit(move child)?
+        let said: [u8] = err
         said = said[std.num.min(complained, said.len())..]
         // git would have ended where the room did. This one went on, and what it died of later is not to be told.
         if gone {
@@ -166,7 +168,7 @@ priv fn git_from(args: [str], sent: u64, sum: u64, complained: u64, vars: Option
         std.sys.Stdio.write_err_bytes(said) ?? ()
         // Git may be done with all of it by now, and content.
         if !failure.is_empty() { std.sys.Stdio.eprintln(failure); return .Some(128) }
-        .Some(match end.status { .Code { code } => code, .Signal { number } => 128 + number, .Unknown => 128 })
+        .Some(match status { .Code { code } => code, .Signal { number } => 128 + number, .Unknown => 128 })
     } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("pickaxe: git does not run"); .Some(127) } }
 }
 
