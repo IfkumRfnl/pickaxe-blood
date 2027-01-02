@@ -96,7 +96,7 @@ pub fn PerlNote.ask(mut n: PerlNote, home: str, dir: str, vars: Option<Vec<str>>
     if said.ok && said.quiet { n.known = .Some(true) } else if lacks_perl(said) { n.known = .Some(false) } else { fail Handoff { why: "git has something to say about a pattern of Perl" } }
 }
 
-priv fn lacks_perl(said: GitSaid) -> bool { said.err.contains("USE_LIBPCRE") }
+priv fn lacks_perl(said: GitSaid) -> bool { lossy(said.err).contains("USE_LIBPCRE") }
 
 /// Stands for what was asked: another version of this program may ask more.
 priv fn perl_probe_sum() -> str { hex64(checksum("${std.text.join(perl_probe_args(), "\n")}\n${perl_probe_lines()}", 5)) }

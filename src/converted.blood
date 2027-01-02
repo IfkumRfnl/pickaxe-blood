@@ -157,7 +157,7 @@ pub fn Converted.fetch(mut c: Converted, h: History, a: Attributes, place: Place
     let args = ["cat-file", "--batch=$mark", "--textconv", "-z"]
     let said = try { run_and_read(place.dir, args, input, place.vars)? } catch { Handoff { .. } => return few }
     let whole = said.ok && said.quiet
-    if !whole && (said.ok || !said.err.ends_with(CONVERTER_FAILED)) { return few }
+    if !whole && (said.ok || !lossy(said.err).ends_with(CONVERTER_FAILED)) { return few }
     let out: [u8] = said.out
     let line = "$mark\n"
     let between = "\n$mark\n"
@@ -178,7 +178,7 @@ pub fn Converted.fetch(mut c: Converted, h: History, a: Attributes, place: Place
         let n = texts.len()
         if n == 0 || n == missing.len() { return few }
         let last = try { run_and_read(place.dir, args, input.view_of()[ends[n]..ends[n + 1]], place.vars)? } catch { Handoff { .. } => return few }
-        if last.ok || same_each_time(last.err) != same_each_time(said.err) { return few }
+        if last.ok || same_each_time(lossy(last.err)) != same_each_time(lossy(said.err)) { return few }
     }
     for i in 0..texts.len() {
         c.size += texts[i].1 - texts[i].0 + 32

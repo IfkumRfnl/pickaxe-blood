@@ -14,7 +14,7 @@ pub struct Place {
 }
 
 /// What git printed, byte for byte. `needed`: the limit it would have taken where there were too many files for renames; to say so is still quiet.
-pub struct GitSaid { ok: bool, out: std.bytes.Bytes, quiet: bool, err: str, needed: u64 }
+pub struct GitSaid { ok: bool, out: std.bytes.Bytes, quiet: bool, err: Vec<u8>, needed: u64 }
 
 /// What git says at the end when there were too many files to look for renames, up to the limit that it would have taken, and behind that.
 const CROWDED: str = "warning: exhaustive rename detection was skipped due to too many files.\nwarning: you may want to set your diff.renameLimit variable to at least "
@@ -67,12 +67,12 @@ pub fn read_all(move child: std.sys.IoChild, input: [u8]) -> GitSaid needs { std
     child.write_all(input) ?? ()
     child.close_stdin()
     while (child.read_stdout_some(mut out) ?? 0) > 0 {}
-    try {
-        let end = std.sys.IoChild.close(move child)?
-        let err = lossy(end.stderr)
-        let needed = limit_needed(err)
-        GitSaid { ok: end.status == .Code { code: 0 }, out: move out, quiet: err.is_empty() || needed > 0, err: move err, needed }
-    } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
+    // Byte for byte, as not every language that git speaks is written in UTF-8.
+    let err = std.bytes.Bytes.new()
+    while (child.read_stderr_some(mut err) ?? 0) > 0 {}
+    let .Ok(status) = try std.sys.IoChild.close_exit(move child) else { fail Handoff { why: "git does not run" } }
+    let needed = limit_needed(lossy(err))
+    GitSaid { ok: status == .Code { code: 0 }, out: move out, quiet: err.len() == 0 || needed > 0, err: err.view_of().to_vec(), needed }
 }
 
 /// Asks git something that no setting has a say in. Anything on stderr or a failure is a `Handoff`: git had something to say
@@ -1171,7 +1171,7 @@ pub fn Finder.show_some(
     if f.case.options.lines && f.case.options.big is .Some(most) { f.doubt_big_ones(h, st, found, most, mut r)? }
     if sifts { f.sift(h, st, mut found, workers)? }
     f.complain(q, batch, found, q.max_count - (if shower is .Some(s) { s.shown } else { hits.len().to_i64() }))?
-    let trouble = ""
+    let trouble: Vec<u8> = []
     if f.doubtful.len() > 0 && q.git_does.is_empty() && q.max_count >= 0 && !q.reverse && !q.shape.picks() {
         // Behind the last hit that is wanted nobody has to be asked, and no program run that may fail. With `--diff-filter` nobody
         // knows yet which one that is.
@@ -1791,7 +1791,7 @@ pub fn join_shown(dir: str, args: [str], vars: Option<Vec<str>>, lines: [u8], fo
 
 /// Lets git decide about the doubtful ones of these hits, which come in the same order. If it stops
 /// at one of them with an error, that goes to `trouble`, and the answer has the hits before. `needed`: what it says of too many files.
-priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [u32], mut trouble: str, mut needed: u64) -> Vec<u32> needs { std.sys.Process } fails { Handoff } {
+priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [u32], mut trouble: Vec<u8>, mut needed: u64) -> Vec<u32> needs { std.sys.Process } fails { Handoff } {
     // Under path limits a merge may be shown with a single parent, and compared with that. For git it would be a merge here.
     if q.walk.kin && (q.paths.len() > 0 || q.walk.labels) { fail Handoff { why: "git has to judge commits that have other parents here" } }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
@@ -1822,7 +1822,7 @@ priv fn git_filters(q: Query, place: Place, h: History, hits: [u32], doubtful: [
             if halving { step *= 2; to = std.num.min(from + step, end) }
             continue
         }
-        if out.ok || !out.err.ends_with(CONVERTER_FAILED) { fail Handoff { why: "git log did not take the commits" } }
+        if out.ok || !lossy(out.err).ends_with(CONVERTER_FAILED) { fail Handoff { why: "git log did not take the commits" } }
         if to - from == 1 { trouble = out.err.clone(); break }
         // The first bad one is among these.
         step = if halving { (to - from) / 2 } else { 1 }
@@ -2089,7 +2089,7 @@ priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h:
 
 /// Whether git shows anything of a commit under `--diff-filter`.
 priv fn Shower.is_picked(_s: Shower, q: Query, place: Place, h: History, c: u32) -> bool needs { std.sys.Process } fails { Handoff } {
-    let (trouble, needed) = ("", 0u64)
+    let (trouble, needed): (Vec<u8>, u64) = ([], 0)
     let kept = git_filters(q, place, h, [c], [c], mut trouble, mut needed)?
     if !trouble.is_empty() { fail Handoff { why: "a converter fails" } }
     kept.len() > 0
