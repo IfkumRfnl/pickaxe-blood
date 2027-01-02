@@ -56,6 +56,7 @@ SETTINGS = {
     "PICKAXE_PRICE": _some("1", "10", "50", "300", "3000", "1000000"),
     "PICKAXE_PART": _some("1", "1", "500", "5000"),
     "PICKAXE_EACH": [(3, None), (4, "1"), (2, "100")],
+    "PICKAXE_COMMON": [(2, None), (3, "1"), (2, "40")],
     # Segments: how many are merged, and how large they are at most; when a file goes that none names; all indexes together.
     "PICKAXE_CHAIN": _some("1", "2", "3"),
     "PICKAXE_TAIL": _some("1", "5000", usual=4),

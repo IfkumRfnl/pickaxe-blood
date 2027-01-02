@@ -280,7 +280,8 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
         let known = Known.new()
         if scribe == .Keeper { question = question.of_all(); q = Query.nothing()? }
         if run_direct(false, q, question, style, place, st, names, from, mut store, mut r, mut sink, mut known, mut shows)? is .Some(code) { .Ok(code) } else if nowhere && q.git_does.is_empty() && scribe != .Keeper {
-            // `--branches=x*`, and there is none.
+            // `--branches=x*`, and there is none. There may still be something to say about names and formats.
+            let _ = Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?
             .Ok(0)
         } else {
             store.find()

@@ -158,7 +158,7 @@ struct Newest {
 }
 
 /// How a step ended: nothing to tell yet, commits in front are settled, or it is not worth it any longer.
-@derive(Copy)
+@derive(Copy, Eq)
 enum Step { More, Settled, GivesUp }
 
 /// How a stretch of steps ended: more helpers are welcome, there are enough hits, there is nothing more to look at,
@@ -549,8 +549,6 @@ priv fn Newest.step(mut l: Newest, crew: Crew, st: Store, limits: PathSpec, stak
         l.looks += 1
         if path_exists("${l.awaits}/head") || (l.looks % 16 == 0 && !is_at_work(l.awaits)) { return .GivesUp }
     }
-    // Where there was nothing near, the other one gets on faster without this one, and whatever there is comes sooner.
-    if !l.awaits.is_empty() && l.wants_all && found == 0 && l.work() > st.sizes.stretch { std.sys.Clock.sleep(std.time.nanos(2_000_000)); return .More }
     l.take_notes(crew, st.sizes)
     let need = limit - found
     let from = l.front.at
@@ -973,11 +971,18 @@ priv fn Newest.go_on(
     mut shower: Option<Shower>, mut shows: Shows, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
 ) -> Stage needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     while true {
-        match l.step(crew, st, question.scope, stake, limit, l.found(finder, shower), wanted, q.skip)? {
-            .GivesUp => {
-                if l.gathers && l.front.hits > 0 { if l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? { return .Complete } }
-                return .Over
-            },
+        // Nobody begins with a commit that takes long while a hit waits for another one.
+        let waits = l.gathers_since > 0
+        let found = l.found(finder, shower)
+        let got = l.step(crew, st, question.scope, if waits { Stake { base: std.num.min(stake.now(found, wanted), l.work() + st.sizes.gather), most: 0, gap: 0 } } else { stake }, limit, found, wanted, q.skip)?
+        if waits && got != .Settled && (got == .GivesUp || std.perf.now_ns() - l.gathers_since >= st.sizes.gather) {
+            l.gathers_since = 0
+            if l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? { return .Complete }
+            if l.stuck || l.found(finder, shower) >= most_hits { return .Over }
+            continue
+        }
+        match got {
+            .GivesUp => { return .Over },
             .Settled => {
                 if l.gathers_more(st, mut r, limit - l.found(finder, shower))? { continue }
                 // All are there now, and the programs that check them want the cores.
@@ -1147,7 +1152,19 @@ priv fn Newest.deliver(
     l.front.hits = 0
     if list.len() == 0 { return false }
     if q.reverse { list.reverse(); at.reverse() }
-    if l.ledger is .None { return l.show_list(list, at, hard, q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? }
+    if l.ledger is .None && !(hard && l.gathers) { return l.show_list(list, at, hard, q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? }
+    // Those that have waited for each other are shown as they would have been without that: what only git can tell on its own.
+    if l.ledger is .None {
+        let begin: u64 = 0
+        while begin < list.len() {
+            let same = l.front.state[at[begin]] == HARD
+            let end = begin + 1
+            while end < list.len() && (l.front.state[at[end]] == HARD) == same { end += 1 }
+            if l.show_list(list[begin..end], at[begin..end], same, q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? { return true }
+            begin = end
+        }
+        return false
+    }
     // What only git can tell is asked once for each of these commits, and not once more wherever one comes again. A program that converts files
     // may fail on the way, and then it matters what came before.
     if hard && !finder.converts {

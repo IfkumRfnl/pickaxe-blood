@@ -25,6 +25,8 @@ pub struct Sizes {
     /// What a commit takes at least when it is compared from the packs, in bytes unpacked, where it is asked whether that is less than to read the
     /// blocks that it needs.
     each: u64
+    /// So many bytes of the index for each commit make a text a common one.
+    common: u64
     /// With path limits, more text than this to read is a reason to try once more without the index.
     much: u64
     /// How much a search with path limits may cost without the index, in percent of what it costs with it.
@@ -125,7 +127,7 @@ pub struct Sizes {
 pub fn Sizes.usual() -> Sizes {
     Sizes {
         slice: 262_144, columns: 512, enough: 32, rows: 4096,
-        block: 131_072, big: 1_048_576, huge: 8_388_608, room: 40, worth: 4_000_000, part: 24_000_000, each: 50_000, much: 8_000_000, price: 100,
+        block: 131_072, big: 1_048_576, huge: 8_388_608, room: 40, worth: 4_000_000, part: 24_000_000, each: 50_000, common: 1024, much: 8_000_000, price: 100,
         chain: 8, tail: 64_000_000, age: 600, limit: 4_000_000_000, texts: 64_000_000,
         group: 96, window: 16_384, near: 2048, far: 512, crowd: 500,
         first: 256, first_later: 8192, many: 10_000, single: 64, every: 512, alone: 500_000,
@@ -150,7 +152,7 @@ pub fn Sizes.read() -> Sizes needs { std.sys.Env } {
     let u = Sizes.usual()
     let s = Sizes {
         slice: setting("PICKAXE_SLICE", u.slice), columns: setting("PICKAXE_COLUMNS", u.columns), enough: setting("PICKAXE_ENOUGH", u.enough), rows: setting("PICKAXE_ROWS", u.rows),
-        block: setting("PICKAXE_BLOCK", u.block), big: setting("PICKAXE_BIG_FILE", u.big), huge: setting("PICKAXE_HUGE_FILE", u.huge), room: setting("PICKAXE_ROOM", u.room), worth: setting("PICKAXE_WORTH", u.worth), part: setting("PICKAXE_PART", u.part), each: setting("PICKAXE_EACH", u.each), much: setting("PICKAXE_MUCH", u.much), price: setting("PICKAXE_PRICE", u.price),
+        block: setting("PICKAXE_BLOCK", u.block), big: setting("PICKAXE_BIG_FILE", u.big), huge: setting("PICKAXE_HUGE_FILE", u.huge), room: setting("PICKAXE_ROOM", u.room), worth: setting("PICKAXE_WORTH", u.worth), part: setting("PICKAXE_PART", u.part), each: setting("PICKAXE_EACH", u.each), common: setting("PICKAXE_COMMON", u.common), much: setting("PICKAXE_MUCH", u.much), price: setting("PICKAXE_PRICE", u.price),
         chain: setting("PICKAXE_CHAIN", u.chain), tail: setting("PICKAXE_TAIL", u.tail), age: setting("PICKAXE_AGE", u.age), limit: setting("PICKAXE_LIMIT", u.limit), texts: setting("PICKAXE_TEXTS", u.texts),
         group: setting("PICKAXE_GROUP", u.group), window: setting("PICKAXE_WINDOW", u.window), near: setting("PICKAXE_NEIGHBOUR", u.near), far: setting("PICKAXE_FAR", u.far), crowd: setting("PICKAXE_CROWD", u.crowd),
         first: setting("PICKAXE_BATCH", u.first), first_later: setting("PICKAXE_BATCH", u.first_later), many: setting("PICKAXE_MANY", u.many),
