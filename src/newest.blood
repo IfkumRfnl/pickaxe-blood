@@ -1235,7 +1235,12 @@ priv fn Newest.show_list(
     mut l: Newest, list: [u32], at: [u64], hard: bool, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut finder: Finder, mut shower: Option<Shower>, mut shows: Shows, mut r: Reader, mut sink: Sink, mut watch: Stopwatch,
 ) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     if q.git_does.is_empty() && shower is .None { shower = .Some(Shower.new(q, style, place, st, names, from, question.refs, [], mut r)?) }
-    if !hard && shows.is_sealing() { if std.mem.replace(mut shower, .None) is .Some(s) { s.ask_about_first(mut shows, l.commits, list, st, mut r)?; shower = .Some(move s) } }
+    if !hard && shows.is_sealing() { if std.mem.replace(mut shower, .None) is .Some(s) {
+        // There may be more in front than anybody wants.
+        let some = if q.max_count < 0 { list.len() } else { std.num.min(list.len(), std.num.max(q.max_count - s.shown, 0).to_u64()) }
+        s.ask_about_first(mut shows, l.commits, list[0..some], st, mut r)?
+        shower = .Some(move s)
+    } }
     if l.walk.knows_ways() { tell_ways(mut shower, l.walk, list, question.names) }
     if q.walk.draws { if std.mem.replace(mut shower, .None) is .Some(s) { s.trail.follow(l.walk, list); shower = .Some(move s) } }
     if l.ledger is .Some(_) { l.tell_entries(mut shower, question.refs, at)? }

@@ -198,8 +198,8 @@ def main():
     walks.build, walks.question = build, question
     o.job = walks.walk_seed
     # gpg starts an agent that stays. It shall not keep a lock that whoever started this holds, and it has to go however this ends.
-    for fd in os.listdir("/proc/self/fd"):
-        if int(fd) > 2 and os.path.exists("/proc/self/fd/" + fd):
+    for fd in os.listdir("/dev/fd"):
+        if int(fd) > 2 and os.path.exists("/dev/fd/" + fd):
             os.set_inheritable(int(fd), False)
     for name in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(name, lambda *_: sys.exit(1))
