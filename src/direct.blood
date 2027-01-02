@@ -362,8 +362,8 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let size: u64 = if !at_once { std.u64.MAX } else if o.labels { 1 } else if early { std.num.min(st.sizes.first, 16) } else if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64(), 1, st.sizes.first) } else if budget is .Some(b) { std.num.min(st.sizes.first, b.commits / 2) } else { st.sizes.first }
     let more = true
     let any = false
-    // Of a walk that goes all the way first only so many commits are looked at in one go, and their files listed only then.
-    commits.brief = is_brief(q, walk)
+    // Of a walk that goes all the way first only so many commits are looked at in one go.
+    let few = shows_few(q, walk)
     // A graph has to know the next two commits.
     let beyond: u64 = if o.draws { q.looks_ahead(1) } else { 0 }
     let before: u64 = 0
@@ -445,10 +445,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         let places: Vec<u64> = []
         let ranks: Vec<i64> = []
         let end = if more { walk.out.len() - std.num.min(beyond, walk.out.len()) } else { walk.out.len() }
-        if commits.brief {
-            end = std.num.min(end, used + batch_size)
-            commits.list_files(walk.out[std.num.min(used, end)..end])?
-        }
+        if few { end = std.num.min(end, used + batch_size) }
         if question.sieve is .Some(_) {
             let some = walk.out[std.num.min(used, end)..end].to_vec()
             commits.hear(some, .None)
@@ -473,9 +470,17 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         if q.max_count == 0 && q.git_does.is_empty() { return .Some(0) }
         if o.edge && q.reverse && !sink.closed { let (end, stops) = end_backwards(q, given, walk.out.len()); commits.show_edge(mut walk, given, end, end, stops, q, question, place, st, mut finder, mut shower, mut r, mut sink, mut watch)? }
         if list.len() == 0 { continue }
+        // Those with very many files are listed when it is their turn: all hits that are wanted may come before them.
+        if at_once && q.max_count >= 0 && list.find_index({ c => commits.has_many(c) }) is .Some(n) { if n > 0 {
+            used = places[n]
+            counted = ranks[n]
+            while given.len() > 0 && given[given.len() - 1].to_u64() >= used { given.truncate(given.len() - 1) }
+            list.truncate(n)
+        } }
         if q.reverse { list.reverse() }
         if q.shape.more.says { sink.told.looked = own_oid(commits.id(list[list.len() - 1].to_u64())) }
         any = true
+        commits.list_files(list)?
         commits.show_only(list, true)?
         watch.lap("walk")
         // The last hit that is wanted may stand before a file that takes longer to search than all so far. And once it is the

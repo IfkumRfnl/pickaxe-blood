@@ -16,9 +16,14 @@ const WAS_MERGE: u8 = 16
 
 /// A commit to compare with its parents from number `first` up to `end`, one after the other until
 /// one is the same. Its tree is number `at` of the list, theirs follow. `quick`: it is a merge, of which nobody
-/// asks what differs, but only whether anything does.
+/// asks what differs, but only whether anything does. `whole`: all files are listed, however many that are.
 @derive(Copy)
-pub struct Task { commit: u32, at: u32, first: u32, end: u32, quick: bool }
+pub struct Task { commit: u32, at: u32, first: u32, end: u32, quick: bool, whole: bool = false }
+
+/// A walk lists no more files than that of a commit, and notes `MANY` in place of a list. One may bring thousands, and most commits that a
+/// walk goes by are never looked at. `list_files` makes up for it.
+const LISTED_AHEAD: u64 = 64
+const MANY: u32 = 0xFFFF_FFFF
 
 /// What one thread needs to compare trees, kept from one round to the next.
 struct Scout {
@@ -55,9 +60,6 @@ pub struct LazyCommits {
     every_parent: bool
     /// The files that a merge has changed against its first parent matter like those of any other commit.
     counts_merges: bool = false
-    /// The walk goes all the way before anything is shown, and then few of its commits are looked at. So of one with a single parent it only
-    /// asks whether anything has changed, and `list_files` tells what: a commit may bring thousands of files.
-    brief: bool = false
     layers: Vec<GraphLayer>
     /// How many commits are in the graph, and which number each has got, plus one. A walk that ends soon
     /// is only ever in a few places, so this comes in pages of `PAGE`, made when they are needed.
@@ -194,7 +196,7 @@ priv fn later_key(c: u64, n: u64) -> u64 { (c << 24) | n }
 /// Whether it is enough to know of a commit that it differs from its first parent. The files of a merge do not
 /// matter, unless it is compared like any other commit.
 @inline
-pub fn LazyCommits.is_quick(s: LazyCommits, c: u64) -> bool { if s.parent_count(c) == 1 { s.brief } else { !s.first_parent && !s.counts_merges && s.parent_count(c) > 1 && !s.heirs.contains(c.to_u32()) } }
+pub fn LazyCommits.is_quick(s: LazyCommits, c: u64) -> bool { !s.first_parent && !s.counts_merges && s.parent_count(c) > 1 && !s.heirs.contains(c.to_u32()) }
 
 /// Which layer holds this position.
 @inline
@@ -556,7 +558,7 @@ priv fn Scout.look_at(mut x: Scout, s: LazyCommits, c: u64) -> bool needs { std.
     let before = x.found.pairs.len()
     if (try x.compare(s.st, s.limits, t, x.tasks.len().to_u32(), trees)) is .Err(_) { return false }
     x.tasks.push(t)
-    if t.quick { x.done[x.done.len() - 1].1 > 0 } else { x.found.pairs.len() > before }
+    if t.quick || x.done[x.done.len() - 1].1 == MANY { x.done[x.done.len() - 1].1 > 0 } else { x.found.pairs.len() > before }
 }
 
 /// Keeps what is to be known about a commit: its id, date, tree and parents.
@@ -864,7 +866,7 @@ pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u
         }
         if (s.state[c] & FIRST_KNOWN) == 0 { s.look_ahead(w, c, crew)? }
         if s.too_many { return }
-        if (s.state[c] & FIRST_KNOWN) == 0 { s.compare_first(c, s.is_quick(c))? }
+        if (s.state[c] & FIRST_KNOWN) == 0 { s.compare_first(c)? }
         for n in 0..count {
             if n == 1 && s.first_parent { break }
             s.read(s.parent(c, n).to_u64())?
@@ -883,7 +885,7 @@ pub fn LazyCommits.prepare(mut s: LazyCommits, mut w: Walk, o: WalkOptions, c: u
 priv fn LazyCommits.go_by_labels(mut s: LazyCommits, c: u64) needs { std.sys.Fs } fails { Handoff } {
     let count = s.parent_count(c)
     let named = c < s.labelled
-    if count == 0 { if s.limits.is_empty() && (s.state[c] & FIRST_KNOWN) == 0 { s.compare_first(c, s.is_quick(c))? }; return }
+    if count == 0 { if s.limits.is_empty() && (s.state[c] & FIRST_KNOWN) == 0 { s.compare_first(c)? }; return }
     s.state[c] = (s.state[c] & ~FIRST_KNOWN) | (if named { FIRST_DIFFERS } else { FIRST_SAME })
     for n in 1..count { s.later.insert(later_key(c, n), !named) }
 }
@@ -1284,7 +1286,10 @@ priv fn Scout.compare(mut x: Scout, st: Store, limits: PathSpec, t: Task, number
     if !t.quick {
         let first: Option<[u8]> = if t.end == 0 { .None } else { .Some(trees[at + 20..at + 40]) }
         let before = x.found.pairs.len()
-        if (try diff_trees(mut x.reader, st, mut x.walker, first, mine, limits, mut x.found)) is .Err(e) { x.found.pairs.truncate(before); fail e }
+        match try diff_trees_within(mut x.reader, st, mut x.walker, first, .Some(mine), limits, if t.whole { std.u64.MAX } else { LISTED_AHEAD }, mut x.found) {
+            .Ok(all) => { if !all { n = MANY } },
+            .Err(e) => { x.found.pairs.truncate(before); fail e },
+        }
     } else {
         while n < t.end {
             let p = at + (n - t.first + 1).to_u64() * 20
@@ -1298,13 +1303,13 @@ priv fn Scout.compare(mut x: Scout, st: Store, limits: PathSpec, t: Task, number
     x.done.push((number, n))
 }
 
-/// Compares one commit with its first parent. `quick`: it is enough to know whether it differs.
-priv fn LazyCommits.compare_first(mut s: LazyCommits, c: u64, quick: bool) needs { std.sys.Fs } fails { Handoff } {
+/// Compares one commit with its first parent.
+priv fn LazyCommits.compare_first(mut s: LazyCommits, c: u64) needs { std.sys.Fs } fails { Handoff } {
     let count = s.parent_count(c)
     let trees: Vec<u8> = []
     trees.push_bytes(s.tree(c))
     if count > 0 { s.read(s.parent(c, 0).to_u64())?; trees.push_bytes(s.tree(s.parent(c, 0).to_u64())) }
-    let t = Task { commit: c.to_u32(), at: 0, first: 0, end: std.num.min(count, 1).to_u32(), quick }
+    let t = Task { commit: c.to_u32(), at: 0, first: 0, end: std.num.min(count, 1).to_u32(), quick: s.is_quick(c) }
     s.scouts[0].compare(s.st, s.limits, t, 0, trees)?
     s.compared += 1
     s.take_from(0, [t])?
@@ -1346,6 +1351,7 @@ priv fn LazyCommits.take_in(mut s: LazyCommits, d: TreeDiffs, done: [(u32, u32)]
             }
             continue
         }
+        if one.1 == MANY { s.state[c] |= FIRST_DIFFERS; s.changed.insert(t.commit, (0, MANY)); continue }
         let to = d.ends[i].to_u64()
         i += 1
         s.state[c] |= if to == before { FIRST_SAME } else { FIRST_DIFFERS }
@@ -1368,6 +1374,7 @@ priv fn LazyCommits.take_in(mut s: LazyCommits, d: TreeDiffs, done: [(u32, u32)]
 pub fn LazyCommits.files_of(s: LazyCommits, c: u32) -> Option<TreeDiffs> {
     if s.wide || s.strays(c) { return .None }
     let .Some((from, n)) = s.changed.get_cloned(c) else { return .None }
+    if n == MANY { return .None }
     let d = TreeDiffs.new()
     for i in from.to_u64()..(from + n).to_u64() {
         d.pairs.push(d.paths.add(s.files.paths.at(s.files.pairs.at(i * 3).to_u64())).0)
@@ -1383,24 +1390,27 @@ pub fn LazyCommits.files_of(s: LazyCommits, c: u32) -> Option<TreeDiffs> {
     .Some(move d)
 }
 
-/// Lists the files of those among these commits of which a brief walk only knows that they change some.
+/// Lists the files of those among these commits of which the walk only knows that they are many.
 pub fn LazyCommits.list_files(mut s: LazyCommits, list: [u32]) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
-    if !s.brief { return }
     let tasks: Vec<Task> = []
     let trees: Vec<u8> = []
     for x in list {
         let c = x.to_u64()
-        if s.parent_count(c) != 1 || (s.state[c] & FIRST_KNOWN) != FIRST_DIFFERS || s.changed.contains(x) { continue }
-        tasks.push(Task { commit: x, at: (trees.len() / 20).to_u32(), first: 0, end: 1, quick: false })
+        if !s.has_many(x) { continue }
+        let count = s.parent_count(c)
+        tasks.push(Task { commit: x, at: (trees.len() / 20).to_u32(), first: 0, end: std.num.min(count, 1).to_u32(), quick: false, whole: true })
         trees.push_bytes(s.tree(c))
-        trees.push_bytes(s.tree(s.parent(c, 0).to_u64()))
+        if count > 0 { trees.push_bytes(s.tree(s.parent(c, 0).to_u64())) }
     }
     s.compare(tasks, trees, .None)?
 }
 
-/// Makes sure that the files of these commits are known, for `show_only`, also on a brief walk.
-pub fn LazyCommits.compare_all(mut s: LazyCommits, list: [u32]) needs { std.sys.Fs } fails { Handoff } {
-    for c in list { if !s.changed.contains(c) { s.compare_first(c.to_u64(), s.parent_count(c.to_u64()) > 1 && s.is_quick(c.to_u64()))? } }
+pub fn LazyCommits.has_many(s: LazyCommits, c: u32) -> bool { if s.changed.get_cloned(c) is .Some(x) { x.1 == MANY } else { false } }
+
+/// Makes sure that the files of these commits are known, for `show_only`.
+pub fn LazyCommits.compare_all(mut s: LazyCommits, list: [u32]) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    for c in list { if !s.changed.contains(c) { s.compare_first(c.to_u64())? } }
+    s.list_files(list)?
 }
 
 /// Fills the tables for commits with these ones and their parents, and nothing else. `files`: they are
@@ -1432,7 +1442,7 @@ pub fn LazyCommits.show_only(mut s: LazyCommits, list: [u32], files: bool) fails
         h.trees.d.push_bytes(s.tree(c))
         h.dates.d.push_u64_le(s.date(c).to_u64())
         if i >= list.len() { h.parent_ends.push((h.parents.size() / 4).to_u32()) }
-        let own: Option<(u32, u32)> = if files && i < list.len() { s.changed.get_cloned(known[i]) } else { .None }
+        let own: Option<(u32, u32)> = if files && i < list.len() && !s.has_many(known[i]) { s.changed.get_cloned(known[i]) } else { .None }
         if own is .None && files && i < list.len() { fail Handoff { why: "a commit was never compared" } }
         let (at, n) = own ?? (NONE, 0)
         h.pair_at.push(at)
@@ -1482,7 +1492,7 @@ pub fn LazyCommits.compare_heirs(mut s: LazyCommits, list: [u32]) needs { std.sy
         if s.changed.contains(c) { if p == s.parent(c.to_u64(), 0) { continue }; let _ = s.changed.remove(c) }
         if p != NONE { trees.push_bytes(s.tree(p.to_u64())) }
         let known = s.state[c.to_u64()]
-        let t = Task { commit: c, at: 0, first: 0, end: if p == NONE { 0 } else { 1 }, quick: false }
+        let t = Task { commit: c, at: 0, first: 0, end: if p == NONE { 0 } else { 1 }, quick: false, whole: true }
         s.scouts[0].compare(s.st, s.limits, t, 0, trees)?
         s.take_from(0, [t])?
         // What the walk knows about it is something else.
