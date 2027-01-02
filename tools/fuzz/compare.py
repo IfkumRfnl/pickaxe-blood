@@ -137,9 +137,9 @@ def difference(want, got, compare_stderr=True):
         return "timeout"
     if got.code < 0 and got.code != want.code:
         return "crash %d" % -got.code
-    if want.code == 128 and got.code == 0 and any(x in want.err for x in GIT_LACKS + GIT_GIVES_UP) and got.out.startswith(want.out):
+    if want.code == 128 and got.code in (0, 1) and any(x in want.err for x in GIT_LACKS + GIT_GIVES_UP) and got.out.startswith(want.out):
         # DESIGN.md, "Differences": git stopped at an object the repository lacks or at a line that is too much for the library of Perl, and
-        # the program never needed it.
+        # the program never needed it. 1 is what --exit-code has it say about its hits.
         difference.lacking += 1
         return None
     if stopped_halfway(got) and want.code == 128 and any(x in want.err for x in GIT_LACKS) and got.out.startswith(want.out):

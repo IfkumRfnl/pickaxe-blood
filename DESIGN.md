@@ -1551,7 +1551,7 @@ git's own test scripts pass with `git log` replaced by this program, 28 of them,
 
 What the comparisons found is worth more than their number. The order in which a tag's commits were read changes the answer in a history with odd dates. git can walk *further* with a path limit than without one. For `A...B` git reads commits ahead to find where the sides part, and that decides which side of a merge it follows under a path limit. `é?` makes a whole character optional in one locale and its last byte in another. A name whose commit is gone is not a file name, even if there is such a file. None of these would have shown on a well-kept repository, and the last three were in the first version, whose 890,000 comparisons had not met them.
 
-To run it again: `patches.py`, `history.py`, `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `cuts.py`, `config_fuzz.py`, `leaving.py`, `setups.py`, `folders.py`, `converters.py`, `few.py`, `alone.py`, `settling.py`, `damage.py`, `readers.py`, `locales.py`, `rules.py`, `shapes.py`, `ways.py`, `words.py`, `trailers.py`, `messages.py`, `ages.py`, `following.py`, `names.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
+To run it again: `patches.py`, `history.py`, `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `cuts.py`, `config_fuzz.py`, `leaving.py`, `setups.py`, `folders.py`, `converters.py`, `few.py`, `alone.py`, `settling.py`, `damage.py`, `readers.py`, `locales.py`, `rules.py`, `shapes.py`, `ways.py`, `words.py`, `trailers.py`, `messages.py`, `ages.py`, `following.py`, `names.py`, `states.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
 
 ### In a pager, compared
 
@@ -1604,6 +1604,12 @@ Each new part got a generator of its own that asks for hardly anything else: `me
 **One bit in git's own index** came up after some three million comparisons. git reads `.git/index` as soon as it meets a submodule, and when that file is damaged it ends there, in the middle of a history. This program read the names in it, and did not mind a flag that nobody knows, a name of another length than the entry says, or a part that git has to understand. `staged.py` changes every byte of that file in turn, three times and in all three versions of the format, and asks both programs each time: 113 of 9,300 answers were different, and now none is, with three versions of git. The published version has that gap, too. And the first try of that tool had no differences at all, as its repository was one that the program leaves to git. It counts that as a failure now.
 
 And one run said "no difference" and had compared nothing: started without a path to a new git, `few.py` and `converters.py` found the old one of the system, to which this program leaves everything. That is a failure now.
+
+### Settings and states of a repository, compared
+
+`states.py` puts into the random repositories of `gen_repo.py` what those do not have: trees of notes in folders of every depth, with files in them that are none, refs that nobody has heard of, a `.gitmodules` that leaves submodules out, and mailmaps in three places. Every question has settings of its own, in a file, behind `-c` or in the environment, and the option that a setting is about stands beside it more often than chance would have it. The final program had 68,215 comparisons of its own answers with git 2.98, 2.56.1 and 2.46.0 there, without a difference, and 16,308 with all cases of `setups.py`. The last three mistakes that it found took some 12,000 comparisons: a symbolic link whose target is longer than `core.bigFileThreshold`, which git takes for binary like any file; a file that a program converts, listed behind a submodule that is left out; and `diff.dirstat` given twice, where git applies one value on top of the other.
+
+Ten mistakes were planted in this part. Seven were found within 20 seconds. Three were not in two and a half minutes, although the cases made by hand had them: that `on` in `log.diffMerges` means the value before it, that a filter for messages has to wait for the notes, and which of two mailmaps wins. Each needs a setting, an option and a fitting text at once. Since the draws know what belongs together these take 45, 2 and 19 seconds.
 
 ### Patterns of Perl and signatures, compared
 
