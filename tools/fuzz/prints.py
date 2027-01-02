@@ -68,7 +68,7 @@ BLANKS = [b"-w", b"--ignore-all-space", b"-b", b"--ignore-space-change", b"--ign
 def merges(rng):
     """How merges are looked at."""
     x = rng.choice([b"off", b"none", b"on", b"m", b"separate", b"1", b"first-parent", b"c", b"combined", b"cc", b"dense-combined"])
-    return rng.choice([[b"-m"], [b"-m"], [b"-c"], [b"--cc"], [b"--dd"], [b"--no-diff-merges"], [b"--diff-merges=" + x], [b"--diff-merges=" + x], [b"--diff-merges", x]])
+    return rng.choice([[b"-m"], [b"-m"], [b"-c"], [b"--cc"], [b"-c", b"--combined-all-paths"], [b"--cc", b"--combined-all-paths"], [b"--dd"], [b"--no-diff-merges"], [b"--diff-merges=" + x], [b"--diff-merges=" + x], [b"--diff-merges", x]])
 
 
 def ignored(rng):
@@ -111,7 +111,7 @@ RARE, RARELY = [merges, merges, dirstat, ignored, lambda rng: [b"-R"], lambda rn
 # Two blanks lie between two arguments.
 STAYS = [b"--check",
          b"--diff-filter=A", b"--diff-filter=d", b"--diff-filter=M", b"--diff-filter=R", b"--diff-filter=C", b"--diff-filter=T", b"--author=Bob", b"--grep=e", b"--invert-grep", b"--color=always", b"--color-moved-ws=no", b"--textconv", b"-B", b"-C  -C", b"-D",
-         b"--remerge-diff", b"--diff-merges=remerge", b"--combined-all-paths  --cc", b"--anchored=foo", b"--line-prefix=> ", b"--ws-error-highlight=all",
+         b"--remerge-diff", b"--diff-merges=remerge", b"--combined-all-paths", b"--anchored=foo", b"--line-prefix=> ", b"--ws-error-highlight=all",
          b"--ignore-submodules", b"--patch-with-stat  --patch-with-raw", b"--graph", b"--log-size", b"-O.order", b"--rotate-to=b", b"--skip-to=b", b"--ita-visible-in-index"]
 WRONG = [b"-Ux", b"-U", b"-U-1", b"--unified=", b"--unified", b"--stat=x", b"--stat=-1", b"--stat-width=x", b"--abbrev=x", b"-Mx", b"-M%", b"--diff-algorithm=nope", b"--diff-algorithm", b"--inter-hunk-context=-1",
          b"--inter-hunk-context", b"--name-only  --name-status", b"--name-only  -s", b"--no-patch=x", b"--numstat=1", b"--raw=x", b"--src-prefix", b"--no-stat", b"--no-raw", b"--no-numstat", b"--no-unified", b"--no-minimal",

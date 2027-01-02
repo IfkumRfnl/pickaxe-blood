@@ -1171,7 +1171,7 @@ With two of them git wins nothing. With four it is ahead or level in three cells
 - **`--dirstat`** counts bytes in pieces of a line, wherever they are in the file. Lines that both versions begin or end with are the same on both sides, so only what is between them is counted. On Windows git counts in 32 bits and multiplies by a thousand before it divides, so a folder with more than 4 MB of changes comes out too small there or is missing, and it is the same here.
 - **`-R`** swaps the sides of a commit before files that moved are looked for, so it can make another hit of `-G`, and a rename where there was none.
 - **`--relative`** only looks into that folder, but commits are not left out for it as under a path limit.
-- **Merges** (`src/merges.blood`): with `-m` a merge is compared with one parent after the other, on all cores. With `-c` and `--cc` git shows every merge, hit or not, and of its files only those that are hits against each parent. There is hardly ever one, and to find out takes only the folders that differ from those of all parents. If there is, git prints that merge.
+- **Merges** (`src/merges.blood`): with `-m` a merge is compared with one parent after the other, on all cores. `-c` and `--cc` have a section of their own below.
 
 What surprised, each with a test:
 
@@ -1184,7 +1184,28 @@ What surprised, each with a test:
 - `--quiet` is a `-s` in front of all other options, wherever it stands.
 - `--binary` shows whole ids for a file that is binary, even if `-a` prints it as a text.
 
-What of these stays with git, wholly: `--remerge-diff` and `--combined-all-paths`, which need a merge done anew; `-m`, `--dd` and `--diff-merges=on` with a path limit, as git then no longer simplifies the history; `-c` and `--cc` with `--first-parent`, `-R` or `-I`; `--exit-code` with an option about blanks, with several parents or with anything that git prints; `--ext-diff` where a program is named; `-B`, `-D`, `--check`, `--anchored`, `--line-prefix`, `--color-moved-ws`; short options in one word (`-pw`); names alone with an option about blanks where a setting or an option brings a pattern of its own, as since 2.52 git makes the whole patch then and stops at a pattern that it cannot read. For one commit alone: a binary patch, as its bytes depend on git's zlib; with `-c` and `--cc` a merge with a file of its own, or with `--stat` and the like; with `--binary` a file that a program converts; with `--submodule=log` a submodule in a patch.
+What of these stays with git, wholly: `--remerge-diff`, which needs a merge done anew; `-m`, `--dd` and `--diff-merges=on` with a path limit, as git then no longer simplifies the history; `-c` and `--cc` with `-I`, where git ends at the first merge; `--exit-code` with an option about blanks, with several parents or with anything that git prints; `--ext-diff` where a program is named; `-B`, `-D`, `--check`, `--anchored`, `--line-prefix`, `--color-moved-ws`; short options in one word (`-pw`); names alone with an option about blanks where a setting or an option brings a pattern of its own, as since 2.52 git makes the whole patch then and stops at a pattern that it cannot read. For one commit alone: a binary patch, as its bytes depend on git's zlib; with `-c` and `--cc` a file that a program converts, and a merge of more than 30 parents; with `--binary` a file that a program converts; with `--submodule=log` a submodule in a patch.
+
+### Merges beside all of their parents
+
+With `-c` and `--cc` git shows every merge, hit or not, and of its files those that are hits against every parent, with a column of signs for each parent (`src/joined.blood`, `src/combined.blood`).
+
+- **Which files.** git compares the merge with one parent after the other. Each time it pairs the files that moved and searches all that is left, and in the end it keeps the paths that are in every list. One of these lists is what the whole project has done while a branch was open, so three merges in git's own repository take it 230 ms. Here the trees of the merge and of all parents are gone through side by side first, and only folders that are like those of no parent are opened. Hardly any merge has a file that is like that of no parent. If it has one, its own versions say whether it is a hit. Only where one side lacks the file may it have moved, and then the list for that parent is made as git makes it.
+- **The lines.** Each parent is compared with the merge, without context. What a parent has and the merge has not hangs in front of the next line of the merge. Where several parents had lines there, what they have in common is found as the longest common sequence, and it matters which one: git goes back from the end and takes equal lines wherever it meets them, so the table of all pairs is made as it makes it, but with a byte for each pair and not eight, and not for the lines that are equal at the end. `--cc` then drops the hunks in which all differences are to the same parents, unless those are all of them.
+- **Tables** (`--stat`, `--summary`, `--dirstat` and so on) are about the first parent alone, with all files that are hits against that one. They stand in front of the raw lines here, and not behind them.
+- **With `--first-parent`** the walk does not read the other parents, and it must not, as the order of the commits depends on what has been read. So their trees are looked up when such a merge is painted.
+- **Beside a graph** git forgets the lines of the graph in front of some lines: `mode ...`, `Binary files differ`, and the names of `--name-only`. And with `-U0` it has them twice in others. The patch keeps the places where they go (`Painted.margins`).
+
+What surprised, each with a test or in the fuzzer:
+
+- Nothing says that the last line of a file has no line break, and such a line is equal to one that has it.
+- With `-U0`, lines that were lost at the end of a file make git count one line too few, so it prints `+3,18446744073709551615`. On Windows it is 4294967295.
+- The text behind a hunk's head is cut after 40 letters, and lacks the last one even if it is short.
+- `-w -b` is stricter about lost lines than `-w` alone, though not about the lines that are compared.
+- Links and submodules go by the attribute of their path here, which they do nowhere else. `-a`, `-W`, `--word-diff`, `--submodule`, `--output-indicator-new` and the colours for blanks have no effect, `--relative` shows whole names, and git says nothing about too many files for renames.
+- `-R` shows the file of the first parent as the result, beside that of the merge, as often as the merge has parents.
+
+What is left to git: a file that a program converts, as git has to run that program in any case; a merge of more than 30 parents, for which git's bits run out; one where the lines that were lost make more than 200 million pairs; and the whole question with `-I`, where git ends at the first merge.
 
 ### Other orders, other parents and graphs
 
@@ -1250,7 +1271,7 @@ With `-C`, `--find-copies` or `diff.renames = copies` a new file may be a copy o
 
 **`--find-copies-harder`, `-C -C`, or `-C` when the settings ask for copies already:** any file of the parent may be the source. Then every commit that brings a file needs the whole tree before it, and nobody can tell from the changed files whether it is a hit. So these are looked at as if they were to be printed, on all cores. Sizes and chunk counts of files are kept from one commit to the next (`Shelf`), as nearly all of them are the same. When there are too many, git looks at the changed ones alone and says so at the end, and so does this program.
 
-Left to git: copies together with `-R`, with merges against several parents, or with options that only git prints and that change what it compares (`-M80%`, `-U1`), and copies of any file with `--relative`, `--exit-code` or anything that git has to print.
+Left to git: copies together with `-R`, with merges against one parent after the other (`-m`), or with options that only git prints and that change what it compares (`-M80%`, `-U1`), and copies of any file with `--relative`, `--exit-code` or anything that git has to print.
 
 ### A file that is followed
 

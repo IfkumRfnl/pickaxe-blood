@@ -325,6 +325,7 @@ priv fn joined_files(mut r: Reader, st: Store, limits: PathSpec, trees: [u8]) ->
         }
         // The same names stand in the same order everywhere, a folder as if its name ended in a slash.
         let places: Vec<u64> = Vec.filled(n, 0)
+        let last: Option<(Vec<u8>, bool)> = .None
         while true {
             let next: Option<(Vec<u8>, bool)> = .None
             for k in 0..n {
@@ -335,6 +336,8 @@ priv fn joined_files(mut r: Reader, st: Store, limits: PathSpec, trees: [u8]) ->
                 if first { next = .Some((d[e.name..e.id - 1].to_vec(), e.mode == MODE_DIR)) }
             }
             let .Some((name, dir)) = next else { break }
+            if last is .Some((before, was_dir)) { if !(tree_name_cmp(before, was_dir, name, dir) is .Less) { fail Handoff { why: "a tree that is not in order" } } }
+            last = .Some((name.clone(), dir))
             let modes: Vec<u32> = []
             let here: Vec<u8> = []
             for k in 0..n {

@@ -108,7 +108,7 @@ def question(rng, n, *_):
     limit = rng.choice([[rng.choice(folders)], [rng.choice(folders)], [rng.choice(folders)], rng.sample(folders, min(2, len(folders))), [rng.choice(busy)], rng.sample(busy, min(len(busy), 3)), ["d%d" % rng.randrange(5)], [rng.choice(folders) + "/f1*"], ["*f3"], ["d1", "top"],
                         [rng.choice(folders), ":!" + rng.choice(busy)]])
     more = [] if rng.random() < 0.55 else ["-n%d" % rng.choice([1, 1, 2, 3, 5, 10, 20, 21, 50, 100, 300])]
-    for chance, option in ((0.12, ["--reverse"]), (0.08, ["--first-parent"]), (0.08, ["--no-merges"]), (0.06, ["--skip=%d" % rng.choice([1, 5, 40])]), (0.06, ["--no-renames"]), (0.06, ["-C"]), (0.05, ["--full-diff"]), (0.04, ["--full-history"]),
+    for chance, option in ((0.12, ["--reverse"]), (0.08, ["--first-parent"]), (0.08, ["--no-merges"]), (0.06, ["--skip=%d" % rng.choice([1, 5, 40])]), (0.06, ["--no-renames"]), (0.06, ["-C"]), (0.06, ["--cc"]), (0.05, ["-c", "--raw"]), (0.05, ["--full-diff"]), (0.04, ["--full-history"]),
                            (0.08, ["--since=%d" % (START + rng.randrange(count) * 10)]), (0.05, ["--until=%d" % (START + rng.randrange(count) * 10)])):
         if rng.random() < chance:
             more += option

@@ -65,3 +65,25 @@ test "options for merges: the last one counts, and --combined-all-paths belongs 
     assert m.option("-m") && !m.dense && m.how == .Each
     assert !m.option("--remerge-diff")
 }
+
+test "tables come before the raw lines, and git forgets a graph in front of some lines" {
+    let p = Painted.new()
+    p.bare = true
+    p.files = 1
+    p.numbers.push_str("1\t0\tf\n")
+    p.raw.push_str("f\n")
+    p.patch.push_str("diff --cc f\nmode 100644,100755..100644\n@@@\n")
+    p.margins = [0, p.patch.len() - 4]
+    let s = plain_shape()?
+    s.numbers = true
+    s.patch = true
+    s.names = true
+    let out = std.bytes.Bytes.new()
+    p.print_joined(s, b"", b"| ", mut out)
+    assert lossy(out) == "| 1\t0\tf\nf\n| \n| diff --cc f\nmode 100644,100755..100644\n| @@@\n"
+    s.names = false
+    s.raw = true
+    out.clear()
+    p.print_joined(s, b"", b"| ", mut out)
+    assert lossy(out) == "| 1\t0\tf\n| f\n| \n| diff --cc f\nmode 100644,100755..100644\n| @@@\n"
+}
