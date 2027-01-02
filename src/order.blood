@@ -346,7 +346,7 @@ pub fn Question.is_listed(x: Question, w: Walk, o: WalkOptions) -> bool { (o.ord
 
 /// Whether a walk goes a long way before anything is shown, and then only a few of its commits are looked at: see `LazyCommits.brief`. Even where
 /// git goes by generation numbers one old branch is enough for that.
-pub fn is_brief(q: Query, w: Walk, o: WalkOptions) -> bool { (w.limited || w.down.on) && q.max_count >= 0 && !q.reverse && !o.edge && q.git_does.is_empty() }
+pub fn is_brief(q: Query, w: Walk) -> bool { (w.limited || w.down.on) && q.max_count >= 0 && !q.reverse && q.git_does.is_empty() }
 
 /// Makes the whole list for such a walk. `there`: an index knows all commits. False if that index is the better way, or under path limits,
 /// where the direct way compares all commits at once.

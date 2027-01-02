@@ -481,6 +481,8 @@ pub fn LazyCommits.show_edge(
         list.retain { c => !s.strays(c) || s.has_files(c) }
     }
     s.counts_merges = o.merges
+    // The walk is over, and all of these are looked at.
+    s.brief = false
     s.compare_all(list)?
     // A merge may be the same as its first parent and differ from others.
     list.retain { c => s.has_files(c) || (q.merges.is_wide() && s.parent_count(c.to_u64()) > 1) }
