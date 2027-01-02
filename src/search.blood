@@ -433,13 +433,13 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
                 if q.logs { if (peel_to_commit(mut r, st, ref.oid)? ?? []) != ref.oid.to_vec() { fail Handoff { why: "a HEAD is not a commit" } }; r.tidy(); if n >= q.logs_from { logs.push(LogName.plain(ref.name)) }; continue }
                 if there.find(ref.oid, 0) != NONE { continue }
                 let slot = r.load_oid(st, ref.oid)?
-                // Git takes them in the order of the disk, which shows when dates are equal.
+                // Git takes them in the order of the disk, which shows when dates are equal, and for the same commit in the name that it goes by.
                 if r.kinds[slot] != KIND_COMMIT { fail Handoff { why: "a HEAD is not a commit" } }
                 let raw: [u8] = r.data[slot]
                 let from: u64 = 46
                 while starts_with_at(raw, from, b"parent ") { from += 48 }
                 let date = commit_date(raw, from)?
-                for d in dates { if d.0 == date && !std.bytes.eq(d.1, ref.oid) { fail Handoff { why: "the heads of two worktrees have the same date" } } }
+                for d in dates { if d.0 == date && (q.walk.sources || !std.bytes.eq(d.1, ref.oid)) { fail Handoff { why: "the heads of two worktrees have the same date" } } }
                 dates.push((date, ref.oid))
                 r.tidy()
                 named.call(ref.name)
