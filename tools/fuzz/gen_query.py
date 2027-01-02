@@ -435,7 +435,7 @@ class Maker:
         more, lines = orders.some(own, self.version, bool(paths)) if own.random() < self.ordered else ([], [])
         if more and own.random() < 0.2:   # a graph and other parents ask the filter as well
             person, word = own.choice(repo.people or [b"A <a@b>"]), own.choice(repo.words or [b"foo"])
-            args += [] if b"--" in args else own.choice([[b"--author=" + person.split(b" <")[0]], [b"--author=" + person.partition(b"<")[2][:4]], [b"--committer=" + person[:3]], [b"--grep=" + word], [b"--grep=" + word, b"--invert-grep"], [b"--grep=e", b"--grep=" + word, b"--all-match"]])
+            args = own.choice([[b"--author=" + person.split(b" <")[0]], [b"--author=" + person.partition(b"<")[2][:4]], [b"--committer=" + person[:3]], [b"--grep=" + word], [b"--grep=" + word, b"--invert-grep"], [b"--grep=e", b"--grep=" + word, b"--all-match"]]) + args
         args = [a.encode() for g in more for a in g] + [a for a in args if not (more and a == b"--reverse" and own.random() < 0.8)]
         own = random.Random(repr(args))
         variables, items = pager.some(own)
