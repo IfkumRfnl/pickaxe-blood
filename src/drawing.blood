@@ -302,6 +302,14 @@ priv fn Drawing.draw_root(mut g: Drawing, mut s: Stroke) {
     g.go_to(.Commit)
 }
 
+/// Whether the dashes of this merge belong to a parent that has no line of its own, as it is named twice. Before 2.98 git takes what lies in
+/// front of its list for the line then.
+pub fn Drawing.is_beyond(g: Drawing) -> bool {
+    if g.parents.len() < 3 { return false }
+    for i in 1..g.parents.len() { for k in 0..i { if g.parents[k] == g.parents[i] { return true } } }
+    false
+}
+
 /// The dashes of a merge with more than two parents.
 priv fn Drawing.draw_octopus(g: Drawing, mut s: Stroke) {
     let n = g.dashes()
@@ -709,9 +717,8 @@ pub fn Trail.reach(mut t: Trail, st: Store, h: History, c: u64, left: i64) needs
         x.reach(st, h, c.to_u32(), if t.drawing.style.version < 2_056 { 0 } else if left < 0 { 2 } else { std.num.min(left.to_u64(), 2) }, mut t.rows)?
         t.drawing.reach(t.rows, x.walk.kin.spot[c].to_u64() - 1, left)
         t.listener = .Some(move x)
-        return
-    }
-    t.drawing.reach(t.rows, t.row_of[c].to_u64(), left)
+    } else { t.drawing.reach(t.rows, t.row_of[c].to_u64(), left) }
+    if t.drawing.is_beyond() { fail Handoff { why: "a graph with a merge that has a parent twice" } }
 }
 
 /// Whether a commit has a diff of its own, see `WalkOptions.compares`: what counts are the parents that it is shown with.

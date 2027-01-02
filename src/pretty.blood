@@ -1101,10 +1101,10 @@ priv fn pretty_message(raw: [u8]) -> [u8] from { raw } { raw[0..std.bytes.find_b
 
 /// Where the first `encoding` header is.
 @derive(Copy)
-priv struct PrettyEncoding { from: u64, value: u64, to: u64, found: bool }
+struct PrettyEncoding { from: u64, value: u64, to: u64, found: bool }
 
 /// Finds that header, and hands over when git would convert the text.
-priv fn pretty_encoding(msg: [u8]) -> PrettyEncoding fails { NeedsGit } {
+fn pretty_encoding(msg: [u8]) -> PrettyEncoding fails { NeedsGit } {
     let at: u64 = 0
     while at < msg.len() && msg[at] != '\n' {
         let end = std.bytes.find_byte(msg, at, msg.len(), '\n')

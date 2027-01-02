@@ -474,6 +474,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     limits.finish()
     if limits.is_empty() && !repo.prefix.is_empty() { limits = PathSpec.none() }
     if q.follow ?? place.config.flag("log.follow", false)? { q.follows = limits.can_be_followed(q.follow is .Some(_))? }
+    if q.follows && q.walk.rootless { fail Handoff { why: "log.showRoot is off, and a file that is followed" } }
     let walk = q.walk
     if q.ages.len() > 0 { read_ages(mut walk, q.ages, place)? }
     q.paths = move paths
@@ -753,7 +754,7 @@ pub fn finish(q: Query, style: Style, place: Place, st: Store, h: History, any: 
         return git_shows(q, style, place, h, hits, mut nothing)?
     }
     if sink.failed != 0 { return sink.failed }
-    need_messages(q, st, h, hits)?
+    need_messages(q, place, st, h, hits)?
     if hits.len() == 0 { return 0 }
     // A git may be waiting for them, or have the first ones already.
     if hits.len().to_i64() <= q.max_count && shows.take(h, hits, st.sizes) { return shows.finish(mut sink)? }
@@ -761,8 +762,8 @@ pub fn finish(q: Query, style: Style, place: Place, st: Store, h: History, any: 
 }
 
 /// git gets one commit at a time to show, and may print what is left over from the one before.
-pub fn need_messages(q: Query, st: Store, h: History, hits: [u32]) needs { std.sys.Fs } fails { Handoff } {
-    let raw_body = q.show_args.any { a => a.contains("B") && a.contains("%") }
+pub fn need_messages(q: Query, place: Place, st: Store, h: History, hits: [u32]) needs { std.sys.Fs } fails { Handoff } {
+    let raw_body = q.show_args.any({ a => a.contains("B") && a.contains("%") }) || (place.config.get("format.pretty") ?? "").contains("B")
     if !all_have_messages(h, st, hits, raw_body)? { fail Handoff { why: "a commit without a proper message" } }
 }
 
@@ -2102,7 +2103,7 @@ priv fn Shower.short_of(mut s: Shower, st: Store, id: [u8]) -> u64 needs { std.s
 priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, commits: [u32], why: str, mut sink: Sink) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Handoff } {
     // The file may have had another name by then. And without `-g` git knows nothing of a reflog.
     if q.walk.kin || !q.margin.is_empty() || q.follows || q.logs || q.lines.len() > 0 || (q.walk.edge && commits.any({ c => s.trail.edge.contains(c) })) { fail Handoff { why: why.clone() } }
-    if s.flags.len() > 0 || s.format.pluses || s.sources.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
+    if s.flags.len() > 0 || s.format.pluses || s.sources.len() > 0 { if q.asks_the_way(place) { fail Handoff { why: "a format asks how a commit was reached" } } }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
     for a in q.show_args { args.push(a.clone()) }
     with_paths(q, mut args)

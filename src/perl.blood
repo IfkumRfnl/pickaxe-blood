@@ -370,17 +370,19 @@ pub fn PerlPattern.find(p: PerlPattern, line: [u8], from: u64, goes_on: bool) ->
     let unsure = RegexMatch { verdict: .Unsure, start: from, end: from }
     let rest = line[from..]
     let .Some(ways) = p.ways(rest) else { return unsure }
+    // Who looks for the next one has been through all of the line before, and the library has less to do for the rest than for the whole.
+    let sure = from > 0 && goes_on && p.ways(line) == .Some(ways.clone())
     // A `\Z` is in front of the last carriage return, which is a part of the match here.
     if p.near_end && ways.any({ w => w % 2 == 1 }) { return unsure }
     let found = unsure
     for k in 0..ways.len() {
-        let one = if ways[k] == 0 { p.find_in(p.plain, p.tried(), rest, goes_on) } else {
+        let one = if ways[k] == 0 { p.find_in(p.plain, p.tried(), rest, goes_on, sure) } else {
             let program = p.program(perl_reading(ways[k]), ways[k] % 2 == 1, false) catch { RegexError.Unsupported { .. } => return unsure }
             // An empty match behind the last carriage return is where no `^` is.
             if ways[k] % 2 == 1 && (program.re.facts.can_match_empty || program.ends_at_front()) { return unsure }
-            if !p.looks_around() { p.find_in(program, program, rest, goes_on) } else {
+            if !p.looks_around() { p.find_in(program, program, rest, goes_on, sure) } else {
                 let tries = p.program(perl_reading(ways[k]), ways[k] % 2 == 1, true) catch { RegexError.Unsupported { .. } => return unsure }
-                p.find_in(program, tries, rest, goes_on)
+                p.find_in(program, tries, rest, goes_on, sure)
             }
         }
         if one.verdict == .Unsure || k > 0 && one != found { return unsure }
@@ -389,10 +391,10 @@ pub fn PerlPattern.find(p: PerlPattern, line: [u8], from: u64, goes_on: bool) ->
     RegexMatch { verdict: found.verdict, start: from + found.start, end: from + found.end }
 }
 
-/// `tries`: the program that says in how many ways the library goes through the pattern.
-priv fn PerlPattern.find_in(p: PerlPattern, program: PerlProgram, tries: PerlProgram, line: [u8], goes_on: bool) -> RegexMatch {
+/// `tries`: the program that says in how many ways the library goes through the pattern. `sure`: that it gets through is known.
+priv fn PerlPattern.find_in(p: PerlPattern, program: PerlProgram, tries: PerlProgram, line: [u8], goes_on: bool, sure: bool) -> RegexMatch {
     let unsure = RegexMatch { verdict: .Unsure, start: 0, end: 0 }
-    if line.len() > p.safe && !p.is_done(tries, line) { return unsure }
+    if !sure && line.len() > p.safe && !p.is_done(tries, line) { return unsure }
     if p.looks_around() { let found = program.find_around(line, goes_on); return if found.verdict == .Yes && p.may_be_lost() { unsure } else { found } }
     let found = program.find(line, goes_on)
     if found.verdict == .Yes && p.may_be_lost() && !program.is_safe(line, goes_on, p.faults) { unsure } else { found }

@@ -150,6 +150,13 @@ priv fn is_plain_basic(p: [u8]) -> bool {
     true
 }
 
+/// Texts that git takes for fixed, and then makes a pattern of them that says something else. With -F a `*` behind a `^` in front stays one that
+/// repeats, and where the library of Perl does the work, which cannot be seen from here, a `\E` in the text ends its quotes. That library also
+/// gets what stands behind `(*NO_JIT)` without any operator, in every syntax.
+pub fn refuse_half_fixed(text: [u8], syntax: Syntax) fails { Handoff } {
+    if syntax == .Fixed && (text.starts_with("^*") || std.bytes.find(text, 0, text.len(), b"\\E") < text.len()) || syntax != .Fixed && text.starts_with("(*NO_JIT)") { fail Handoff { why: "a fixed text that git reads as a pattern" } }
+}
+
 /// A pattern for git's own library. `literal`: it has no operators.
 pub fn posix_filter(text: [u8], fold: bool, basic: bool, literal: bool, sizes: Sizes) -> Regex needs { std.sys.Env } fails { Handoff } {
     if literal { return regex_for_locale(as_pattern(text), fold, false, true, sizes)? }
@@ -161,6 +168,7 @@ pub fn posix_filter(text: [u8], fold: bool, basic: bool, literal: bool, sizes: S
 pub fn Sieve.seek(mut s: Sieve, field: Field, text: [u8], syntax: Syntax, fold: bool, sizes: Sizes) needs { std.sys.Env } fails { Handoff } {
     if std.bytes.find_byte(text, 0, text.len(), '\n') < text.len() { fail Handoff { why: "a pattern of several lines" } }
     if fold && follows_locale(text) { fail Handoff { why: "-i with a text that is not ASCII" } }
+    refuse_half_fixed(text, syntax)?
     // One without any operator is the same in every syntax.
     let literal = syntax == .Fixed || !text.any({ c => is_special(c) })
     if !literal && syntax == .Perl {
@@ -277,8 +285,10 @@ pub fn Sieve.says(s: Sieve, mut x: SieveScratch, raw: [u8]) -> RegexVerdict {
     if s.foreign { return .Unsure }
     if s.byword is .Some(wanted) { return s.says_byword(mut x, raw, wanted) }
     let msg = pretty_message(raw)
-    if (try pretty_encoding(msg)) is .Err(_) { return .Unsure }
+    let .Ok(named) = try pretty_encoding(msg) else { return .Unsure }
     if !s.maps { return s.reads(mut x, msg) }
+    // git leaves that header out first, and then another line is the last one.
+    if named.found { return .Unsure }
     let buffer = std.mem.take(mut x.buffer)
     let answer = if map_people(s.people, msg, s.stops, mut buffer) { s.reads(mut x, buffer) } else { RegexVerdict.Unsure }
     x.buffer = move buffer
@@ -352,6 +362,8 @@ priv fn Sieve.verdict_of(s: Sieve, mut x: SieveScratch, d: [u8]) -> u8 { match s
 
 /// The same with what the notes say behind it, as git puts them together.
 priv fn Sieve.verdict_with_notes(s: Sieve, b: NoteBook, mut x: SieveScratch, mut r: Reader, st: Store, id: [u8], d: [u8]) -> u8 needs { std.sys.Fs } {
+    // git puts the names in order before it adds the notes, and goes too far there, see `map_people`.
+    if s.maps { return DOUBTED }
     let text = pretty_message(d).to_vec()
     if (try b.push_bare(mut r, st, id, mut text)) is .Err(_) { return DOUBTED }
     s.verdict_of(mut x, text)
