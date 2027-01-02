@@ -12,6 +12,8 @@ pub struct Details {
     signs: [u8; 3] = ['-', '+', ' ']
     /// `--binary`.
     binary: bool = false
+    /// `-D`: of a file that went only its name is shown.
+    empties: bool = false
     /// `-R`: the new version is shown as the old one.
     turned: bool = false
     /// `--relative`, the folder that it names, and the one that git was called in. `within` is the one that counts: only files whose name
@@ -96,6 +98,7 @@ pub fn Shape.detail(mut s: Shape, a: str) -> bool {
     }
     if a == "--binary" { s.patch = true; s.silent = false; s.more.spoken = true; s.more.binary = true; return true }
     if a == "-R" { s.more.turned = true; return true }
+    if a == "-D" || a == "--irreversible-delete" { s.more.empties = true; return true }
     if a == "--relative" { s.more.relative = true; return true }
     if a == "--no-relative" { s.more.relative = false; return true }
     if a.starts_with("--relative=") { s.more.relative = true; s.more.below = .Some(a[11..].clone()); return true }

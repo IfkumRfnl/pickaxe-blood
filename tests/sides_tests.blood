@@ -64,7 +64,7 @@ test "edge: what stands on the side that nobody wants counts as shown" {
 
 /// What is left of a history with `--simplify-merges`, from the last commit on. Each commit has its parents, and with each of these whether it
 /// has the same files. The first one has none at all.
-priv fn tied(commits: [Vec<(u32, bool)>]) -> Vec<u8> needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+priv fn tied(commits: [Vec<(u32, bool)>]) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
     let signals = std.sync.Shared.new(Signals.new())
     let st = Store.new([], [], Sizes.usual(), signals)
     let all = PathSpec.none()
@@ -96,7 +96,7 @@ priv fn tied(commits: [Vec<(u32, bool)>]) -> Vec<u8> needs { std.sys.Fs, std.tas
 }
 
 test "merges: a side that changed nothing makes no merge" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         // 3 comes from 1 and is the same. So 4 has nothing but 2, which it is the same as, and is left out itself.
         assert tied([[], [(0, false)], [(1, false)], [(1, true)], [(2, true), (3, false)]])? == [2u8, 1]
         // Had it changed something, both sides and the merge would stay.
@@ -105,7 +105,7 @@ test "merges: a side that changed nothing makes no merge" {
 }
 
 test "merges: one that took the older version is shown with both parents" {
-    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
         // 3 merges 2 into 1 and keeps what 1 had, although 1 is an ancestor of 2.
         assert tied([[], [(0, false)], [(1, false)], [(1, true), (2, false)]])? == [3u8, 2, 1]
     }

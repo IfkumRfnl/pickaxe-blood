@@ -234,10 +234,11 @@ pub fn Walk.go_down<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
             if w.down.given[c] { if o.skips { w.down.unsure = true }; continue }
             w.show(s, o, c.to_u32())
             if w.kin.turn != NONE || w.out.len() == w.sides.stop { return true }
+            if w.is_waiting() { w.hearing.paused = true; return true }
             continue
         }
         let c = w.down.ready.take()
-        if c == NONE { w.down.explore.clear(); w.end_kin(s, o); return false }
+        if c == NONE { w.down.explore.clear(); return w.comes_to_an_end(s, o) }
         w.down.degree[c.to_u64()] = 0
         if o.max_age != -1 && s.date(c.to_u64()) < o.max_age { continue }
         w.down.next = c
@@ -296,14 +297,19 @@ pub fn author_time(d: [u8]) -> u64 {
 /// Those that are described against others, or in no pack, the walk reads itself.
 pub fn LazyCommits.read_packs(mut s: LazyCommits, authors: bool) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     s.st.is_heard()?
-    s.hire(std.tasks.Tasks.width())
     let next = std.sync.Atomic.new(0u64)
     let ends: Vec<u64> = []
     let all: u64 = 0
     for p in s.st.packs { all += p.count; ends.push(all) }
     let step: u64 = 512
+    // To wake the others takes as long as to read some hundred commits alone. There their messages are heard as well, as they are at hand.
+    let few = all < s.st.sizes.many
+    if !few { s.hire(std.tasks.Tasks.width()) }
     let scouts = std.mem.take(mut s.scouts)
-    std.tasks.par_for_chunks_mut(mut scouts[0..], 1) { _, mut one =>
+    let sieve: Option<view Sieve> = if few && s.ear is .Some(e) { e.at_hand() } else { .None }
+    let n = if few { 1 } else { scouts.len() }
+    std.tasks.par_for_chunks_mut(mut scouts[0..n], 1) { _, mut one =>
+        let scratch = if sieve is .Some(x) { x.scratch() } else { SieveScratch.none() }
         let raw: Vec<u8> = []
         while true {
             let from = next.fetch_add(step, .Relaxed)
@@ -322,7 +328,7 @@ pub fn LazyCommits.read_packs(mut s: LazyCommits, authors: bool) needs { std.sys
                 raw.clear()
                 let .Ok(date) = try commit_links(s.st, p.idx[1032 + i * 20..1052 + i * 20], one[0].reader.data[slot], mut raw) else { continue }
                 let id = p.idx[1032 + i * 20..1052 + i * 20]
-                one[0].note(id, date, UNHEARD, raw)
+                one[0].note(id, date, if sieve is .Some(x) { x.verdict(mut scratch, one[0].reader.data[slot]) } else { UNHEARD }, raw)
                 if authors { one[0].authors.push((own_oid(id), author_time(one[0].reader.data[slot]))) }
             }
         }
@@ -340,7 +346,7 @@ pub fn Question.is_listed(x: Question, w: Walk, o: WalkOptions) -> bool { (o.ord
 
 /// Makes the whole list for such a walk. `there`: an index knows all commits. False if that index is the better way, or under path limits,
 /// where the direct way compares all commits at once.
-pub fn LazyCommits.list_all(mut s: LazyCommits, mut w: Walk, question: Question, o: WalkOptions, there: bool, forced: bool) -> bool needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+pub fn LazyCommits.list_all(mut s: LazyCommits, mut w: Walk, question: Question, o: WalkOptions, there: bool, forced: bool) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     if !question.is_listed(w, o) || (forced && !question.limits.is_empty()) { return true }
     // Of what `--simplify-by-decoration` leaves an index knows nothing.
     if (there && !o.labels) || !question.limits.is_empty() { return false }
@@ -349,7 +355,7 @@ pub fn LazyCommits.list_all(mut s: LazyCommits, mut w: Walk, question: Question,
     while true {
         let c = s.next(mut w, o)?
         if c != NONE { s.prepare(mut w, o, c.to_u64(), .None)? }
-        if !w.step(s, o) { return true }
+        if !w.step(s, o) || w.hearing.over { return true }
     }
     true
 }

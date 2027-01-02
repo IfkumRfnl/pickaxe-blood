@@ -35,6 +35,14 @@ priv fn trees_alone(mut r: Reader, st: Store, ids: [u8]) -> Vec<u8> needs { std.
 
 /// Paints a merge beside all of its parents. `ids`: see `push_tree`.
 pub fn Painter.paint_joined(mut p: Painter, mut r: Reader, st: Store, limits: PathSpec, ids: [u8]) -> Painted needs { std.sys.Fs } fails { NeedsGit } {
+    // git goes through the lists in the order of the trees, and gives the files another one in the end.
+    let order = std.mem.replace(mut p.shape.order, FileOrder {})
+    let got = try p.paint_in_order(mut r, st, limits, ids, order)
+    p.shape.order = move order
+    (move got)?
+}
+
+priv fn Painter.paint_in_order(mut p: Painter, mut r: Reader, st: Store, limits: PathSpec, ids: [u8], order: FileOrder) -> Painted needs { std.sys.Fs } fails { NeedsGit } {
     let out = Painted.new()
     out.bare = true
     if !p.shape.shows() { return out }
@@ -49,7 +57,11 @@ pub fn Painter.paint_joined(mut p: Painter, mut r: Reader, st: Store, limits: Pa
         p.shape.names = false
         p.shape.states = false
         p.shape.patch = false
-        let got = p.paint(mut r, st, s, 0, s.rows.len())
+        let got = if order.patterns.len() > 0 {
+            let sorted = s.clone()
+            order.line_up(mut sorted)
+            p.paint(mut r, st, sorted, 0, sorted.rows.len())
+        } else { p.paint(mut r, st, s, 0, s.rows.len()) }
         p.shape = move shape
         if !got.why.is_empty() { fail NeedsGit { why: got.why.clone() } }
         out = move got
@@ -60,7 +72,12 @@ pub fn Painter.paint_joined(mut p: Painter, mut r: Reader, st: Store, limits: Pa
     if !p.shape.has_names() && !p.shape.patch { return out }
     if parents > MOST_PARENTS { fail NeedsGit { why: "a merge with very many parents" } }
     let text = CombinedText { out: std.bytes.Bytes.new(), margins: [], wanted: p.draws }
-    for f in p.files_of_merge(mut r, st, limits, trees, mut sheets)? {
+    let files = p.files_of_merge(mut r, st, limits, trees, mut sheets)?
+    let places: Vec<(u64, u64)> = []
+    for i in 0..files.len() { places.push((order.place(files[i].path), i)) }
+    places.sort()
+    for x in places {
+        let f = files[x.1]
         out.files += 1
         if p.shape.has_names() { p.list_merged(st, f, mut out.raw)? }
         if p.shape.patch { p.patch_merged(mut r, st, f, mut text)?; r.tidy() }

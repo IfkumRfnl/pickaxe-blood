@@ -1,0 +1,67 @@
+/// A graph and other parents together with a filter for messages. `tools/fuzz/walks.py --filters --orders` compares whole answers.
+namespace pickaxe
+
+/// Goes to the end of a walk. `most`: so many commits may wait for somebody to hear them.
+priv fn listened(t: Toy, tips: [u32], o: WalkOptions, most: u64) -> Walk {
+    let w = Walk.start(t, [Tip { commit: c, flags: 0 } for c in tips], [], o)
+    if !w.hearing.strict { w.hearing.most = most }
+    while w.step(t, o) {}
+    w.cut_lines(t)
+    w
+}
+
+test "hearing: a line leads only to a commit that is asked for" {
+    // Of 0 to 4 in a row 1 and 2 say something else.
+    let t = toy([[], [0], [1], [2], [3]], [1, 2, 3, 4, 5], [])
+    t.said = [COUNTS, LEFT_OUT, LEFT_OUT, COUNTS, COUNTS]
+    for ranked in [true, false] {
+        let w = listened(t, [4], WalkOptions { order: .Lines, ranked, kin: true, draws: true, hears: true }, 3)
+        assert w.out == [4u32, 3, 0] && w.kin.parents == [3u32, 2]
+        assert w.kin.marks == [COMES | (COMES << 2) | (COMES << 4), AWAY]
+    }
+}
+
+test "hearing: parents are looked for only once a commit has been let in" {
+    // 1 changes nothing and 0 takes its place as the parent of 2. But 2 is left out, so nobody has gone there on its account.
+    let t = toy([[], [0], [1], [2]], [1, 2, 3, 4], [1, 1, 5, 6])
+    t.said = [COUNTS, COUNTS, LEFT_OUT, COUNTS]
+    let w = listened(t, [3], WalkOptions { kin: true, hears: true }, 1)
+    assert w.out == [3u32, 0] && w.kin.parents == [2u32]
+}
+
+/// The next of a row of numbers that look as if they were drawn.
+@overflow(wrap)
+priv fn drawn_number(mut x: u64, below: u64) -> u64 { x = x * 6_364_136_223_846_793_005 + 1_442_695_040_888_963_407; (x >> 33) % below }
+
+test "hearing: where all are let in a walk gives what it gives without a filter" {
+    // To wait for an answer must not change where it goes, in whatever moment that is.
+    let x: u64 = 99
+    for _ in 0..1500 {
+        let n = 3 + drawn_number(mut x, 9)
+        let parents: Vec<Vec<u32>> = []
+        let (dates, files): (Vec<i64>, Vec<u64>) = ([], [])
+        let limits = drawn_number(mut x, 3) > 0
+        for i in 0..n {
+            let list: Vec<u32> = []
+            for _ in 0..(if i == 0 { 0 } else { drawn_number(mut x, 4) }) { let p = drawn_number(mut x, i).to_u32(); if !list.contains(p) { list.push(p) } }
+            parents.push(move list)
+            dates.push((10 + i * 2 + drawn_number(mut x, 9)).to_i64())
+            if limits { files.push(drawn_number(mut x, 3)) }
+        }
+        let t = toy(move parents, move dates, move files)
+        let tips = [(n - 1).to_u32(), drawn_number(mut x, n).to_u32()]
+        let o = WalkOptions {
+            order: if drawn_number(mut x, 2) == 0 { .Lines } else { .Newest }, ranked: drawn_number(mut x, 3) > 0, kin: true, draws: true, first_parent: drawn_number(mut x, 3) == 0, whole: drawn_number(mut x, 3) == 0,
+            max_age: if drawn_number(mut x, 4) == 0 { 15 } else { -1 }, min_age: if drawn_number(mut x, 4) == 0 { 25 } else { -1 },
+        }
+        let plain = walked(t, tips, o)
+        t.said = Vec.filled(n, COUNTS)
+        let w = listened(t, tips, WalkOptions { hears: true, ..o }, 1 + drawn_number(mut x, 6))
+        assert w.out == plain.out && w.kin.parents == plain.kin.parents && w.kin.ends == plain.kin.ends && w.kin.marks == plain.kin.marks
+        // And where some are not, and no files have a say, just those are missing.
+        if limits { continue }
+        for c in 0..n { if drawn_number(mut x, 3) == 0 { t.said[c] = LEFT_OUT } }
+        let some = listened(t, tips, WalkOptions { hears: true, ..o }, 1 + drawn_number(mut x, 6))
+        assert some.out == [c for c in plain.out if t.said[c.to_u64()] == COUNTS]
+    }
+}

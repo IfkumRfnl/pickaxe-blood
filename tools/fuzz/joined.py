@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Merges beside all of their parents, with `-c`, `--cc` and `--combined-all-paths`: histories in which nearly every merge has files that are
-like those of no parent.
+like those of no parent. They stand beside a graph now and then, or behind a text of --line-prefix, and the files in another order.
 
-    joined.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N] [--plain]
+    joined.py --program P [--git G] [--seeds A:B | --seed A] [--time SECONDS] [--jobs N] [--queries N] [--plain] [--graphs]
 
 A file is kept line by line with the place that each line had in the first version, so two sides can be merged as people do it: what one side
 changed is taken, and where both did, one of them, both or something new. On top of that come files that are new, gone or moved in the merge alone
 or on one side, other modes, links, submodules, binary files and up to 33 parents. --plain: hardly any option beside those for merges, so that
-most merges show a patch. Saved differences: compare.py replay.
+most merges show a patch. --graphs: nearly all of them beside a graph. Saved differences: compare.py replay.
 """
 import os
 import random
@@ -195,6 +195,8 @@ def build(rng, root, git):
     if rules:
         with open(os.path.join(work, ".gitattributes") if rng.random() < 0.6 else os.path.join(top, "info", "attributes"), "wb") as f:
             f.write(b"\n".join(rules) + b"\n")
+    with open(os.path.join(work, ".order"), "wb") as f:
+        f.write(b"".join(rng.choice([b"*.c", b"dir", b"*.t", b"z", b"s*", b"# a*", b"", b"dir/sub", b"*b*", b"src/t*", b"*"]) + b"\n" for _ in range(rng.randint(1, 4))))
     if rng.random() < 0.8:
         s.write_pack(os.path.join(top, "objects"), list(s.objects), rng, rng.choice(["none", "ofs", "ref", "mix"]), odd_rev=0.1)
     else:
@@ -214,7 +216,9 @@ FORMS = [(9, []), (8, ["-p"]), (3, ["-U0"]), (3, ["-U1"]), (1, ["-U2"]), (1, ["-
          (2, ["--raw", "-p"]), (2, ["--stat", "-p"]), (1, ["--stat", "--raw", "-p"]), (1, ["--summary", "-p"]), (1, ["--numstat", "--raw"]), (1, ["--shortstat", "--summary", "--raw", "-U1"]), (0.5, ["-s"])]
 MORE = [(3, ["-w"]), (3, ["-b"]), (3, ["-b", "-w"]), (2, ["--ignore-space-at-eol"]), (2, ["--ignore-cr-at-eol"]), (2, ["--ignore-blank-lines"]), (4, ["-R"]), (3, ["--first-parent"]), (4, ["--pickaxe-all"]), (3, ["--no-renames"]), (3, ["-C"]), (1, ["-C", "-C"]), (1, ["--find-copies-harder"]), (1, ["-M90%"]), (1, ["-M10%"]), (1, ["-l1"]),
         (2, ["--patience"]), (2, ["--histogram"]), (1, ["--minimal"]), (1, ["--no-indent-heuristic"]), (2, ["--full-index"]), (1, ["--abbrev=11"]), (1, ["--no-abbrev"]), (2, ["-z"]), (1, ["--no-prefix"]), (1, ["--src-prefix=one/", "--dst-prefix=t\"o/"]), (2, ["-a"]), (2, ["-W"]), (1, ["--word-diff"]), (1, ["--no-textconv"]), (1, ["--relative=dir"]), (1, ["--binary"]),
-        (1, ["--submodule=log"]), (1, ["--inter-hunk-context=2"]), (1, ["--diff-filter=M"]), (1, ["--diff-filter=AD"]), (1, ["--diff-filter=m"]), (1, ["--diff-filter=R"]), (1, ["--output-indicator-new=>"]), (1, ["--full-diff"]), (1, ["--no-merges"]), (1, ["--merges"]), (0.3, ["-Ifoo"]), (1, ["-i"]), (1, ["--reverse"]), (1, ["--skip=2"])]
+        (1, ["--submodule=log"]), (1, ["--inter-hunk-context=2"]), (1, ["--diff-filter=M"]), (1, ["--diff-filter=AD"]), (1, ["--diff-filter=m"]), (1, ["--diff-filter=R"]), (1, ["--output-indicator-new=>"]), (1, ["--full-diff"]), (1, ["--no-merges"]), (1, ["--merges"]), (0.3, ["-Ifoo"]), (1, ["-i"]), (1, ["--reverse"]), (1, ["--skip=2"]),
+        (4, ["-O.order"]), (3, ["--line-prefix=> "]), (1, ["--line-prefix", "ab"]), (1, ["-D"]), (0.5, ["--diff-filter=M*"])]
+BESIDE = 0.2    # how often there is a graph
 MANNERS = [(9, ["--format=%h %s"]), (4, ["--oneline"]), (3, []), (2, ["--format="]), (1, ["--pretty=format:%h"]), (1, ["--pretty=raw"]), (1, ["--format=%s%n"]), (1, ["--pretty=email"])]
 
 
@@ -226,6 +230,8 @@ def question(rng, n, *_):
         words += pick(rng, MORE)
     if rng.random() < 0.15 * often:
         words += [a.decode("latin-1") if max(a, default=0) > 127 else a.decode() for g in prints.shown(rng) for a in g if b"\xc3" not in a]
+    if rng.random() < BESIDE:
+        words = [x for x in words if x not in ("--reverse", "-z")] + list(rng.choice([["--graph"]] * 6 + [["--graph", "--line-prefix=| "], ["--graph", "--first-parent"], ["--graph", "--topo-order"], ["--graph", "--grep=m1"]]))
     if rng.random() < 0.8:
         words += sides
     else:
@@ -244,10 +250,13 @@ def question(rng, n, *_):
 
 
 def main():
-    global PLAIN
+    global PLAIN, BESIDE
     if "--plain" in sys.argv:
         sys.argv.remove("--plain")
         PLAIN = True
+    if "--graphs" in sys.argv:
+        sys.argv.remove("--graphs")
+        BESIDE = 0.9
     sys.argv.insert(1, "walks")
     if "--seed" in sys.argv:
         at = sys.argv.index("--seed")
