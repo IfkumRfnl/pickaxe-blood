@@ -137,7 +137,8 @@ def build(rng, root, git):
     for d in ("objects/info", "objects/pack", "refs/heads"):
         os.makedirs(os.path.join(top, d))
     config = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n" + rng.choice([""] * 4 + ["[log]\n\tshowSignature = true\n", "[log]\n\tshowSignature\n", "[log]\n\tshowSignature = false\n"])
-    config += rng.choice([""] * 9 + ["[gpg]\n\tprogram = %s\n" % rng.choice([GPG or "gpg", "gpg", "no-such-gpg", "/no/such/gpg", "false", "echo", "~/gpg"] + PROGRAMS * 2), "[gpg \"openpgp\"]\n\tprogram = no-such-gpg\n", "[gpg]\n\tformat = %s\n" % rng.choice(["ssh", "openpgp", "x509", "pgp"]),
+    # With a setting of no meaning only git knows what to do, as everywhere on Windows.
+    config += rng.choice([""] * 7 + ["[gpg]\n\tminTrustLevel = undefined\n"] * 4 + ["[gpg]\n\tprogram = %s\n" % rng.choice([GPG or "gpg", "gpg", "no-such-gpg", "/no/such/gpg", "false", "echo", "~/gpg"] + PROGRAMS * 2), "[gpg \"openpgp\"]\n\tprogram = no-such-gpg\n", "[gpg]\n\tformat = %s\n" % rng.choice(["ssh", "openpgp", "x509", "pgp"]),
                                      "[gpg]\n\tminTrustLevel = %s\n" % rng.choice(["fully", "never", "Marginal", "some"]), "[gpg \"ssh\"]\n\tallowedSignersFile = %s\n" % rng.choice(["/dev/null", "/no/such/file"]), "[user]\n\tsigningKey = x\n"])
     if SSH and rng.random() < 0.4:
         config += "[gpg \"ssh\"]\n\tallowedSignersFile = %s\n" % PLACES["signers"]
