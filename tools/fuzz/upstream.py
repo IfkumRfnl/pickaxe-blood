@@ -25,6 +25,7 @@ SCRIPTS = ["t4209-log-pickaxe.sh", "t4202-log.sh", "t4013-diff-various.sh", "t40
            "t4064-diff-oidfind.sh",
            "t6111-rev-list-treesame.sh", "t6130-pathspec-noglob.sh",
            "t6132-pathspec-exclude.sh", "t5318-commit-graph.sh", "t6050-replace.sh", "t3900-i18n-commit.sh",
+           "t4038-diff-combined.sh", "t4048-diff-combined-binary.sh", "t4057-diff-combined-paths.sh",
            "t4210-log-i18n.sh", "t1410-reflog.sh", "t1411-reflog-show.sh", "t1414-reflog-walk.sh", "t5537-fetch-shallow.sh"]
 
 
@@ -776,12 +777,13 @@ SHADOW = """#!/bin/bash
 n=0; at=
 for a in "$@"; do
 	n=$((n + 1))
-	case "$a" in log) at=$n; break;; -C|-c) skip=1;; -*) ;; *) [ -n "$skip" ] && skip= || break;; esac
+	case "$a" in log) at=$n; more=; break;; show) at=$n; more="--cc -1"; break;; diff-tree) at=$n; more="--format=%s -1"; break;; -C|-c) skip=1;; -*) ;; *) [ -n "$skip" ] && skip= || break;; esac
 done
 if [ -n "$at" ] && [[ " $* " != *" --stdin "* ]] && [ -z "$PICKAXE_SHADOW" ]; then
 	export PICKAXE_SHADOW=1
 	before=("${@:1:$((at - 1))}"); after=("${@:$((at + 1))}")
 	for ask in "-G." "-Se" "-G. --pickaxe-all" "-Sthree"; do
+		ask="$ask $more"
 		for way in "" "PICKAXE_NO_INDEX=1" "PICKAXE_WAY=index" "PICKAXE_WAY=direct"; do
 			dir=$(mktemp -d @LOG@/case.XXXXXX)
 			if [ -z "$way" ]; then
@@ -895,7 +897,7 @@ def main():
     p.add_argument("--git", default="git")
     p.add_argument("--git-src")
     p.add_argument("--scripts", help="comma separated, instead of the usual list")
-    p.add_argument("--shadow", action="store_true", help="suite: the scripts run with git, and each `git log` of theirs is asked of both programs with -G and -S")
+    p.add_argument("--shadow", action="store_true", help="suite: the scripts run with git, and each `git log` of theirs is asked of both programs with -G and -S; so is each `git show` and `git diff-tree`, as a log of one commit")
     p.add_argument("--save", help="with --shadow: a folder for what differs, with a copy of the repository")
     p.add_argument("--timeout", type=float, default=600)
     p.add_argument("-v", "--verbose", action="store_true")

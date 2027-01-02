@@ -769,7 +769,7 @@ class Builder:
         """What a merge commit holds: usually a union, sometimes one side, sometimes more than either side had."""
         rng = self.rng
         sides = [self.nodes[p][1] for p in parents]
-        kind = pick(rng, [(5, "union"), (2, "ours"), (1, "theirs"), (2, "evil"), (0.5, "mixed")])
+        kind = pick(rng, [(5, "union"), (2, "ours"), (1, "theirs"), (2, "evil"), (0.5, "mixed"), (2.5, "solved")])
         if kind == "ours":
             return dict(sides[0])
         if kind == "theirs":
@@ -782,6 +782,14 @@ class Builder:
         if kind == "mixed":
             for path in [p for p in files if rng.random() < 0.3]:
                 del files[path]
+        if kind == "solved":   # by hand: some files have lines of every side, or are like those of none
+            for path in [p for p in files if rng.random() < 0.6]:
+                mine = [side[path][1] for side in sides if path in side and side[path][0] in (FILE, EXEC)]
+                if files[path][0] not in (FILE, EXEC) or len(set(mine)) < 2:
+                    continue
+                lines = [x.split(b"\n") for x in mine]
+                out = b"\n".join(y for i in range(max(map(len, lines))) for y in rng.choice(lines)[i:i + 1])
+                files[path] = (files[path][0], self.edit(out) if rng.random() < 0.4 else out)
         if kind == "evil":
             self.change(files)
         return files
