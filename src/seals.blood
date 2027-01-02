@@ -176,7 +176,7 @@ priv struct Said { code: u8, out: std.bytes.Bytes, err: std.bytes.Bytes }
 
 /// Runs a program with this input. `.Err(true)`: there is none of that name.
 priv fn hear_all(cmd: std.sys.Command, input: [u8]) -> Result<Said, bool> needs { std.sys.Process } {
-    let child = try { std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { kind, .. } => return .Err(kind is .NotFound) }
+    let child = try { std.sys.spawn_io(cmd, all_piped())? } catch { std.sys.IoError { kind, .. } => return .Err(kind is .NotFound) }
     child.write_all(input) ?? ()
     child.close_stdin()
     let (out, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())

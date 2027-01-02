@@ -996,7 +996,7 @@ priv fn Newest.go_on(
         // Nobody begins with a commit that takes long while a hit waits for another one.
         let waits = l.gathers_since > 0
         let found = l.found(finder, shower)
-        let got = l.step(crew, st, question.scope, if waits { Stake { base: std.num.min(stake.now(found, wanted), l.work() + st.sizes.gather), most: 0, gap: 0 } } else { stake }, limit, found, wanted, q.skip)?
+        let got = l.step(crew, st, question.scope, if waits { Stake { base: std.num.min(stake.now(std.num.min(found + l.front.hits, wanted), wanted), l.work() + st.sizes.gather), most: 0, gap: 0 } } else { stake }, limit, found, wanted, q.skip)?
         if waits && got != .Settled && (got == .GivesUp || std.perf.now_ns() - l.gathers_since >= st.sizes.gather) {
             l.gathers_since = 0
             if l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? { return .Complete }

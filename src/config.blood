@@ -123,7 +123,7 @@ priv fn begin_changed(dir: str, args: [str], without: [str], with: [(str, str)])
     std.sys.in_dir(mut cmd, dir)
     for a in args { std.sys.arg(mut cmd, a) }
     cmd.env = .Some(env)
-    match try std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped()) { .Ok(child) => { child.close_stdin(); child }, .Err(_) => fail Handoff { why: "git does not run" } }
+    match try std.sys.spawn_io(cmd, all_piped()) { .Ok(child) => { child.close_stdin(); child }, .Err(_) => fail Handoff { why: "git does not run" } }
 }
 
 /// Its second half.

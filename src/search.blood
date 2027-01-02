@@ -45,10 +45,18 @@ pub fn git_command(dir: str, args: [str], vars: Option<Vec<str>>) -> std.sys.Com
     cmd
 }
 
+/// For a program whose streams are all ours. In a group of its own, which on Windows ends with it, and with it whatever it has started. But gpg
+/// leaves a service behind that keeps the keys, and where that is gone the next one waits for it for seconds.
+pub fn all_piped() -> std.sys.SpawnOptions {
+    let options = std.sys.SpawnOptions.piped()
+    if std.os.target() is .Windows { options.own_group = false }
+    options
+}
+
 /// Runs git with `input` on its stdin. Git reads all of that before it prints. `vars`: see `Place.vars`; whoever asks about commits or
 /// files has to pass them on.
 pub fn run_and_read(dir: str, args: [str], input: [u8], vars: Option<Vec<str>>) -> GitSaid needs { std.sys.Process } fails { Handoff } {
-    let child = try { std.sys.spawn_io(git_command(dir, args, vars), std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
+    let child = try { std.sys.spawn_io(git_command(dir, args, vars), all_piped())? } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
     read_all(move child, input)?
 }
 

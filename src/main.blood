@@ -124,7 +124,7 @@ priv fn git_from(args: [str], sent: u64, sum: u64, complained: u64, vars: Option
     let first = true
     for w in git_words(words) { if !first { std.sys.arg(mut cmd, lossy(w)) }; first = false }
     cmd.env = vars.clone()
-    let options = std.sys.SpawnOptions.piped()
+    let options = all_piped()
     if joined { options.stderr = .MergeStdout }
     try {
         let child = std.sys.spawn_io(cmd, options)?

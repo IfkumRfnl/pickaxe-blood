@@ -23,7 +23,7 @@ priv fn Talk.release(move t: Talk) {
 /// Starts git, waits for the order, and tells what it said. Then it lies still, like the other helpers.
 priv fn Talk.run(move t: Talk) needs { std.sys.Process, std.sys.Clock } {
     let answer: Result<GitSaid, Handoff> = try {
-        let child = try { std.sys.spawn_io(git_command(t.dir, t.args, t.vars), std.sys.SpawnOptions.piped())? } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
+        let child = try { std.sys.spawn_io(git_command(t.dir, t.args, t.vars), all_piped())? } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
         match (try t.orders.recv()) {
             .Ok(.Show { input }) => .Ok(read_all(move child, input)?),
             _ => { std.sys.IoChild.abort(move child); .Err(Handoff { why: "nothing to show" }) },
