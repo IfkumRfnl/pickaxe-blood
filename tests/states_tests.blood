@@ -108,4 +108,8 @@ test "a commit without parents has no diff when log.showRoot is off" {
     let o = WalkOptions { rootless: true }
     assert !o.compares(0) && o.compares(1) && !o.compares(2)
     assert WalkOptions {}.compares(0) && WalkOptions { merges: true }.compares(2)
+    for a in ["--root", "--no-merges"] {
+        let style = Style.new(PrettyConfig {})?
+        assert Query.parse([a.clone(), "-Sx"], mut style, Shape.new(configured("log.showroot=false"))?)?.walk.rootless == (a != "--root")
+    }
 }

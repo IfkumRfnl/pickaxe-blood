@@ -185,7 +185,7 @@ priv fn only_shows(a: str) -> bool {
     is_about_words(a)
 }
 
-/// Options that git takes and that mean nothing for `git log -S`, or what is so anyway.
+/// Options that git takes and that mean nothing for `git log -S`, or what is so anyway, which for `--root` may be otherwise by a setting.
 priv fn idle_option(a: str) -> bool {
     ["--in-commit-order", "-v", "--always", "--root", "--no-filter", "--count", "--objects", "--objects-edge", "--objects-edge-aggressive"].any { x => x == a }
 }
@@ -249,7 +249,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
         }
         let first = i
         let choosing = true
-        if idle_option(a) { q.before_options = q.revs.len(); i += 1; continue }
+        if idle_option(a) { if a == "--root" { q.walk.rootless = false }; q.before_options = q.revs.len(); i += 1; continue }
         if a.starts_with("-S") || a.starts_with("-G") {
             choosing = false
             let text = a[2..].clone()
@@ -279,7 +279,6 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
         else if q.names_refs(args, mut i, mut now)? {}
         // No git prints beside this one then.
         else if long_value(args, mut i, "--line-prefix")? is .Some(v) { q.margin = v }
-        else if a == "--root" { choosing = false; q.walk.rootless = false }
         else if a == "--left-only" { q.walk.left_only = true }
         else if a == "--right-only" { q.walk.right_only = true }
         else if a == "--cherry-pick" { picks = true }
