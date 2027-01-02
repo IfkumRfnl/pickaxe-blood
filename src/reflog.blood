@@ -1,5 +1,4 @@
-/// Names that say where a branch was before, or which one it follows: `@{2}`, `main@{1}`, `@{-1}`, `@{u}`. Only what is certain is answered:
-/// where git would warn, look at dates or fail, it is a `Handoff`.
+/// Names that say where a branch was before, or which one it follows: `@{2}`, `main@{1}`, `main@{yesterday}`, `@{-1}`, `@{u}`, `@{push}`.
 namespace pickaxe
 
 pub fn is_no_id(id: [u8]) -> bool { id.all { b => b == 0 } }
@@ -10,34 +9,75 @@ priv fn Refs.log_of(rs: Refs, name: str) -> Option<Log> needs { std.sys.Fs } fai
     .Some(Log.new(name, move d))
 }
 
-/// Where `log` says that a ref was `n` changes ago. `now`: where it is.
-priv fn steps_back(mut log: Log, n: u64, now: [u8]) -> [u8; 20] fails { Handoff } {
-    let gap = "a reflog has a gap"
-    let .Some(newest) = log.entry(0)? else { fail Handoff { why: "a reflog is empty" } }
-    if n == 0 { if !std.bytes.eq(log.id(newest), now) { fail Handoff { why: gap } }; return log.id(newest) }
-    let .Some(later) = log.entry(n - 1)? else { fail Handoff { why: "a reflog does not go back that far" } }
-    let before = log.old_id(later)
-    if is_no_id(before) { fail Handoff { why: "a reflog does not go back that far" } }
-    // The oldest line says where it was before that.
-    let .Some(e) = log.entry(n)? else { return before }
-    if !std.bytes.eq(log.id(e), before) { fail Handoff { why: gap } }
+/// A moment in the time zone of an entry, as git writes it when it has to say something about a reflog.
+priv fn when_of(d: [u8], e: LogEntry) -> str needs { std.sys.Clock } fails { Handoff } {
+    let out = std.bytes.Bytes.new()
+    DateMode { kind: .Rfc, ..DateMode.normal() }.push(mut out, d[e.time_from..e.time_end], d[e.time_end + 1..e.time_end + 6], 0) catch { _ => fail Handoff { why: "a date in a reflog" } }
+    lossy(out)
+}
+
+/// Where a ref was, by its reflog `name`: `what` changes ago, or at that moment. `now`: where it is. `called`: what stands in front of the
+/// brackets. Nothing when that is no number and says nothing about a time either.
+pub fn Refs.was_at(rs: Refs, place: Place, name: str, what: str, now: [u8; 20], called: str, mut x: Named) -> Option<[u8; 20]> needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Handoff } {
+    let n: i64 = -1
+    let time: i64 = 0
+    if is_digits(what) {
+        n = std.num.parse_i64(what) ?? std.i64.MAX
+        if n > 2_147_483_647 { fail Handoff { why: "the revision $called@{$what} is not simple" } }
+        // A large number is a moment in seconds.
+        if n >= 100_000_000 { time = n; n = -1 }
+    } else {
+        let said = try { Ages.read_named(what, place.now, place.config.version)? } catch { Unclear { .. } => fail Handoff { why: "a date in the name of a reflog" } }
+        let .Some(t) = said else { return .None }
+        // With a moment of 0 git goes by the number of the entry, and there is none.
+        if t <= 0 { fail Handoff { why: "a date in the name of a reflog" } }
+        time = t
+    }
+    let .Some(log) = rs.log_of(name)? else { fail Handoff { why: "there is no reflog" } }
+    .Some(log.place_at(n, time, now, name, called, mut x)?)
+}
+
+/// `read_ref_at`: the place before the last `n` changes, or with -1 the one at a `time`. What does not fit together in the reflog git says, and goes on.
+pub fn Log.place_at(mut log: Log, n: i64, time: i64, now: [u8; 20], name: str, called: str, mut x: Named) -> [u8; 20] needs { std.sys.Env, std.sys.Clock } fails { Handoff } {
+    let later: Option<LogEntry> = .None
+    let count: i64 = 0
+    while log.entry(count.to_u64())? is .Some(e) {
+        if (time > 0 && e.time.to_i64() <= time) || count == n {
+            let id = log.id(e)
+            // What the entry after this one says about the place before it.
+            let after: [u8; 20] = if later is .Some(l) { log.old_id(l) } else { [0; 20] }
+            if !is_no_id(after) { if after != id { x.complain("log for ref $name has gap after ${when_of(log.text, e)?}")? } }
+            else if e.time.to_i64() != time && id != now { x.complain("log for ref $name unexpectedly ended on ${when_of(log.text, e)?}")?; return now }
+            return id
+        }
+        later = .Some(e)
+        count += 1
+    }
+    let .Some(oldest) = later else { if n == 0 { return now }; fail Handoff { why: "a reflog is empty" } }
+    // The oldest entry says where it was before that.
+    let before = log.old_id(oldest)
+    if time > 0 {
+        x.complain("log for '$called' only goes back to ${when_of(log.text, oldest)?}")?
+        return if is_no_id(before) { log.id(oldest) } else { before }
+    }
+    if n != count || is_no_id(before) { fail Handoff { why: "a reflog does not go back that far" } }
     before
 }
 
 /// The name of what was checked out before the last `n` times that somebody changed to another branch.
-priv fn left_before(mut log: Log, n: u64) -> str fails { Handoff } {
+priv fn left_before(mut log: Log, n: u64) -> Option<str> fails { Handoff } {
     let left = n
     let start = "checkout: moving from "
     let i: u64 = 0
     while log.entry(i)? is .Some(e) {
         i += 1
         if !starts_with_at(log.text, e.message, start) { continue }
-        let message = lossy(log.text[e.message..e.end - 1])
+        let .Ok(message) = try std.text.from_utf8_slice(log.text[e.message..e.end - 1]) else { fail Handoff { why: "the reflog has an odd name" } }
         let .Ok(to) = try message.find_from(" to ", start.len()) else { continue }
         left -= 1
-        if left == 0 { return message[start.len()..to].clone() }
+        if left == 0 { return .Some(message[start.len()..to].clone()) }
     }
-    fail Handoff { why: "the reflog knows no earlier branch" }
+    .None
 }
 
 /// All values of a setting, in the order in which they are given.
@@ -75,56 +115,167 @@ priv fn upstream(c: Config, branch: str) -> str fails { Handoff } {
     ref
 }
 
-/// Makes a commit or the name of a ref of something with `@{` in it.
-pub enum Meant { Commit { id: [u8; 20] }, Name { name: str } }
+/// The remote to which a branch is pushed.
+priv fn Config.push_remote(c: Config, branch: str) -> str {
+    if c.get("branch.$branch.pushremote") is .Some(r) { return r }
+    if c.get("remote.pushdefault") is .Some(r) { return r }
+    if c.get("branch.$branch.remote") is .Some(r) { return r }
+    let names: Set<str> = Set.new()
+    for k in c.keys {
+        if !k.starts_with("remote.") { continue }
+        let end = k.len()
+        while end > 7 && k.byte(end - 1) != '.' { end -= 1 }
+        if end > 8 { let _ = names.insert(k[7..end - 1].clone()) }
+    }
+    if names.len() == 1 { names.items_view()[0].clone() } else { "origin" }
+}
 
-/// `name` is all that stands before a `^` or a `~`. A ref that is named has to be the one that is meant, see `full`.
-pub fn Refs.look_back(rs: Refs, c: Config, name: str, mut full: str) -> Meant needs { std.sys.Fs } fails { Handoff } {
-    let odd = "the revision $name is not simple"
-    let at = name.find("@{") ?? name.len()
-    if !name.ends_with("}") || name[at + 2..].contains("{") { fail Handoff { why: odd } }
-    let branch: str = name[0..at].clone()
-    let what = lower_text(name[at + 2..name.len() - 1].clone())
-    let head = rs.lookup("HEAD")?
-    let here = if head is .Some(h) { h.target.clone() } else { "" }
-    if what == "u" || what == "upstream" {
-        if branch.is_empty() || branch == "HEAD" || branch == "@" {
+/// What a list of refspecs makes of a name, or nothing.
+priv fn Config.mapped_by(c: Config, key: str, name: str) -> Option<str> fails { Handoff } {
+    let found: Option<str> = .None
+    for spec in c.each(key) { let one = mapped(spec, name)?; if found is .None { found = one } }
+    found
+}
+
+/// The ref that says where a branch was pushed to: `@{push}`.
+priv fn pushed(c: Config, branch: str) -> str fails { Handoff } {
+    let remote = c.push_remote(branch)
+    let none = "nobody knows where $branch is pushed to"
+    if remote == "." || c.each("remote.$remote.url").len() == 0 || c.flag("remote.$remote.mirror", false)? && c.each("remote.$remote.push").len() > 0 { fail Handoff { why: none } }
+    let full = "refs/heads/$branch"
+    let there = full.clone()
+    let by = c.get("push.default") ?? "simple"
+    if c.each("remote.$remote.push").len() > 0 {
+        let .Some(x) = c.mapped_by("remote.$remote.push", full)? else { fail Handoff { why: none } }
+        there = x
+    } else if !c.flag("remote.$remote.mirror", false)? {
+        if by == "upstream" || by == "tracking" { return upstream(c, branch)? }
+        if by != "simple" && by != "matching" && by != "current" { fail Handoff { why: none } }
+    } else { by = "mirror" }
+    let .Some(ref) = c.mapped_by("remote.$remote.fetch", there)? else { fail Handoff { why: none } }
+    // Only to the branch that it follows.
+    if by == "simple" && c.each("remote.$remote.push").len() == 0 && upstream(c, branch)? != ref { fail Handoff { why: none } }
+    ref
+}
+
+/// What stands behind an `@` and is a word for another branch.
+@derive(Copy, Eq)
+pub enum Friend { Upstream, Push }
+
+/// That word, if `text` begins with one, and how long it is. `@{p}` came with 2.98, or with one of the versions before it.
+pub fn branch_mark(text: str, version: u64) -> Option<(Friend, u64)> fails { Handoff } {
+    let low = lower_text(text[0..std.num.min(text.len(), 11)])
+    if low.starts_with("@{upstream}") { return .Some((.Upstream, 11)) }
+    if low.starts_with("@{u}") { return .Some((.Upstream, 4)) }
+    if low.starts_with("@{push}") { return .Some((.Push, 7)) }
+    if !low.starts_with("@{p}") || version <= 2_056 { return .None }
+    if version < 2_098 { fail Handoff { why: "@{p} in a version of git that may not know it" } }
+    .Some((.Push, 4))
+}
+
+/// `repo_interpret_branch_name`: what a name stands for that begins with `@`, `@{-1}`, or `main@{u}`, and how much of it that takes.
+priv fn Refs.reads(rs: Refs, c: Config, name: str) -> Option<(u64, str)> needs { std.sys.Fs } fails { Handoff } {
+    if name.starts_with("@{-") {
+        let end = name.find("}") ?? name.len()
+        let digits = name[3..end]
+        if end < name.len() && (std.num.parse_u64(digits) ?? 0) > 0 && is_plain_number(digits) {
+            let .Some(log) = rs.log_of("HEAD")? else { return .Some((0, "")) }
+            let .Some(was) = left_before(mut log, std.num.parse_u64(digits) ?? 0)? else { return .Some((0, "")) }
+            return .Some(rs.reads_on(c, name, end + 1, was)?)
+        }
+        if digits != "0" { fail Handoff { why: "the revision $name is not simple" } }
+    }
+    for at in 0..name.len() {
+        if name.byte(at) != '@' { continue }
+        if at == 0 && !name.starts_with("@{") {
+            // A single `@`, or one in front of `@{1}`.
+            let next = name.find_from("@", 1) ?? name.len()
+            if next == 1 && (name.len() == 1 || name.starts_with("@@{")) { return .Some(rs.reads_on(c, name, 1, "HEAD")?) }
+        }
+        let .Some((which, n)) = branch_mark(name[at..], c.version)? else { continue }
+        if name[0..at].contains(":") { continue }
+        let branch: str = name[0..at].clone()
+        if branch.is_empty() || branch == "HEAD" {
+            let head = rs.lookup("HEAD")?
+            let here = if head is .Some(h) { h.target.clone() } else { "" }
             if !here.starts_with("refs/heads/") { fail Handoff { why: "HEAD is on no branch" } }
             branch = here[11..].clone()
         }
-        full = upstream(c, branch)?
-        // The short name is what git looks for then, and it may be the name of something else as well.
-        for start in ["refs/heads/", "refs/remotes/"] { if full.starts_with(start) && !full.ends_with("/HEAD") { return .Name { name: full[start.len()..].clone() } } }
-        fail Handoff { why: odd }
+        return .Some((at + n, rs.short_name(if which == .Upstream { upstream(c, branch)? } else { pushed(c, branch)? })?))
     }
-    let back = what.starts_with("-")
-    let digits: str = if back { what[1..].clone() } else { what }
-    if !is_plain_number(digits) { fail Handoff { why: odd } }
-    let n = std.num.parse_u64(digits) ?? 0
-    if back {
-        if at != 0 || n == 0 { fail Handoff { why: odd } }
-        let .Some(log) = rs.log_of("HEAD")? else { fail Handoff { why: "there is no reflog" } }
-        let was = left_before(mut log, n)?
-        // Git does not take that for the beginning of an id.
-        if is_hex(was) && was.len() < 40 { fail Handoff { why: odd } }
-        return .Name { name: was }
+    .None
+}
+
+/// `reinterpret`: `was` stands for the first `n` bytes of a name, and the rest may say more.
+priv fn Refs.reads_on(rs: Refs, c: Config, name: str, n: u64, was: str) -> (u64, str) needs { std.sys.Fs } fails { Handoff } {
+    if n == name.len() { return (n, was.clone()) }
+    let .Some((end, other)) = rs.reads(c, "$was${name[n..]}")? else { return (n, was.clone()) }
+    (end + n - std.num.min(was.len(), end + n), other)
+}
+
+/// The name that all of a name stands for, if it does.
+pub fn Refs.stands_for(rs: Refs, c: Config, name: str) -> Option<str> needs { std.sys.Fs } fails { Handoff } {
+    if !name.contains("@") { return .None }
+    if rs.reads(c, name)? is .Some((n, other)) { if n == name.len() { return .Some(other) } }
+    .None
+}
+
+/// Whether one of the first places for a ref is to be looked at: anything may lie in the git directory itself, and only the usual heads are
+/// names there.
+priv fn Refs.is_head(rs: Refs, name: str) -> bool needs { std.sys.Fs } fails { Handoff } {
+    if name.starts_with("refs/") { return true }
+    let caps = true
+    for i in 0..name.len() { let c = name.byte(i); if !((c >= 'A' && c <= 'Z') || c == '_') { caps = false } }
+    if caps { return true }
+    if name.starts_with("main-worktree/") || name.starts_with("worktrees/") { fail Handoff { why: "the name $name is one of another worktree" } }
+    let odd = "${rs.git_dir}/$name"
+    if path_exists(odd) && !is_dir(odd) { fail Handoff { why: "there is a file $name in the git directory" } }
+    false
+}
+
+/// `expand_ref`: the ref that a short name stands for, the object there, and how many refs it may mean. `all`: whether anybody wants to know the last.
+pub fn Refs.expand(rs: Refs, name: str, all: bool) -> Option<(str, [u8; 20], u64)> needs { std.sys.Fs } fails { Handoff } {
+    if !is_ref_name("refs/heads/$name") { return .None }
+    if !std.os.linux() && std.bytes.find_non_ascii(name, 0, name.len()) < name.len() { fail Handoff { why: "a ref whose name the disk may write in another way" } }
+    let first: Option<(str, [u8; 20])> = .None
+    let count: u64 = 0
+    for k in 0u64..6 {
+        if k == 0 && !rs.is_head(name)? { continue }
+        let place = long_name(k, name)
+        let dangling = false
+        let id = rs.trace(place, mut dangling)?
+        // Git says that it leaves it out.
+        if dangling { fail Handoff { why: "the ref $place leads nowhere" } }
+        let .Some(o) = id else { continue }
+        count += 1
+        if first is .None { first = .Some((place, o)) }
+        if !all { break }
     }
-    let places: Vec<str> = [branch.clone()]
-    if branch.is_empty() { places = [if here.is_empty() { "HEAD" } else { here }] }
-    else if branch != "HEAD" {
-        if !is_plain_name(branch) || is_hex(branch) || branch == "@" { fail Handoff { why: odd } }
-        places = []
-        for k in 0u64..5 { if k > 0 || branch.starts_with("refs/") { places.push("${PLACES[k]}$branch") } }
-        if rs.lookup("refs/remotes/$branch/HEAD")? is .Some(_) { fail Handoff { why: odd } }
+    let .Some((ref, id)) = first else { return .None }
+    .Some((ref, id, count))
+}
+
+/// `repo_dwim_log`: the same for refs that have a reflog, or lead to one that has.
+pub fn Refs.expand_log(rs: Refs, name: str, all: bool) -> Option<(str, [u8; 20], u64)> needs { std.sys.Fs } fails { Handoff } {
+    if !is_ref_name("refs/heads/$name") { return .None }
+    if !std.os.linux() && std.bytes.find_non_ascii(name, 0, name.len()) < name.len() { fail Handoff { why: "a ref whose name the disk may write in another way" } }
+    let first: Option<(str, [u8; 20])> = .None
+    let count: u64 = 0
+    for k in 0u64..6 {
+        if k == 0 && !rs.is_head(name)? { continue }
+        let place = long_name(k, name)
+        let dangling = false
+        let .Some(o) = rs.trace(place, mut dangling)? else { continue }
+        let log = place.clone()
+        if !rs.has_log(place) {
+            let end = rs.end_of(place)? ?? place.clone()
+            if end == place || !rs.has_log(end) { continue }
+            log = end
+        }
+        count += 1
+        if first is .None { first = .Some((log, o)) }
+        if !all { break }
     }
-    let answer: Option<[u8; 20]> = .None
-    for place in places {
-        if rs.lookup(place)? is .None { continue }
-        let .Some(now) = rs.resolve(place)? else { fail Handoff { why: "the ref $place leads nowhere" } }
-        if answer is .Some(_) { fail Handoff { why: "the name $branch is ambiguous" } }
-        let .Some(all) = rs.log_of(place)? else { fail Handoff { why: "there is no reflog" } }
-        answer = .Some(steps_back(mut all, n, now)?)
-    }
-    let .Some(id) = answer else { fail Handoff { why: "there is no revision $name" } }
-    .Commit { id }
+    let .Some((log, id)) = first else { return .None }
+    .Some((log, id, count))
 }

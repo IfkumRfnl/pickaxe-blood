@@ -294,6 +294,8 @@ pub struct Question {
     labels: Vec<u8>
     /// For `-g`: what is asked of the reflogs. Then there are no commits to start from.
     logs: Option<LogAsked> = .None
+    /// What git says about names that it takes all the same, before anything else.
+    said: Vec<str> = []
 }
 
 /// Makes the filter for messages ready.
@@ -312,35 +314,40 @@ pub fn Question.listen(mut x: Question, q: Query, mut style: Style, place: Place
     x.sieve = .Some(move s)
 }
 
+/// Whether all commits that count are there from the beginning: the entries of reflogs, or those named after `--no-walk`.
+pub fn Question.is_listed_whole(x: Question) -> bool { x.logs is .Some(_) || x.walk.still }
+
 /// Whether only git can tell which messages are asked for.
 pub fn Question.hears_git(x: Question) -> bool { if x.sieve is .Some(s) { s.is_foreign() } else { false } }
 
 /// Whether this is about a stretch of the history that has an end: something is excluded, or all before some day.
 pub fn Question.is_stretch(x: Question) -> bool { x.walk.max_age != -1 || x.tip_flags.any { f => (f & UNINTERESTING) != 0 } }
 
-/// Whether a name leads back over so many commits that the commit-graph is worth opening for it, or `A...B` along both sides.
+/// Whether a name leads back over so many commits that the commit-graph is worth opening for it, or `A...B` along both sides, or a search for a
+/// message.
 priv fn goes_far(name: str) -> bool {
-    if name.contains("...") { return true }
+    if name.contains("...") || name.contains(":/") || name.contains("^{/") { return true }
     for i in 0..name.len() { if name.byte(i) == '~' && i + 2 < name.len() && name.byte(i + 1) >= '1' && name.byte(i + 1) <= '9' && name.byte(i + 2) >= '0' && name.byte(i + 2) <= '9' { return true } }
     false
 }
 
-pub fn Question.read(mut q: Query, place: Place, st: Store, mut r: Reader) -> Question
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Handoff } {
-    if !(q.revs.any({ a => goes_far(a.text) }) || q.waypoints.any({ x => goes_far(x) })) || !place.config.flag("core.commitgraph", true)? { return Question.read_with(mut q, place, st, [], mut r)? }
+pub fn Question.read(mut q: Query, place: Place, st: Store, names: [str], from: [u64], mut r: Reader) -> Question
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    if !(q.revs.any({ a => goes_far(a.text) }) || q.waypoints.any({ x => goes_far(x) }) || goes_far(q.fallback)) || !place.config.flag("core.commitgraph", true)? { return Question.read_with(mut q, place, st, [], [], mut r)? }
     // As in git, the way back goes along the graph.
     let maps = Vec.new_linear<std.ReadMap>()
     let whole = true
     for name in graph_files(st.places) { match try std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(name)) { .Ok(m) => maps.push_linear(move m), .Err(_) => { whole = false } } }
     let files = [maps[k].view_of() for k in 0..maps.len()]
     let layers: Vec<GraphLayer> = if whole { (try open_graph(files)).ok() ?? [] } else { [] }
-    let answer = try Question.read_with(mut q, place, st, layers, mut r)
+    let answer = try Question.read_with(mut q, place, st, layers, ["${st.dirs[from[k]]}/pack/${names[k]}" for k in 0..names.len()], mut r)
     Vec.drain_with(move maps) { move m => { std.ReadMap.close(move m) ?? () } }
     (move answer)?
 }
 
-priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphLayer], mut r: Reader) -> Question
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { Handoff } {
+/// `packs`: the files of the packs, without their endings.
+priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphLayer], packs: [str], mut r: Reader) -> Question
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let watch = Stopwatch.start()
     let repo = place.repo
     let refs = Refs.open(repo, st.sizes.refs)?
@@ -354,49 +361,46 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     let named = Named.new()
     named.notes.keeps = !q.wish.is_empty()
     named.keeps_names = q.walk.sources
+    named.packs = packs.to_vec()
     // For `-g`: the names of reflogs, as git has them.
     let logs: Vec<LogName> = []
+    // Whether something has named commits, if only as a pattern for refs that fits none. Otherwise they begin at HEAD.
+    let given = false
     for n in 0..q.revs.len() {
-        let a = q.revs[n]
-        let flags: u8 = if a.negated { UNINTERESTING | BOTTOM } else { 0 }
+        let a = q.revs[n].clone()
+        let first = named.flags.len()
+        let flags: u8 = if a.now.negated { UNINTERESTING | BOTTOM } else { 0 }
         if a.kind == .Name {
             let text = a.text.clone()
-            let word: str = if text.starts_with("^") { text[1..].clone() } else { text.clone() }
-            let word_is_path = !q.dashdash && path_exists(join(place.dir, word))
-            if q.logs && text.contains("@{") {
-                let one = refs.log_name(place.config, text, place.now)?
-                if word_is_path { fail Handoff { why: "$text is both a revision and a file" } }
-                if one.by == .Date {
-                    if (peel_to_commit(mut r, st, one.id)? ?? []) != one.id.to_vec() { fail Handoff { why: "$text is no commit" } }
-                    r.tidy()
-                    if n >= q.logs_from { logs.push(move one) }
-                    continue
-                }
-            }
-            let no_file = ""
-            let as_rev = try { no_file = r.name_tips(st, refs, place.config, graph, text, flags, mut named)?; "" } catch { Handoff { why } => why.clone() }
-            if as_rev.is_empty() {
-                if word_is_path || (!q.dashdash && !no_file.is_empty() && no_file != word && path_exists(join(place.dir, no_file))) { fail Handoff { why: "$text is both a revision and a file" } }
+            if r.name_tips(st, refs, place, graph, text, flags, !q.dashdash, a.now.lenient, mut named)? {
+                given = true
                 // A tag that is an object of its own is no commit, and git walks no reflog for it.
-                if q.logs { let one = refs.log_name(place.config, text, place.now)?; if named.flags[named.flags.len() - 1] == 0 && n >= q.logs_from { logs.push(move one) } }
+                if q.logs && named.flags.len() > first { let one = refs.log_name(place.config, text, place.now)?; if named.flags[named.flags.len() - 1] == 0 && n >= q.logs_from { logs.push(move one) } }
+                q.mind_excluded(named, n, first)
                 continue
             }
             // Without `--`, everything from the first word that is no revision on is a path.
-            if q.ignores_missing || q.dashdash || !word_is_path || text.starts_with("^") || !(as_rev.starts_with("there is no revision") || as_rev.ends_with("is not simple")) { fail Handoff { why: as_rev } }
-            if (as_rev.ends_with("is not simple") && may_be_revision(refs, word)?) || looks_described(word) { fail Handoff { why: as_rev } }
+            if q.dashdash || text.starts_with("^") { fail Handoff { why: "there is no revision $text" } }
             if q.before_options > n { fail Handoff { why: "an option comes after a path" } }
             for k in n..q.revs.len() {
-                if q.revs[k].kind != .Name || !path_exists(join(place.dir, q.revs[k].text)) { fail Handoff { why: "${q.revs[k].text} is neither a revision nor a file" } }
-                paths.push(q.revs[k].text.clone())
+                let word = q.revs[k].text.clone()
+                if q.revs[k].kind != .Name || word.starts_with("-") || !is_pattern(word) && !place.has_file(word)? { fail Handoff { why: "$word is neither a revision nor a file" } }
+                paths.push(word)
             }
             break
         }
-        let first = named.flags.len()
+        if a.kind == .Logs {
+            if q.logs { fail Handoff { why: "-g together with --reflog" } }
+            r.ends_of_logs(st, refs, a.now.alone, flags, mut named)?
+            q.mind_excluded(named, n, first)
+            continue
+        }
+        given = true
         let start = if a.kind == .Branches { "refs/heads/" } else if a.kind == .Tags { "refs/tags/" } else if a.kind == .Remotes { "refs/remotes/" } else { "refs/" }
         let whole = a.kind == .All || a.kind == .Glob
         for ref in refs.under(if a.text.is_empty() { start } else { plain_start(a.text) })? {
             if !a.text.is_empty() && !wild_match(a.text, ref.name, false, false) { continue }
-            if a.except.len() > 0 && a.is_left_out(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() }) {
+            if a.now.except.len() > 0 && a.is_left_out(if whole { ref.name.clone() } else { ref.name[start.len()..].clone() }) {
                 // Git complains about one that leads to nothing.
                 if st.locate(ref.oid) == 0 { let _ = r.load_oid(st, ref.oid)?; r.tidy() }
                 continue
@@ -406,7 +410,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
         }
         if a.kind == .All {
             if !a.is_left_out("HEAD") { if refs.resolve("HEAD")? is .Some(o) { named.call("HEAD"); named.add(o, flags); if n >= q.logs_from { logs.push(LogName.plain("HEAD")) } } }
-            let others = refs.other_heads()?
+            let others: Vec<Ref> = if a.now.alone { [] } else { refs.other_heads()? }
             others.retain { x => !a.is_left_out(x.name) }
             let dates: Vec<(i64, [u8; 20])> = []
             // Most of them are on a branch. Then git has come by that commit before, and does not take it a second time. What stands
@@ -430,12 +434,19 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
                 named.add(ref.oid, flags)
             }
         }
+        q.mind_excluded(named, n, first)
     }
-    if q.revs.len() == 0 || (paths.len() > 0 && q.paths.len() == 0 && q.revs.len() == paths.len()) {
-        let .Some(o) = refs.resolve("HEAD")? else { fail Handoff { why: "there are no commits yet" } }
-        named.call("HEAD")
-        named.add(o, 0)
-        logs.push(LogName.plain("HEAD"))
+    if !given && named.flags.len() == 0 {
+        if q.fallback == "HEAD" {
+            let .Some(o) = refs.resolve("HEAD")? else { fail Handoff { why: "there are no commits yet" } }
+            named.call("HEAD")
+            named.add(o, 0)
+            logs.push(LogName.plain("HEAD"))
+        } else {
+            let .Some(id) = r.meaning(st, refs, place, graph, q.fallback, .Anything, mut named)? else { fail Handoff { why: "there is no revision ${q.fallback}" } }
+            r.point_at(st, id, 0, q.fallback, mut named)?
+            if q.logs { let one = refs.log_name(place.config, q.fallback, place.now)?; if named.flags.len() > 0 && named.flags[0] == 0 { logs.push(move one) } }
+        }
     }
 
     // The limits.
@@ -452,6 +463,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     q.paths = move paths
     // When git reads the commit behind a tag only matters where something is excluded.
     if !named.flags.any({ f => (f & UNINTERESTING) != 0 }) { for i in 0..named.flags.len() { named.flags[i] &= ~BEHIND_TAG } }
+    if q.still_from is .Some(_) { q.refuse_still(walk, named)?; walk.still = true; walk.unsorted = q.unsorted; walk.order = .Dates } else if q.unsorted { fail Handoff { why: "--no-walk=unsorted, and a walk after all" } }
     if named.sides.len() > 0 { named.part(st, graph, place.config.version, (place.config.get("commitgraph.generationversion") ?? "2") == "2")? }
     walk.limited = q.cherry || (place.config.version >= 2_050 && (walk.left_only || walk.right_only)) || walk.lists()
     if q.cherry && !named.is_one_sided() { fail Handoff { why: "both sides may have the same change" } }
@@ -463,13 +475,14 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     let waypoints: Vec<u8> = []
     let direct: Vec<bool> = []
     for name in q.waypoints {
-        let behind: u8 = 0
-        let c = resolve_commit(mut r, st, refs, place.config, graph, name, mut named.passed, mut named.notes, mut behind)?
+        let .Some(id) = r.meaning(st, refs, place, graph, name, .Committish, mut named)? else { fail Handoff { why: "there is no revision $name" } }
+        let .Some(c) = peel_to_commit(mut r, st, id)? else { fail Handoff { why: "$name is not a commit" } }
         waypoints.push_bytes(c)
         named.passed.push_bytes(c)
         // What git knows of a tag it passes on to the commit behind it, if that tag is one to start from as well.
-        if behind != 0 { for i in 0..named.flags.len() { if std.bytes.eq(named.ids.view_of()[i * 20..i * 20 + 20], c) { fail Handoff { why: "--ancestry-path with a tag that is named twice" } } } }
-        direct.push(behind == 0)
+        let tagged = !std.bytes.eq(c, id)
+        if tagged { for i in 0..named.flags.len() { if std.bytes.eq(named.ids.view_of()[i * 20..i * 20 + 20], c) { fail Handoff { why: "--ancestry-path with a tag that is named twice" } } } }
+        direct.push(!tagged)
     }
     if walk.from_bottoms && !named.flags.any({ f => (f & BOTTOM) != 0 }) { fail Handoff { why: "--ancestry-path, and nothing is excluded" } }
     if walk.edge && q.full_diff && !limits.is_empty() { fail Handoff { why: "--full-diff with commits at the edge" } }
@@ -479,7 +492,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     walk.dated = (place.config.get("commitgraph.generationversion") ?? "2") == "2"
     // The way to a commit leads over those that come after it, and a walk that starts there alone meets none of them. What a
     // graph says about them is still to be checked.
-    if !st.places.any({ d => d.graph || d.graphs }) && named.flags.len() == 1 && named.flags[0] == 0 && waypoints.len() == 0 { named.passed.clear() }
+    if !named.strays && !st.places.any({ d => d.graph || d.graphs }) && named.flags.len() == 1 && named.flags[0] == 0 && waypoints.len() == 0 { named.passed.clear() }
     // git stops at a pattern that it cannot read, whether it is needed or not.
     if q.shape.more.patterns.len() > 0 { let _ = ignored_lines(q, st.sizes)? }
     if q.whole && !limits.is_empty() { fail Handoff { why: "merges that are compared under path limits" } }
@@ -495,11 +508,13 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
         // The time of an entry counts, and not that of its commit.
         walk.max_age = -1
         walk.min_age = -1
+        let said = std.mem.take(mut named.said)
         named = Named.new()
+        named.said = move said
     }
     watch.lap("question")
-    let Named { ids: tip_ids, flags: tip_flags, passed, notes, names, .. } = move named
-    Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, passed: move passed, notes: move notes, names: move names, limits: move limits, walk, scope, sieve: .None, logs: move asked, waypoints, direct, labels }
+    let Named { ids: tip_ids, flags: tip_flags, passed, notes, names, said, .. } = move named
+    Question { refs: move refs, tip_ids: move tip_ids, tip_flags: move tip_flags, passed: move passed, notes: move notes, names: move names, limits: move limits, walk, scope, sieve: .None, logs: move asked, waypoints, direct, labels, said: move said }
 }
 
 /// Answers a question with the index, and with the history of the whole repository.
@@ -1590,8 +1605,8 @@ pub fn make_probe(q: Query, sizes: Sizes) -> Probe needs { std.sys.Env } fails {
 }
 
 /// Compiles a pattern so that it means what it means to git's library here, in the locale that is set, or refuses it. `basic`: the syntax
-/// without REG_EXTENDED. `literal`: a text without any operator, with a backslash in front of what would be one.
-pub fn regex_for_locale(text: [u8], fold: bool, basic: bool, literal: bool, sizes: Sizes) -> Regex needs { std.sys.Env } fails { Handoff } {
+/// without REG_EXTENDED. `literal`: a text without any operator, with a backslash in front of what would be one. `joined`: see `Regex.compile_as`.
+pub fn regex_for_locale(text: [u8], fold: bool, basic: bool, literal: bool, sizes: Sizes, joined: bool = false) -> Regex needs { std.sys.Env } fails { Handoff } {
     let mac = std.os.target() is .MacOs
     if mac && !is_utf8_or_bytes(locale_name()) && text.any({ c => c >= 128 }) { fail Handoff { why: "a pattern that may be no text in the locale of macOS" } }
     if mac && !basic && !literal && !plain_operators(text) { fail Handoff { why: "a regular expression that macOS reads in its own way" } }
@@ -1601,7 +1616,7 @@ pub fn regex_for_locale(text: [u8], fold: bool, basic: bool, literal: bool, size
         let name = locale_name()
         if !name.is_empty() && parts_i(name) { fail Handoff { why: "-i in a locale where i and I are two letters" } }
     }
-    let re = try { Regex.compile_as(text, fold, characters != .Bytes && characters != .Windows, basic)? } catch { _ => fail Handoff { why: "the regular expression is not done here" } }
+    let re = try { Regex.compile_as(text, fold, characters != .Bytes && characters != .Windows, basic, joined)? } catch { _ => fail Handoff { why: "the regular expression is not done here" } }
     re.most_cells = sizes.cells
     // A repeat after a character of several bytes is about all of them, or about the last alone.
     if !certain && characters != .Windows && repeats_bytes(text) { fail Handoff { why: "a repeated character that depends on the locale" } }

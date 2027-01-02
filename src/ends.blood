@@ -1,0 +1,104 @@
+/// `--reflog`: all commits that any reflog names, to begin with.
+namespace pickaxe
+
+/// The reflogs below a folder, by the names of their refs, in the order in which git goes through it: folder by folder, each in the order of its names.
+priv fn logs_below(dir: str, name: str, mut out: Vec<str>) needs { std.sys.Fs } fails { Handoff } {
+    let found = try { std.sys.Fs.list_lossless(if name.is_empty() { "$dir/logs" } else { "$dir/logs/$name" })? } catch {
+        std.sys.IoError { kind, .. } => { if is_absent(kind) { return }; fail Handoff { why: "a folder of reflogs does not open" } },
+    }
+    if found.invalid.len() > 0 { fail Handoff { why: "a reflog has an odd name" } }
+    let all = found.entries
+    all.sort_by { a, b => std.bytes.cmp(a.name, b.name) }
+    for e in all {
+        let full = if name.is_empty() { e.name.clone() } else { "$name/${e.name}" }
+        if e.kind is .Dir { logs_below(dir, full, mut out)?; continue }
+        if !(e.kind is .File) { if is_dir("$dir/logs/$full") { fail Handoff { why: "a folder of reflogs is a link" } }; continue }
+        if is_ref_name("x/${e.name}") { out.push(full) }
+    }
+}
+
+/// Those of a linked worktree together with those that all have in common, as git goes through both at once.
+priv fn logs_of_both(own: [str], common: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let (i, k) = (0u64, 0u64)
+    while i < own.len() || k < common.len() {
+        if k == common.len() { out.push(own[i].clone()); i += 1; continue }
+        if i < own.len() {
+            let order = std.bytes.cmp(own[i], common[k])
+            if !(order is .Greater) { out.push(own[i].clone()); i += 1; if order is .Equal { k += 1 }; continue }
+        }
+        if !is_own_ref(common[k]) { out.push(common[k].clone()) }
+        k += 1
+    }
+    out
+}
+
+/// Adds what one reflog names and nobody has named before, from its oldest entry on.
+priv fn Reader.ends_of_log(mut r: Reader, st: Store, refs: Refs, name: str, flags: u8, mut seen: Oids, mut x: Named) needs { std.sys.Fs, std.sys.Env } fails { Handoff } {
+    let log = Log.new(name, read_if_there(refs.log_path(name))? ?? [])
+    let n: u64 = 0
+    while log.entry(n)? is .Some(_) { n += 1 }
+    let warned = false
+    while n > 0 {
+        n -= 1
+        let .Some(e) = log.entry(n)? else { break }
+        for id in [log.old_id(e), log.id(e)] {
+            if is_no_id(id) || !seen.add(id, 0).1 { continue }
+            if st.locate(id) == 0 {
+                let got = try r.load_oid(st, id)
+                r.tidy()
+                if got is .Err(why) {
+                    if why.why != OBJECT_MISSING || st.dirs.any({ d => path_exists(loose_path(d, id)) }) { fail Handoff { why: why.why.clone() } }
+                    if !warned { x.complain("reflog of '$name' references pruned commits")?; warned = true }
+                    continue
+                }
+            }
+            let before = x.flags.len()
+            r.point_at(st, id, flags, "", mut x)?
+            if x.flags.len() == before { fail Handoff { why: "a reflog that names something else than a commit" } }
+        }
+    }
+}
+
+/// `--reflog`: everything that any reflog names, those of the other worktrees included unless this one is meant `alone`.
+pub fn Reader.ends_of_logs(mut r: Reader, st: Store, refs: Refs, alone: bool, flags: u8, mut x: Named) needs { std.sys.Fs, std.sys.Env } fails { Handoff } {
+    let seen = Oids.new()
+    let own: Vec<str> = []
+    logs_below(refs.git_dir, "", mut own)?
+    if refs.git_dir != refs.common_dir { let common: Vec<str> = []; logs_below(refs.common_dir, "", mut common)?; own = logs_of_both(own, common) }
+    for name in own { r.ends_of_log(st, refs, name, flags, mut seen, mut x)? }
+    if alone { return }
+    // Git takes the other worktrees in the order of the disk, which shows when dates are equal.
+    let dates: Map<i64, u64> = Map.new()
+    let folders = refs.other_places()?
+    for k in 0..folders.len() {
+        let (dir, start) = folders[k]
+        let logs: Vec<str> = []
+        logs_below(dir, "", mut logs)?
+        let first = x.flags.len()
+        for name in logs { if is_own_ref(name) { r.ends_of_log(st, refs, "$start$name", flags, mut seen, mut x)? } }
+        if folders.len() < 2 { continue }
+        for i in first..x.flags.len() {
+            let raw: [u8] = r.data[r.load_oid(st, x.ids.view_of()[i * 20..i * 20 + 20])?]
+            let at: u64 = 46
+            while starts_with_at(raw, at, b"parent ") { at += 48 }
+            let date = commit_date(raw, at)?
+            r.tidy()
+            if (dates.get_cloned(date) ?? k) != k { fail Handoff { why: "the reflogs of two worktrees name commits of the same date" } }
+            dates.insert(date, k)
+        }
+    }
+}
+
+/// The git directories of all other worktrees, and how the names of their refs begin.
+priv fn Refs.other_places(rs: Refs) -> Vec<(str, str)> needs { std.sys.Fs } fails { Handoff } {
+    let out: Vec<(str, str)> = []
+    let entries = try { std.sys.Fs.list("${rs.common_dir}/worktrees")? } catch { std.sys.IoError { .. } => return out }
+    let names = [e.name.clone() for e in entries]
+    names.sort()
+    names.retain { n => (try { std.sys.Fs.stat("${rs.common_dir}/worktrees/$n/gitdir")?.len } catch { std.sys.IoError { .. } => 0 }) > 0 }
+    if names.len() == 0 { return out }
+    if rs.git_dir != rs.common_dir { out.push((rs.common_dir.clone(), "main-worktree/")) }
+    for n in names { if !rs.git_dir.ends_with("/worktrees/$n") { out.push(("${rs.common_dir}/worktrees/$n", "worktrees/$n/")) } }
+    out
+}

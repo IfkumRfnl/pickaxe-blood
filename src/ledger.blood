@@ -11,10 +11,10 @@ namespace pickaxe
 pub enum Selector { Either, Number, Date }
 
 /// A reflog that the command line names, by the name that git goes by, and where it begins: with its newest entry, `back` entries
-/// before that, or at the moment `time`, when the ref was at `id`.
-pub struct LogName { name: str, by: Selector, back: u64, time: u64, id: [u8; 20] }
+/// before that, or at the moment `time`.
+pub struct LogName { name: str, by: Selector, back: u64, time: u64 }
 
-pub fn LogName.plain(name: str) -> LogName { LogName { name: name.clone(), by: .Either, back: 0, time: 0, id: [0; 20] } }
+pub fn LogName.plain(name: str) -> LogName { LogName { name: name.clone(), by: .Either, back: 0, time: 0 } }
 
 /// What is asked of the reflogs: their names, the limits of `--since` and `--until` or -1, and the patterns of `--grep-reflog`, of which
 /// one has to be in the message of an entry.
@@ -95,9 +95,9 @@ priv fn Refs.place_of(rs: Refs, name: str) -> (str, str) {
     (if is_own_ref(name) { rs.git_dir.clone() } else { rs.common_dir.clone() }, name.clone())
 }
 
-priv fn Refs.log_path(rs: Refs, name: str) -> str { let (dir, own) = rs.place_of(name); "$dir/logs/$own" }
+pub fn Refs.log_path(rs: Refs, name: str) -> str { let (dir, own) = rs.place_of(name); "$dir/logs/$own" }
 
-priv fn Refs.has_log(rs: Refs, name: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(rs.log_path(name))?.kind is .File } catch { std.sys.IoError { .. } => false } }
+pub fn Refs.has_log(rs: Refs, name: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(rs.log_path(name))?.kind is .File } catch { std.sys.IoError { .. } => false } }
 
 /// A ref that has a file of its own. Only those can be symbolic.
 priv fn Refs.loose(rs: Refs, name: str) -> Option<Ref> needs { std.sys.Fs } fails { Handoff } {
@@ -109,7 +109,7 @@ priv fn Refs.loose(rs: Refs, name: str) -> Option<Ref> needs { std.sys.Fs } fail
 priv fn Refs.is_link(rs: Refs, name: str) -> bool needs { std.sys.Fs } fails { Handoff } { if rs.loose(name)? is .Some(r) { !r.target.is_empty() } else { false } }
 
 /// The name of the ref at the end of all symbolic ones, if there is one with a commit.
-priv fn Refs.end_of(rs: Refs, name: str) -> Option<str> needs { std.sys.Fs } fails { Handoff } {
+pub fn Refs.end_of(rs: Refs, name: str) -> Option<str> needs { std.sys.Fs } fails { Handoff } {
     let at = name.clone()
     for _ in 0u64..5 {
         let .Some(r) = (if at.starts_with("refs/") { rs.lookup(at)? } else { rs.loose(at)? }) else { return .None }
@@ -133,6 +133,8 @@ priv fn Refs.whole_log(rs: Refs, name: str) -> Option<Log> needs { std.sys.Fs } 
     }
     .None
 }
+
+const PLACES: [str; 6] = ["", "refs/", "refs/tags/", "refs/heads/", "refs/remotes/", "refs/remotes/"]
 
 /// What a short name may stand for, in git's order.
 priv fn long_name(k: u64, name: str) -> str { if k == 5 { "refs/remotes/$name/HEAD" } else { "${PLACES[k]}$name" } }
@@ -202,72 +204,34 @@ pub fn Refs.short_name(rs: Refs, name: str) -> str needs { std.sys.Fs } fails { 
     name.clone()
 }
 
-/// The words for a moment that git understands for certain, without a digit in them.
-const MOMENTS: [str; 5] = ["now", "yesterday", "noon", "midnight", "never"]
-
 /// Whether strtoul would read a text to its end.
 priv fn is_bare_number(text: str) -> bool {
     let i: u64 = 0
-    while i < text.len() && (text.byte(i) == ' ' || text.byte(i) >= 9 && text.byte(i) <= 13) { i += 1 }
+    while i < text.len() && is_space(text.byte(i)) { i += 1 }
     if i < text.len() && (text.byte(i) == '+' || text.byte(i) == '-') { i += 1 }
     while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' { i += 1 }
     i == text.len()
 }
 
-/// The moment that stands in the brackets of `main@{2.days.ago}`, if a ref was somewhere then, and git would have nothing to say about that. And where it was.
-priv fn Refs.moment(rs: Refs, c: Config, branch: str, text: str, now: i64) -> (u64, [u8; 20]) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Handoff } {
-    let odd = "a date in the name of a reflog"
-    let digits = false
-    for i in 0..text.len() { if text.byte(i) >= '0' && text.byte(i) <= '9' { digits = true } }
-    // A bare number is a moment in the name of a commit when it is large, but the number of an entry for the reflog.
-    if is_bare_number(text) || !digits && !(MOMENTS.any({ m => m == text }) || text == "today" && c.version >= 2_055) { fail Handoff { why: odd } }
-    // For the name of a commit git reads what stands in the brackets, and for the reflog the last one as well.
-    let (at, time) = try { (Ages.read(text, now, c.version)?, Ages.read("$text}", now, c.version)?) } catch { Unclear { .. } => fail Handoff { why: odd } }
-    if at != time || at <= 0 { fail Handoff { why: odd } }
-    let places: Vec<str> = []
-    if branch.is_empty() { places.push("HEAD") }
-    else {
-        if !is_plain_name(branch) || is_hex(branch) { fail Handoff { why: odd } }
-        for k in 0u64..6 {
-            let place = long_name(k, branch)
-            if (k > 0 || branch == "HEAD" || branch.starts_with("refs/")) { if rs.end_of(place)? is .Some(_) { places.push(move place) } }
-        }
-        if places.len() != 1 { fail Handoff { why: "there is no revision $branch, or more than one" } }
-    }
-    let .Some(end) = rs.end_of(places[0])? else { fail Handoff { why: odd } }
-    // Git takes the one of the ref itself, or else that of the ref it leads to.
-    let .Some(d) = read_if_there(rs.log_path(if branch.is_empty() { end } else { places[0].clone() }))? else { fail Handoff { why: "there is no reflog" } }
-    let l = Log.new(places[0], move d)
-    let .Some(after) = rs.resolve(places[0])? else { fail Handoff { why: odd } }
-    let n: u64 = 0
-    while l.entry(n)? is .Some(e) {
-        if e.time <= at.to_u64() {
-            if !std.bytes.eq(l.id(e), after) { fail Handoff { why: "a reflog has a gap" } }
-            return (time.to_u64(), after)
-        }
-        after = l.old_id(e)
-        n += 1
-    }
-    fail Handoff { why: "a reflog does not go back that far" }
-}
-
-/// Makes the name of a reflog of a word on the command line that stands for a commit, as git does: `@`, `@{2}`, `main@{yesterday}`, `@{u}`.
+/// Makes the name of a reflog of a word on the command line that stands for a commit, as git does: `@`, `@{2}`, `main@{yesterday}`, `@{u}`. One like
+/// `main~3` is none of any reflog, and then there is none.
 pub fn Refs.log_name(rs: Refs, c: Config, text: str, now: i64) -> LogName needs { std.sys.Fs, std.sys.Env, std.sys.Clock } fails { Handoff } {
-    let .Ok(at) = try text.find("@{") else {
-        if ["^", "~", ":", ".."].any({ o => text.contains(o) }) { fail Handoff { why: "a reflog of $text" } }
-        return LogName.plain(if text == "@" { "HEAD" } else { text })
-    }
+    let odd = "a reflog of $text"
+    if ["..", "^@", "^!", "^-"].any({ o => text.contains(o) }) { fail Handoff { why: odd } }
+    let .Ok(at) = try text.find("@{") else { return LogName.plain(if text == "@" { "HEAD" } else { text }) }
     let branch: str = text[0..at].clone()
-    if !text.ends_with("}") || text[at + 2..].contains("{") || branch.contains("@") { fail Handoff { why: "the revision $text is not simple" } }
+    if !text.ends_with("}") || text[at + 2..].contains("{") || branch.contains("@") { fail Handoff { why: odd } }
     let what: str = text[at + 2..text.len() - 1].clone()
-    if is_plain_number(what) { return LogName { name: branch, by: .Number, back: std.num.parse_u64(what) ?? 0, time: 0, id: [0; 20] } }
-    let low = lower_text(what)
-    if what.starts_with("-") || low == "u" || low == "upstream" {
-        let full = ""
-        match rs.look_back(c, text, mut full)? { .Name { name } => { return LogName.plain(name) }, .Commit { .. } => fail Handoff { why: "the revision $text is not simple" } }
+    if is_plain_number(what) { return LogName { name: branch, by: .Number, back: std.num.parse_u64(what) ?? 0, time: 0 } }
+    if what.starts_with("-") || branch_mark(text[at..], c.version)? is .Some(_) {
+        let .Some(name) = rs.stands_for(c, text)? else { fail Handoff { why: odd } }
+        return LogName.plain(name)
     }
-    let (time, id) = rs.moment(c, branch, what, now)?
-    LogName { name: branch, by: .Date, back: 0, time, id }
+    // A bare number is a moment in the name of a commit when it is large, but the number of an entry here. And of a date git reads the last bracket as well.
+    if is_bare_number(what) { fail Handoff { why: odd } }
+    let time = try { Ages.read("$what}", now, c.version)? } catch { Unclear { .. } => fail Handoff { why: "a date in the name of a reflog" } }
+    if time <= 0 { fail Handoff { why: "a date in the name of a reflog" } }
+    LogName { name: branch, by: .Date, back: 0, time: time.to_u64() }
 }
 
 /// A reflog in use. `next`: the entry that comes next, and whether that one is known to name a commit, or to be behind the last one.

@@ -107,6 +107,22 @@ pub struct Sieve {
     priv args: Vec<str>
     priv dir: str
     priv vars: Option<Vec<str>>
+    /// For `:/text`, see `youngest_with`: the one pattern is looked for in all that stands behind the header, as it lies there, and has to
+    /// be in it, or must not.
+    priv byword: Option<bool> = .None
+}
+
+/// The filter of `:/text`.
+pub fn Sieve.of_byword(move re: Regex, wanted: bool) -> Sieve {
+    Sieve { sought: [], regexes: [move re], perls: [], inverted: false, all: false, people: Mailmap.new(), maps: false, stops: false, foreign: false, told: Answers.new(), args: [], dir: "", vars: .None, byword: .Some(wanted) }
+}
+
+/// What that says of a raw commit. git takes it for a text that ends at the first NUL.
+priv fn Sieve.says_byword(s: Sieve, mut x: SieveScratch, raw: [u8], wanted: bool) -> RegexVerdict {
+    let end = std.bytes.find_byte(raw, 0, raw.len(), 0)
+    let at = std.bytes.find(raw, 0, end, b"\n\n")
+    let found: RegexVerdict = if at < end { s.regexes[0].matches(mut x.regexes[0], raw[at + 2..end]) } else { .No }
+    if wanted { found } else { match found { .Yes => .No, .No => .Yes, .Unsure => .Unsure } }
 }
 
 pub struct SieveScratch { priv regexes: Vec<RegexScratch>, priv perls: Vec<PerlScratch>, priv buffer: Vec<u8>, priv found: Vec<RegexVerdict> }
@@ -245,6 +261,7 @@ priv fn map_people(m: Mailmap, msg: [u8], stops: bool, mut out: Vec<u8>) -> bool
 /// What the filter says about a commit; `raw` is the whole object.
 pub fn Sieve.says(s: Sieve, mut x: SieveScratch, raw: [u8]) -> RegexVerdict {
     if s.foreign { return .Unsure }
+    if s.byword is .Some(wanted) { return s.says_byword(mut x, raw, wanted) }
     let msg = pretty_message(raw)
     if (try pretty_encoding(msg)) is .Err(_) { return .Unsure }
     if !s.maps { return s.reads(mut x, msg) }

@@ -4,10 +4,12 @@ namespace pickaxe_fuzz.bases
 
 /// `bases REPOSITORY VERSION FILE [log]`: the version of git as 2098 for 2.98, and a file with two ids in each line, or with arguments and tabs
 /// between them.
-pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { pickaxe.Handoff, pickaxe.Unusual, std.sys.IoError } {
+pub fn main() fails { pickaxe.Handoff, pickaxe.Unusual, std.sys.IoError } {
+  provide { std.sys.Host, std.tasks.PoolTasks } {
     let args = std.os.args()
     let (dir, version, pairs) = (args[0].clone(), std.num.parse_u64(args[1]) ?? 0, std.sys.Fs.read_text(args[2]) ?? "")
     answer(dir, version, pairs, args.len() > 3)?
+  }
 }
 
 priv fn hex(id: [u8]) -> str { let b = std.bytes.Bytes.new(); pickaxe.push_hex(mut b, id, 40); b.to_str() ?? "" }
@@ -22,13 +24,13 @@ priv fn sorted(ids: [u8]) -> str {
 }
 
 /// The line for one command line.
-priv fn begin(line: str, place: pickaxe.Place, st: pickaxe.Store) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { pickaxe.Handoff } {
+priv fn begin(line: str, place: pickaxe.Place, st: pickaxe.Store) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { pickaxe.Handoff } {
     let args: Vec<str> = ["-Sx", "--source"]
     for a in line.split("\t") { if !a.is_empty() { args.push(a.clone()) } }
     let style = try { pickaxe.Style.new(pickaxe.PrettyConfig {})? } catch { pickaxe.Unsupported { what } => fail pickaxe.Handoff { why: what } }
     let q = pickaxe.Query.parse(args, mut style, pickaxe.Shape.new(place.config)?)?
     let r = pickaxe.Reader.new(1_000_000)
-    let x = pickaxe.Question.read(mut q, place, st, mut r)?
+    let x = pickaxe.Question.read(mut q, place, st, [], [], mut r)?
     let out = std.bytes.Bytes.new()
     let each: Vec<str> = []
     let flags: Map<str, u8> = Map.new()
@@ -51,7 +53,7 @@ priv fn begin(line: str, place: pickaxe.Place, st: pickaxe.Store) -> str needs {
     out.to_str() ?? ""
 }
 
-priv fn answer(dir: str, version: u64, pairs: str, whole: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock } fails { pickaxe.Handoff, pickaxe.Unusual, std.sys.IoError } {
+priv fn answer(dir: str, version: u64, pairs: str, whole: bool) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { pickaxe.Handoff, pickaxe.Unusual, std.sys.IoError } {
     let repo = pickaxe.Repo.find(dir)?
     let config = pickaxe.Config.parse(pickaxe.read_settings(pickaxe.Sources.find(dir, repo, "", [])?)?.listing)
     config.version = version

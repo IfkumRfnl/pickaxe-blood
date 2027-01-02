@@ -560,7 +560,7 @@ pub fn trace_lines(q: Query, question: Question, style: Style, place: Place, st:
             if !t.step(st, mut r, c, move mine)? { continue }
             // What else has a say in whether a commit counts comes after that.
             let n = t.commits.parent_count(c.to_u64())
-            if (o.min_age != -1 && t.commits.date(c.to_u64()) > o.min_age) || n < o.min_parents || n > o.max_parents { t.changed.truncate(t.changed.len() - 1); continue }
+            if (o.min_age != -1 && t.commits.date(c.to_u64()) > o.min_age) || (o.filter_age != -1 && t.commits.date(c.to_u64()) < o.filter_age) || n < o.min_parents || n > o.max_parents { t.changed.truncate(t.changed.len() - 1); continue }
             // What is known to be no hit is not shown, but it counts for --skip.
             if apart || t.changed[t.changed.len() - 1].sheet.may_hit() { t.likely += 1 }
         }

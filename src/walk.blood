@@ -68,6 +68,11 @@ pub struct WalkOptions {
     edge: bool = false
     /// `-L`: some lines are followed, and all commits have a say in where they were, those that are not shown as well.
     lines: bool = false
+    /// `--since-as-filter`, or -1: older ones are left out, but the walk goes on behind them.
+    filter_age: i64 = -1
+    /// `--no-walk`: no more than the commits that are named, the newest first, or `unsorted`, as they were given.
+    still: bool = false
+    unsorted: bool = false
 }
 
 /// Whether an option of `src/sides.blood` needs the whole list before anything is shown.
@@ -164,6 +169,9 @@ pub struct Walk {
     slop: u64
     date: i64
     cached: u32
+    /// `--no-walk`. What was named without a sort stands in `list`, and `at` of those are done with.
+    still: bool = false
+    at: u64 = 0
 }
 
 /// Later dates first, and first come, first served among equals.
@@ -211,6 +219,7 @@ pub fn Walk.take_first(mut w: Walk) -> Option<u32> { let c = w.get(); if c == NO
 pub fn Walk.upcoming(w: Walk) -> u32 {
     if w.kin.turn != NONE { return w.kin.at }
     if w.down.on { return if w.down.explore.len() == 0 { NONE } else { w.down.explore[0].commit } }
+    if w.still && w.list.len() > 0 { return w.list[w.at] }
     if w.heap.len() == 0 { NONE } else { w.heap[0].2 }
 }
 
@@ -349,6 +358,7 @@ priv fn Walk.limit<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
         return w.slop > 0
     }
     if o.min_age != -1 && s.date(c) > o.min_age && !o.lines { return true }
+    if o.filter_age != -1 && s.date(c) < o.filter_age && !o.lines { return true }
     w.date = s.date(c)
     w.list.push(next)
     true
@@ -360,6 +370,7 @@ pub fn Walk.wanted<S: Commits>(w: Walk, s: S, o: WalkOptions, c: u64) -> bool {
     if w.limited && (if w.has(c, LEFT) { o.right_only } else { o.left_only }) { return false }
     if o.lines { return true }
     if o.min_age != -1 && s.date(c) > o.min_age { return false }
+    if o.filter_age != -1 && s.date(c) < o.filter_age { return false }
     let n = w.parent_count(s, c)
     if n < o.min_parents || n > o.max_parents { return false }
     if !s.has_limits() || o.sparse || !w.has(c, TREESAME) { return true }
@@ -412,6 +423,7 @@ pub fn Walk.start<S: Commits>(s: S, tips: [Tip], read: [u32], o: WalkOptions) ->
         limited: o.limited || (o.order != .Dates && !o.ranked), sided: tips.any({ t => (t.flags & LEFT) != 0 }), sources: if o.sources { Vec.filled(n, NONE) } else { [] }, shown: [], down: Descent.new(o.order != .Dates && o.ranked, o.order), kin: Kin.new(o), sides: Sides.new(), bottoms: [], asked: [], heap: [], counter: 0, lowest: std.i64.MAX,
         out: [], list: [], slop: SLOP, date: std.i64.MAX, cached: NONE,
     }
+    w.still = o.still
     if o.order != .Dates || o.kin { w.make_room(n) }
     for c in read { w.set(c.to_u64(), PARSED) }
     for t in tips { if (t.flags & BEHIND_TAG) == 0 { w.set(t.commit.to_u64(), t.flags | PARSED) } }
@@ -432,7 +444,7 @@ pub fn Walk.start<S: Commits>(s: S, tips: [Tip], read: [u32], o: WalkOptions) ->
         start.push(t.commit)
     }
     // Both git's sort by date and this queue keep equal dates in the order given.
-    for c in start { w.put(s, c) }
+    if o.still && o.unsorted { w.list = start.clone() } else { for c in start { w.put(s, c) } }
     if w.knows_ways() && !w.limited && !w.down.on && !o.backwards { w.shown = Vec.filled(n, false) }
     w.sides.options = o
     if w.down.on { w.begin_down(s, o) }
@@ -444,7 +456,7 @@ pub fn Walk.start<S: Commits>(s: S, tips: [Tip], read: [u32], o: WalkOptions) ->
 /// dates run backwards it may have come by one of them before, and there it ends. Not by one that is older than `lowest`, though.
 /// With `--full-history` a merge leads to all of its parents, and with `--sparse` all of these commits count.
 @inline
-pub fn Walk.is_single(w: Walk) -> bool { w.heap.len() == 1 && !w.limited && !w.down.on && !w.kin.on && !w.whole && !w.sparse }
+pub fn Walk.is_single(w: Walk) -> bool { w.heap.len() == 1 && !w.still && !w.limited && !w.down.on && !w.kin.on && !w.whole && !w.sparse }
 
 /// Goes on at this ancestor of the one that is waiting.
 pub fn Walk.leap<S: Commits>(mut w: Walk, s: S, c: u32) {
@@ -452,6 +464,18 @@ pub fn Walk.leap<S: Commits>(mut w: Walk, s: S, c: u32) {
     w.pass_name(w.heap[0].2.to_u64(), c.to_u64())
     w.set(c.to_u64(), SEEN | PARSED | left)
     w.heap[0] = (s.date(c.to_u64()), w.heap[0].1, c)
+}
+
+/// With `--no-walk` nobody goes on to the parents. `get_revision_1` only compares a commit with them.
+priv fn Walk.step_still<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
+    let c = if w.list.len() > 0 { w.list[w.at] } else { w.get() }
+    if c == NONE { return false }
+    w.at += 1
+    if w.at == w.list.len() { w.list.clear() }
+    if o.max_age != -1 && s.date(c.to_u64()) < o.max_age { return true }
+    w.simplify(s, c.to_u64())
+    w.show(s, o, c)
+    true
 }
 
 /// Goes on by one commit, which may add one to `out`; false at the end.
@@ -463,6 +487,7 @@ pub fn Walk.step<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
         return w.kin.turn != NONE || !w.down.on || w.go_down(s, o)
     }
     if w.down.on { return w.step_down(s, o) }
+    if w.still { return w.step_still(s, o) }
     if w.limited {
         if !w.sides.due {
             if w.limit(s, o) { return true }

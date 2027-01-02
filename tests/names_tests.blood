@@ -91,7 +91,7 @@ test "--glob: what git makes of a pattern, and how the names begin that fit" {
     assert ref_pattern("refs/", "refs/tags/v*") == "refs/tags/v*" && ref_pattern("refs/", "") == "refs/*"
     assert ref_pattern("refs/heads/", "refs/x") == "refs/heads/refs/x/*" && ref_pattern("refs/heads/", "[a-c]") == "refs/heads/[a-c]"
     assert plain_start("refs/heads/a\\*") == "refs/heads/a" && plain_start("refs/heads/*") == "refs/heads/"
-    let short = RevArg { kind: .Branches, text: "", negated: false, except: ["x*"] }
+    let short = RevArg { kind: .Branches, text: "", now: Stance { except: ["x*"] } }
     // A star goes over slashes, and the pattern is for the name as `--branches` has it.
     assert short.is_left_out("x/y/z") && !short.is_left_out("refs/heads/x")
 }
@@ -107,25 +107,32 @@ priv fn hex_id(n: u8) -> str { let out = std.bytes.Bytes.new(); push_hex(mut out
 
 test "@{2}: a line of the reflog has to go on where the one before it ended" {
     let log = log_with([(3, 4, ""), (2, 3, ""), (1, 2, "")])
-    let now: [u8; 20] = [4; 20]
-    assert steps_back(mut log, 0, now)?[0] == 4 && steps_back(mut log, 1, now)?[0] == 3 && steps_back(mut log, 2, now)?[0] == 2
-    // One more than there are lines: what the oldest says about before.
-    assert steps_back(mut log, 3, now)?[0] == 1
-    assert (try steps_back(mut log, 4, now)) is .Err(_)
-    assert (try steps_back(mut log, 0, [5; 20])) is .Err(_)
-    // The branch was made there, or somebody has moved it without a word, or taken a line out.
-    let made = log_with([(0, 4, "")])
-    assert (try steps_back(mut made, 1, now)) is .Err(_)
-    let gap = log_with([(3, 4, ""), (1, 2, "")])
-    assert (try steps_back(mut gap, 1, now)) is .Err(_)
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("LC_ALL", "C")]) ?? std.sys.EnvMap.empty()), std.sys.Clock.Test } {
+        let now: [u8; 20] = [4; 20]
+        let x = Named.new()
+        assert log.place_at(0, 0, now, "r", "r", mut x)?[0] == 4 && log.place_at(1, 0, now, "r", "r", mut x)?[0] == 3 && log.place_at(2, 0, now, "r", "r", mut x)?[0] == 2
+        // One more than there are lines: what the oldest says about before.
+        assert log.place_at(3, 0, now, "r", "r", mut x)?[0] == 1
+        assert (try log.place_at(4, 0, now, "r", "r", mut x)) is .Err(_)
+        assert x.said.is_empty()
+        // Somebody has moved the branch without a word. Then git goes by where it is.
+        assert log.place_at(0, 0, [5; 20], "r", "r", mut x)?[0] == 5 && x.said[0] == "warning: log for ref r unexpectedly ended on Thu, 1 Jan 1970 00:00:01 +0000"
+        // The branch was made there, or somebody has taken a line out.
+        let made = log_with([(0, 4, "")])
+        assert (try made.place_at(1, 0, now, "r", "r", mut x)) is .Err(_)
+        let gap = log_with([(3, 4, ""), (1, 2, "")])
+        assert gap.place_at(1, 0, now, "r", "r", mut x)?[0] == 2 && x.said[1].starts_with("warning: log for ref r has gap after ")
+        // All entries are of the first second. Before that there is only what the oldest one says, or what it has made.
+        assert log.place_at(-1, 1, now, "r", "r", mut x)?[0] == 4 && x.said.len() == 2
+    }
 }
 
 test "@{-1}: the branch that was left, whatever else happened" {
     let log = log_with([(1, 2, "commit: checkout: moving from x to y"), (1, 2, "checkout: moving from topic to main"), (1, 2, "reset: moving to HEAD~1"), (1, 2, "checkout: moving from to do to topic")])
-    assert left_before(mut log, 1)? == "topic"
+    assert left_before(mut log, 1)? == .Some("topic")
     // Git looks for the first ` to `.
-    assert left_before(mut log, 2)? == "to do"
-    assert (try left_before(mut log, 3)) is .Err(_)
+    assert left_before(mut log, 2)? == .Some("to do")
+    assert left_before(mut log, 3)? is .None
 }
 
 test "@{u}: what a refspec makes of a branch" {

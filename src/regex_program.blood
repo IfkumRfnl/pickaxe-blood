@@ -100,6 +100,8 @@ pub struct Regex {
     priv icase: bool
     /// The syntax without REG_EXTENDED.
     priv basic: bool
+    /// Without REG_NEWLINE.
+    priv joined: bool
     /// Cells per table: 1 MB. A pattern that needs more starts its table over.
     priv most_cells: u64
     /// Look up the category of characters.
@@ -121,10 +123,12 @@ pub struct Regex {
 
 pub fn Regex.compile(pattern: [u8], icase: bool, utf8: bool) -> Regex fails { RegexError } { rx_compile(rx_parser(pattern, icase, utf8)?, false)? }
 
-/// The same, or with `basic` for the syntax without REG_EXTENDED.
-pub fn Regex.compile_as(pattern: [u8], icase: bool, utf8: bool, basic: bool) -> Regex fails { RegexError } {
+/// The same, or with `basic` for the syntax without REG_EXTENDED. `joined`: without REG_NEWLINE, so `.` is a line break as well, and `^` and `$`
+/// are only where the text begins and ends.
+pub fn Regex.compile_as(pattern: [u8], icase: bool, utf8: bool, basic: bool, joined: bool = false) -> Regex fails { RegexError } {
     let p = rx_parser(pattern, icase, utf8)?
     p.basic = basic
+    p.joined = joined
     rx_compile(move p, false)?
 }
 
@@ -178,6 +182,7 @@ priv fn rx_compile(move p: RxParser, grouped: bool) -> Regex fails { RegexError 
         lax: p.utf8 && !icase && !p.complex
         icase
         basic: p.basic
+        joined: p.joined
         most_cells: 1 << 18
         ctype: p.uses != 0
         scan: rx_scan(scanned, icase)
@@ -298,7 +303,7 @@ priv fn rx_nodes(mut re: Regex, n: RxNfa, sets: Vec<RxSet>, accepts: Vec<[u64; 4
 /// What a symbol means to the anchors next to it.
 priv fn rx_context(re: Regex, symbol: u64) -> u32 {
     if !re.around.is_empty() { return re.around[symbol] }
-    if symbol == '\n' { return RX_AT_NEWLINE }
+    if symbol == '\n' { return if re.joined { 0 } else { RX_AT_NEWLINE } }
     if !re.ctype { return 0 }
     let word = if symbol < 128 {
         symbol >= '0' && symbol <= '9' || symbol >= 'A' && symbol <= 'Z' || symbol >= 'a' && symbol <= 'z' || symbol == '_'
