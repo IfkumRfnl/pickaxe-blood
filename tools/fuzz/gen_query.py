@@ -54,6 +54,7 @@ SPECIAL = re.compile(rb"([*?\[\]\\])")
 
 class Maker:
     version = 2098    # of the git that is asked
+    named = 0.05      # how often there are names with dates and messages, --no-walk, --reflog, --max-parents and the like
     ordered = 0.12    # how often the commits come in another order, with other parents or beside a graph
 
     def __init__(self, rng, repo, few_hits=False, much=False):
@@ -227,6 +228,20 @@ class Maker:
         if k == "not_all":
             return [r(), b"--not", b"--branches=t*"]
         return []
+
+    def names(self, rng):
+        """Names and limits that few people know of."""
+        repo = self.repo
+        word = (rng.choice([w for w in repo.words if w.isalnum()] or [b"foo"]) if rng.random() < 0.5 else rng.choice([b"Fix", b"Add", b"a", b"the", b"Merge", b"foo.*bar", b"^[A-M]", b"[0-9]", b"(x|y)", b"\\.$", b"!-Fix", b"!-a", b"\xc3"]))
+        when = rng.choice([b"yesterday", b"now", b"%d" % rng.randrange(1100000000, 1800000000), b"2005-04-08", b"1.week.ago", b"3 years ago"])
+        ref = rng.choice([b"", b"HEAD", b"main", b"main"] + repo.branches[:3])
+        some = [ref + b"@{" + when + b"}", b":/" + word, (ref or b"HEAD") + b"^{/" + word + b"}", ref + b"@{" + when + b"}^{/" + word + b"}", (ref or b"@") + b"^{tree}", (ref or b"@") + b"^{object}"]
+        revs = rng.choice([[], [rng.choice(some) + rng.choice([b"", b"", b"~1", b"^"])], [rng.choice(some) + b".."], [b"^" + rng.choice(some), b"HEAD"], [b"HEAD..." + rng.choice(some)]])
+        out = [a for _ in range(rng.choice([0, 1, 1, 2]) if revs else 1) for a in rng.choice([
+            [b"--no-walk"], [b"--no-walk=unsorted"], [b"--no-walk", b"--do-walk"], [b"--reflog"], [b"--reflog", b"--single-worktree"], [b"--all", b"--single-worktree"], [b"--default", rng.choice([b"HEAD~2", b"main", b":/Fix"])],
+            [b"--min-parents=%d" % rng.randrange(4)], [b"--max-parents=%d" % rng.randrange(-1, 3)], [b"--merges", b"--no-min-parents"], [b"--no-merges", b"--no-max-parents"], [b"--encoding=UTF-8"], [b"--encoding=utf8"],
+            [b"--max-age=%d" % rng.randrange(1100000000, 1800000000)], [b"--min-age=%d" % rng.randrange(1100000000, 1800000000)], [b"--since-as-filter=@%d" % rng.randrange(1100000000, 1800000000)]])]
+        return out + revs
 
     def path(self, below):
         rng, repo = self.rng, self.repo
@@ -431,6 +446,9 @@ class Maker:
         own = random.Random("lines %r" % args)
         if not paths and own.random() < 0.05:
             args = self.lines(own, cwd) + args
+        own = random.Random("names %r" % args)
+        if own.random() < self.named:
+            args = self.names(own) + args
         own = random.Random("orders %r" % args)
         more, lines = orders.some(own, self.version, bool(paths)) if own.random() < self.ordered else ([], [])
         args = [a.encode() for g in more for a in g] + [a for a in args if not (more and a == b"--reverse" and own.random() < 0.8)]

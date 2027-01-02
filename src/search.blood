@@ -375,6 +375,7 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
             if r.name_tips(st, refs, place, graph, text, flags, !q.dashdash, a.now.lenient, mut named)? {
                 given = true
                 // A tag that is an object of its own is no commit, and git walks no reflog for it.
+                if q.logs && (named.bars || named.flags.any({ f => (f & UNINTERESTING) != 0 })) { fail Handoff { why: "-g together with something excluded" } }
                 if q.logs && named.flags.len() > first { let one = refs.log_name(place.config, text, place.now)?; if named.flags[named.flags.len() - 1] == 0 && n >= q.logs_from { logs.push(move one) } }
                 q.mind_excluded(named, n, first)
                 continue
@@ -504,10 +505,11 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     let asked: Option<LogAsked> = .None
     if q.logs {
         if q.follows { fail Handoff { why: "-g together with --follow" } }
-        asked = .Some(LogAsked { names: move logs, max_age: walk.max_age, min_age: walk.min_age, patterns: q.wish.log_patterns(place.config, st.sizes)? })
+        asked = .Some(LogAsked { names: move logs, max_age: walk.max_age, min_age: walk.min_age, filter_age: walk.filter_age, patterns: q.wish.log_patterns(place.config, st.sizes)? })
         // The time of an entry counts, and not that of its commit.
         walk.max_age = -1
         walk.min_age = -1
+        walk.filter_age = -1
         let said = std.mem.take(mut named.said)
         named = Named.new()
         named.said = move said

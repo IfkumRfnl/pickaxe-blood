@@ -7,7 +7,8 @@
 wrong stays hidden. Each question is asked with PICKAXE_WAY=direct, =index and =newest, and without it (--set PICKAXE_WAY=... pins it). --prints: with -p, --stat and the like. --ranges: nearly all of them
 about `A...B`, `A^!` and patterns for refs, together with whatever else ends a walk. --orders: every question
 has --topo-order, --graph, --parents, --full-history or the like (orders.py). --sides: every question has --boundary, --children,
---ancestry-path, --simplify-merges or --simplify-by-decoration. Saved differences: compare.py replay.
+--ancestry-path, --simplify-merges or --simplify-by-decoration. --names: every question looks for messages, as in `t5^{/2}`, or has --no-walk,
+--max-age and the like. Saved differences: compare.py replay.
 """
 import os
 import random
@@ -32,6 +33,7 @@ GRAPHS = ["none", "none", "none", "none", "none", "", "bloom", "bloom", "bloom",
 START = 1700000000
 WAYS = ["direct", "index", "newest", ""]    # the last one leaves the choice to the program. wide.py asks in others
 MIDDLE = 0.1    # how often a search is to change its way while it goes on
+NAMES = False
 SIDES_ONLY = False
 RANGES = 0.45   # how often a question is about `A...B` and its like
 PARENTS = []    # of the commits in the last repository, so that few names lead nowhere
@@ -253,6 +255,12 @@ def question(rng, n, version=2098, ordered=False, odd=False):
         more += orders.sides(rng, ref)
         if "--ancestry-path" in more and rng.random() < 0.8 and not any(".." in r or r.startswith("^") or r == "--not" for r in revs):   # without that it is an error
             revs = revs + ["^" + ref()]
+    own = random.Random("names %r" % (more + revs + limit))
+    if own.random() < (0.95 if NAMES else 0.06):   # what git reads to find a message counts as read when its walk begins
+        digit = lambda: own.choice(["%d" % own.randrange(10), "%d$" % own.randrange(10), "%d%d" % (own.randrange(10), own.randrange(10)), "[%d-9]" % own.randrange(10), "!-%d" % own.randrange(10)])
+        revs = [(w + "^{/" + digit() + "}" if own.random() < 0.9 else ("^" if w.startswith("^") else "") + ":/" + digit()) if re.fullmatch(r"\^?t\d+", w) and own.random() < 0.6 else w for w in revs]
+        for _ in range(own.choice([0, 0, 1, 1, 2])):
+            more = own.choice([["--min-parents=%d" % own.randrange(4)], ["--max-parents=%d" % own.randrange(3)], ["--max-age=%d" % since()], ["--min-age=%d" % since()], ["--since-as-filter=%d" % since()], ["--no-walk"], ["--no-walk=unsorted"], ["--single-worktree"]]) + more
     return Query([a if isinstance(a, bytes) else a.encode() for a in (["-S[^a]", "--pickaxe-regex"] if odd else ["-G."]) + ["--format=%h %ct"] + more + revs + limit], env=prints.config_variables(settings))
 
 
@@ -308,11 +316,14 @@ def walk_seed(o, seed, deadline):
 
 
 def main():
-    global RANGES, SIDES_ONLY
+    global NAMES, RANGES, SIDES_ONLY
     sys.argv.insert(1, "walks")
     if "--ranges" in sys.argv:
         sys.argv.remove("--ranges")
         RANGES = 0.95
+    if "--names" in sys.argv:
+        sys.argv.remove("--names")
+        NAMES = True
     if "--sides" in sys.argv:
         sys.argv.remove("--sides")
         SIDES_ONLY = True

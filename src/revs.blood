@@ -9,7 +9,7 @@ priv fn end_mark(word: str, mark: str) -> Option<u64> { let at = word.find(mark)
 pub fn Reader.point_at(mut r: Reader, st: Store, id: [u8; 20], flags: u8, name: str, mut x: Named) needs { std.sys.Fs } fails { Handoff } {
     let (end, kind) = peel_tags(mut r, st, id)?
     r.tidy()
-    if kind != KIND_COMMIT { return }
+    if kind != KIND_COMMIT { if (flags & UNINTERESTING) != 0 { x.bars = true }; return }
     x.call(name)
     // git reads the commit behind a tag when its turn comes.
     x.add(end, if std.bytes.eq(end, id) { flags } else { flags | BEHIND_TAG })

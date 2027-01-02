@@ -161,3 +161,45 @@ test "ids: 40 digits in either case, and nothing else" {
         }
     }
 }
+
+test ":/text: the pattern is for a whole message, in which a line break is a character like any other" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("LC_ALL", "C")]) ?? std.sys.EnvMap.empty()) } {
+        for (pattern, message, there) in [("foo..bar", "foo\n\nbar", true), ("foo[^a]", "foo\n", true), ("^bar", "foo\nbar", false), ("^foo", "foo\nbar", true), ("foo$$", "foo\nbar", false), ("bar$$", "foo\nbar", true), ("bar$$", "foo\nbar\n", false),
+                                          ("(a|r)$$", "bar", true), ("\\$$1", "a $$1", true)] {
+            let s = Sieve.of_byword(byword_regex(pattern, Sizes.usual())?, true)
+            let x = s.scratch()
+            assert (s.says(mut x, std.bytes.of_str("tree 0\n\n$message")) is .Yes) == there
+        }
+        // glibc says that `.^` is in every text, and `$.` in front of some line breaks.
+        for odd in [".^", "a$$b", "(a$$)", "a|^b"] { assert (try byword_regex(odd, Sizes.usual())) is .Err(_) }
+    }
+}
+
+test ":/!-text and :/!!text" {
+    assert read_byword("fix") == .Some(("fix", true)) && read_byword("!-fix") == .Some(("fix", false)) && read_byword("!!fix") == .Some(("!fix", true))
+    assert read_byword("!fix") is .None && read_byword("!-") == .Some(("", false))
+}
+
+test "v1.2-14-g2414721: git 2.49 began to look at what stands before the id" {
+    for version in [2_046u64, 2_098] { assert described_id("v1.2-14-g2414721", version)? == .Some("2414721") }
+    assert described_id("x y-3-g2414721", 2_046)? == .Some("2414721") && described_id("x y-3-g2414721", 2_049)? is .None
+    assert described_id("v1-g2414721", 2_046)? == .Some("2414721") && described_id("v1-g2414721", 2_049)? is .None
+    // What stands there need not be an id, but there has to be something in front.
+    assert described_id("v1-3-g2414721z", 2_098)? == .Some("2414721z") && described_id("-g12", 2_046)? is .None
+    // Nobody can tell what a 2.48 does that was built on the way to 2.49.
+    assert (try described_id("x y-3-g2414721", 2_048)) is .Err(_)
+}
+
+test "a word with a wildcard in it is a path for git, and needs no `--`" {
+    for w in ["*.c", "a?", "src/[ab].c", ":(top)x"] { assert is_pattern(w) }
+    for w in ["a.c", "\\*.c", ":!x", ":/x", ""] { assert !is_pattern(w) }
+}
+
+test "@{p} is @{push} since git 2.98, and not every 2.57 knows it" {
+    assert branch_mark("@{P}", 2_098)? == .Some((Friend.Push, 4)) && branch_mark("@{p}", 2_056)? is .None && (try branch_mark("@{p}", 2_060)) is .Err(_)
+    assert branch_mark("@{Push}~1", 2_046)? == .Some((Friend.Push, 7)) && branch_mark("@{UpStream}", 2_046)? == .Some((Friend.Upstream, 11)) && branch_mark("@{\u{e9}}", 2_098)? is .None
+}
+
+test "HEAD^{/a:b}:c: the sign in front of a path is not one in brackets" {
+    assert path_sign("HEAD:a") == .Some(4) && path_sign("HEAD^{/a:b}:c") == .Some(11) && path_sign("main@{12:30}") is .None
+}

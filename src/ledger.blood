@@ -18,7 +18,7 @@ pub fn LogName.plain(name: str) -> LogName { LogName { name: name.clone(), by: .
 
 /// What is asked of the reflogs: their names, the limits of `--since` and `--until` or -1, and the patterns of `--grep-reflog`, of which
 /// one has to be in the message of an entry.
-pub struct LogAsked { names: Vec<LogName>, max_age: i64, min_age: i64, patterns: Vec<LogSought> }
+pub struct LogAsked { names: Vec<LogName>, max_age: i64, min_age: i64, filter_age: i64, patterns: Vec<LogSought> }
 
 /// One entry: where its parts are in the text of the reflog. `OLD NEW NAME <MAIL> SECONDS +0100<tab>MESSAGE`
 @derive(Copy)
@@ -273,7 +273,7 @@ const LEDGER_KEEPS: u64 = 64_000_000
 
 /// Opens the reflogs. `warns`: git looks whether a name means more than one of them.
 pub fn Ledger.open(asked: LogAsked, rs: Refs, warns: bool) -> Ledger needs { std.sys.Fs } fails { Handoff } {
-    let g = Ledger { asked: LogAsked { names: [], max_age: asked.max_age, min_age: asked.min_age, patterns: [] }, logs: [], short: [], marks: [], seen: Oids.new(), numbers: [], scratch: [], ahead: [], at: 0, reach: 1, over: false, trouble: .None, given: [], first_at: [], kept: Map.new(), held: 0 }
+    let g = Ledger { asked: LogAsked { names: [], max_age: asked.max_age, min_age: asked.min_age, filter_age: asked.filter_age, patterns: [] }, logs: [], short: [], marks: [], seen: Oids.new(), numbers: [], scratch: [], ahead: [], at: 0, reach: 1, over: false, trouble: .None, given: [], first_at: [], kept: Map.new(), held: 0 }
     let names: Map<str, u64> = Map.new()
     let linked: Vec<u64> = []
     let around: Option<Around> = if asked.names.len() < MANY_NAMES { .None } else { Around.look(rs) }
@@ -358,7 +358,7 @@ priv fn Ledger.next(mut g: Ledger, mut s: LazyCommits) -> Option<(Spot, u32)> ne
 priv fn Ledger.counts(mut g: Ledger, x: Spot) -> bool fails { Handoff } {
     let log = g.marks[x.mark.to_u64()].log
     let e = g.logs[log].entries[x.entry.to_u64()]
-    if g.asked.max_age != -1 && e.time.to_i64() < g.asked.max_age || g.asked.min_age != -1 && e.time.to_i64() > g.asked.min_age { return false }
+    if g.asked.max_age != -1 && e.time.to_i64() < g.asked.max_age || g.asked.min_age != -1 && e.time.to_i64() > g.asked.min_age || g.asked.filter_age != -1 && e.time.to_i64() < g.asked.filter_age { return false }
     if g.asked.patterns.len() == 0 { return true }
     let unsure = false
     for i in 0..g.asked.patterns.len() {

@@ -164,11 +164,10 @@ pub enum Friend { Upstream, Push }
 
 /// That word, if `text` begins with one, and how long it is. `@{p}` came with 2.98, or with one of the versions before it.
 pub fn branch_mark(text: str, version: u64) -> Option<(Friend, u64)> fails { Handoff } {
-    let low = lower_text(text[0..std.num.min(text.len(), 11)])
-    if low.starts_with("@{upstream}") { return .Some((.Upstream, 11)) }
-    if low.starts_with("@{u}") { return .Some((.Upstream, 4)) }
-    if low.starts_with("@{push}") { return .Some((.Push, 7)) }
-    if !low.starts_with("@{p}") || version <= 2_056 { return .None }
+    if pretty_starts_lower(text, "@{upstream}") { return .Some((.Upstream, 11)) }
+    if pretty_starts_lower(text, "@{u}") { return .Some((.Upstream, 4)) }
+    if pretty_starts_lower(text, "@{push}") { return .Some((.Push, 7)) }
+    if !pretty_starts_lower(text, "@{p}") || version <= 2_056 { return .None }
     if version < 2_098 { fail Handoff { why: "@{p} in a version of git that may not know it" } }
     .Some((.Push, 4))
 }

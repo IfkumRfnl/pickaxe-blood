@@ -155,6 +155,34 @@ priv fn has_blank_part(s: str) -> bool {
     blank
 }
 
+/// `peel_onion`: `v1.2^{tree}`, `v1.2^{}`, `main^{/text}`. Where that leads to nothing git reads the name once more, and may take all of it from an `@{` on
+/// for a date.
+priv fn Reader.peeled_object(mut r: Reader, st: Store, refs: Refs, place: Place, graph: [GraphLayer], name: str, mut x: Named) -> Option<[u8; 20]>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    let n = name.len()
+    let at = n - 1
+    while at > 0 && !(name.byte(at) == '{' && name.byte(at - 1) == '^') { at -= 1 }
+    if at == 0 { return .None }
+    let what: str = name[at + 1..n - 1].clone()
+    let text = what.starts_with("/")
+    let kind: u8 = if text || what == "commit" { KIND_COMMIT } else if what == "tree" { KIND_TREE } else if what == "blob" { KIND_BLOB } else if what == "tag" { KIND_TAG } else { 0 }
+    if kind == 0 && what != "" && what != "object" { if what.contains("}") { fail Handoff { why: "the revision $name is not simple" } }; return .None }
+    if at == 1 { fail Handoff { why: "the revision $name is not simple" } }
+    let base: str = name[0..at - 1].clone()
+    let hint = if kind == KIND_COMMIT { Wanted.Committish } else if kind == KIND_TREE { Wanted.Treeish } else { Wanted.Anything }
+    let .Some(id) = r.object_of(st, refs, place, graph, base, hint, mut x)? else { return .None }
+    if what == "object" { return .Some(id) }
+    let (end, got) = peel_tags(mut r, st, id)?
+    r.tidy()
+    if got == KIND_COMMIT { x.passed.push_bytes(end) }
+    if what == "" || kind == got && kind != KIND_COMMIT { return .Some(own_oid(end)) }
+    // Git says what it has found instead.
+    if kind == KIND_TAG { if std.bytes.eq(end, id) { fail Handoff { why: "$base is not a tag" } }; return .Some(id) }
+    if got != KIND_COMMIT || kind == KIND_BLOB { fail Handoff { why: "$base is not what $name asks for" } }
+    if kind == KIND_TREE { return .Some(r.tree_of(st, end)?) }
+    if text && what.len() > 1 { youngest_with(st, graph, end, what[1..], mut x)? } else { .Some(own_oid(end)) }
+}
+
 /// `get_oid_1`: the object that a name without a path leads to.
 pub fn Reader.object_of(mut r: Reader, st: Store, refs: Refs, place: Place, graph: [GraphLayer], name: str, wanted: Wanted, mut x: Named) -> Option<[u8; 20]>
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
@@ -170,30 +198,7 @@ pub fn Reader.object_of(mut r: Reader, st: Store, refs: Refs, place: Place, grap
         let .Some(c) = peel_to_commit(mut r, st, id)? else { fail Handoff { why: "$base is not a commit" } }
         return if name.byte(end - 1) == '~' { r.back_from(st, graph, c, far, 1, mut x)? } else { r.back_from(st, graph, c, if far == 0 { 0 } else { 1 }, far, mut x)? }
     }
-    if n >= 4 && name.ends_with("}") {
-        let at = n - 1
-        while at > 0 && !(name.byte(at) == '{' && name.byte(at - 1) == '^') { at -= 1 }
-        if at > 0 {
-            let what: str = name[at + 1..n - 1].clone()
-            let text = what.starts_with("/")
-            let kind: u8 = if text || what == "commit" { KIND_COMMIT } else if what == "tree" { KIND_TREE } else if what == "blob" { KIND_BLOB } else if what == "tag" { KIND_TAG } else { 0 }
-            if kind == 0 && what != "" && what != "object" { if what.contains("}") || name.contains("@{") { fail Handoff { why: "the revision $name is not simple" } }; return .None }
-            if at == 1 { fail Handoff { why: "the revision $name is not simple" } }
-            let base: str = name[0..at - 1].clone()
-            let hint = if kind == KIND_COMMIT { Wanted.Committish } else if kind == KIND_TREE { Wanted.Treeish } else { Wanted.Anything }
-            let .Some(id) = r.object_of(st, refs, place, graph, base, hint, mut x)? else { return .None }
-            if what == "object" { return .Some(id) }
-            let (end, got) = peel_tags(mut r, st, id)?
-            r.tidy()
-            if got == KIND_COMMIT { x.passed.push_bytes(end) }
-            if what == "" || kind == got && kind != KIND_COMMIT { return .Some(own_oid(end)) }
-            // Git says what it has found instead.
-            if kind == KIND_TAG { if std.bytes.eq(end, id) { fail Handoff { why: "$base is not a tag" } }; return .Some(id) }
-            if got != KIND_COMMIT || kind == KIND_BLOB { fail Handoff { why: "$base is not what $name asks for" } }
-            if kind == KIND_TREE { return .Some(r.tree_of(st, end)?) }
-            return if text && what.len() > 1 { youngest_with(st, graph, end, what[1..], mut x)? } else { .Some(own_oid(end)) }
-        }
-    }
+    if n >= 4 && name.ends_with("}") { if r.peeled_object(st, refs, place, graph, name, mut x)? is .Some(id) { return .Some(id) } }
     if r.named_object(st, refs, place, name, mut x)? is .Some(id) { return .Some(id) }
     if described_id(name, place.config.version)? is .Some(digits) { if r.short_object(st, place, digits, .Commit, true)? is .Some(id) { return .Some(id) } }
     r.short_object(st, place, name, wanted, false)?
@@ -212,26 +217,30 @@ priv fn Reader.named_object(mut r: Reader, st: Store, refs: Refs, place: Place, 
     // What stands in the last brackets behind an `@`, unless that is a word for another branch.
     let base: str = name.clone()
     let when: Option<str> = .None
+    let before = false
     if name.ends_with("}") && name.len() >= 4 {
         let at = name.len() - 4
         while true {
             if name.byte(at) == '@' && name.byte(at + 1) == '{' {
                 if name.byte(at + 2) != '-' { if branch_mark(name[at..], place.config.version)? is .None { base = name[0..at].clone(); when = .Some(name[at + 2..name.len() - 1].clone()) }; break }
                 if at != 0 { return .None }
+                before = true
             }
             if at == 0 { break }
             at -= 1
         }
     }
+    // What was checked out before may have been a commit. Then git does not care for what comes behind the bracket.
+    if before { if refs.stands_for(place.config, name[0..=(name.find("}") ?? 0)].clone())? is .Some(other) { if other.len() == 40 && is_hex(other) {
+        let raw: Vec<u8> = []
+        let _ = push_unhex_oid(other, 0, mut raw)
+        return .Some(own_oid(raw))
+    } } }
     if !base.is_empty() && has_blank_part(base) { return .None }
     // Without a name it is the branch that is checked out.
     let own = base.is_empty() && when is .Some(_)
     let full = if own { "HEAD" } else { base.clone() }
-    if full.contains("@") { if refs.stands_for(place.config, full)? is .Some(other) {
-        // What was checked out may have been a commit.
-        if when is .None && full.starts_with("@{-") && other.len() == 40 && is_hex(other) { let raw: Vec<u8> = []; let _ = push_unhex_oid(other, 0, mut raw); return .Some(own_oid(raw)) }
-        full = other
-    } }
+    if full.contains("@") { full = refs.stands_for(place.config, full)? ?? full }
     let found = if when is .Some(_) && !own { refs.expand_log(full, warns)? } else { refs.expand(full, warns)? }
     let .Some((ref, id, count)) = found else { return .None }
     if warns && (count > 1 || (is_hex(base) && r.short_object(st, place, base, .Anything, true)? is .Some(_))) { x.complain("refname '$base' is ambiguous.")? }

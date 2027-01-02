@@ -425,7 +425,7 @@ pub fn Query.mind_excluded(mut q: Query, x: Named, n: u64, first: u64) {
 
 /// What does not go together with `--no-walk`, or only git knows what comes of it.
 pub fn Query.refuse_still(q: Query, o: WalkOptions, x: Named) fails { Handoff } {
-    let why = if x.sides.len() > 0 || x.flags.any({ f => (f & UNINTERESTING) != 0 }) { "something is excluded" }
+    let why = if x.sides.len() > 0 || x.bars || x.flags.any({ f => (f & UNINTERESTING) != 0 }) { "something is excluded" }
         else if q.cherry || o.left_only || o.right_only { "an option about sides" }
         else if o.draws || o.kin || o.edge || o.children || o.onward || o.ties || o.labels { "what hangs on the commits of a walk" }
         else if q.lines.len() > 0 || q.follows || q.logs { "another walk" }

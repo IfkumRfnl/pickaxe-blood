@@ -1,0 +1,24 @@
+/// Says for pairs of a pattern and a message whether `:/PATTERN` finds it, as `tools/fuzz/bywords.py` has made them up.
+namespace pickaxe_fuzz.bywords
+
+/// `bywords CASES`: patterns and messages in turns, each with a NUL behind it. Prints a letter for each pair: `y`, `n`, `?` for what is not certain, or
+/// `-` for a pattern that is for git.
+pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let d = std.sys.Fs.read(std.os.args()[0])?
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < d.len() {
+        let end = std.bytes.find_byte(d, at, d.len(), 0)
+        let stop = std.bytes.find_byte(d, end + 1, d.len(), 0)
+        let raw: Vec<u8> = b"tree x\n\n".to_vec()
+        raw.push_bytes(d[end + 1..stop])
+        try {
+            let s = pickaxe.Sieve.of_byword(pickaxe.byword_regex(std.text.from_utf8_lossy(d[at..end]), pickaxe.Sizes.usual())?, true)
+            let x = s.scratch()
+            out.push_byte(match s.says(mut x, raw) { .Yes => 'y', .No => 'n', .Unsure => '?' })
+        } catch { pickaxe.Handoff { .. } => out.push_byte('-') }
+        at = stop + 1
+    }
+    out.push_byte('\n')
+    std.sys.Stdio.write_out(out)?
+}
