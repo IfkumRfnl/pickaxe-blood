@@ -59,7 +59,7 @@ test "perl: what is for git" {
     for p in ["\\1", "\\08", "\\i", "[a-\\d]", "[\\d-a]", "[b-a]", "[[.a.]]", "[[:foo:]]", "[[:graph:]]", "[\\W[:digit:]]", "[[:alpha:][:digit:]]", "[:digit:]", "[::]", "[.a.]", "a{,3}", "a{3,1}", "{2}", "(a*)*", "(\\b)*", "(|a)+"] { assert perl_refused(p) }
     // What the library takes for a mistake, or not every version reads in the same way.
     for p in ["(?<n>a)(?<n>b)", "(?<1n>a)", "(?<n", "(?<>a)", "(?P'n'a)", "(?'n>a)", "(?<abcdefghijklmnopqrstuvwxyz_0123456>a)", "(?|(?<n>a)|(?<m>b))", "a(?#b", "a(?#b)*", "a\\E*", "\\Qab\\E+", "(?x) a *", "(?x) a {2}", "(?xx)a", "(?x)(a # b)", "(?-m)^a"] { assert perl_refused(p) }
-    for p in ["\\x", "\\x4", "\\x{}", "\\x{4", "\\x{100}", "\\x00", "\\14", "\\1411", "\\400", "\\o{8}", "\\o101", "\\c", "\\c1", "\\N{U+41}", "[\\N]", "[\\H]", "[\\h-a]", "[\\h[:alpha:]]", "\\h{2}", "(a|b)\\H{2,}", "[\\Qa\\E]", "\\Z*", "(?!\\Z)a"] { assert perl_refused(p) }
+    for p in ["\\x", "\\x4", "\\x{}", "\\x{4", "\\x{100}", "\\x00", "\\14", "\\1411", "\\400", "\\o{8}", "\\o101", "\\c", "\\c1", "\\N{U+41}", "[\\N]", "[\\H]", "[\\h-a]", "[\\h[:alpha:]]", "\\h{2}", "(a|b)\\H{2,}", "\\S+\\h", "\\h[^\\s]", "[\\Qa\\E]", "\\Z*", "(?!\\Z)a"] { assert perl_refused(p) }
     // Nothing that comes next begins with what is kept.
     assert perl_yes(b"\\d++ \\w++$", b"12 ab") && perl_no(b"[^b]++b$", b"aaab ")
 }

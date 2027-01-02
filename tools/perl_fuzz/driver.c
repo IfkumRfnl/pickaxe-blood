@@ -7,6 +7,7 @@
  *   driver around SEED PATTERNS > cases     the same, and each of them looks around; of the others a fourth does
  *   driver spelt SEED PATTERNS > cases      random cases and others by turns, with names, comments, quoted text, `(?x)` and numbers of characters
  *   driver risky SEED PATTERNS > cases      patterns in which machine code may lose a match, and lines with one behind others that nearly are
+ *   driver pairs PART > cases            each kind of character behind a repetition of each other one, on all lines of two; in parts 0 to 3
  *   driver faults probes                 the mistakes that this version makes in machine code, by the output of `perl_fuzz probes`:
  *                                        for bytes and for UTF-8, as `perl_fuzz` wants them
  *   driver check cases answers           compares those of run.blood with the library's
@@ -477,6 +478,31 @@ static void everyday(uint64_t seed, long patterns)
 	}
 }
 
+/* Where the library takes two kinds for disjoint, it gives nothing back in between. Chance hardly brings the one character that is both. */
+static void pairs(unsigned part)
+{
+	static const char *kinds[] = { "\\h", "\\H", "\\v", "\\V", "\\N", "\\s", "\\S", "\\d", "\\D", "\\w", "\\W", "[\\h]", "[^\\h]", "[\\v]", "[^\\v]", "[^\\s]", "[\\S]", "[\\hx]", "[\\h\\d]", "[\\h\\W]", "[\\w\\h]", ".", "[^ ]", "x",
+		"\\x{a0}", "\\xa0", "\\x85", "[[:blank:]]", "[[:space:]]", "[[:^space:]]", "[[:cntrl:]]", "[[:alpha:]]", "(?s:.)", "(?s:\\N)", "$", "\\Z", "\\b", "" };
+	static const char *ofs[] = { "+", "*", "?", "{1,3}", "+?", "" };
+	static const char *chars[2][12] = { { "x", "1", " ", "\t", "\r", "\v", "\xa0", "\x85", "\xc2", "\xe9", "-", "x" }, { "x", "1", " ", "\r", "\xc2\xa0", "\xe2\x80\x83", "\xe1\xa0\x8e", "\xc2\x85", "\xe2\x80\xa8", "é", "\xcc\x81", "-" } };
+	unsigned a, t, b, set, i, nth = 0;
+	for (a = 0; a < 34; a++) for (t = 0; t < 6; t++) for (b = 0; b < 38; b++) {
+		if (nth++ % 4 != part) continue;
+		for (set = 0; set < 2; set++) {
+			uint8_t flag = 0, count = 144 + 72;
+			uint16_t n;
+			len = 0; add(kinds[a]); add(ofs[t]); add(kinds[b]); n = len;
+			put(&flag, 1); put(&n, 2); put(out, n); put(&count, 1);
+			for (i = 0; i < count; i++) {
+				unsigned k = i < 144 ? i : 2 * (i - 144);
+				uint32_t m, from = 0;
+				len = 0; add(chars[set][k / 12]); add(chars[set][k % 12]); if (i >= 144) add(chars[set][k / 12]); m = len;
+				put(&m, 4); put(&from, 4); put(out, m);
+			}
+		}
+	}
+}
+
 /* git asks for the letters of Unicode only since 10.35, and up to there and in 10.35 it works around some mistakes. */
 #define READINGS (PCRE2_MAJOR == 10 && PCRE2_MINOR < 35 ? 2 : 3)
 #define WORKAROUND (PCRE2_MAJOR == 10 && PCRE2_MINOR < 36 ? PCRE2_NO_START_OPTIMIZE : 0)
@@ -689,8 +715,9 @@ int main(int argc, char **argv)
 	if (argc == 4 && !strcmp(argv[1], "risky")) { risky = 1; everyday(strtoull(argv[2], NULL, 10), atol(argv[3])); return 0; }
 	state = 1;
 	if (argc == 4 && !strcmp(argv[1], "check")) return check(argv[2], argv[3]);
+	if (argc == 3 && !strcmp(argv[1], "pairs")) { pairs(atoi(argv[2])); return 0; }
 	if (argc == 3 && !strcmp(argv[1], "faults")) return faults(argv[2]);
 	if (argc == 3 && !strcmp(argv[1], "kinds")) return kinds(argv[2]);
-	fprintf(stderr, "driver gen SEED PATTERNS | everyday SEED PATTERNS | around SEED PATTERNS | spelt SEED PATTERNS | risky SEED PATTERNS | check CASES ANSWERS | faults PROBES | kinds ANSWERS\n");
+	fprintf(stderr, "driver gen SEED PATTERNS | everyday SEED PATTERNS | around SEED PATTERNS | spelt SEED PATTERNS | risky SEED PATTERNS | pairs PART | check CASES ANSWERS | faults PROBES | kinds ANSWERS\n");
 	return 2;
 }

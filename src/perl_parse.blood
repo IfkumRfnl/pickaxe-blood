@@ -56,6 +56,8 @@ struct PerlParser {
     groups: u32 = 0
     /// There is a `(?|`, so some groups have the same number.
     shared: bool = false
+    /// There is a `\h` or a `\v`, or the opposite.
+    blanks: bool = false
     /// There is a `^`, a `$`, a `\Z` or a `.`, so it matters what ends a line.
     lines: bool = false
     /// A `k` or an `s` in any case. In UTF-8 the sign for kelvin is the first and the long s the second.
@@ -82,6 +84,8 @@ pub fn PerlParser.whole(mut x: PerlParser) -> u32 fails { RegexError } {
     let tree = x.alternatives(0)?
     if x.p.at < x.p.text.len() { rx_refuse("an unmatched )")? }
     if x.shared && !x.names.is_empty() { rx_refuse("names where groups share a number")? }
+    // In `\S+\h` the library gives nothing back: it forgets that without the letters of Unicode a blank beyond ASCII is both.
+    if x.blanks && x.p.uses & PERL_ASKS_SPACE != 0 { rx_refuse("two kinds of blanks")? }
     if x.p.sets.len() > PERL_MOST_SETS { rx_refuse("a pattern that expands too much")? }
     let end = rx_node(mut x.p, .End, RX_NONE, RX_NONE, 0)?
     if tree == RX_NONE { end } else { rx_node(mut x.p, .Cat, tree, end, 0)? }
