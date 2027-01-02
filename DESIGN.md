@@ -1044,6 +1044,8 @@ Outside of these tables it wins more, see below.
 
 So of 4,056 there are five in which git ended sooner, by 1 to 20 ms, and none of them was among those when they were timed again with fifteen rounds each: two are quicker here then, and three are behind by half a millisecond, one of them by up to 1.4. `b43f2f5` had 44 of 1,900. By less than a tenth or a millisecond git is ahead in 187 more, in 179 of them because both are through after 2 to 7 ms: `-g`, `COMMIT^!`, and dates since which hardly anything has happened. Another 36 end with an error in both programs.
 
+**Against the last published version,** `b43f2f5`, in turns, in the first four of these repositories: on average the forms take 0.55 to 0.7 of its time, mostly because it left many of them to git. In 209 of 2,728 rows it is ahead by more than a tenth and a millisecond, nearly always by 1 to 8 ms, as the first look goes on for longer now. Further behind are two questions that have no answer: `-n3 --merges` in Homebrew without an index, 416 ms instead of 216, and `:/a text` that is in no message, 1.2 s instead of 0.9 in git's repository, where git searches for it once more to say that it is not there.
+
 On a Windows laptop git was ahead of `8995852` in about half of ninety such forms in the TypeScript project, by up to a second. Of the 265 that there were then one is left there, `-n1 --show-signature`, see below.
 
 ### What could still be faster
