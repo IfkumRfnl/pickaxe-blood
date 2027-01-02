@@ -78,6 +78,17 @@ priv fn Sieve.is_in(s: Sieve, i: u64, mut x: SieveScratch, line: [u8]) -> RegexV
 @inline
 priv fn Sieve.stops_at(s: Sieve, i: u64, mut x: SieveScratch, line: [u8]) -> bool { let at = s.sought[i].at; !s.perls[at].gets_through(mut x.perls[at], line) }
 
+/// What git has said of commits that only it can judge: one way to search may ask about them after another.
+pub struct Answers { ids: Oids, said: Vec<u8> }
+
+pub fn Answers.new() -> Answers { Answers { ids: Oids.new(), said: [] } }
+
+/// `DOUBTED` when nothing is known.
+fn Answers.of(t: Answers, ids: [u8], at: u64) -> u8 {
+    let i = if t.said.len() == 0 { NONE } else { t.ids.find(ids, at) }
+    if i == NONE { DOUBTED } else { t.said[i.to_u64()] }
+}
+
 /// The filter, ready for use. Threads can share it, and each brings a `SieveScratch`.
 pub struct Sieve {
     priv sought: Vec<Sought>
@@ -91,6 +102,7 @@ pub struct Sieve {
     priv stops: bool
     /// Only git can tell, whatever the commit.
     priv foreign: bool
+    pub told: Answers
     /// The options for that git, where it runs, and its variables, see `Place.vars`.
     priv args: Vec<str>
     priv dir: str
@@ -157,7 +169,7 @@ priv fn Wish.syntax_in(w: Wish, c: Config) -> Syntax fails { Handoff } {
 pub fn Wish.log_patterns(w: Wish, c: Config, sizes: Sizes) -> Vec<LogSought> needs { std.sys.Env } fails { Handoff } {
     if w.log.len() == 0 { return [] }
     let syntax = w.syntax_in(c)?
-    let s = Sieve { sought: [], regexes: [], perls: [], inverted: false, all: false, people: Mailmap.new(), maps: false, stops: false, foreign: false, args: [], dir: "", vars: .None }
+    let s = Sieve { sought: [], regexes: [], perls: [], inverted: false, all: false, people: Mailmap.new(), maps: false, stops: false, foreign: false, told: Answers.new(), args: [], dir: "", vars: .None }
     for p in w.log { s.seek(.Message, std.bytes.of_str(p), syntax, w.fold, sizes)? }
     if s.perls.len() > 0 { fail Handoff { why: "a pattern of Perl for a reflog" } }
     let folds = [x.folds for x in s.sought]
@@ -170,7 +182,7 @@ pub fn Wish.log_patterns(w: Wish, c: Config, sizes: Sizes) -> Vec<LogSought> nee
 /// `people`: the mailmap, unless there is none or it does not count. `maps`: whether git would go by it.
 pub fn Sieve.new(w: Wish, place: Place, move people: Option<Mailmap>, maps: bool, sizes: Sizes) -> Sieve needs { std.sys.Env } fails { Handoff } {
     let syntax = w.syntax_in(place.config)?
-    let s = Sieve { sought: [], regexes: [], perls: [], inverted: w.inverted, all: w.all, people: Mailmap.new(), maps: false, stops: place.config.version < 2_051, foreign: false, args: w.args.clone(), dir: place.dir.clone(), vars: place.vars.clone() }
+    let s = Sieve { sought: [], regexes: [], perls: [], inverted: w.inverted, all: w.all, people: Mailmap.new(), maps: false, stops: place.config.version < 2_051, foreign: false, told: Answers.new(), args: w.args.clone(), dir: place.dir.clone(), vars: place.vars.clone() }
     if w.fold { s.args.push("-i") }
     s.args.push(if maps { "--mailmap" } else { "--no-mailmap" })
     if move people is .Some(m) { s.maps = !m.is_empty(); s.people = move m }
@@ -308,7 +320,8 @@ pub fn Sieve.is_foreign(s: Sieve) -> bool { s.foreign }
 /// Reads the messages of these commits, 20 bytes each, and appends what is to be said of each.
 pub fn Sieve.hear(s: Sieve, mut x: SieveScratch, mut r: Reader, st: Store, ids: [u8], mut out: Vec<u8>) needs { std.sys.Fs } {
     for i in 0..ids.len() / 20 {
-        if s.foreign { out.push(DOUBTED); continue }
+        let said = s.told.of(ids, i * 20)
+        if s.foreign || said != DOUBTED { out.push(said); continue }
         match try r.load_oid(st, ids[i * 20..i * 20 + 20]) {
             .Ok(slot) => {
                 if r.kinds[slot] != KIND_COMMIT { out.push(UNREAD) }
@@ -330,12 +343,15 @@ pub struct Ear {
     pub work: u64
     /// How many messages `reader` has unpacked.
     priv alone: u64
+    /// How many commits git has been asked about, and how long that took, in nanoseconds.
+    pub asked: u64
+    pub waited: u64
 }
 
 pub fn Ear.new(move sieve: Sieve, sizes: Sizes) -> Ear {
     let scratch = sieve.scratch()
     // Its rounds are none of those in which trees are compared.
-    Ear { sieve: move sieve, scratch: move scratch, reader: Reader.new(sizes.reader(1_000_000)), said: [], rounds: 1 << 40, work: 0, alone: 0 }
+    Ear { sieve: move sieve, scratch: move scratch, reader: Reader.new(sizes.reader(1_000_000)), said: [], rounds: 1 << 40, work: 0, alone: 0, asked: 0, waited: 0 }
 }
 
 @inline
@@ -348,6 +364,9 @@ priv fn Ear.note(mut e: Ear, c: u32, got: u8) {
 
 /// The filter, for somebody who unpacks commits on other cores and hears them there. None when only git can tell.
 pub fn Ear.at_hand(e: Ear) -> Option<view Sieve> { if e.sieve.foreign { .None } else { .Some(e.sieve) } }
+
+/// Hands over what git has said.
+pub fn Ear.take_told(mut e: Ear) -> Answers { std.mem.replace(mut e.sieve.told, Answers.new()) }
 
 /// Takes in what somebody else has heard.
 pub fn Ear.take(mut e: Ear, c: u32, said: u8) { if e.heard(c) == UNHEARD { e.note(c, said) } }
@@ -373,6 +392,7 @@ pub fn a_few(sizes: Sizes) -> u64 { std.num.min(A_FEW, sizes.messages) }
 /// Hears these commits, whose ids are in `ids`: with the crew, if somebody helps in it, else on so many cores, or alone.
 pub fn Ear.hear(mut e: Ear, st: Store, list: [u32], ids: [u8], cores: u64, crew: Option<view Crew>, helpers: u64) needs { std.sys.Fs, std.tasks.Tasks } {
     let n = list.len()
+    if n == 0 { return }
     let before = e.reader.work
     let out: Vec<u8> = []
     if crew is .Some(c) { if helpers > 0 && n >= st.sizes.messages / 4 { out = e.hear_with(st, c, ids, helpers) } }
@@ -431,19 +451,25 @@ priv fn Ear.hear_with(mut e: Ear, st: Store, c: Crew, ids: [u8], helpers: u64) -
 }
 
 /// Has git say what only it can tell of these commits.
-pub fn Ear.clear_doubts(mut e: Ear, list: [u32], ids: [u8]) needs { std.sys.Process } fails { Handoff } {
+pub fn Ear.clear_doubts(mut e: Ear, st: Store, list: [u32], ids: [u8]) needs { std.sys.Process } fails { Handoff } {
     if list.len() == 0 { return }
-    let answers = e.sieve.ask(ids)?
+    let since = std.perf.now_ns()
+    let answers = e.sieve.ask(st, ids)?
+    e.asked += list.len()
+    e.waited += std.perf.now_ns() - since
     // To start it costs a millisecond or two.
     e.work += 1_000_000 + list.len() * MESSAGE
-    for i in 0..list.len() { e.note(list[i], if answers[i] { COUNTS } else { LEFT_OUT }) }
+    for i in 0..list.len() {
+        let said = if answers[i] { COUNTS } else { LEFT_OUT }
+        e.note(list[i], said)
+        if e.sieve.told.ids.add(ids, i * 20).1 { e.sieve.told.said.push(said) }
+    }
 }
 
-/// A pattern that only git can read may be none, and git says so before it looks at any commit. And it may have been built without the
-/// library for those of Perl, or with one that makes mistakes. `home`: where that is noted. Answers with the mistakes.
+/// A git may have been built without the library for patterns of Perl, or with one that makes mistakes. `home`: where that is noted. Answers
+/// with the mistakes.
 pub fn Sieve.let_git_read(mut s: Sieve, home: str) -> u32 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Handoff } {
-    if s.foreign { let _ = s.ask([])?; return ALL_FAULTS }
-    if s.perls.len() == 0 { return ALL_FAULTS }
+    if s.foreign || s.perls.len() == 0 { return ALL_FAULTS }
     let note = PerlNote.find(home)
     if note.known is .None { note.ask(home, s.dir, s.vars)? }
     if note.known != .Some(true) { fail Handoff { why: "this git was built without the library for patterns of Perl" } }
@@ -451,8 +477,12 @@ pub fn Sieve.let_git_read(mut s: Sieve, home: str) -> u32 needs { std.sys.Env, s
     note.faults
 }
 
+/// A pattern that only git can read may be none, and git says so whatever commits there are. So it has to read it once, and mostly it has by the
+/// time that there is an answer.
+pub fn Sieve.have_read(s: Sieve, st: Store) needs { std.sys.Process } fails { Handoff } { if s.foreign && !st.reads.load(.Relaxed) { let _ = s.ask(st, [])? } }
+
 /// Asks git about these commits, 20 bytes each; answers for each whether it counts.
-pub fn Sieve.ask(s: Sieve, ids: [u8]) -> Vec<bool> needs { std.sys.Process } fails { Handoff } {
+pub fn Sieve.ask(s: Sieve, st: Store, ids: [u8]) -> Vec<bool> needs { std.sys.Process } fails { Handoff } {
     let lines = std.bytes.Bytes.new()
     for i in 0..ids.len() / 20 { push_hex(mut lines, ids[i * 20..i * 20 + 20], 40); lines.push_byte('\n') }
     let args: Vec<str> = ["log"]
@@ -460,6 +490,7 @@ pub fn Sieve.ask(s: Sieve, ids: [u8]) -> Vec<bool> needs { std.sys.Process } fai
     for a in ["-s", "--no-show-signature", "--no-color", "--format=%H", "--no-walk=unsorted", "--stdin"] { args.push(a.clone()) }
     let said = run_and_read(s.dir, args, lines, s.vars)?
     if !said.ok || !said.quiet { fail Handoff { why: "git has something to say about the messages" } }
+    st.reads.store(true, .Relaxed)
     let yes = Oids.new()
     for line in lossy(said.out).lines() {
         let raw: Vec<u8> = []
@@ -486,7 +517,7 @@ pub fn Sieve.choose(s: Sieve, st: Store, h: History, list: [u32], workers: u64) 
         if said[i] == UNREAD { fail Handoff { why: OBJECT_MISSING } }
         if said[i] == DOUBTED { open.push_bytes(h.commits.id(list[i].to_u64())) }
     }
-    let answers: Vec<bool> = if open.len() > 0 { s.ask(open)? } else { [] }
+    let answers: Vec<bool> = if open.len() > 0 { s.ask(st, open)? } else { [] }
     let n: u64 = 0
     let out: Vec<u32> = []
     for i in 0..list.len() {

@@ -55,10 +55,47 @@ test "perl: flags count up to the end of their group" {
 }
 
 test "perl: what is for git" {
-    for p in ["a(?=b)", "(?<!a)", "(a)\\1", "\\Ka", "(?<n>a)", "(*FAIL)", "\\p{L}", "\\R", "(?x) a", "(?>a)", "a*+a", "(ab)++", "a\\", "(a", "a)", "[a", "*a", "a**", "a{2}{3}", "^*", "\\b+"] { assert perl_refused(p) }
+    for p in ["a(?<=b)", "(a(?<!b))+", "(?=(?=a))", "(?<=a+)b", "(?<=a(b|cd))e", "(?<=a?)b", "(?<!\\bx)a", "(?!a$)b", "(?!^a)", "(?=)", "(?!)", "(?=a)*", "(?!a)?", "(?=a)b++", "(?<n>a)(?=b)", "(a)\\1", "\\Ka", "(?<n>a)", "(*FAIL)", "\\p{L}", "\\R", "(?x) a", "(?>a)", "a*+a", "(ab)++", "a\\", "(a", "a)", "[a", "*a", "a**", "a{2}{3}", "^*", "\\b+"] { assert perl_refused(p) }
     for p in ["\\1", "\\08", "\\i", "\\xe9", "\\x{41}", "[a-\\d]", "[\\d-a]", "[b-a]", "[[.a.]]", "[[:foo:]]", "[[:graph:]]", "[\\W[:digit:]]", "[[:alpha:][:digit:]]", "[:digit:]", "[::]", "[.a.]", "a{,3}", "a{3,1}", "{2}", "(a*)*", "(\\b)*", "(|a)+", "a\\E"] { assert perl_refused(p) }
     // Nothing that comes next begins with what is kept.
     assert perl_yes(b"\\d++ \\w++$", b"12 ab") && perl_no(b"[^b]++b$", b"aaab ")
+}
+
+test "perl: what has to come behind the pattern, or must not" {
+    assert perl_yes(b"fix(?=\\w)", b"it fixes") && perl_no(b"fix(?=\\w)", b"a fix") && perl_no(b"fix(?=\\w)", b"fix it") && perl_yes(b"fix(?=es|ed)", b"fixed") && perl_no(b"fix(?=es|ed)", b"fixing")
+    assert perl_yes(b"fix(?!\\w)", b"a fix") && perl_yes(b"fix(?!\\w)", b"fix it") && perl_no(b"fix(?!\\w)", b"it fixes") && perl_yes(b"fix(?!\\w)", b"fixes, fix")
+    // The line may end before all of it could have come.
+    assert perl_yes(b"foo(?!bar)", b"foo") && perl_yes(b"foo(?!bar)", b"fooba") && perl_no(b"foo(?!bar)", b"foobar") && perl_yes(b"foo(?!bar|baz)", b"foobax") && perl_no(b"foo(?!bar|baz)", b"foobaz")
+    assert perl_yes(b"a(?!\\Bb|c)", b"a") && perl_yes(b"fix(?!es\\b)", b"fixest") && perl_no(b"fix(?!es\\b)", b"fixes it") && perl_yes(b"fix(?!\\b)", b"fixes") && perl_no(b"fix(?!\\b)", b"fix")
+    assert perl_yes(b"bug|fix(?=\\d)|x(?!y)", b"xy x") && perl_no(b"bug|fix(?=\\d)|x(?!y)", b"xy fixy") && perl_yes(b"(a(?=b)|c)", b"ab") && perl_yes(b"(?=fix)", b"a fix") && perl_no(b"(?=fix)", b"a bug") && perl_yes(b"(?!a)", b"aa")
+    assert (try perl_says(b"fix(?!es)", b"FIXES", true, WHO_KNOWS)) == .Ok(.No) && (try perl_says(b"(?-i)fix(?!es)", b"fixES", true, WHO_KNOWS)) == .Ok(.Yes) && perl_no(b"(?i:fix(?!es))", b"FIXES") && perl_yes(b"(?i:fix)(?!es)", b"FIXES")
+}
+
+test "perl: what has to stand in front of the pattern, or must not" {
+    assert perl_yes(b"(?<=re)fix", b"a refix") && perl_no(b"(?<=re)fix", b"efix") && perl_yes(b"(?<=^|\\bre|-)fix", b"fix") && perl_yes(b"(?<=^|\\bre|-)fix", b"bug-fix") && perl_no(b"(?<=^|\\bre|-)fix", b"prefix")
+    assert perl_yes(b"(?<!x)fix", b"fix") && perl_yes(b"(?<!x)fix", b"a fix") && perl_no(b"(?<!x)fix", b"xfix") && perl_yes(b"(?<!x)fix", b"xfix fix") && perl_yes(b"(?<!\\w)fix(?!\\w)", b"(fix)") && perl_no(b"(?<!\\w)fix(?!\\w)", b"prefix fixes")
+    // The line may begin in the middle of it.
+    assert perl_yes(b"(?<!pre)fix", b"fix") && perl_yes(b"(?<!pre)fix", b"refix") && perl_yes(b"(?<!pre)fix", b"axefix") && perl_no(b"(?<!pre)fix", b"prefix") && perl_no(b"(?<!pre|a|un)fix", b"afix unfix") && perl_yes(b"(?<!pre|a|un)fix", b"nfix")
+    assert perl_yes(b"bug|(?<!a)b", b"cb") && perl_no(b"bug|(?<!a)b", b"ab") && (try perl_says(b"(?<!re)fix", b"REFIX", true, WHO_KNOWS)) == .Ok(.No)
+}
+
+test "perl: what comes may be read twice" {
+    assert perl_yes(b"^(?!Merge).*fix", b"a fix") && perl_no(b"^(?!Merge).*fix", b"Merge fix") && perl_yes(b"^(?!Merge).*fix", b"Merfix") && perl_no(b"^(?!Merge|Revert).*fix", b"Revert a fix")
+    assert perl_yes(b"^((?!fix).)*$", b"a bug") && perl_no(b"^((?!fix).)*$", b"a fix") && perl_yes(b"^((?!Ann).*)$", b"Bob") && perl_no(b"^((?!Ann).*)$", b"Ann Bee") && perl_no(b"^(?!.*fix).*bug", b"bug fix") && perl_yes(b"^(?!.*fix).*bug", b"a bug")
+    assert perl_yes(b"^(?=.*fix)(?=.*bug)", b"bug fix") && perl_no(b"^(?=.*fix)(?=.*bug)", b"a fix") && perl_yes(b"\\b(?=\\w*x)b\\w+", b"a box") && perl_no(b"\\b(?=\\w*x)b\\w+", b"a bug") && perl_no(b"(?=a)(?!a)", b"aa") && perl_yes(b"a(?=.b)..c", b"axbc")
+    // Many things that must not come are no reason to tell all sets of them apart.
+    let many = b"^(?!(a|b|c|d|e|f|g|h|i|j|k|l|m|n|o|p|q|r|s|t|u|v|w|x|y)z)..$"
+    assert perl_yes(many, b"ab") && perl_no(many, b"az") && perl_yes(many, b"zz")
+}
+
+test "perl: what looks around in a line beyond ASCII" {
+    assert perl_yes(b"fix(?!es)", "fix\u{f6}") && perl_yes(b"(?<!x)fix", "\u{f6}fix") && perl_unsure(b"fix(?!\\w)", "fix\u{f6}") && perl_no(b"fix(?=\\d)", "fix\u{f6}") && perl_unsure(b"(?<!\\w)fix", "\u{f6}fix") && perl_unsure(b"fix(?!x)", b"fix\xff")
+    // Whatever ends a line, this is not the end of what git looks at.
+    assert perl_yes(b"fix(?!x)", b"fix\r") && perl_no(b"fix(?!\\s)", b"fix\r") && perl_unsure(b"fix(?=.)", b"fix\r")
+}
+
+test "perl: where a match is that looks around nobody says" {
+    for p in ["fix(?=\\w)", "(?<!x)fix", "^(?!a).*fix"] { assert PerlPattern.new(std.bytes.of_str(p), false, WHO_KNOWS, 1 << 14)?.find(b"it fixes", 0, false).verdict == .Unsure }
 }
 
 test "perl: the first way that leads to a match, and not the longest" {
@@ -95,7 +132,7 @@ test "perl: a line that is too much for the library" {
 /// Which mistakes of the library may hide a match of this pattern.
 priv fn perl_risks(pattern: str) -> u32 fails { RegexError } {
     let risks: u32 = 0
-    for fault in [FAULT_CHOICE, FAULT_RANGE, FAULT_COUNT, FAULT_NONE] { let p = PerlPattern.new(std.bytes.of_str(pattern), false, WHO_KNOWS, 1 << 14)?; p.faults = fault; if p.may_be_lost() { risks |= fault } }
+    for fault in [FAULT_CHOICE, FAULT_RANGE, FAULT_COUNT, FAULT_NONE, FAULT_AHEAD] { let p = PerlPattern.new(std.bytes.of_str(pattern), false, WHO_KNOWS, 1 << 14)?; p.faults = fault; if p.may_be_lost() { risks |= fault } }
     risks
 }
 
@@ -112,17 +149,22 @@ test "perl: patterns that lose a match in the machine code of some versions" {
     assert perl_risks("(ab|a).*x")? == FAULT_CHOICE | FAULT_RANGE && perl_risks("a|b.+")? == FAULT_CHOICE | FAULT_RANGE && perl_risks("(?:a\\w*)+")? == FAULT_CHOICE | FAULT_RANGE
     assert perl_risks("a?b+")? == FAULT_RANGE && perl_risks("\\w{2}[^ ]+")? == FAULT_RANGE && perl_risks("^\\w+: .*\\d+")? == FAULT_RANGE
     assert perl_risks("a?b.{2}")? == FAULT_COUNT && perl_risks("a\\d{2}|b")? == FAULT_COUNT && perl_risks("(?:x|y)[a-z]{0,2}")? == FAULT_NONE && perl_risks("a[bc]{0,2}|d")? == FAULT_NONE
+    // Something that looks around hides what comes behind it, up to the next alternative, but not what is in front of it.
+    assert perl_risks("(ab|a).*(?=x)")? == FAULT_CHOICE | FAULT_RANGE && perl_risks("a(?=b)|c.*")? == FAULT_CHOICE | FAULT_RANGE && perl_risks("(a|b)(?=x).*")? == 0 && perl_risks("(a|b)(?!x)c{2}")? == FAULT_COUNT
+    // And what has to come at the very beginning is taken for the first character of a match.
+    for p in ["(?=b)", "\\b(?=b)b", "(?<!a)(?!b)(?=c).", "a|(?=b)[bc]", "((?=b).)c", "(?i)(?=.*b)"] { assert perl_risks(p)? == FAULT_AHEAD }
+    for p in ["^(?=b).", "a(?=b)", "(?!b).", "(?<=a)b", "\\d(?=b)", "(a)(?=b)"] { assert perl_risks(p)? == 0 }
     // And most patterns run no risk.
-    for p in ["fix", "\\bfix(es|ed)?\\b", "fix.*crash", "^(feat|fix)!?: x", "#\\d+", "#\\d{4}", "^\\S+$", "(a|b)x{1}", "\\w{2}"] { assert perl_risks(p)? == 0 }
+    for p in ["^(?!Merge|Revert).*fix", "fix(?=a|b)", "a(?=b?c+).+", "fix", "\\bfix(es|ed)?\\b", "fix.*crash", "^(feat|fix)!?: x", "#\\d+", "#\\d{4}", "^\\S+$", "(a|b)x{1}", "\\w{2}"] { assert perl_risks(p)? == 0 }
 }
 
 test "perl: what git's answer to the probes says" {
     let all = ""
     for i in 0..PERL_PROBES.len() { all.push("${i + 1}:${PERL_PROBES[i].2}\n") }
     assert perl_probe_faults(std.bytes.of_str(all)) == .Some(0)
-    assert perl_probe_faults(b"1:control\n4:release 2.00\n5:abc xabak\n6:helper\n7:close #12\n8:yz\n9:uq\n") == .Some(FAULT_CHOICE)
+    assert perl_probe_faults(b"1:control\n4:release 2.00\n5:abc xabak\n6:helper\n7:close #12\n8:yz\n9:uq\n10:j\n") == .Some(FAULT_CHOICE)
     // One of two is enough.
-    assert perl_probe_faults(b"1:control\n2:added\n3:fixes\n4:release 2.00\n5:abc xabak\n7:close #12\n8:yz\n9:uq\n") == .Some(FAULT_COUNT)
+    assert perl_probe_faults(b"1:control\n2:added\n3:fixes\n4:release 2.00\n5:abc xabak\n7:close #12\n8:yz\n9:uq\n10:j\n") == .Some(FAULT_COUNT)
     for odd in ["", "2:added\n", "1:added\n", "1:control\n20:x\n", "control\n", "1:control\nwarning: x\n"] { assert perl_probe_faults(std.bytes.of_str(odd)) is .None }
 }
 

@@ -353,7 +353,8 @@ class Maker:
         maybe(0.05, lambda: [b"--grep=" + rng.choice([word(), b"Fix", b"^Add", b"fix", b"foo.*bar", b"WIP\\|Add", b"Signed-off-by"])])
         maybe(0.03, lambda: [b"--grep=" + word(), b"--grep=Fix"], lambda: [b"--grep=" + word(), b"--grep=Fix", b"--all-match"], b"--invert-grep",
               lambda: [b"-F", b"--grep=" + word()], lambda: [b"-E", b"--grep=Fix|Add"], b"-F", b"-E", b"-P", b"--all-match", b"--grep-reflog=x")
-        maybe(0.03, lambda: [b"-P", rng.choice([b"--grep=\\b" + word() + b"\\b", b"--grep=(?i)fix", b"--grep=^(Fix|Add)\\b.*[a-z]$", b"--grep=#\\d+", b"--grep=\\w+ \\w+$", b"--author=^\\S+ <", b"--grep=F.x|e\\s", b"--grep=e.*?o", b"--grep=(?=F)", b"--committer=(?i:b)ob"])])
+        maybe(0.03, lambda: [b"-P", rng.choice([b"--grep=\\b" + word() + b"\\b", b"--grep=(?i)fix", b"--grep=^(Fix|Add)\\b.*[a-z]$", b"--grep=#\\d+", b"--grep=\\w+ \\w+$", b"--author=^\\S+ <", b"--grep=F.x|e\\s", b"--grep=e.*?o", b"--grep=(?=F)", b"--committer=(?i:b)ob",
+                                            b"--grep=Fix(?=\\w)", b"--grep=Fix(?!\\w)", b"--grep=(?<!\\w)" + word(), b"--grep=(?<=F)ix", b"--grep=^(?!Merge|Fix).*e", b"--grep=^((?!" + word() + b").)*$", b"--author=^((?!A U).*)$", b"--grep=" + word() + b"(?= [a-z])", b"--grep=^(?=.*a)(?=.*e)"])])
         maybe(0.05, b"--topo-order", b"--date-order", b"--author-date-order")
         maybe(0.04, b"--full-history", b"--full-history", b"--simplify-merges", b"--simplify-by-decoration", b"--dense", b"--sparse", b"--show-pulls",
               b"--ancestry-path", b"--parents", b"--children", b"--remove-empty", b"--exclude-first-parent-only")

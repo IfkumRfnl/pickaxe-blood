@@ -720,9 +720,20 @@ pub fn LazyCommits.clear_doubts(mut s: LazyCommits, list: [u32]) needs { std.sys
     let open = [c for c in list if ear.heard(c) == DOUBTED]
     let ids: Vec<u8> = Vec.with_capacity(open.len() * 20)
     for c in open { ids.push_bytes(s.id(c.to_u64())) }
-    let answer = try ear.clear_doubts(open, ids)
+    let answer = try ear.clear_doubts(s.st, open, ids)
     s.ear = .Some(move ear)
     if answer is .Err(e) { fail Handoff { why: e.why.clone() } }
+}
+
+/// How many commits it has been asked about for that, and how long that took, in nanoseconds.
+pub fn LazyCommits.doubts(s: LazyCommits) -> (u64, u64) { if s.ear is .Some(e) { (e.asked, e.waited) } else { (0, 0) } }
+
+/// Hands over what it has said.
+pub fn LazyCommits.take_told(mut s: LazyCommits) -> Answers {
+    let .Some(ear) = std.mem.replace(mut s.ear, .None) else { return Answers.new() }
+    let told = ear.take_told()
+    s.ear = .Some(move ear)
+    told
 }
 
 /// To be called once, when the walk has started.

@@ -14,7 +14,7 @@ priv fn filter(options: [str], people: str, stops: bool) -> Sieve fails { Handof
     let syntax = if w.syntax == .Usual { Syntax.Basic } else { w.syntax }
     let m = Mailmap.new()
     m.add(std.bytes.of_str(people))?
-    let s = Sieve { sought: [], regexes: [], perls: [], inverted: w.inverted, all: w.all, people: move m, maps: !people.is_empty(), stops, foreign: false, args: w.args.clone(), dir: "", vars: .None }
+    let s = Sieve { sought: [], regexes: [], perls: [], inverted: w.inverted, all: w.all, people: move m, maps: !people.is_empty(), stops, foreign: false, told: Answers.new(), args: w.args.clone(), dir: "", vars: .None }
     let vars = std.sys.EnvMap.from([("LC_ALL", "C.UTF-8")]) ?? std.sys.EnvMap.empty()
     provide { std.sys.Env.Fixed(vars) } { for p in w.patterns { s.seek(p.0, std.bytes.of_str(p.1), syntax, fold, Sizes.usual())? } }
     s
@@ -57,7 +57,7 @@ test "messages: the four ways to read a pattern" {
     // The last one that says how counts, and only for what has an operator.
     assert asked(["-F", "--grep=x{2}$$", "-E"], raw)? == .Yes
     assert asked(["-P", "--grep=xx"], raw)? == .Yes && asked(["-P", "--grep=\\bx{2} \\w+$$"], raw)? == .No && asked(["-P", "--grep=\\(c\\|d\\) x\\{2} \\w+$$"], raw)? == .Yes
-    assert is_refused(["-P", "--grep=x(?=x)"]) && is_refused(["-P", "--grep=(x)\\1"])
+    assert asked(["-P", "--grep=x(?=x)"], raw)? == .Yes && is_refused(["-P", "--grep=x(?<=x)"]) && is_refused(["-P", "--grep=(x)\\1"])
     assert is_refused(["--grep=["]) && is_refused(["--grep=a\nb"])
 }
 
@@ -101,4 +101,14 @@ test "messages: the options that make a filter" {
     for a in ["--grep", "--author", "-S", "--all", "--greps=x", "-i"] { assert !w.option(a) }
     assert w.option("--grep=a=b") && !w.is_empty() && !w.names_people() && w.option("--committer=") && w.names_people()
     assert w.args.len() == 5
+}
+
+test "messages: what git has said of a commit holds for the next one who asks" {
+    let a = Answers.new()
+    let ids: Vec<u8> = Vec.filled(40, 7)
+    assert a.of(ids, 20) == DOUBTED
+    ids[39] = 8
+    let _ = a.ids.add(ids, 20)
+    a.said.push(LEFT_OUT)
+    assert a.of(ids, 20) == LEFT_OUT && a.of(ids, 0) == DOUBTED
 }

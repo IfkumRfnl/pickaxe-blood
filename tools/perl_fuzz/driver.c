@@ -4,6 +4,7 @@
  *
  *   driver gen SEED PATTERNS > cases     random cases
  *   driver everyday SEED PATTERNS > cases   patterns as people write them, and lines made out of them
+ *   driver around SEED PATTERNS > cases     the same, and each of them looks around; of the others a fourth does
  *   driver faults probes                 the mistakes that this version makes in machine code, by the output of `perl_fuzz probes`:
  *                                        for bytes and for UTF-8, as `perl_fuzz` wants them
  *   driver check cases answers           compares those of run.blood with the library's
@@ -42,6 +43,7 @@ static const char *atoms[] = {
 
 static char out[1 << 17];
 static size_t len;
+static int around;   /* this pattern is to look around */
 static const char *pick[4];
 #define ONE(list) (list)[rnd(sizeof(list) / sizeof(*(list)))]
 
@@ -104,6 +106,11 @@ static void atom(int depth)
 	static const char *operators[] = { "\\w", "\\W", "\\s", "\\S", "\\d", "\\D", "\\b", "\\B", "^", "$", "^", "$", "\\b", "\\A", "\\z", "\\Z" };
 	static const char *rare[] = { "(?i)", "(?s)", "(?-i)", "(?i)", "(?m)", "(?x)", "(?=a)", "(?!b)", "(?<=a)", "(?<!b)", "\\1", "\\K", "\\R", "\\X", "\\p{L}", "\\h", "\\N", "\\v", "(?>a+)", "(?#x)", "(*FAIL)", "(*SKIP)",
 		"\\Qa.b\\E", "\\x{e9}", "\\x61", "\\xe9", "\\0", "\\e", "\\t", "\\r", "\\n", "\\cA", "\\G", "(?R)", "(?<n>a)", "(?P<m>b)", "\\_", "\\i", "{", "{2", "}", "]", "(?i-s:", "(?|a|b)", "\\E" };
+	if (around && !rnd(5) && depth < 3) {
+		static const char *looks[] = { "(?=", "(?!", "(?<=", "(?<!" };
+		add(ONE(looks)); if (rnd(2)) literal(); else expression(depth + 1); add(")");
+		return;
+	}
 	switch (rnd(14)) {
 	case 0: case 1: add("."); break;
 	case 2: case 3: bracket(); break;
@@ -138,6 +145,7 @@ static const char *usual[] = {
 	"^[a-z]+(\\([a-z ]+\\))?: [A-Z]", "(a|b)*c", "(?:a|b)*[xk]", "((a|b)(a|b))*x", "(\\w+\\s?)*$", "(a+)+b", "(?:\\w+ )*k", "(?:a+|b+)*?x", "(((a)|(b))c?)*x", "(a|ab|b)*[xk]", "\\w*\\w*\\w*\\w*x", ".*.*.*[xk]", "(.)+k", "(?:[ab] ?)+$",
 	"(a|b)*", "(a|b)+$", "(?:(?:(?:a|b)|x)|k)*s", "(a(b(c(k)?)?)?)*x", "\\d++", "a*+b", "[^b]++b", "\\w++ ", "(?:\\w++ )+k", "a|b|c|ab|abc", "(a|ab)(c|bcd)", "a??b", "a+?", ".*?b", "^.*?$", "(a|b|)x", "(?:ab?|b)+?k",
 	"^Signed-off-by: .* <.*@example\\.com>$", "a{1,3}?b", "(ab){2,}", "(?:a|b){3,20}k", "[[:alpha:]]+ [[:digit:]]", "\\S+\\s+\\S+\\s+x", "(?:x|y|z|a|b|c|k)*s", "(?:(a)|(b)|(c))*(x|k)", "([ab]{1,3})*[xk]", "(a?b){0,40}x",
+	"^(?!Merge).*a", "a(?=\\w)", "a(?!\\w)", "(?<!\\w)a(?!\\w)", "(?<=a)b", "(?<![ab])k", "^(?!.*a).*b", "^((?!ab).)*$", "^((?!a).*)$", "^(?=.*a)(?=.*b)", "a(?!b|c)", "^(?!a|b)", "^(?!.*(a|b)).*$", "(?:(?!a)\\w)+x", "(a|b)+(?=c)", "(?=\\w*b)[ab]+k", "^(?!a+b)(a|b)*x",
 };
 
 static void put(const void *p, size_t n) { fwrite(p, 1, n, stdout); }
@@ -152,6 +160,7 @@ static void generate(uint64_t seed, long patterns)
 		/* Mostly ASCII, or nothing would be matched often. */
 		for (i = 0; i < 4; i++) pick[i] = atoms[rnd(rnd(3) ? 15 : flag && rnd(3) ? 15 : NATOMS)];
 		len = 0;
+		around = !rnd(4);
 		known = !rnd(4);
 		if (known) { add(ONE(usual)); for (i = 0; i < 4; i++) if (rnd(3)) pick[i] = atoms[rnd(12)]; }
 		else if (rnd(8)) expression(0);
@@ -190,8 +199,8 @@ static void generate(uint64_t seed, long patterns)
  * lines are made out of the pattern, so that they match it or nearly do. Machine code has lost matches just there, see src/perl_faults.blood.
  */
 typedef struct Part Part;
-struct Part { int kind, kids, low, high; const char *text, *chars, *times; Part *kid[4]; };
-enum { TEXT, KIND, GROUP, ROW, MARK };
+struct Part { int kind, kids, low, high; const char *text, *chars, *times; Part *kid[8]; };
+enum { TEXT, KIND, GROUP, ROW, MARK, LOOK };
 static Part parts[400];
 static int used;
 
@@ -242,6 +251,66 @@ static Part *either(void)
 	return p;
 }
 
+/* `(?=\w)`, `(?!es|ed)`, `(?<!-)`. Behind it mostly something of one length, as not every version takes another. */
+static Part *look(int behind)
+{
+	static const char *looks[] = { "(?=", "(?!", "(?<=", "(?<!" };
+	Part *p = part(LOOK, looks[2 * behind + rnd(2)]), *q;
+	int k = rnd(sizeof(forms) / sizeof(*forms)), i;
+	p->kids = rnd(3) ? 1 : 2 + rnd(2);
+	for (i = 0; i < p->kids; i++)
+		switch (rnd(8)) {
+		case 0: case 1: case 2: p->kid[i] = part(TEXT, forms[k][rnd(4)]); break;
+		case 3: p->kid[i] = part(TEXT, rnd(2) ? ONE(between) : ONE(words)); break;
+		case 4: case 5: p->kid[i] = behind && rnd(12) ? rnd(3) ? kind(0, 1) : kind(6, 8) : rnd(2) ? kind(0, 1) : kind(1, 23); break;
+		case 6:
+			q = p->kid[i] = part(ROW, "");
+			q->kid[q->kids++] = behind ? kind(0, 1) : kind(0, 5);
+			q->kid[q->kids++] = rnd(4) ? part(TEXT, ONE(words)) : either();
+			if (!rnd(4)) q->kid[q->kids++] = part(MARK, rnd(2) ? "\\b" : "$");
+			break;
+		default: p->kid[i] = rnd(2) ? part(TEXT, ONE(words)) : part(MARK, rnd(3) ? "\\b" : rnd(2) ? "$" : "^");
+		}
+	return p;
+}
+
+/* A text out of this part, or the beginning or the end of one: what is looked for is often there as well, and then it is easily mixed up. */
+static const char *echo(const Part *p)
+{
+	static const char letters[][2] = { "a", "b", "c", "d", "e", "f", "h", "i", "l", "m", "n", "o", "p", "r", "s", "t", "u", "v", "x", "#", "1", "2" };
+	const char *s = NULL, *from;
+	size_t i;
+	while (p->kids) p = p->kid[rnd(p->kids)];
+	if (p->kind == TEXT) s = p->text; else if (p->kind == KIND) s = p->chars;
+	if (!s || !*s) return NULL;
+	if (p->kind == TEXT && !rnd(3)) return s;
+	if (p->kind == TEXT && rnd(2)) return s + rnd(strlen(s));
+	from = s + rnd(strlen(s));
+	for (i = 0; i < sizeof(letters) / sizeof(*letters); i++) if (letters[i][0] == *from) return letters[i];
+	return NULL;
+}
+
+static void insert(Part *p, int at, Part *one) { if (p->kids < 8) { memmove(p->kid + at + 1, p->kid + at, (p->kids - at) * sizeof(one)); p->kid[at] = one; p->kids++; } }
+
+static Part *look_around(Part *p)
+{
+	int sort = rnd(8), i;
+	if (sort < 4) insert(p, p->kids, look(0));
+	if (sort > 2 && sort < 6) insert(p, 0, look(rnd(4) != 0));
+	if (sort > 5) insert(p, rnd(p->kids + 1), look(!rnd(4)));
+	if (!rnd(6)) {   /* `((?!fix).)*` */
+		Part *g = part(GROUP, rnd(2) ? "(" : "(?:"), *q = part(ROW, "");
+		g->kid[g->kids++] = q; q->kid[q->kids++] = look(0); q->kid[q->kids++] = kind(0, 1);
+		repeat(g, 1, 6);
+		insert(p, rnd(p->kids + 1), g);
+	}
+	for (i = 0; i < p->kids; i++) if (p->kid[i]->kind == LOOK && rnd(2)) {
+		const char *s = echo(p->kid[rnd(p->kids)]);
+		if (s && !((unsigned char)*s & 0x80)) { p->kid[i]->kids = 1; p->kid[i]->kid[0] = part(TEXT, s); }
+	}
+	return p;
+}
+
 /* `(fixes|fix).*\d`, `-?\d+0`, `s?he\w{2}`, `\w+: [a-z]+e` and their like. */
 static Part *skeleton(void)
 {
@@ -282,10 +351,11 @@ static Part *row(int depth, int most)
 {
 	Part *p;
 	int n = 1 + rnd(most), i;
-	if (depth == 0 && rnd(2)) return skeleton();
+	if (depth == 0 && rnd(2)) return around ? look_around(skeleton()) : skeleton();
 	p = part(ROW, "");
 	if (n > 4) n = 4;
 	for (i = 0; i < n; i++) p->kid[p->kids++] = piece(depth);
+	if (around && (depth == 0 || !rnd(9))) look_around(p);
 	return p;
 }
 
@@ -294,8 +364,8 @@ static void spell(const Part *p)
 	int i;
 	if (p->kind == TEXT) for (i = 0; p->text[i]; i++) { char c[2] = { p->text[i], 0 }; if (strchr("().+*?[", *c)) add("\\"); add(c); }
 	else if (p->kind != ROW) add(p->text);
-	for (i = 0; i < p->kids; i++) { if (i && p->kind == GROUP) add("|"); spell(p->kid[i]); }
-	if (p->kind == GROUP) add(")");
+	for (i = 0; i < p->kids; i++) { if (i && p->kind != ROW) add("|"); spell(p->kid[i]); }
+	if (p->kind == GROUP || p->kind == LOOK) add(")");
 	add(p->times);
 }
 
@@ -306,12 +376,12 @@ static void sample(const Part *p)
 	while (n-- > 0) {
 		if (p->kind == TEXT) add(p->text);
 		else if (p->kind == KIND) { char c[2] = { p->chars[rnd(strlen(p->chars))], 0 }; add(c); }
-		else if (p->kind == GROUP) sample(p->kid[rnd(p->kids)]);
+		else if (p->kind == GROUP || (p->kind == LOOK && rnd(2))) sample(p->kid[rnd(p->kids)]);
 		else if (p->kind == ROW) for (i = 0; i < p->kids; i++) sample(p->kid[i]);
 	}
 }
 
-static void everyday(uint64_t seed, long patterns)
+static void everyday(uint64_t seed, long patterns, int all_around)
 {
 	state = seed * 0x9e3779b97f4a7c15u + 1;
 	while (patterns--) {
@@ -322,6 +392,7 @@ static void everyday(uint64_t seed, long patterns)
 		int rows = rnd(8) ? 1 : 2 + rnd(2);
 		used = 0;
 		len = 0;
+		around = all_around || !rnd(4);
 		for (k = 0; k < rows; k++) { if (k) add("|"); if (!rnd(6)) add("^"); all[k] = row(0, 5); spell(all[k]); if (!rnd(8)) add("$"); }
 		if (memchr(out, 0xc3, len)) flag = 0;
 		n = len;
@@ -340,6 +411,8 @@ static void everyday(uint64_t seed, long patterns)
 				else { memmove(out + at + many, out + at, len - at); len += many; }
 			}
 			if (!rnd(4)) { if (rnd(2)) add(ONE(between)); add(ONE(words)); }
+			/* Many times over, that may be too much for the library. */
+			if (around && !rnd(200)) { size_t one = len, most = rnd(rnd(3) ? 400 : 3000); while (one && len + one < most) { memcpy(out + len, out, one); len += one; } }
 			/* A half of a letter says nothing about these. */
 			for (from = 0; from < len; from++) if ((unsigned char)out[from] >= 0x80 && rnd(8)) out[from] = 'e';
 			if (!rnd(40)) add("é");
@@ -431,28 +504,40 @@ static int check(const char *cases, const char *answers)
 {
 	FILE *f = fopen(cases, "rb"), *g = fopen(answers, "rb");
 	uint8_t flag, count;
-	long patterns = 0, refused = 0, lines = 0, sure = 0, needless = 0, wrong = 0, yes = 0, gave_up = 0;
+	long patterns = 0, refused = 0, lines = 0, sure = 0, needless = 0, wrong = 0, yes = 0, gave_up = 0, looking = 0, looked = 0, found = 0;
 	data = pcre2_match_data_create(200, NULL);
 	while (get(f, &flag, 1)) {
 		char pattern[65536], word[64];
 		uint16_t n;
-		int good, ours;
+		int good, ours, looks;
 		get(f, &n, 2); get(f, pattern, n); get(f, &count, 1);
+		pattern[n] = 0;
+		looks = strstr(pattern, "(?=") || strstr(pattern, "(?!") || strstr(pattern, "(?<=") || strstr(pattern, "(?<!");
 		good = compile(pattern, n, flag);
 		patterns++;
 		if (fscanf(g, "%63s", word) != 1) { printf("the answers end too soon\n"); return 1; }
 		ours = *word == 'P';
 		if (!ours) refused++;
+		else looking += looks;
 		if (ours && !good) { wrong++; printf("no pattern: "); show(pattern, n); printf(" %d\n", flag); }
 		while (count--) {
 			uint32_t m, from;
 			char *text;
-			int k, part;
-			Answer theirs[3][3][ENDS];
+			int k, part, asks = m < 16;
+			Answer theirs[3][3][ENDS], mine[3][3];
 			get(f, &m, 4); get(f, &from, 4);
 			text = malloc(m + 1);
 			get(f, text, m);
 			if (!ours) { free(text); continue; }
+			for (k = 0; k < 9; k++) {
+				Answer *a = &mine[k / 3][k % 3];
+				if (fscanf(g, "%63s", word) != 1) { printf("the answers end too soon\n"); return 1; }
+				a->yes = *word == '?' ? 2 : *word == '1'; a->from = a->to = 0;
+				if (a->yes == 1 && k % 3 && fscanf(g, "%ld %ld", &a->from, &a->to) != 2) return 1;
+				if (a->yes != 2) asks = 1;
+			}
+			/* What is too much for us may be far too much for the library, and takes it seconds. */
+			if (!asks) { lines += 9; free(text); continue; }
 			if (good) for (k = 0; k < READINGS * ENDS; k++) {
 				Answer unused;
 				theirs[1][k / ENDS][k % ENDS] = ask(codes[k / ENDS][k % ENDS], text, m, 0, 0, k >= ENDS, &theirs[0][k / ENDS][k % ENDS]);
@@ -460,11 +545,8 @@ static int check(const char *cases, const char *answers)
 			}
 			/* For bytes alone, UTF-8 alone, and for both: whether there is a match, where it is, and where the next one is. */
 			for (k = 0; k < 3; k++) for (part = 0; part < 3; part++) {
-				Answer a = { 0, 0, 0 };
-				int r, e, all = 1, first = k == 1, last = k == 0 ? 1 : READINGS, unsure = 0;
-				if (fscanf(g, "%63s", word) != 1) { printf("the answers end too soon\n"); return 1; }
-				if (*word == '?') unsure = 1;
-				else if (*word == '1') { a.yes = 1; if (part && fscanf(g, "%ld %ld", &a.from, &a.to) != 2) return 1; }
+				Answer a = mine[k][part];
+				int r, e, all = 1, first = k == 1, last = k == 0 ? 1 : READINGS, unsure = a.yes == 2;
 				if (!good) continue;
 				for (r = first; r < last; r++) for (e = 0; e < ENDS; e++) {
 					Answer b = theirs[part][r][e];
@@ -478,13 +560,15 @@ static int check(const char *cases, const char *answers)
 					}
 				}
 				lines++;
+				if (!unsure && looks) { looked++; found += a.yes; }
 				if (!unsure) { sure++; yes += a.yes; } else if (all) needless++;
 				if (unsure && all && part < 2 && getenv("SHOW") && !rnd(100)) { printf("needless %d %d: ", k, part); show(pattern, n); printf(" %s on '", flag ? "-i" : ""); show(text, m > 300 ? 300 : m); printf("' (%u)\n", m); }
 			}
 			free(text);
 		}
 	}
-	printf("%ld patterns, %ld refused, %ld answers, %ld sure, %ld of them yes, %ld unsure for nothing, the library gave up %ld times, %ld wrong\n", patterns, refused, lines, sure, yes, needless, gave_up, wrong);
+	printf("%ld patterns, %ld refused, %ld answers, %ld sure, %ld of them yes, %ld unsure for nothing, the library gave up %ld times; %ld that look around, %ld sure, %ld of them yes; %ld wrong\n",
+		patterns, refused, lines, sure, yes, needless, gave_up, looking, looked, found, wrong);
 	return wrong != 0;
 }
 
@@ -539,11 +623,12 @@ static int kinds(const char *answers)
 int main(int argc, char **argv)
 {
 	if (argc == 4 && !strcmp(argv[1], "gen")) { generate(strtoull(argv[2], NULL, 10), atol(argv[3])); return 0; }
-	if (argc == 4 && !strcmp(argv[1], "everyday")) { everyday(strtoull(argv[2], NULL, 10), atol(argv[3])); return 0; }
+	if (argc == 4 && !strcmp(argv[1], "everyday")) { everyday(strtoull(argv[2], NULL, 10), atol(argv[3]), 0); return 0; }
+	if (argc == 4 && !strcmp(argv[1], "around")) { everyday(strtoull(argv[2], NULL, 10), atol(argv[3]), 1); return 0; }
 	state = 1;
 	if (argc == 4 && !strcmp(argv[1], "check")) return check(argv[2], argv[3]);
 	if (argc == 3 && !strcmp(argv[1], "faults")) return faults(argv[2]);
 	if (argc == 3 && !strcmp(argv[1], "kinds")) return kinds(argv[2]);
-	fprintf(stderr, "driver gen SEED PATTERNS | everyday SEED PATTERNS | check CASES ANSWERS | faults PROBES | kinds ANSWERS\n");
+	fprintf(stderr, "driver gen SEED PATTERNS | everyday SEED PATTERNS | around SEED PATTERNS | check CASES ANSWERS | faults PROBES | kinds ANSWERS\n");
 	return 2;
 }

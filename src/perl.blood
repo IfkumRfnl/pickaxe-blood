@@ -39,13 +39,17 @@ pub struct PerlPattern {
     /// A line without one of these needs only `plain`.
     priv odd: std.bytes.ByteSet
     priv plain: PerlProgram
+    /// For a pattern that looks around: the ways that the library has to go through it, as it tries each thing that it looks for on its own.
+    priv tries: Option<PerlProgram>
     /// Up to this length no line can be too much for the library.
     priv safe: u64
     /// For a pattern without repeated groups: in how many ways it can be gone through when each repetition has one length. And how many
-    /// repetitions stay within a word, and how many may run on through the line.
+    /// repetitions there are on one of these that stay within a word, and how many that may run on through the line.
     priv routes: u64
     priv words: u64
     priv runs: u64
+    /// It begins where the line does.
+    priv at_front: bool
     /// What a repeated group leaves behind for each byte, and the pattern itself.
     priv rate: u64
     priv base: u64
@@ -55,7 +59,7 @@ pub struct PerlPattern {
 /// The tables of `plain`, and the other ways to read the pattern as soon as a line needs them, by their number.
 pub struct PerlScratch { priv plain: RegexScratch, priv others: Vec<PerlOther> }
 
-priv struct PerlOther { number: u64, program: Option<PerlProgram>, tables: RegexScratch }
+priv struct PerlOther { number: u64, program: Option<PerlProgram>, tries: Option<PerlProgram>, tables: RegexScratch }
 
 /// Reads the pattern in one way.
 priv fn perl_read(text: [u8], fold: bool, reading: PerlReading, returns: bool, mut whole_fold: bool) -> (PerlParser, u32) fails { RegexError } {
@@ -70,26 +74,28 @@ priv fn perl_read(text: [u8], fold: bool, reading: PerlReading, returns: bool, m
 pub fn PerlPattern.new(text: [u8], fold: bool, readings: PerlReadings, cells: u64) -> PerlPattern fails { RegexError } {
     let whole_fold = false
     let (x, root) = perl_read(text, fold, .Bytes, false, mut whole_fold)?
-    let plain = perl_program(x, root, whole_fold)?
+    let plain = perl_program(x, root, whole_fold, false)?
     plain.re.most_cells = cells
+    let looks = x.p.tree.any({ t => t.kind == .Look })
+    let tries: Option<PerlProgram> = if looks { .Some(perl_program(x, root, whole_fold, true)?) } else { .None }
     let wide = std.bytes.find_non_ascii(text, 0, text.len()) < text.len()
     let odd = std.bytes.ByteSet.range(128, 255)
     if x.lines { odd = odd.union(std.bytes.ByteSet.range(11, 13)) }
     let (rate, base) = perl_room(x.p.tree, root)
-    let out = PerlPattern { text: text.to_vec(), fold, whole_fold, readings, wide, lines: x.lines, kelvin: x.kelvin, near_end: x.near_end, slips: x.slips, risks: x.course.risks, faults: ALL_FAULTS, odd, plain: move plain, safe: 0, routes: 0, words: 0, runs: 0, rate, base, cells }
+    let out = PerlPattern { text: text.to_vec(), fold, whole_fold, readings, wide, lines: x.lines, kelvin: x.kelvin, near_end: x.near_end, slips: x.slips, risks: x.course.risks, faults: ALL_FAULTS, odd, plain: move plain, tries: move tries, safe: 0, routes: 0, words: 0, runs: 0, at_front: false, rate, base, cells }
     if base > PERL_ROOM { rx_refuse("a pattern that expands too much")? }
-    if rate > 0 { out.safe = std.num.min(out.plain.longest_safe(), (PERL_ROOM - base) / rate) } else { out.find_routes() }
+    if rate > 0 { out.safe = std.num.min(out.tried().longest_safe(), (PERL_ROOM - base) / rate) } else { out.find_routes() }
     // In all ways or not at all.
-    if wide && readings.utf8 { for reading in [PerlReading.Characters, .Slips, .Letters] { let _ = out.program(reading, false)? } }
+    if wide && readings.utf8 { for reading in [PerlReading.Characters, .Slips, .Letters] { let _ = out.program(reading, false, false)? } }
     out
 }
 
 pub fn PerlPattern.scratch(p: PerlPattern) -> PerlScratch { PerlScratch { plain: p.plain.re.scratch(), others: [] } }
 
-priv fn PerlPattern.program(p: PerlPattern, reading: PerlReading, returns: bool) -> PerlProgram fails { RegexError } {
+priv fn PerlPattern.program(p: PerlPattern, reading: PerlReading, returns: bool, tries: bool) -> PerlProgram fails { RegexError } {
     let whole_fold = false
     let (x, root) = perl_read(p.text, p.fold, reading, returns, mut whole_fold)?
-    let out = perl_program(x, root, whole_fold)?
+    let out = perl_program(x, root, whole_fold, tries)?
     out.re.most_cells = p.cells
     out
 }
@@ -99,10 +105,10 @@ priv fn perl_room(tree: Vec<RxTree>, root: u32) -> (u64, u64) {
     let (rate, base) = (0u64, 0u64)
     for id in rx_postorder(tree, root) {
         let t = tree[id.to_u64()]
-        if t.kind == .Group || t.kind == .Alt || t.kind == .Star { base += 32 }
+        if t.kind == .Group || t.kind == .Alt || t.kind == .Star || t.kind == .Look { base += 32 }
         if t.kind != .Star || tree[t.left.to_u64()].kind == .Set { continue }
         let parts: u64 = 2
-        for k in rx_postorder(tree, t.left) { let one = tree[k.to_u64()]; if one.kind == .Group || one.kind == .Star || one.kind == .Alt && (one.left == RX_NONE || one.right == RX_NONE) { parts += 1 } }
+        for k in rx_postorder(tree, t.left) { let one = tree[k.to_u64()]; if one.kind == .Group || one.kind == .Star || one.kind == .Alt && (one.left == RX_NONE || one.right == RX_NONE) { parts += 1 } else if one.kind == .Look { parts += 2 } }
         rate += (parts * 16 + perl_least(tree, t.left) - 1) / perl_least(tree, t.left)
     }
     (rate, base)
@@ -120,19 +126,54 @@ priv fn perl_least(tree: Vec<RxTree>, root: u32) -> u64 {
     std.num.max(found.pop() ?? 1, 1)
 }
 
+/// Whether it looks around. Then it is known whether there is a match, but not where: what it looks for is a part of it here.
+pub fn PerlPattern.looks_around(p: PerlPattern) -> bool { p.tries is .Some(_) }
+
+/// The program that says in how many ways the library goes through the pattern.
+priv fn PerlPattern.tried(p: PerlPattern) -> view PerlProgram { if p.tries is .Some(m) { m } else { p.plain } }
+
 /// Counts the ways through a pattern whose only loops are single characters that repeat.
 priv fn PerlPattern.find_routes(mut p: PerlPattern) {
-    let now: Vec<u64> = Vec.filled(p.plain.re.nodes.len(), 0)
+    let (routes, words, runs) = p.tried().routes()
+    p.routes = routes
+    p.words = words
+    p.runs = runs
+    let m = p.tried()
+    p.at_front = !m.re.closure.view_of()[m.re.start_from..m.re.start_to].any({ id => m.re.nodes[id.to_u64()].constraint & (RX_PREV_NEWLINE | RX_PREV_BEGBUF) == 0 })
+    while p.safe < PERL_LINE && p.most_steps(p.safe + 1, p.safe + 1, p.safe + 1) <= PERL_STEPS { p.safe += 1 }
+}
+
+/// In how many ways it can be gone through when each repetition has one length. And how many repetitions there are at most on one of these that
+/// stay within a word, and how many that do not.
+priv fn PerlProgram.routes(p: PerlProgram) -> (u64, u64, u64) {
+    let now: Vec<u64> = Vec.filled(p.re.nodes.len(), 0)
     let next = now.clone()
+    let routes: u64 = 0
     let begin = true
     // No way is longer than there are nodes.
-    for _ in 0..now.len() { if !p.plain.step(mut now, mut next, mut p.routes, begin, true, .None) { break }; begin = false }
-    for k in 0..p.plain.re.nodes.len() {
-        let node = p.plain.re.nodes[k]
-        if node.end || !p.plain.repeats(k) { continue }
-        if rx_bit(node.accepts, ' ') { p.runs += 1 } else { p.words += 1 }
+    for _ in 0..now.len() { if !p.step(mut now, mut next, mut routes, begin, true, .None) { break }; begin = false }
+    (routes, p.most_repeats(false), p.most_repeats(true))
+}
+
+/// The most repetitions on one way through: those that can go on behind a space, or the others.
+priv fn PerlProgram.most_repeats(p: PerlProgram, spaces: bool) -> u64 {
+    let most: Vec<u64> = Vec.filled(p.re.nodes.len(), 0)
+    // What comes next mostly has a higher number.
+    for _ in 0..most.len() {
+        let same = true
+        for back in 0..most.len() {
+            let k = most.len() - 1 - back
+            let node = p.re.nodes[k]
+            let n: u64 = 0
+            for i in node.from..node.to { if p.re.closure[i].to_u64() != k { n = std.num.max(n, most[p.re.closure[i].to_u64()]) } }
+            if !node.end && p.repeats(k) && rx_bit(node.accepts, ' ') == spaces { n += 1 }
+            if n != most[k] { most[k] = n; same = false }
+        }
+        if same { break }
     }
-    while p.safe < PERL_LINE && p.most_steps(p.safe + 1, p.safe + 1) <= PERL_STEPS { p.safe += 1 }
+    let out: u64 = 0
+    for i in p.re.start_from..p.re.start_to { out = std.num.max(out, most[p.re.closure[i].to_u64()]) }
+    out
 }
 
 /// Whether this node comes after itself.
@@ -141,13 +182,16 @@ priv fn PerlProgram.repeats(p: PerlProgram, k: u64) -> bool {
     false
 }
 
-/// What a line of this length may cost at most, without a repeated group, when no word in it is longer than `word`.
+/// What a line of this length may cost at most, without a repeated group, when no word in it is longer than `word` and a match may begin in so
+/// many places.
 @inline
-priv fn PerlPattern.most_steps(p: PerlPattern, len: u64, word: u64) -> u64 {
-    let n = std.num.min(p.routes, PERL_STEPS + 1) * std.num.min(len, PERL_STEPS + 1)
+priv fn PerlPattern.most_steps(p: PerlPattern, len: u64, word: u64, begins: u64) -> u64 {
+    let routes = std.num.min(p.routes, PERL_STEPS + 1)
+    let n = routes * std.num.min(begins, PERL_STEPS + 1)
     for _ in 0..p.words { n = std.num.min(n, PERL_STEPS + 1) * std.num.min(word + 1, PERL_STEPS + 1) }
     for _ in 0..p.runs { n = std.num.min(n, PERL_STEPS + 1) * std.num.min(len + 1, PERL_STEPS + 1) }
-    n
+    // And to see that it does not begin in the others.
+    n + routes * std.num.min(len - std.num.min(begins, len), PERL_STEPS + 1)
 }
 
 /// How many bytes a line may have for the library to get through it, whatever they are, when groups are repeated.
@@ -199,7 +243,8 @@ priv fn longest_word(line: [u8]) -> u64 {
 
 /// Whether the library certainly gets through this line.
 priv fn PerlPattern.is_done(p: PerlPattern, program: PerlProgram, line: [u8]) -> bool {
-    if p.rate == 0 && p.most_steps(line.len(), if p.words > 0 { longest_word(line) } else { 0 }) <= PERL_STEPS { return true }
+    let begins = if p.at_front && !p.is_odd(line) { 1 } else { line.len() }
+    if p.rate == 0 && p.most_steps(line.len(), if p.words > 0 { longest_word(line) } else { 0 }, begins) <= PERL_STEPS { return true }
     if line.len() * p.rate + p.base > PERL_ROOM { return false }
     let now: Vec<u64> = Vec.filled(program.re.nodes.len(), 0)
     let next = now.clone()
@@ -228,13 +273,14 @@ priv fn PerlPattern.is_odd(p: PerlPattern, line: [u8]) -> bool { p.wide || p.odd
 /// Whether the library certainly gets through this line. At one that is too much for it git stops, and some versions do so at one that is
 /// no UTF-8, whatever the lines before it say.
 pub fn PerlPattern.gets_through(p: PerlPattern, mut x: PerlScratch, line: [u8]) -> bool {
-    if !p.is_odd(line) { return line.len() <= p.safe || p.is_done(p.plain, line) }
+    if !p.is_odd(line) { return line.len() <= p.safe || p.is_done(p.tried(), line) }
     let .Some(ways) = p.ways(line) else { return false }
     if line.len() <= p.safe { return true }
     for way in ways {
         let i = p.other(mut x, way)
+        if p.looks_around() && x.others[i].tries is .None { x.others[i].tries = (try p.program(perl_reading(way), way % 2 == 1, true)).ok() }
         let .Some(m) = x.others[i].program else { return false }
-        if !p.is_done(m, line) { return false }
+        if !(if x.others[i].tries is .Some(t) { p.is_done(t, line) } else { p.is_done(m, line) }) { return false }
     }
     true
 }
@@ -284,11 +330,11 @@ priv fn perl_reading(number: u64) -> PerlReading { match number / 2 { 0 => .Byte
 /// Makes sure that the program for this way is there; answers where.
 priv fn PerlPattern.other(p: PerlPattern, mut x: PerlScratch, number: u64) -> u64 {
     if x.others.find_index({ o => o.number == number }) is .Some(i) { return i }
-    let made = (try p.program(perl_reading(number), number % 2 == 1)).ok()
+    let made = (try p.program(perl_reading(number), number % 2 == 1, false)).ok()
     // Behind the last carriage return of a line a `^` would be at the end, where there is none.
     if number % 2 == 1 { if made is .Some(m) { if m.re.nodes.any({ n => n.end && n.constraint & RX_PREV_NEWLINE != 0 }) { made = .None } } }
     let tables = if made is .Some(m) { m.re.scratch() } else { p.plain.re.scratch() }
-    x.others.push(PerlOther { number, program: move made, tables: move tables })
+    x.others.push(PerlOther { number, program: move made, tries: .None, tables: move tables })
     x.others.len() - 1
 }
 
@@ -309,12 +355,13 @@ priv fn PerlPattern.settle(p: PerlPattern, mut x: PerlScratch, line: [u8]) -> Re
 /// The first match in `line[from..]`, taken as a text of its own. `goes_on`: something stands in front of it, so `^` is not here.
 pub fn PerlPattern.find(p: PerlPattern, line: [u8], from: u64, goes_on: bool) -> RegexMatch {
     let unsure = RegexMatch { verdict: .Unsure, start: from, end: from }
+    if p.looks_around() { return unsure }
     let rest = line[from..]
     let .Some(ways) = p.ways(rest) else { return unsure }
     let found = unsure
     for k in 0..ways.len() {
         let one = if ways[k] == 0 { p.find_in(p.plain, rest, goes_on) } else {
-            let program = p.program(perl_reading(ways[k]), ways[k] % 2 == 1) catch { RegexError.Unsupported { .. } => return unsure }
+            let program = p.program(perl_reading(ways[k]), ways[k] % 2 == 1, false) catch { RegexError.Unsupported { .. } => return unsure }
             // An empty match behind the last carriage return is where no `^` is.
             if ways[k] % 2 == 1 && program.re.facts.can_match_empty { return unsure }
             p.find_in(program, rest, goes_on)

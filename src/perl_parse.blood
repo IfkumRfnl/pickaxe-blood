@@ -1,8 +1,9 @@
 /// The syntax of Perl, as PCRE2 reads it for `git log -P`: `--grep`, `--author` and `--committer` look for a pattern in one line at a time,
 /// and what ends a line is not in it. The tree is made of the same parts as that of regex_parse.blood.
 ///
-/// Only what every version of the library reads in the same way is done here, and nothing that a table of states cannot follow. What looks
-/// around, goes back to a group or cuts off ways that were open is for git: `(?=`, `(?<name>`, `\1`, `\K`, `(*SKIP)`, `\p{L}`, `x*+x`.
+/// Only what every version of the library reads in the same way is done here, and nothing that a table of states cannot follow. What goes back
+/// to a group or cuts off ways that were open is for git: `(?<name>`, `\1`, `\K`, `(*SKIP)`, `\p{L}`, `x*+x`. For `(?=` and its like see
+/// perl_around.blood.
 namespace pickaxe
 
 /// What a byte beyond ASCII is to the library. git asks for letters only since PCRE2 10.35, and only it knows which one it was built with.
@@ -57,6 +58,8 @@ struct PerlParser {
     borders: bool = false
     /// There is something that `PerlReading.Slips` is about.
     slips: bool = false
+    /// This is a part of something that looks around.
+    inside: bool = false
     /// Where machine code may lose a match, see perl_faults.blood.
     course: PerlCourse
 }
@@ -78,18 +81,21 @@ pub fn PerlParser.whole(mut x: PerlParser) -> u32 fails { RegexError } {
 
 /// The byte ahead, or 0 at the end. A pattern has no NUL.
 @inline
-priv fn PerlParser.ahead(x: PerlParser, by: u64) -> u8 { if x.p.at + by < x.p.text.len() { x.p.text[x.p.at + by] } else { 0 } }
+fn PerlParser.ahead(x: PerlParser, by: u64) -> u8 { if x.p.at + by < x.p.text.len() { x.p.text[x.p.at + by] } else { 0 } }
 
 priv fn PerlParser.alternatives(mut x: PerlParser, nest: u64) -> u32 fails { RegexError } {
     if nest > RX_MAX_NEST { rx_refuse("deeply nested groups")? }
     let before = x.course
     let tree = x.branch(nest)?
+    let looked = x.course.looked
     while x.ahead(0) == '|' {
         x.p.at += 1
         x.course.choose(before)
         let other = x.branch(nest)?
+        looked = looked || x.course.looked
         tree = rx_node(mut x.p, .Alt, tree, other, 0)?
     }
+    x.course.looked = looked
     tree
 }
 
@@ -108,6 +114,8 @@ priv fn PerlParser.item(mut x: PerlParser, nest: u64) -> u32 fails { RegexError 
     let tree = RX_NONE
     // git says what it thinks of a repeated anchor.
     let repeats = true
+    // It may say nothing about where a match begins.
+    let begins = true
     let before = x.course
     if c == '(' {
         x.p.at += 1
@@ -115,13 +123,16 @@ priv fn PerlParser.item(mut x: PerlParser, nest: u64) -> u32 fails { RegexError 
         // Flags count up to the end of the group, in its other alternatives as well.
         let (fold, dots) = (x.fold, x.dots)
         before = x.course
-        if x.ahead(0) == '?' { if !x.flags()? { x.p.at += 1; return RX_NONE } }
+        let look = x.looks()
+        if look is .Some(_) { if x.inside { rx_refuse("something that looks around inside another")? }; x.inside = true }
+        else if x.ahead(0) == '?' { if !x.flags()? { x.p.at += 1; return RX_NONE } }
         let body = x.alternatives(nest + 1)?
         if x.ahead(0) != ')' { rx_refuse("an unmatched (")? }
         x.p.at += 1
         x.fold = fold
         x.dots = dots
-        tree = rx_node(mut x.p, .Group, body, RX_NONE, 0)?
+        if look is .Some(kind) { x.inside = false; repeats = false; begins = false; x.course.look(before, kind == 0); tree = x.look(kind, body)? }
+        else { tree = rx_node(mut x.p, .Group, body, RX_NONE, 0)? }
     } else if c == '[' { x.p.at += 1; tree = x.bracket()? }
     else if c == '.' { x.p.at += 1; tree = x.dot()? }
     else if c == '^' || c == '$' {
@@ -131,11 +142,12 @@ priv fn PerlParser.item(mut x: PerlParser, nest: u64) -> u32 fails { RegexError 
         tree = rx_node(mut x.p, .Anchor, RX_NONE, RX_NONE, if c == '^' { RX_PREV_NEWLINE } else { RX_NEXT_NEWLINE })?
     }
     else if c == '*' || c == '+' || c == '?' { rx_refuse("a repetition of nothing")? }
-    else if c == '\\' { tree = x.escape(mut repeats)? }
+    else if c == '\\' { begins = x.ahead(1) != 'b' && x.ahead(1) != 'B'; tree = x.escape(mut repeats)? }
     else {
         if c == '{' && x.may_repeat() { rx_refuse("a repetition of nothing")? }
         tree = x.character()?
     }
+    if begins { x.course.begun = true }
     x.times(tree, repeats, before)?
 }
 
@@ -150,7 +162,7 @@ priv fn PerlParser.flags(mut x: PerlParser) -> bool fails { RegexError } {
         else if c == 's' { x.dots = on }
         else if c == '-' && on { on = false }
         else if c == ')' { return false }
-        else { rx_refuse("a group that looks around or has a name")? }
+        else { rx_refuse("a group with a name, or one that cuts off ways")? }
     }
     false
 }

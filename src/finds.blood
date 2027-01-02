@@ -23,7 +23,9 @@ pub fn Wish.finds(w: Wish) -> Option<Finds> {
         let text = std.bytes.of_str(p.1)
         if w.syntax == .Perl && text.any({ c => is_special(c) }) && !text.any({ c => c == '\n' }) && !(w.fold && follows_locale(text)) {
             // Nobody has looked into the locale yet, so this is for all of them.
-            m.patterns.push(MarkedPattern { field: p.0, pattern: try { PerlPattern.new(text, w.fold, PerlReadings { bytes: true, utf8: true }, 1 << 14)? } catch { RegexError.Unsupported { .. } => return .None } })
+            let pattern = try { PerlPattern.new(text, w.fold, PerlReadings { bytes: true, utf8: true }, 1 << 14)? } catch { RegexError.Unsupported { .. } => return .None }
+            if pattern.looks_around() { return .None }
+            m.patterns.push(MarkedPattern { field: p.0, pattern: move pattern })
             continue
         }
         if text.any({ c => c >= 128 || c == '\n' || (is_special(c) && w.syntax != .Fixed) }) { return .None }
