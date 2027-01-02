@@ -99,7 +99,7 @@ def work(job):
                     env["PICKAXE_WAY"] = way
                 if way != "index" and rng.random() < .5:
                     env["PICKAXE_NO_INDEX"] = "1"
-                for k in ("PICKAXE_FIRST", "PICKAXE_STAGE", "PICKAXE_LOOK"):
+                for k in ("PICKAXE_BATCH", "PICKAXE_STAGE", "PICKAXE_LOOK", "PICKAXE_LISTED"):
                     if rng.random() < .3:
                         env[k] = str(rng.choice([1, 4, 100]))
                 want = git("log", *args)

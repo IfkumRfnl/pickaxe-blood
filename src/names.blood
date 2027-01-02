@@ -134,6 +134,8 @@ priv fn Reader.back_from(mut r: Reader, st: Store, graph: [GraphLayer], from: Ve
         if links.len() < (nth + 1) * 20 { return .None }
         oid = links[nth * 20..(nth + 1) * 20].to_vec()
     }
+    // An object that somebody names and that is no commit is passed over, but a parent that is none is damage, and git has something to say about it.
+    if steps > 0 { let (end, kind) = peel_tags(mut r, st, oid)?; r.tidy(); if kind != KIND_COMMIT || !std.bytes.eq(end, oid) { fail Handoff { why: "a parent is not a commit" } } }
     .Some(own_oid(oid))
 }
 

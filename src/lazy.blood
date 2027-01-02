@@ -20,9 +20,8 @@ const WAS_MERGE: u8 = 16
 @derive(Copy)
 pub struct Task { commit: u32, at: u32, first: u32, end: u32, quick: bool, whole: bool = false }
 
-/// A walk lists no more files than that of a commit, and notes `MANY` in place of a list. One may bring thousands, and most commits that a
-/// walk goes by are never looked at. `list_files` makes up for it.
-const LISTED_AHEAD: u64 = 64
+/// A walk lists no more files of a commit than `Sizes.listed`, and notes `MANY` in place of a list. One may bring thousands, and most commits
+/// that a walk goes by are never looked at. `list_files` makes up for it.
 const MANY: u32 = 0xFFFF_FFFF
 
 /// What one thread needs to compare trees, kept from one round to the next.
@@ -1286,7 +1285,7 @@ priv fn Scout.compare(mut x: Scout, st: Store, limits: PathSpec, t: Task, number
     if !t.quick {
         let first: Option<[u8]> = if t.end == 0 { .None } else { .Some(trees[at + 20..at + 40]) }
         let before = x.found.pairs.len()
-        match try diff_trees_within(mut x.reader, st, mut x.walker, first, .Some(mine), limits, if t.whole { std.u64.MAX } else { LISTED_AHEAD }, mut x.found) {
+        match try diff_trees_within(mut x.reader, st, mut x.walker, first, .Some(mine), limits, if t.whole { std.u64.MAX } else { st.sizes.listed }, mut x.found) {
             .Ok(all) => { if !all { n = MANY } },
             .Err(e) => { x.found.pairs.truncate(before); fail e },
         }
