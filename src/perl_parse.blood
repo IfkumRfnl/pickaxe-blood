@@ -2,8 +2,8 @@
 /// and what ends a line is not in it. The tree is made of the same parts as that of regex_parse.blood.
 ///
 /// Only what every version of the library reads in the same way is done here, and nothing that a table of states cannot follow. What goes back
-/// to a group or cuts off ways that were open is for git: `(?<name>`, `\1`, `\K`, `(*SKIP)`, `\p{L}`, `x*+x`. For `(?=` and its like see
-/// perl_around.blood.
+/// to a group or cuts off ways that were open is for git: `\1`, `(?>`, `(*SKIP)`, `x*+x`. So are `\K` and `\p{L}`. For `(?=` and its like see
+/// perl_around.blood, and for names, comments and numbers of characters perl_spell.blood.
 namespace pickaxe
 
 /// What a byte beyond ASCII is to the library. git asks for letters only since PCRE2 10.35, and only it knows which one it was built with.
@@ -46,9 +46,16 @@ struct PerlParser {
     reading: PerlReading
     /// Whether a carriage return ends a line as well, and whatever else may do so to Unicode. The library can be built that way.
     returns: bool
-    /// The flags `i` and `s` at this place.
+    /// The flags `i`, `s` and `x` at this place, and whether it is between `\Q` and `\E`.
     fold: bool
     dots: bool
+    spaced: bool = false
+    quoted: bool = false
+    /// The names of groups so far, and how many groups there are that have a number.
+    names: Vec<Vec<u8>>
+    groups: u32 = 0
+    /// There is a `(?|`, so some groups have the same number.
+    shared: bool = false
     /// There is a `^`, a `$`, a `\Z` or a `.`, so it matters what ends a line.
     lines: bool = false
     /// A `k` or an `s` in any case. In UTF-8 the sign for kelvin is the first and the long s the second.
@@ -67,13 +74,14 @@ struct PerlParser {
 priv fn perl_parser(text: [u8], fold: bool, reading: PerlReading, returns: bool) -> PerlParser fails { RegexError } {
     let p = rx_parser(text, false, reading != .Bytes)?
     if fold && std.bytes.find_non_ascii(text, 0, text.len()) < text.len() { rx_refuse("ignoring the case of non-ASCII text")? }
-    PerlParser { p: move p, reading, returns, fold, dots: false, course: PerlCourse {} }
+    PerlParser { p: move p, reading, returns, fold, dots: false, names: [], course: PerlCourse {} }
 }
 
 /// The whole pattern: its tree, followed by the end mark.
 pub fn PerlParser.whole(mut x: PerlParser) -> u32 fails { RegexError } {
     let tree = x.alternatives(0)?
     if x.p.at < x.p.text.len() { rx_refuse("an unmatched )")? }
+    if x.shared && !x.names.is_empty() { rx_refuse("names where groups share a number")? }
     if x.p.sets.len() > PERL_MOST_SETS { rx_refuse("a pattern that expands too much")? }
     let end = rx_node(mut x.p, .End, RX_NONE, RX_NONE, 0)?
     if tree == RX_NONE { end } else { rx_node(mut x.p, .Cat, tree, end, 0)? }
@@ -101,7 +109,7 @@ priv fn PerlParser.alternatives(mut x: PerlParser, nest: u64) -> u32 fails { Reg
 
 priv fn PerlParser.branch(mut x: PerlParser, nest: u64) -> u32 fails { RegexError } {
     let tree = RX_NONE
-    while x.p.at < x.p.text.len() && x.ahead(0) != '|' && x.ahead(0) != ')' {
+    while x.goes_on()? {
         let one = x.item(nest)?
         tree = if tree == RX_NONE { one } else if one == RX_NONE { tree } else { rx_node(mut x.p, .Cat, tree, one, 0)? }
     }
@@ -117,15 +125,24 @@ priv fn PerlParser.item(mut x: PerlParser, nest: u64) -> u32 fails { RegexError 
     // It may say nothing about where a match begins.
     let begins = true
     let before = x.course
+    let blank = c == '\\' && pretty_among(b"hHvV", x.ahead(1))
+    if x.quoted {
+        tree = x.character()?
+        x.course.begun = true
+        x.course.moved = true
+        return tree
+    }
     if c == '(' {
         x.p.at += 1
         if x.ahead(0) == '*' { rx_refuse("a verb of Perl")? }
         // Flags count up to the end of the group, in its other alternatives as well.
-        let (fold, dots) = (x.fold, x.dots)
+        let (fold, dots, spaced) = (x.fold, x.dots, x.spaced)
         before = x.course
         let look = x.looks()
         if look is .Some(_) { if x.inside { rx_refuse("something that looks around inside another")? }; x.inside = true }
-        else if x.ahead(0) == '?' { if !x.flags()? { x.p.at += 1; return RX_NONE } }
+        else if x.ahead(0) != '?' || x.name()? { x.groups += 1 }
+        else if x.ahead(1) == '|' { x.p.at += 2; x.shared = true }
+        else if !x.flags()? { x.p.at += 1; return RX_NONE }
         x.course.enter()
         let body = x.alternatives(nest + 1)?
         x.course.behind = before.behind
@@ -133,6 +150,7 @@ priv fn PerlParser.item(mut x: PerlParser, nest: u64) -> u32 fails { RegexError 
         x.p.at += 1
         x.fold = fold
         x.dots = dots
+        x.spaced = spaced
         if look is .Some(kind) { x.inside = false; repeats = false; begins = false; x.course.look(before, kind == 0); tree = x.look(kind, body)? }
         else { tree = rx_node(mut x.p, .Group, body, RX_NONE, 0)? }
     } else if c == '[' { x.p.at += 1; tree = x.bracket()? }
@@ -150,7 +168,10 @@ priv fn PerlParser.item(mut x: PerlParser, nest: u64) -> u32 fails { RegexError 
         tree = x.character()?
     }
     if begins { x.course.begun = true }
+    let counts = x.course.counts
     let out = x.times(tree, repeats, before)?
+    // In `(a|ab)\h{2}` 10.45 to 10.48 make the mistake `FAULT_COUNT` for bytes too, where nothing else shows it.
+    if blank && x.course.counts > counts { rx_refuse("a count of blanks")? }
     if repeats { x.course.moved = true }
     out
 }
@@ -164,15 +185,19 @@ priv fn PerlParser.flags(mut x: PerlParser) -> bool fails { RegexError } {
         if c == ':' { x.p.at += 1; return true }
         if c == 'i' { if on && std.bytes.find_non_ascii(x.p.text, 0, x.p.text.len()) < x.p.text.len() { rx_refuse("ignoring the case of non-ASCII text")? }; x.fold = on }
         else if c == 's' { x.dots = on }
+        // Blanks beyond ASCII are some only to Unicode.
+        else if c == 'x' && x.ahead(1) != 'x' && std.bytes.find_non_ascii(x.p.text, 0, x.p.text.len()) == x.p.text.len() { x.spaced = on }
+        // git says that itself. Without it a `^` would mean something else.
+        else if c == 'm' && on {}
         else if c == '-' && on { on = false }
         else if c == ')' { return false }
-        else { rx_refuse("a group with a name, or one that cuts off ways")? }
+        else { rx_refuse("a group that goes back to another, or cuts off ways")? }
     }
     false
 }
 
 /// Whether a `{` begins a repetition, or does in some versions: `{,3}` and `{ 2 }` are text up to 10.42.
-priv fn PerlParser.may_repeat(x: PerlParser) -> bool { let c = x.ahead(1); c >= '0' && c <= '9' || c == ',' || c == ' ' || c == '\t' }
+fn PerlParser.may_repeat(x: PerlParser) -> bool { let c = x.ahead(1); c >= '0' && c <= '9' || c == ',' || c == ' ' || c == '\t' }
 
 /// `before`: what there was in front of it.
 priv fn PerlParser.times(mut x: PerlParser, tree: u32, repeats: bool, before: PerlCourse) -> u32 fails { RegexError } {
@@ -256,7 +281,7 @@ priv fn perl_may_be_empty(tree: Vec<RxTree>, id: u32, depth: u64) -> bool fails 
 // Single characters.
 
 /// Finishes a set: with the other case of its letters, and turned round.
-priv fn PerlParser.add(mut x: PerlParser, move set: RxSet, negated: bool, cases: bool) -> u32 fails { RegexError } {
+fn PerlParser.add(mut x: PerlParser, move set: RxSet, negated: bool, cases: bool) -> u32 fails { RegexError } {
     if cases && x.fold {
         for n in 0..26 {
             let c = n.to_u8() + 'a'
@@ -275,20 +300,20 @@ priv fn PerlParser.add(mut x: PerlParser, move set: RxSet, negated: bool, cases:
 }
 
 priv fn PerlParser.character(mut x: PerlParser) -> u32 fails { RegexError } {
-    let set = rx_no_chars()
-    let c = x.ahead(0)
+    x.p.ch = x.ahead(0).to_u32()
     x.p.at += x.p.width()
-    if c >= 0x80 && x.reading != .Bytes { set.chars.push(x.p.ch) } else { rx_set_bit(mut set.bits, c) }
-    x.add(move set, false, true)?
+    x.single(x.p.ch)?
 }
 
-priv fn PerlParser.byte(mut x: PerlParser, c: u8) -> u32 fails { RegexError } {
+priv fn PerlParser.single(mut x: PerlParser, cp: u32) -> u32 fails { RegexError } {
     let set = rx_no_chars()
-    rx_set_bit(mut set.bits, c)
+    x.add_one(mut set, cp)
     x.add(move set, false, true)?
 }
 
-priv fn PerlParser.dot(mut x: PerlParser) -> u32 fails { RegexError } {
+fn PerlParser.add_one(x: PerlParser, mut set: RxSet, cp: u32) { if cp < 0x80 || x.reading == .Bytes { rx_set_bit(mut set.bits, cp.to_u8()) } else { set.chars.push(cp) } }
+
+fn PerlParser.dot(mut x: PerlParser) -> u32 fails { RegexError } {
     if !x.dots { x.lines = true }
     let set = rx_no_chars()
     if x.returns && !x.dots { for c in perl_ends(x.reading) { rx_set_bit(mut set.bits, c) } }
@@ -317,30 +342,26 @@ priv fn PerlParser.escape(mut x: PerlParser, mut repeats: bool) -> u32 fails { R
         if c < 'a' { x.slips = true; if x.reading == .Slips { set.classes = 0 } }
         return x.add(move set, false, false)?
     }
-    if c == 'b' || c == 'B' || c == 'A' || c == 'z' || c == 'Z' {
+    if c == 'h' || c == 'H' || c == 'v' || c == 'V' || c == 'N' { return x.kind_of_one(c)? }
+    if c == 'b' || c == 'B' || c == 'A' || c == 'G' || c == 'z' || c == 'Z' {
         x.p.at += 2
         repeats = false
         if c == 'b' || c == 'B' { return x.border(c == 'B')? }
-        if c == 'Z' { x.lines = true; x.near_end = true }
-        return rx_node(mut x.p, .Anchor, RX_NONE, RX_NONE, if c == 'A' { RX_PREV_BEGBUF } else { RX_NEXT_ENDBUF })?
+        if c == 'Z' { return x.near_end()? }
+        return rx_node(mut x.p, .Anchor, RX_NONE, RX_NONE, if c == 'A' || c == 'G' { RX_PREV_BEGBUF } else { RX_NEXT_ENDBUF })?
     }
     if c >= 0x80 { x.p.at += 1; return x.character()? }
-    let b = x.plain_escape()?
-    x.byte(b)?
+    let cp = x.plain_escape()?
+    x.single(cp)?
 }
 
-/// An escape that stands for one character of ASCII. Of the letters and digits only those that are known for certain.
-priv fn PerlParser.plain_escape(mut x: PerlParser) -> u8 fails { RegexError } {
+/// An escape that stands for one character. Of the letters and digits only those that are known for certain.
+priv fn PerlParser.plain_escape(mut x: PerlParser) -> u32 fails { RegexError } {
     let c = x.ahead(1)
     if c == 0 { rx_refuse("a trailing backslash")? }
     x.p.at += 2
-    if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') { return c }
-    if c == 'x' {
-        let n = pretty_hex_pair(x.p.text, x.p.at)
-        if n == 0 || n >= 128 { rx_refuse("the number of a character")? }
-        x.p.at += 2
-        return n.to_u8()
-    }
+    if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') { return c.to_u32() }
+    if c < 'A' || c == 'x' || c == 'o' || c == 'c' { x.p.at -= 1; return x.number_of_one()? }
     match c {
         't' => 9,
         'n' => 10,
@@ -412,11 +433,18 @@ priv fn PerlParser.bracket(mut x: PerlParser) -> u32 fails { RegexError } {
                 closed = true
                 continue
             }
+            if e == 'h' || e == 'v' {
+                classes += 1
+                x.p.at += 2
+                x.add_blanks(mut set, e)
+                closed = true
+                continue
+            }
         }
         closed = false
         let low = x.one()?
         if x.ahead(0) != '-' || x.ahead(1) == ']' {
-            if low < 0x80 || x.reading == .Bytes { rx_set_bit(mut set.bits, low.to_u8()) } else { set.chars.push(low) }
+            x.add_one(mut set, low)
             continue
         }
         x.p.at += 1
@@ -440,7 +468,7 @@ priv fn PerlParser.one(mut x: PerlParser) -> u32 fails { RegexError } {
         if x.ahead(1) >= 0x80 { x.p.at += 1 }
         // A backspace, and only in here.
         else if x.ahead(1) == 'b' { x.p.at += 2; return 8 }
-        else { let b = x.plain_escape()?; return b.to_u32() }
+        else { return x.plain_escape()? }
     }
     x.p.ch = x.ahead(0).to_u32()
     x.p.at += x.p.width()

@@ -89,7 +89,6 @@ priv fn perl_program(x: PerlParser, root: u32, whole_fold: bool, tries: bool) ->
     let chars: Vec<u32> = []
     for s in x.p.sets { for cp in s.chars { rx_insert(mut chars, cp) } }
     if chars.len() > 100 { rx_refuse("many different non-ASCII characters")? }
-    if x.reading == .Letters && x.p.uses != 0 { for cp in chars { if perl_kind(cp) >= PERL_MARK || x.p.uses & PERL_ASKS_MORE != 0 { rx_refuse("a character whose class is uncertain")? } } }
     let accepts = [perl_accepts(s, chars, x.reading) for s in x.p.sets]
     let b = PerlSteps { steps: [], kept: [], how: if tries { .Tries } else { .Usual }, accepts: accepts.clone(), all: perl_any(chars, x.reading) }
     let begin = b.lay(x.p, root, RX_NONE, true, 0)?
@@ -241,7 +240,12 @@ priv fn perl_columns(x: PerlParser, accepts: Vec<[u64; 4]>, mut re: Regex) {
             else if other == RX_UNSURE_SYMBOL { re.symbol_columns[kind] = re.symbol_columns[RX_UNSURE_SYMBOL] }
             else { rx_odd_column(mut re, kind, PERL_SIGN.to_u16(), other.to_u16()) }
         }
-        if x.reading == .Letters && x.p.uses & PERL_ASKS_MORE != 0 { for kind in PERL_LETTER..=PERL_ODD { re.symbol_columns[kind] = re.symbol_columns[RX_UNSURE_SYMBOL] } }
+        if x.reading == .Letters && x.p.uses != 0 {
+            let all = x.p.uses & PERL_ASKS_MORE != 0
+            if all { for kind in PERL_LETTER..=PERL_ODD { re.symbol_columns[kind] = re.symbol_columns[RX_UNSURE_SYMBOL] } }
+            // So are those of the pattern itself, like a blank of `\h`, if their class is not known.
+            for i in 0..re.chars.len() { if all || perl_kind(re.chars[i]) >= PERL_MARK { re.symbol_columns[RX_FIRST_CHAR + i] = re.symbol_columns[RX_UNSURE_SYMBOL] } }
+        }
     }
     re.columns = re.column_a.len() + 1
     for b in 0..256 { if b < 128 || !utf { re.byte_columns[b] = re.symbol_columns[b] } }

@@ -35,6 +35,10 @@ MAPS = [b"Anna Bee <anna@example.com> <ann@example.com>", b"<robert@example.com>
 PERL = [b"\\bfix\\b", b"fix.*the", b"^fix", b"fix$", b"(fix|bug)(es)?\\b", b"\\d+", b"#\\d{2}", b"\\[x\\]", b"a\\.b", b"^(feat|fix)(\\(.+\\))?!?:", b"\\bbug\\(ui\\)", b"(?i)wip", b"(?i:fi)x", b"fi(?-i)X", b"\\w+\\s\\w+$", b"^\\S+$", b"[[:upper:]]{3}", b"[^\\x00-\\x7f]",
         b"M.ll", b"M..ll", b"M\\wll", b"^.$", b"^\\s*$", b"fix.*?the", b"fix++ ", b"fix(?=es)", b"(?<!F)IX", b"(f)ix.*\\1", b"\\Kfix", b"[a", b"(fix", b"*x", b"fix\\", b"\\p{Lu}IX", b"f{2,1}", b"fix\\r", b"fix.$", b"\\Afix\\z", b"fix\\Z", b"\\t", b"k.m", b"fix|", b"^author", b"(a|b)*c$", b"(\\w+\\s?)*;$", b"\\x66ix",
         b"(?:a|ab)(?:c|bcd)", b"\\$5", b"(?s)fix.", b"[\\w.-]+@", b"the\\b.+\\bfix", b"^.", b"^\\w", b"(a|b)*", b"(a|b)*$", b"(\\w+ ?)+$", b"(?:ab)+;"]
+# The same in other words: names, comments, quotes, blanks that say nothing, and numbers of characters.
+SPELT = [b"(?<n>fix)\\w", b"(?P<n>fix)(?'m'es|ed)?\\b", b"(?<n>fix)|(?<n>bug)", b"fix(?#or not)es", b"(?#x)fix", b"\\Qbug(ui)\\E", b"\\Qa.b", b"\\Q$5\\E|\\E^fix", b"(?x) fix \\s the # and more", b"(?x) ^ fix $", b"(?x: f i x)\\ ", b"(?m)^fix", b"(?im)^FIX\\b", b"(?|fix|bug)es", b"(?|(a)|(b))c",
+        b"\\x{66}ix", b"\\x66\\x{69}x$", b"\\146ix", b"\\o{146}ix\\b", b"\\xfc", b"M[\\x{fc}]ll", b"[^\\xfc]ll", b"\\cI", b"fix\\x0d", b"^\\h+fix", b"fix\\h+\\w+", b"^\\H+$", b"fix\\v", b"^\\V*the", b"fix[\\h:]", b"^\\N\\N$", b"(?s)fix\\N", b"fix\\N*\\Z", b"fix\\Z", b"\\w+\\Z", b"^\\S+\\s?\\Z", b"\\Gfix", b"\\G\\W", b"(fixes|fix)(?#x).*\\w+", b"(?<a>added|add)\\N*[a-z]+",
+        b"(?x) fix +", b"fix(?#x", b"\\x{", b"\\x{100}", b"\\N{2}", b"(?<1>x)", b"(?<n>fi)x.*\\k<n>"]
 PERL_PEOPLE = [b"^((?!Ann).*)$", b"^(?!Ann|Bob)", b"Ann(?= Bee)", b"@example(?!\\.com)", b"(?<!\\w)ann@", b"(?<=<)[ab]", b"J(?!\\w)", b"(?<!b)ob", b"^Ann\\b", b"@example\\.(com|org)>$", b"(?i)ANN", b"\\w+@example", b"^[^<]+<", b"bot\\[bot\\]", b"J.rgen", b"J\\wrgen", b"^Bob|Kim", b"\\d+", b"Anna?\\s", b"k\\.m|isa", b"(?=Ann)", b"^<", b">.", b"(Ann|Bob", b"^.", b"^[^ ]+ ?"]
 # What people ask for and write: words and their forms, a few digits, something optional in front. In such patterns machine code of the
 # library has lost matches, and git with it.
@@ -174,6 +178,8 @@ def pattern(rng, people, perl=False):
         w = rng.choice(WORDS)
         if perl and rng.random() < 0.6:
             return rng.choice([everyday_pattern, looking_around])(rng)
+        if perl and rng.random() < 0.4:
+            return rng.choice(SPELT)
         if perl:
             return rng.choice(PERL + [b"\\b" + w + b"\\b", w + b"$", b"(?i)" + w, b"^" + w + b".*", w + b"\\s", w + b"|bug"])
         some = [w, w, w, w[:2], b"^" + w, w + b"$", b"^fix", b"fix.*the", b"fix\\|bug", b"fix|bug", b"fi\\+x", b"fi+x", b"\\bfix\\b", b"\\<fix", b"^$", b"", b"bug(ui)", b"a.b", b"a\\*b", b"[[:upper:]]IX", b"Ann Bee", b"^author", b"fix{1,2}", b"fix\\{1,2\\}", b"*x", b"\\(fix", b"(fix", b"[", b"x\ny", b"fix\nzz", b"the\nBob", b"\\d", b".", b"M.ll", b"M..ll", b"anna@example.com"]

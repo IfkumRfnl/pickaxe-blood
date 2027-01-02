@@ -320,8 +320,6 @@ priv fn PerlPattern.ways(p: PerlPattern, line: [u8]) -> Option<Vec<u64>> {
         for b in line { if b == 13 { carriage = true } else if b == 11 || b == 12 || b == 0x85 && p.readings.bytes { others = true } }
         returns = carriage || others
         if carriage && others || wide && p.readings.utf8 && (has_text(line, b"\xe2\x80\xa8") || has_text(line, b"\xe2\x80\xa9") || has_text(line, b"\xc2\x85")) { return .None }
-        // A `^` is not behind the last of them, and `\Z` is in front of it.
-        if returns && p.near_end { return .None }
     }
     let out: Vec<u64> = []
     for k in 0..4u64 {
@@ -371,6 +369,8 @@ pub fn PerlPattern.find(p: PerlPattern, line: [u8], from: u64, goes_on: bool) ->
     if p.looks_around() { return unsure }
     let rest = line[from..]
     let .Some(ways) = p.ways(rest) else { return unsure }
+    // A `\Z` is in front of the last carriage return, which is a part of the match here.
+    if p.near_end && ways.any({ w => w % 2 == 1 }) { return unsure }
     let found = unsure
     for k in 0..ways.len() {
         let one = if ways[k] == 0 { p.find_in(p.plain, rest, goes_on) } else {

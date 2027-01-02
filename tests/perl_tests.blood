@@ -55,10 +55,35 @@ test "perl: flags count up to the end of their group" {
 }
 
 test "perl: what is for git" {
-    for p in ["a(?<=b)", "(a(?<!b))+", "(?=(?=a))", "(?<=a+)b", "(?<=a(b|cd))e", "(?<=a?)b", "(?<!\\bx)a", "(?!a$)b", "(?!^a)", "(?=)", "(?!)", "(?=a)*", "(?!a)?", "(?=a)b++", "(?<n>a)(?=b)", "(a)\\1", "\\Ka", "(?<n>a)", "(*FAIL)", "\\p{L}", "\\R", "(?x) a", "(?>a)", "a*+a", "(ab)++", "a\\", "(a", "a)", "[a", "*a", "a**", "a{2}{3}", "^*", "\\b+"] { assert perl_refused(p) }
-    for p in ["\\1", "\\08", "\\i", "\\xe9", "\\x{41}", "[a-\\d]", "[\\d-a]", "[b-a]", "[[.a.]]", "[[:foo:]]", "[[:graph:]]", "[\\W[:digit:]]", "[[:alpha:][:digit:]]", "[:digit:]", "[::]", "[.a.]", "\u{2003}|[[:blank:]]", "\u{d6}[[:upper:]]", "a{,3}", "a{3,1}", "{2}", "(a*)*", "(\\b)*", "(|a)+", "a\\E"] { assert perl_refused(p) }
+    for p in ["a(?<=b)", "(a(?<!b))+", "(?=(?=a))", "(?<=a+)b", "(?<=a(b|cd))e", "(?<=a?)b", "(?<!\\bx)a", "(?!a$)b", "(?!^a)", "(?=)", "(?!)", "(?=a)*", "(?!a)?", "(?=a)b++", "(a)\\1", "(?<n>a)\\k<n>", "(?P<n>a)(?P=n)", "\\Ka", "(*FAIL)", "\\p{L}", "\\R", "\\X", "(?>a)", "(?(?=a)b|c)", "a*+a", "(ab)++", "a\\", "(a", "a)", "[a", "*a", "a**", "a{2}{3}", "^*", "\\b+"] { assert perl_refused(p) }
+    for p in ["\\1", "\\08", "\\i", "[a-\\d]", "[\\d-a]", "[b-a]", "[[.a.]]", "[[:foo:]]", "[[:graph:]]", "[\\W[:digit:]]", "[[:alpha:][:digit:]]", "[:digit:]", "[::]", "[.a.]", "a{,3}", "a{3,1}", "{2}", "(a*)*", "(\\b)*", "(|a)+"] { assert perl_refused(p) }
+    // What the library takes for a mistake, or not every version reads in the same way.
+    for p in ["(?<n>a)(?<n>b)", "(?<1n>a)", "(?<n", "(?<>a)", "(?P'n'a)", "(?'n>a)", "(?<abcdefghijklmnopqrstuvwxyz_0123456>a)", "(?|(?<n>a)|(?<m>b))", "a(?#b", "a(?#b)*", "a\\E*", "\\Qab\\E+", "(?x) a *", "(?x) a {2}", "(?xx)a", "(?x)(a # b)", "(?-m)^a"] { assert perl_refused(p) }
+    for p in ["\\x", "\\x4", "\\x{}", "\\x{4", "\\x{100}", "\\x00", "\\14", "\\1411", "\\400", "\\o{8}", "\\o101", "\\c", "\\c1", "\\N{U+41}", "[\\N]", "[\\H]", "[\\h-a]", "[\\h[:alpha:]]", "\\h{2}", "(a|b)\\H{2,}", "[\\Qa\\E]", "\\Z*", "(?!\\Z)a"] { assert perl_refused(p) }
     // Nothing that comes next begins with what is kept.
     assert perl_yes(b"\\d++ \\w++$", b"12 ab") && perl_no(b"[^b]++b$", b"aaab ")
+}
+
+test "perl: names of groups, comments, quotes and blanks that say nothing" {
+    assert perl_yes(b"(?<n>fix)\\w", b"fixes") && perl_no(b"(?<n>fix)\\w", b"a fix") && perl_yes(b"(?P<n>a)+(?'m_1'b|c)?$", b"aac") && perl_yes(b"(?<n>a)(?=b)", b"ab") && perl_yes(b"(?|a|(b))c", b"bc") && perl_no(b"(?|a|(b))c", b"ac"[1..])
+    assert perl_yes(b"a(?# |b)c", b"ac") && perl_no(b"a(?# |b)c", b"b") && perl_yes(b"(?#x)", b"") && perl_yes(b"\\Qa.b|\\E.c", b"a.b|xc") && perl_no(b"\\Qa.b\\E", b"axb") && perl_yes(b"a\\Q*(", b"a*(") && perl_yes(b"a\\Eb\\Q\\E", b"ab")
+    assert perl_yes(b"(?x) fix \\s bug # and more", b"fix bug") && perl_no(b"(?x) fix \\s bug", b"fix  bug") && perl_yes(b"(?x) a\\ b [ ] \\# \\Q c\\E", b"a b # c") && perl_yes(b"(?x: a b) c", b"ab c") && perl_no(b"(?x: a b) c", b"abc") && perl_yes(b"(?x)a b(?-x) c", b"ab c")
+    assert perl_yes(b"(?m)^fix", b"fix") && perl_no(b"(?m)^fix", b"a fix") && perl_yes(b"(?im:^B$)", b"b")
+}
+
+test "perl: characters by their number, and blanks and ends of a line" {
+    assert perl_yes(b"^\\x41\\x{42}\\o{103}\\104\\cI[\\x45-\\x{47}]$", b"ABCD\tF") && perl_no(b"\\x{41}", b"a") && (try perl_says(b"\\x{41}", b"a", true, WHO_KNOWS)) == .Ok(.Yes)
+    // A byte to the one git, and a letter to another.
+    assert perl_unsure(b"\\xe9", b"\xc3\xa9") && perl_no(b"\\xe9", b"e") && (try perl_says(b"a[\\x{e9}]$", b"a\xc3\xa9", false, PerlReadings { bytes: false, utf8: true })) == .Ok(.Yes) && (try perl_says(b"\\351", b"\xe9", false, PerlReadings { bytes: true, utf8: false })) == .Ok(.Yes)
+    assert perl_yes(b"a\\h+b\\H$", b"a \tbc") && perl_no(b"\\h", b"ab") && perl_no(b"\\H", b" \t") && perl_yes(b"^[\\hx]+$", b"x x") && perl_yes(b"a\\vb", b"a\x0bb") && perl_no(b"\\v", b"a b") && perl_yes(b"^\\V+$", b"ab")
+    assert perl_unsure(b"a\\h\\w", b"a\xe2\x80\x83b") && (try perl_says(b"a\\hb", b"a\xe2\x80\x83b", false, PerlReadings { bytes: false, utf8: true })) == .Ok(.Yes)
+    // Only some versions say that this one is a space as well.
+    assert perl_unsure(b"^\\h\\w", b"\xe1\xa0\x8eb") && perl_no(b"^\\h\\w", b"\xc3\xa9")
+    // And this one is a part of a word to some.
+    assert (try perl_says(b"\xc2\xb2?\\W", b"\xc2\xb2", false, PerlReadings { bytes: false, utf8: true })) == .Ok(.Unsure)
+    assert perl_yes(b"^a\\N$", b"ab") && perl_no(b"a\\N", b"a") && perl_yes(b"(?s)a\\N", b"ab") && perl_unsure(b"(?s)a\\N", b"a\r") && perl_yes(b"(?s)a.", b"a\r")
+    assert perl_yes(b"fix\\Z", b"a fix") && perl_no(b"fix\\Z", b"fixes") && perl_unsure(b"fix\\Z", b"fix\r") && perl_no(b"fix\\Z", b"fixes\r") && perl_yes(b"\\w+\\s?\\Z", b"fix\r") && perl_yes(b"\\Gfix", b"fixes") && perl_no(b"\\Gfix", b"a fix")
+    assert (try perl_spans(b"a\\Z", b"aa")) == .Ok("1-2") && (try perl_spans(b"\\s\\Z", b"a\r")) == .Ok("unsure") && (try perl_spans(b"(?x) (?<n> a ) b", b"ab ab")) == .Ok("0-2 3-5")
 }
 
 test "perl: what has to come behind the pattern, or must not" {

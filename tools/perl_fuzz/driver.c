@@ -5,6 +5,7 @@
  *   driver gen SEED PATTERNS > cases     random cases
  *   driver everyday SEED PATTERNS > cases   patterns as people write them, and lines made out of them
  *   driver around SEED PATTERNS > cases     the same, and each of them looks around; of the others a fourth does
+ *   driver spelt SEED PATTERNS > cases      random cases and others by turns, with names, comments, quoted text, `(?x)` and numbers of characters
  *   driver risky SEED PATTERNS > cases      patterns in which machine code may lose a match, and lines with one behind others that nearly are
  *   driver faults probes                 the mistakes that this version makes in machine code, by the output of `perl_fuzz probes`:
  *                                        for bytes and for UTF-8, as `perl_fuzz` wants them
@@ -46,6 +47,9 @@ static char out[1 << 17];
 static size_t len;
 static int around;   /* this pattern is to look around */
 static int risky;    /* this one is to have choices and repetitions */
+static int spelt;    /* this one is to be written in some other way */
+static int spaced;   /* there is a `(?x)` */
+static int named;    /* so many groups have a name */
 static const char *pick[4];
 #define ONE(list) (list)[rnd(sizeof(list) / sizeof(*(list)))]
 
@@ -63,6 +67,13 @@ static int is_text(const char *s)
 	}
 	return 1;
 }
+
+static const char *spellings[] = { "(?#x)", "(?# a|b)", "\\Qa.b\\E", "\\Q|)\\E", "\\Qab\\E+", "\\E", "\\Q\\E", "\\Qa", "a(?#x)*", "(?x) a b ", "(?x)", "(?x: a b)", "(?-x)", "(?-x: a)", "(?x) a # b", "(?x)(a # b", "\\ ", "\\#", "#", " ", "(?xx)", "(?x) a +", "(?x)a {2}", "(?i)", "(?m)", "(?m)^a", "(?-m)^a", "(?m:^b)", "(?im-sx:a)",
+	"\\x61", "\\x{61}", "\\x{0062}", "\\x6", "\\x", "\\x{}", "\\x{100}", "\\x{e9}", "\\xe9", "\\xE9", "\\x85", "\\x{a0}", "\\x0d", "\\x00", "\\141", "\\142+", "\\0141", "\\012", "\\015", "\\14", "\\351", "\\400", "\\777", "\\o{141}", "\\o{}", "\\o{9}", "\\o{351}", "\\o{400}", "\\cA", "\\ca", "\\cM", "\\cI", "\\cK", "\\c@", "\\c",
+	"\\h", "\\h+", "\\H", "\\H+", "\\v", "\\V", "\\V*", "\\N", "\\N+", "\\N*?", "(?s)\\N", "(?s).", "\\N{U+61}", "\\N{2}", "\\Z", "\\Z", "a\\Z", "\\Z\\r", "\\Z$", "(?=\\Z)", "(?!\\Z)", "\\Z+", "\\G", "\\Ga", "(?=\\G)", "(?<=\\G)",
+	"[\\x61b]", "[\\x{e9}]", "[^\\xe9]", "[\\x61-\\x63]", "[\\141-c]", "[\\61]", "[\\o{141}]", "[\\h]", "[^\\h]+", "[\\v]", "[^\\v]", "[\\hb]", "[\\h\\w]", "[\\H]", "[\\V]", "[\\h-a]", "[\\cI]", "[\\N]", "[\\Qa]\\E]", "[\\h\\W]", "[\\h[:alpha:]]", "[[:^digit:]\\v]", "[ #]",
+	"(?<n>a)", "(?<n>b)", "(?P<m>b)", "(?P<m>a|b)+", "(?'o'a)", "(?'o'ab)?", "(?<A_1>a|b)", "(?<1>a)", "(?<n a>b)", "(?<>a)", "(?<abcdefghijklmnopqrstuvwxyz_012345>a)", "(?<abcdefghijklmnopqrstuvwxyz_0123456>a)", "(?P'p'a)", "(?<é>a)", "(?|a|b)", "(?|(a)|(b))", "(?|(a)|b)+", "(?|(?<u>a)|(?<w>b))", "(?|(?<u>a)|(b))", "(?|a",
+	"(?x: a b) a", "(?x:a) b", "((?x) a b) a", "((?x)a|b ) a", "(?<n>a)|(?<n>b)", "(?<n>a|(?<n>b))", "(?'n'a)(?P<n>b)", "(?<n>a)(?<m>b)(?<n>c)?" };
 
 static void literal(void)
 {
@@ -108,6 +119,7 @@ static void atom(int depth)
 	static const char *operators[] = { "\\w", "\\W", "\\s", "\\S", "\\d", "\\D", "\\b", "\\B", "^", "$", "^", "$", "\\b", "\\A", "\\z", "\\Z" };
 	static const char *rare[] = { "(?i)", "(?s)", "(?-i)", "(?i)", "(?m)", "(?x)", "(?=a)", "(?!b)", "(?<=a)", "(?<!b)", "\\1", "\\K", "\\R", "\\X", "\\p{L}", "\\h", "\\N", "\\v", "(?>a+)", "(?#x)", "(*FAIL)", "(*SKIP)",
 		"\\Qa.b\\E", "\\x{e9}", "\\x61", "\\xe9", "\\0", "\\e", "\\t", "\\r", "\\n", "\\cA", "\\G", "(?R)", "(?<n>a)", "(?P<m>b)", "\\_", "\\i", "{", "{2", "}", "]", "(?i-s:", "(?|a|b)", "\\E" };
+	if (spelt && !rnd(4)) { add(ONE(spellings)); if (!rnd(6)) add(rnd(2) ? "*" : "{1,2}"); return; }
 	if (around && !rnd(5) && depth < 3) {
 		static const char *looks[] = { "(?=", "(?!", "(?<=", "(?<!" };
 		add(ONE(looks)); if (rnd(2)) literal(); else expression(depth + 1); add(")");
@@ -154,7 +166,7 @@ static void put(const void *p, size_t n) { fwrite(p, 1, n, stdout); }
 
 static void generate(uint64_t seed, long patterns)
 {
-	state = seed * 0x9e3779b97f4a7c15u + 1;
+	if (seed) state = seed * 0x9e3779b97f4a7c15u + 1;
 	while (patterns--) {
 		int i, lines = 8, known;
 		uint8_t flag = rnd(4) == 0, count = lines;
@@ -364,9 +376,23 @@ static Part *row(int depth, int most)
 static void spell(const Part *p)
 {
 	int i;
-	if (p->kind == TEXT) for (i = 0; p->text[i]; i++) { char c[2] = { p->text[i], 0 }; if (strchr("().+*?[", *c)) add("\\"); add(c); }
+	if (p->kind == TEXT && spelt && !rnd(5)) { add("\\Q"); add(p->text); add("\\E"); }
+	else if (p->kind == TEXT) for (i = 0; p->text[i]; i++) {
+		char c[9] = { p->text[i], 0 };
+		if (spelt && *c > 0 && !rnd(7)) snprintf(c, sizeof(c), rnd(2) ? "\\x%02x" : rnd(2) ? "\\x{%x}" : "\\%03o", p->text[i]);
+		else if (strchr("().+*?[", *c) || (spaced && strchr(" #", *c))) add("\\");
+		add(c);
+	}
+	else if (p->kind == GROUP && spelt && rnd(2)) {
+		static const char *names[] = { "(?<n%d>", "(?P<n%d>", "(?'n%d'", "(?|" };
+		char c[12];
+		snprintf(c, sizeof(c), ONE(names), ++named);
+		add(c);
+	}
+	else if (spelt && p->kind == KIND && rnd(2) && strchr(".\\", *p->text) && p->text[1] != 'w' && p->text[1] != 'd') add(*p->text == '.' ? "\\N" : p->text[1] == 's' ? "\\h" : "\\H");
+	else if (spelt && p->kind == MARK && *p->text != '\\' && rnd(2)) add(*p->text == '^' ? "\\G" : "\\Z");
 	else if (p->kind != ROW) add(p->text);
-	for (i = 0; i < p->kids; i++) { if (i && p->kind != ROW) add("|"); spell(p->kid[i]); }
+	for (i = 0; i < p->kids; i++) { if (i && p->kind != ROW) add("|"); spell(p->kid[i]); if (spelt && !rnd(6)) add(spaced && rnd(3) ? " " : "(?#a|b)"); }
 	if (p->kind == GROUP || p->kind == LOOK) add(")");
 	add(p->times);
 }
@@ -410,7 +436,7 @@ static int all_around;
 
 static void everyday(uint64_t seed, long patterns)
 {
-	state = seed * 0x9e3779b97f4a7c15u + 1;
+	if (seed) state = seed * 0x9e3779b97f4a7c15u + 1;
 	while (patterns--) {
 		uint8_t flag = !rnd(6), count = 16;
 		uint16_t n;
@@ -420,7 +446,11 @@ static void everyday(uint64_t seed, long patterns)
 		used = 0;
 		len = 0;
 		if (!all_around) around = !risky && !rnd(4);
-		for (k = 0; k < rows; k++) { if (k) add("|"); if (!rnd(6)) add("^"); all[k] = row(0, 5); if (risky && !rnd(3)) head_group(all[k]); spell(all[k]); if (!rnd(8)) add("$"); }
+		named = 0;
+		spaced = spelt && !rnd(3);
+		if (spaced) add("(?x)");
+		for (k = 0; k < rows; k++) { if (k) add("|"); if (!rnd(6)) add(spelt && rnd(2) ? rnd(2) ? "\\G" : "(?m)^" : "^"); all[k] = row(0, 5); if (risky && !rnd(3)) head_group(all[k]); spell(all[k]); if (!rnd(8)) add(spelt && rnd(2) ? "\\Z" : "$"); }
+		if (spaced && !rnd(4)) add(" # a (b");
 		if (memchr(out, 0xc3, len)) flag = 0;
 		n = len;
 		put(&flag, 1); put(&n, 2); put(out, n); put(&count, 1);
@@ -438,6 +468,7 @@ static void everyday(uint64_t seed, long patterns)
 			/* A half of a letter says nothing about these. */
 			for (from = 0; from < len; from++) if ((unsigned char)out[from] >= 0x80 && rnd(8)) out[from] = 'e';
 			if (!rnd(40)) add("é");
+			if (spelt && !rnd(4)) { static const char *more[] = { "\r", "\r", "\t", "\v", " \r", "\xc2\xa0", "\xe1\xa0\x8e", "\xe2\x80\x83", "\x85", "\f", "é", "\xa0" "b" }; add(ONE(more)); if (!rnd(3)) add(ONE(words)); }
 			m = len;
 			from = m ? rnd(m) : 0;
 			while (from < m && ((unsigned char)out[from] & 0xc0) == 0x80) from++;
@@ -615,28 +646,29 @@ static int faults(const char *probes)
 	return 0;
 }
 
-/* `\w`, `\d`, `\s` and `[[:alpha:]]` of every character, against a line "NUMBER KIND" for each that is known. */
+/* `\w` and its like of every character, against a line "NUMBER KIND" for each that is known. All marks are a part of a word, or none is. */
 static int kinds(const char *answers)
 {
-	static const char *classes[] = { "\\w", "\\d", "\\s", "[[:alpha:]]" };
+	static const char *classes[] = { "\\w", "\\d", "\\s", "[[:alpha:]]", "[[:alnum:]]", "\\p{L}" };
 	FILE *g = fopen(answers, "rb");
-	pcre2_code *re[4];
+	pcre2_code *re[6];
 	unsigned cp;
-	int kind, k, error, wrong = 0, known = 0;
+	int kind, k, error, wrong = 0, known = 0, joins = -1;
 	PCRE2_SIZE place;
 	data = pcre2_match_data_create(4, NULL);
-	for (k = 0; k < 4; k++) re[k] = pcre2_compile((PCRE2_SPTR)classes[k], PCRE2_ZERO_TERMINATED, PCRE2_UTF | PCRE2_UCP, &error, &place, NULL);
+	for (k = 0; k < 6; k++) re[k] = pcre2_compile((PCRE2_SPTR)classes[k], PCRE2_ZERO_TERMINATED, PCRE2_UTF | PCRE2_UCP, &error, &place, NULL);
 	while (fscanf(g, "%u %d", &cp, &kind) == 2) {
-		static const int want[4][4] = { { 1, 0, 0, 1 }, { 0, 0, 0, 0 }, { 0, 0, 1, 0 }, { 1, 1, 0, 0 } };
+		static const int want[4][6] = { { 1, 0, 0, 1, 1, 1 }, { 0, 0, 0, 0, 0, 0 }, { 0, 0, 1, 0, 0, 0 }, { 1, 1, 0, 0, 1, 0 } };
 		unsigned char s[4];
 		int n = cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4, i;
 		for (i = n - 1; i > 0; i--) s[i] = 0x80 | ((cp >> 6 * (n - 1 - i)) & 0x3f);
 		s[0] = (n == 2 ? 0xc0 : n == 3 ? 0xe0 : 0xf0) | cp >> 6 * (n - 1);
 		if (kind >= 135) continue;
 		known++;
-		for (k = 0; k < 4; k++) {
+		for (k = 0; k < 6; k++) {
 			int yes = pcre2_match(re[k], s, n, 0, 0, data, NULL) > 0;
-			if (kind == 134 ? k > 0 && yes : yes != want[kind - 130][k]) { printf("U+%04X is %s %s, and not of kind %d\n", cp, yes ? "a" : "no", classes[k], kind); wrong++; }
+			if (kind == 134 && !k && joins < 0) joins = yes;
+			if (kind == 134 ? yes != (k ? 0 : joins) : yes != want[kind - 130][k]) { printf("U+%04X is %s %s, and not of kind %d\n", cp, yes ? "a" : "no", classes[k], kind); wrong++; }
 		}
 	}
 	printf("%d characters, %d wrong\n", known, wrong);
@@ -648,11 +680,17 @@ int main(int argc, char **argv)
 	if (argc == 4 && !strcmp(argv[1], "gen")) { generate(strtoull(argv[2], NULL, 10), atol(argv[3])); return 0; }
 	if (argc == 4 && !strcmp(argv[1], "everyday")) { everyday(strtoull(argv[2], NULL, 10), atol(argv[3])); return 0; }
 	if (argc == 4 && !strcmp(argv[1], "around")) { around = all_around = 1; everyday(strtoull(argv[2], NULL, 10), atol(argv[3])); return 0; }
+	if (argc == 4 && !strcmp(argv[1], "spelt")) {
+		long n = atol(argv[3]) / 2;
+		spelt = 1;
+		generate(strtoull(argv[2], NULL, 10), n); everyday(0, n);
+		return 0;
+	}
 	if (argc == 4 && !strcmp(argv[1], "risky")) { risky = 1; everyday(strtoull(argv[2], NULL, 10), atol(argv[3])); return 0; }
 	state = 1;
 	if (argc == 4 && !strcmp(argv[1], "check")) return check(argv[2], argv[3]);
 	if (argc == 3 && !strcmp(argv[1], "faults")) return faults(argv[2]);
 	if (argc == 3 && !strcmp(argv[1], "kinds")) return kinds(argv[2]);
-	fprintf(stderr, "driver gen SEED PATTERNS | everyday SEED PATTERNS | around SEED PATTERNS | risky SEED PATTERNS | check CASES ANSWERS | faults PROBES | kinds ANSWERS\n");
+	fprintf(stderr, "driver gen SEED PATTERNS | everyday SEED PATTERNS | around SEED PATTERNS | spelt SEED PATTERNS | risky SEED PATTERNS | check CASES ANSWERS | faults PROBES | kinds ANSWERS\n");
 	return 2;
 }
