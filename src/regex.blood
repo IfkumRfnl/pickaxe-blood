@@ -51,6 +51,8 @@ priv struct RxTable {
     idle_left: u32
     exits: std.bytes.ByteSet
     learned: bool
+    /// How often it was full and began anew.
+    turns: u32
 }
 
 /// The tables a pattern builds while it runs. One for each thread, always used with the `Regex`
@@ -74,7 +76,7 @@ pub fn Regex.scratch(re: Regex) -> RegexScratch {
 }
 
 priv fn rx_table(run: RxRun) -> RxTable {
-    RxTable { run, cells: [], states: [], ids: Map.new<Vec<u32>, u32>(), starts: [RX_EMPTY; 8], idle: RX_EMPTY, skip: false, idle_left: RX_NONE, exits: std.bytes.ByteSet.new(), learned: false }
+    RxTable { run, cells: [], states: [], ids: Map.new<Vec<u32>, u32>(), starts: [RX_EMPTY; 8], idle: RX_EMPTY, skip: false, idle_left: RX_NONE, exits: std.bytes.ByteSet.new(), learned: false, turns: 0 }
 }
 
 // Building states.
@@ -151,6 +153,7 @@ priv fn rx_row(re: Regex, mut t: RxTable, move state: Vec<u32>) -> u32 {
         t.ids = Map.new<Vec<u32>, u32>()
         t.starts = [RX_EMPTY; 8]
         t.idle = RX_EMPTY
+        t.turns += 1
     }
     let row = t.cells.len().to_u32()
     for _ in 0..re.columns { t.cells.push(RX_EMPTY) }
@@ -263,16 +266,19 @@ priv fn rx_run_idle(cells: [u32], columns: [u16; 256], exits: std.bytes.ByteSet,
     at
 }
 
-/// Looks for an idle state that common bytes don't leave. The table has room for all this makes.
+/// Looks for an idle state that common bytes don't leave. The usual table has room for all this makes. In one that has not, and began anew, no
+/// row is what it was, so there is none.
 @cold
 priv fn rx_learn(re: Regex, mut t: RxTable, mut seen: Vec<u32>, mut round: u32, start: u32) {
     t.learned = true
+    let turns = t.turns
     let best: u64 = 1000
     let probes: Vec<u8> = [' ', 'q', '(']
     for probe in probes {
         let row = start
         for _ in 0..2 {
             if row < RX_SPECIAL { row = rx_cell(re, mut t, mut seen, mut round, row, re.byte_columns[probe.to_u64()].to_u64()) }
+            if t.turns != turns { return }
         }
         if row >= RX_SPECIAL { continue }
         let busy: u64 = 0
@@ -280,7 +286,9 @@ priv fn rx_learn(re: Regex, mut t: RxTable, mut seen: Vec<u32>, mut round: u32, 
         let fresh = true
         for b in 0..=255u8 {
             let column = re.byte_columns[b.to_u64()].to_u64()
-            if column != 0 && rx_cell(re, mut t, mut seen, mut round, row, column) == row {
+            let next = if column != 0 { rx_cell(re, mut t, mut seen, mut round, row, column) } else { RX_EMPTY }
+            if t.turns != turns { t.idle = RX_EMPTY; return }
+            if next == row {
                 let (_, under_way) = rx_step(re, mut seen, mut round, t.states[row.to_u64() / re.columns], re.column_a[column].to_u64(), false)
                 if !under_way.is_empty() { fresh = false }
                 continue
@@ -294,6 +302,7 @@ priv fn rx_learn(re: Regex, mut t: RxTable, mut seen: Vec<u32>, mut round: u32, 
             t.skip = busy < RX_BUSY
             let left = rx_context(re, re.column_a[re.byte_columns[probe.to_u64()].to_u64()].to_u64())
             t.idle_left = if fresh && rx_start(re, mut t, mut seen, mut round, left) == row { left } else { RX_NONE }
+            if t.turns != turns { t.idle = RX_EMPTY; return }
             t.exits = std.bytes.ByteSet.from_bitmap(exits)
         }
     }
