@@ -195,7 +195,7 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
         leave_out_dates(mut graph, place.config)
         // Names beyond ASCII are not asked for in the filters here, but git does it, and has something to say about damaged ones.
         if question.limits.is_beyond_ascii() { for g in graph { if !g.filters_are_sound() { fail Handoff { why: FILTERS_DAMAGED } } } }
-        let looked = if q.logs { Looked.Done { code: look_through_logs(q, question, style, place, st, names, from, mut store, graph, mut r, mut sink, mut known, mut shows)? } } else if again || q.follows || q.lines.len() > 0 { Looked.Nothing } else { look_first(q, question, style, place, st, names, from, mut store, graph, possible, mut r, mut sink, mut known, mut shows)? }
+        let looked = if question.is_listed_whole() { Looked.Done { code: look_through_logs(q, question, style, place, st, names, from, mut store, graph, mut r, mut sink, mut known, mut shows)? } } else if again || q.follows || q.lines.len() > 0 { Looked.Nothing } else { look_first(q, question, style, place, st, names, from, mut store, graph, possible, mut r, mut sink, mut known, mut shows)? }
         let answer: Option<u8> = .None
         if q.follows { answer = .Some(follow_file(q, question, style, place, st, names, from, graph, mut r, mut sink)?) }
         else if q.lines.len() > 0 { answer = .Some(trace_lines(q, question, style, place, st, names, from, graph, mut r, mut sink)?) }
@@ -215,7 +215,7 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
         .Ok(.Some(code)) => { return .Some(code) },
         .Ok(.None) => {},
         // The index may have seen it.
-        .Err(e) => { if e.why != OBJECT_MISSING || q.follows || q.logs || q.lines.len() > 0 { fail Handoff { why: e.why.clone() } } },
+        .Err(e) => { if e.why != OBJECT_MISSING || q.follows || question.is_listed_whole() || q.lines.len() > 0 { fail Handoff { why: e.why.clone() } } },
     }
     // The search with the index writes down what it finds out, so it should have no holes.
     if store.keeps() { known.forget() }

@@ -132,6 +132,8 @@ SETTINGS = {
     "PICKAXE_CANVAS": _some("1", "300", "5000", "100000"),
     # How far away from the lines that -L follows a change has to be for a rough look.
     "PICKAXE_DRIFT": _some("1", "1", "3", "10"),
+    # How soon there are lists for many lines at once, to find lines that moved.
+    "PICKAXE_TWINS": _some("1", "1", "3"),
 }
 
 

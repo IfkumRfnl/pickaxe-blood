@@ -236,12 +236,14 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
         if screen is .Some(s) { sink.joined = s.joins_errors() is .Some(_); sink.bare = s.is_bare() } else { sink.joined = shares_stderr(config)? }
     }
     q.settle_order()?
+    let words = ""
     if config.get("core.fsyncobjectfiles") is .Some(_) {
         let english = DateLocale.Messages.is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), "", env_or_empty("LANG"), env_or_empty("LANGUAGE"))
         // A git that is asked about a signature would say it as well.
         if !english || !q.git_does.is_empty() || style.checks_signatures() { fail Handoff { why: "git has something to say about core.fsyncObjectFiles" } }
         // It was good advice for years, and is still in many settings.
         let warning = "warning: core.fsyncObjectFiles is deprecated; use core.fsync instead"
+        words = warning.clone()
         if screen is .Some(s) { s.warn_first(warning) } else { sink.word = warning }
     }
     watch.lap("settings")
@@ -271,14 +273,16 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
         if scribe == .Another && packed >= sizes.vast && !store.was_ended() { store.scribe = .Itself; vast = true }
         let r = Reader.new(sizes.reader(16_000_000))
         watch.lap("packs")
-        let question = Question.read(mut q, place, st, mut r)?
+        let question = Question.read(mut q, place, st, names, from, mut r)?
+        // What git says about a name comes before anything that it prints, and after what it says about the settings.
+        if question.said.len() > 0 { let all = "${if words.is_empty() { "" } else { "$words\n" }}${std.text.join(question.said, "\n")}"; if screen is .Some(s) { s.warn_first(all) } else { sink.word = all } }
         question.listen(q, mut style, place, st, mut r)?
         let unread: Option<Sieve> = if scribe != .Keeper && question.hears_git() { question.sieve.clone() } else { .None }
         // An ordinary search begins with a question for git about the newest commits, and these do not.
         if q.follows || q.lines.len() > 0 { if unread is .Some(s) { s.have_read(st)? } }
         // An index is of no use for the entries of a reflog, so nobody has to write one for them.
         let nowhere = question.tip_flags.len() == 0 && question.logs is .None
-        if question.logs is .Some(_) || q.follows || q.lines.len() > 0 || nowhere { store.scribe = .Itself }
+        if question.is_listed_whole() || q.follows || q.lines.len() > 0 || nowhere { store.scribe = .Itself }
         // To print for somebody who is gone must not end this process before it has said what is still to be done.
         if store.scribe == .Another && !store.home.is_empty() { sink.wary = true }
         let known = Known.new()

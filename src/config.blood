@@ -537,7 +537,7 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
     for n in 0..k.len() { if k.byte(n) == '.' { dots += 1 } }
     let ok = true
     if c.alone[i] {
-        let flags = ["core.bare", "core.filemode", "core.ignorecase", "core.symlinks", "core.logallrefupdates", "log.abbrevcommit", "log.mailmap", "log.showsignature", "diff.renames", "extensions.worktreeconfig"]
+        let flags = ["core.bare", "core.filemode", "core.ignorecase", "core.symlinks", "core.logallrefupdates", "log.abbrevcommit", "log.mailmap", "log.showsignature", "diff.renames", "diff.colormoved", "extensions.worktreeconfig"]
         if !flags.any({ name => name == k }) { fail Handoff { why: "the setting $k has no value" } }
     }
     if k.starts_with("diff.") && dots > 1 {
@@ -551,9 +551,9 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         else if k == "diff.color" { ok = is_when(w) }
         else if k == "diff.algorithm" { ok = w == "myers" || w == "default" || w == "minimal" || w == "patience" || w == "histogram" }
         else if k == "diff.submodule" { ok = v == "short" || v == "log" || v == "diff" }
-        else if k == "diff.colormoved" { ok = v == "no" || v == "default" || v == "blocks" || v == "zebra" || v == "dimmed-zebra" || v == "plain" || v == "true" || v == "false" }
+        else if k == "diff.colormoved" { ok = moving_from(v) is .Some(_) }
         else if k == "diff.wserrorhighlight" { ok = marks_from(v) is .Some(_) }
-        else if k == "diff.colormovedws" { ok = v == "no" || v == "ignore-space-change" || v == "ignore-space-at-eol" || v == "ignore-all-space" || v == "allow-indentation-change" }
+        else if k == "diff.colormovedws" { let m = Moved {}; ok = m.read_blanks(v) }
         else if k == "diff.renames" { ok = w == "copies" || w == "copy"; if !ok { let _ = read_flag(k, v)?; ok = true } }
         else if k == "diff.srcprefix" || k == "diff.dstprefix" { ok = !v.starts_with("/") }
         else { ok = k == "diff.wordregex" || k == "diff.relative" || k == "diff.dirstat" || k == "diff.tool" || k == "diff.guitool" || k == "diff.external" }

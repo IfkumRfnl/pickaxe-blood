@@ -91,7 +91,7 @@ test "--glob: what git makes of a pattern, and how the names begin that fit" {
     assert ref_pattern("refs/", "refs/tags/v*") == "refs/tags/v*" && ref_pattern("refs/", "") == "refs/*"
     assert ref_pattern("refs/heads/", "refs/x") == "refs/heads/refs/x/*" && ref_pattern("refs/heads/", "[a-c]") == "refs/heads/[a-c]"
     assert plain_start("refs/heads/a\\*") == "refs/heads/a" && plain_start("refs/heads/*") == "refs/heads/"
-    let short = RevArg { kind: .Branches, text: "", negated: false, except: ["x*"] }
+    let short = RevArg { kind: .Branches, text: "", now: Stance { except: ["x*"] } }
     // A star goes over slashes, and the pattern is for the name as `--branches` has it.
     assert short.is_left_out("x/y/z") && !short.is_left_out("refs/heads/x")
 }
@@ -107,25 +107,32 @@ priv fn hex_id(n: u8) -> str { let out = std.bytes.Bytes.new(); push_hex(mut out
 
 test "@{2}: a line of the reflog has to go on where the one before it ended" {
     let log = log_with([(3, 4, ""), (2, 3, ""), (1, 2, "")])
-    let now: [u8; 20] = [4; 20]
-    assert steps_back(mut log, 0, now)?[0] == 4 && steps_back(mut log, 1, now)?[0] == 3 && steps_back(mut log, 2, now)?[0] == 2
-    // One more than there are lines: what the oldest says about before.
-    assert steps_back(mut log, 3, now)?[0] == 1
-    assert (try steps_back(mut log, 4, now)) is .Err(_)
-    assert (try steps_back(mut log, 0, [5; 20])) is .Err(_)
-    // The branch was made there, or somebody has moved it without a word, or taken a line out.
-    let made = log_with([(0, 4, "")])
-    assert (try steps_back(mut made, 1, now)) is .Err(_)
-    let gap = log_with([(3, 4, ""), (1, 2, "")])
-    assert (try steps_back(mut gap, 1, now)) is .Err(_)
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("LC_ALL", "C")]) ?? std.sys.EnvMap.empty()), std.sys.Clock.Test } {
+        let now: [u8; 20] = [4; 20]
+        let x = Named.new()
+        assert log.place_at(0, 0, now, "r", "r", mut x)?[0] == 4 && log.place_at(1, 0, now, "r", "r", mut x)?[0] == 3 && log.place_at(2, 0, now, "r", "r", mut x)?[0] == 2
+        // One more than there are lines: what the oldest says about before.
+        assert log.place_at(3, 0, now, "r", "r", mut x)?[0] == 1
+        assert (try log.place_at(4, 0, now, "r", "r", mut x)) is .Err(_)
+        assert x.said.is_empty()
+        // Somebody has moved the branch without a word. Then git goes by where it is.
+        assert log.place_at(0, 0, [5; 20], "r", "r", mut x)?[0] == 5 && x.said[0] == "warning: log for ref r unexpectedly ended on Thu, 1 Jan 1970 00:00:01 +0000"
+        // The branch was made there, or somebody has taken a line out.
+        let made = log_with([(0, 4, "")])
+        assert (try made.place_at(1, 0, now, "r", "r", mut x)) is .Err(_)
+        let gap = log_with([(3, 4, ""), (1, 2, "")])
+        assert gap.place_at(1, 0, now, "r", "r", mut x)?[0] == 2 && x.said[1].starts_with("warning: log for ref r has gap after ")
+        // All entries are of the first second. Before that there is only what the oldest one says, or what it has made.
+        assert log.place_at(-1, 1, now, "r", "r", mut x)?[0] == 4 && x.said.len() == 2
+    }
 }
 
 test "@{-1}: the branch that was left, whatever else happened" {
     let log = log_with([(1, 2, "commit: checkout: moving from x to y"), (1, 2, "checkout: moving from topic to main"), (1, 2, "reset: moving to HEAD~1"), (1, 2, "checkout: moving from to do to topic")])
-    assert left_before(mut log, 1)? == "topic"
+    assert left_before(mut log, 1)? == .Some("topic")
     // Git looks for the first ` to `.
-    assert left_before(mut log, 2)? == "to do"
-    assert (try left_before(mut log, 3)) is .Err(_)
+    assert left_before(mut log, 2)? == .Some("to do")
+    assert left_before(mut log, 3)? is .None
 }
 
 test "@{u}: what a refspec makes of a branch" {
@@ -153,4 +160,46 @@ test "ids: 40 digits in either case, and nothing else" {
             assert push_unhex_oid(d, 0, mut out) == fine
         }
     }
+}
+
+test ":/text: the pattern is for a whole message, in which a line break is a character like any other" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("LC_ALL", "C")]) ?? std.sys.EnvMap.empty()) } {
+        for (pattern, message, there) in [("foo..bar", "foo\n\nbar", true), ("foo[^a]", "foo\n", true), ("^bar", "foo\nbar", false), ("^foo", "foo\nbar", true), ("foo$$", "foo\nbar", false), ("bar$$", "foo\nbar", true), ("bar$$", "foo\nbar\n", false),
+                                          ("(a|r)$$", "bar", true), ("\\$$1", "a $$1", true)] {
+            let s = Sieve.of_byword(byword_regex(pattern, Sizes.usual())?, true)
+            let x = s.scratch()
+            assert (s.says(mut x, std.bytes.of_str("tree 0\n\n$message")) is .Yes) == there
+        }
+        // glibc says that `.^` is in every text, and `$.` in front of some line breaks.
+        for odd in [".^", "a$$b", "(a$$)", "a|^b"] { assert (try byword_regex(odd, Sizes.usual())) is .Err(_) }
+    }
+}
+
+test ":/!-text and :/!!text" {
+    assert read_byword("fix") == .Some(("fix", true)) && read_byword("!-fix") == .Some(("fix", false)) && read_byword("!!fix") == .Some(("!fix", true))
+    assert read_byword("!fix") is .None && read_byword("!-") == .Some(("", false))
+}
+
+test "v1.2-14-g2414721: git 2.49 began to look at what stands before the id" {
+    for version in [2_046u64, 2_098] { assert described_id("v1.2-14-g2414721", version)? == .Some("2414721") }
+    assert described_id("x y-3-g2414721", 2_046)? == .Some("2414721") && described_id("x y-3-g2414721", 2_049)? is .None
+    assert described_id("v1-g2414721", 2_046)? == .Some("2414721") && described_id("v1-g2414721", 2_049)? is .None
+    // What stands there need not be an id, but there has to be something in front.
+    assert described_id("v1-3-g2414721z", 2_098)? == .Some("2414721z") && described_id("-g12", 2_046)? is .None
+    // Nobody can tell what a 2.48 does that was built on the way to 2.49.
+    assert (try described_id("x y-3-g2414721", 2_048)) is .Err(_)
+}
+
+test "a word with a wildcard in it is a path for git, and needs no `--`" {
+    for w in ["*.c", "a?", "src/[ab].c", ":(top)x"] { assert is_pattern(w) }
+    for w in ["a.c", "\\*.c", ":!x", ":/x", ""] { assert !is_pattern(w) }
+}
+
+test "@{p} is @{push} since git 2.98, and not every 2.57 knows it" {
+    assert branch_mark("@{P}", 2_098)? == .Some((Friend.Push, 4)) && branch_mark("@{p}", 2_056)? is .None && (try branch_mark("@{p}", 2_060)) is .Err(_)
+    assert branch_mark("@{Push}~1", 2_046)? == .Some((Friend.Push, 7)) && branch_mark("@{UpStream}", 2_046)? == .Some((Friend.Upstream, 11)) && branch_mark("@{\u{e9}}", 2_098)? is .None
+}
+
+test "HEAD^{/a:b}:c: the sign in front of a path is not one in brackets" {
+    assert path_sign("HEAD:a") == .Some(4) && path_sign("HEAD^{/a:b}:c") == .Some(11) && path_sign("main@{12:30}") is .None
 }

@@ -98,6 +98,8 @@ struct RxParser {
     utf8: bool
     /// The syntax without REG_EXTENDED, where `\(` is a group and `(` a character.
     basic: bool = false
+    /// Without REG_NEWLINE: a text of many lines is one, and a line break in it a character like others.
+    joined: bool = false
     /// The next token begins an expression, a group or an alternative: `^` is an anchor there.
     begins: bool = false
     tok: RxTok
@@ -418,7 +420,7 @@ priv fn RxParser.expression(mut p: RxParser, nest: u64) -> u32 fails { RegexErro
             let set = rx_no_chars()
             let top: u64 = if p.utf8 { 0 } else { std.u64.MAX }
             // Neither a newline (REG_NEWLINE) nor a NUL (POSIX syntax).
-            set.bits = [std.u64.MAX ^ 0x401, std.u64.MAX, top, top]
+            set.bits = [std.u64.MAX ^ (if p.joined { 1 } else { 0x401 }), std.u64.MAX, top, top]
             set.wide = p.utf8
             set.negated = p.utf8
             p.mode_matters = true
@@ -593,7 +595,7 @@ priv fn RxParser.bracket(mut p: RxParser) -> u32 fails { RegexError } {
     let wide = rx_no_chars()
     let negated = p.peek(p.at, '^')
     if negated {
-        rx_set_bit(mut set.bits, '\n')
+        if !p.joined { rx_set_bit(mut set.bits, '\n') }
         p.at += 1
     }
     let ranges = false

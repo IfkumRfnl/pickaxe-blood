@@ -1,0 +1,93 @@
+/// `:/text` and `REV^{/text}`: the youngest commit whose message has a text in it, as git finds it. It begins at the ends of all refs, or at one
+/// commit, and takes the one with the latest date each time. That is what a walk without any limits does, and so it is one here, with a filter
+/// for messages of its own: a pattern of the extended syntax that knows of no lines, for the message as it lies there, whatever its encoding.
+namespace pickaxe
+
+/// The commits at the ends of all refs, 20 bytes each, in the order in which git puts them in its queue: HEAD first, and then the last ref.
+pub fn Reader.ends_of_refs(mut r: Reader, st: Store, refs: Refs) -> Vec<u8> needs { std.sys.Fs } fails { Handoff } {
+    let all = refs.all()?
+    let out: Vec<u8> = []
+    if refs.resolve("HEAD")? is .Some(o) { if peel_to_commit(mut r, st, o)? is .Some(c) { out.push_bytes(c) } }
+    for i in 0..all.len() {
+        if peel_to_commit(mut r, st, all[all.len() - 1 - i].oid)? is .Some(c) { out.push_bytes(c) }
+        r.tidy()
+    }
+    out
+}
+
+/// What is asked of a message. `!-` in front means that it must not be in there, and `!!` a `!`. Nothing when git takes it for something else.
+pub fn read_byword(text: str) -> Option<(str, bool)> {
+    if !text.starts_with("!") { return .Some((text.clone(), true)) }
+    if text.starts_with("!-") { .Some((text[2..].clone(), false)) } else if text.starts_with("!!") { .Some((text[1..].clone(), true)) } else { .None }
+}
+
+/// The pattern for a whole message. In a text that is not taken line by line glibc finds a `^` or a `$` in the middle of a pattern where there is no
+/// start and no end, so such patterns are for git.
+pub fn byword_regex(pattern: str, sizes: Sizes) -> Regex needs { std.sys.Env } fails { Handoff } {
+    for i in 0..pattern.len() {
+        let before = if i == 0 { ' ' } else { pattern.byte(i - 1) }
+        let odd = pattern.byte(i) == '^' && i > 0 && before != '[' || pattern.byte(i) == '$' && i + 1 < pattern.len()
+        if odd && before != '\\' { fail Handoff { why: "a pattern for messages with a ^ or $ in the middle" } }
+    }
+    if std.os.target() is .MacOs && std.bytes.of_str(pattern).any({ c => pretty_among(b"$()*+.?[\\^{|", c) }) { fail Handoff { why: "a pattern for messages on macOS" } }
+    regex_for_locale(pattern, false, false, false, sizes, true)?
+}
+
+/// The first commit, from `starts` on, whose message fits. All that git has read to find it goes to `x.passed`.
+pub fn youngest_with(st: Store, graph: [GraphLayer], starts: [u8], text: str, mut x: Named) -> Option<[u8; 20]> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    let .Some((pattern, wanted)) = read_byword(text) else { return .None }
+    let re = byword_regex(pattern, st.sizes)?
+    let all = PathSpec.none()
+    let s = LazyCommits.new(st, all, false, graph.to_vec(), .Some(Sieve.of_byword(move re, wanted)), std.u64.MAX, 1)
+    s.packs = x.packs.clone()
+    s.read_ends(starts)
+    let tips: Vec<Tip> = []
+    for i in 0..starts.len() / 20 {
+        let c = s.name(starts, i * 20)
+        s.read(c.to_u64())?
+        tips.push(Tip { commit: c, flags: 0 })
+    }
+    x.passed.push_bytes(starts)
+    x.strays = true
+    let o = WalkOptions {}
+    let w = Walk.start(s, tips, [], o)
+    s.begin(w, o)
+    // A few at first, as the first may do, and then more and more. Without a graph one has to be unpacked before the next is known, so all cores
+    // read those that are likely to come.
+    let (used, chunk, steps, ahead) = (0u64, 8u64, 0u64, st.sizes.unread)
+    let reads_ahead = graph.len() == 0
+    let more = true
+    let found: Option<u64> = .None
+    while more && found is .None {
+        while more && w.out.len() - used < chunk {
+            let c = s.next(mut w, o)?
+            steps += 1
+            if reads_ahead && c != NONE && steps > ahead {
+                let some = std.num.min(steps, 16_384)
+                ahead = steps + some
+                s.hire(std.tasks.Tasks.width())
+                reads_ahead = s.read_on(c.to_u64(), some, true)
+            }
+            if c != NONE { s.prepare(mut w, o, c.to_u64(), .None)? }
+            more = w.step(s, o)
+        }
+        let list = w.out[used..].to_vec()
+        s.hear(list, .None)
+        for i in 0..list.len() {
+            let heard = s.heard(list[i])
+            if heard == LEFT_OUT { continue }
+            if heard != COUNTS { fail Handoff { why: "a message that only git can read" } }
+            found = .Some(used + i)
+            break
+        }
+        used = w.out.len()
+        chunk = std.num.min(chunk * 2, 4096)
+    }
+    // git has read the parents of all that it has looked at.
+    for i in 0..(if found is .Some(i) { i + 1 } else { used }) {
+        let c = w.out[i].to_u64()
+        for n in 0..s.parent_count(c) { x.passed.push_bytes(s.id(s.parent(c, n).to_u64())) }
+    }
+    if graph.len() == 0 { let ids: Vec<u8> = []; s.write_down(mut ids, mut x.notes.all) }
+    if found is .Some(i) { .Some(own_oid(s.id(w.out[i].to_u64()))) } else { .None }
+}

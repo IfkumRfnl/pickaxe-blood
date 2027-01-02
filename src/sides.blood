@@ -307,7 +307,7 @@ pub fn Question.compares_whole(x: Question) -> bool { x.walk.whole && x.walk.lis
 /// Where the whole list is needed first, and every parent of a merge counts, the walk has to compare all commits that it comes by. So this finds
 /// out which ones they are, by a walk that does not ask for files, and compares them on all cores.
 pub fn LazyCommits.compare_whole(mut s: LazyCommits, tips: [Tip], read: [u32], o: WalkOptions) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
-    let free = WalkOptions { max_age: o.max_age, min_age: o.min_age, first_parent: o.first_parent, limited: true }
+    let free = WalkOptions { max_age: o.max_age, min_age: o.min_age, filter_age: o.filter_age, first_parent: o.first_parent, limited: true }
     s.prunes = false
     let w = Walk.start(s, tips, read, free)
     while true {

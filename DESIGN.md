@@ -213,7 +213,13 @@ Git is also asked, as before, for texts beyond ASCII, numbers that do not fit in
 
 ### Which commits a command line names
 
-Names are turned into commits here, in `src/revs.blood`: branches, tags, short ids, `HEAD~3^2`, `r^{commit}`, `r^!`, `r^@`, `r^-2`, `A..B` and `A...B`. `src/reflog.blood` knows `@{2}`, `main@{1}`, `@{-1}` and `@{u}`, from the reflog and from the settings of the branch and its remote. Only what is certain is answered. A name that git would warn about, one that means two things, a reflog with a gap and a date in the brackets are for git.
+Names are turned into commits here. `src/revs.blood` takes a word apart as `handle_revision_arg` does: `r^!`, `r^@`, `r^-2`, `A..B` and `A...B`. `src/names.blood` follows git's object-name.c for what is left: branches, tags, short ids, `HEAD~3^2`, `v1.2^{tree}`, `v1.2-14-g2414721`, `HEAD:src`. `src/reflog.blood` knows `@{2}`, `main@{yesterday}`, `@{-1}`, `@{u}` and `@{push}`, from the reflog and from the settings of the branch and its remote. Where git only warns, of a name with two meanings or a reflog with a gap or one that does not go back so far, the same warning comes from here. Where it gives up, it gets to say so itself.
+
+- **`:/text` and `HEAD^{/text}`** are the youngest commit with a text in its message, from all refs or from one commit on. That is a walk without limits with a filter of its own, so it is the usual one (`src/youngest.blood`), with all cores reading ahead where there is no commit-graph. The pattern is for the message as a whole: a dot fits a line break and `^` only the very beginning. In such a text glibc finds a `^` or `$` in the middle of a pattern at places where there is no start and no end, `.^` in every one for example, so such patterns are for git.
+- **A name may be read twice.** Where `main@{yesterday}^{/text}` finds nothing, git takes everything from the `@{` on for a date, and as it makes something of nearly any text, the answer is a commit all the same. `@{-1}^{/text}` is the commit that was checked out before, if it was one and no branch.
+- **`--reflog`** begins with all that any reflog names, each from its oldest entry on, in the order of git (`src/ends.blood`). Dates decide what comes next, so that order only shows where dates are equal.
+- **`--no-walk`** sorts the commits that were named by their dates and takes no other. git forgets about it as soon as a limit with `-n` or a commit to exclude comes behind it, and then goes along the history after all.
+- **`--max-age`, `--min-age`, `--since-as-filter`, `--min-parents`, `--max-parents`, `--default`, `--single-worktree`** are limits and names like others. `--encoding=UTF-8` is what git does anyway.
 
 **`A...B`** is excluded history like any other, once it is known where the two sides part. But git reads commits to find that, and all that it has read by then counts as read when its walk begins: when it excludes a commit, it excludes the ancestors as far as it has read them. In a history with odd dates the walk ends elsewhere then, and under path limits it follows another side of a merge. The answer of `git merge-base` alone is not enough for that: a history of nine commits is in `setups.py` where `t8...t7 --since=...` prints a commit too many. So `src/bases.blood` follows `commit-reach.c` step by step and notes what it reads. git has changed that part twice:
 
@@ -239,7 +245,7 @@ What an `--exclude` counts for and when it is forgotten is as in git: for the ne
 - **Trees are compared ahead** under path limits: 1,024 entries at most, shared among the cores. The changed-path filters of a commit-graph help, which git does not ask here.
 - **What git does, and nobody would guess.** Only names behind the last `-g` are reflogs: `git log main -g` shows nothing at all. `HEAD@{1}` begins with that entry and goes on. A date in the brackets does as well, but a number of nine digits or more is a date for the commit and the number of an entry for the reflog. `HEAD@{now}` makes git print dates in place of numbers, and so does `--date`, but not `log.date`. A reflog that is missing or empty gives way to that of the branch that it stands for, and keeps its name. `git log -g origin/main` says `refs/remotes/origin/main@{0}` and `git log -g main` says `main@{0}`. With `--all` or several names the newest entry in front comes next, and of two with the same time the one of the reflog that was named first. An entry whose commit is gone keeps its number and is not shown. With `--oneline` the message of the entry takes the place of the subject, and `-z` does not change its line end.
 - **Damaged lines are passed over,** as in git: one without a line end, without a `>`, with a time of 0. Left to git is what the C library reads in its own way: a sign in front of the time, more than four digits in the zone, a time with more than eleven digits, a NUL.
-- **The rest goes to git:** what git refuses (`--reverse`, `--graph`, excluded commits, `--cherry`), names with `~`, `^` or `..`, `--follow`, `--full-history` and its like, `--source`, other orders, `--exit-code`, a date in brackets that git has something to say about or that is not clear, and two linked worktrees with entries of the same second, as git takes them in the order of the disk. Where git would be given single commits to print, as with colours for moved lines or a message in another encoding, it gets the whole question, for it knows nothing of a reflog without `-g`. If that turns up when some hits are out already, it goes on behind them.
+- **The rest goes to git:** what git refuses (`--reverse`, `--graph`, excluded commits, `--cherry`), names with `~`, `^` or `..`, `--reflog` or `--no-walk` beside it, `--follow`, `--full-history` and its like, `--source`, other orders, `--exit-code`, a date in brackets that is written as a number or is not clear, and two linked worktrees with entries of the same second, as git takes them in the order of the disk. Where git would be given single commits to print, as with a message in another encoding, it gets the whole question, for it knows nothing of a reflog without `-g`. If that turns up when some hits are out already, it goes on behind them.
 
 ### What it does not support goes to git
 
@@ -249,8 +255,8 @@ What stands before `log` is git's own. `-C`, `--no-pager` and `-c name=value` ar
 
 There are two shades of this:
 
-- **All of it goes to git:** options that change the walk in rarer ways (`--show-linear-break`, `--cherry-pick` where both sides have commits, `--reflog`, `--stdin`, `:/text`), replace refs, grafts, partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
-- **Only the printing goes to git:** lines that moved, in colour (`diff.colorMoved`); what a filter has found, in colour, where only git can say what that is; and numbers for `--stat`, `-U` or `-M` that git reads in a way of its own. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
+- **All of it goes to git:** options that change the walk in rarer ways (`--show-linear-break`, `--cherry-pick` where both sides have commits, `--remove-empty`, `--bisect`, `--exclude-hidden`, `--alternate-refs`, `--unpacked`, `--maximal-only`, `--max-count-oldest`, `--exclude-first-parent-only`), names from `--stdin`, a path in the index (`:file`), `--no-walk` together with sides, a graph or excluded commits, and `--no-walk=unsorted` where git goes along the history after all, replace refs, grafts, partial clones, SHA-256 and reftable repositories, configuration that changes how files are compared or commits are shown in ways not handled here, a damaged commit-graph, and any git older than 2.46, whose answers were not compared.
+- **Only the printing goes to git:** what a filter has found, in colour, where only git can say what that is; and numbers for `--stat`, `-U` or `-M` that git reads in a way of its own. The commits are found here, and git is given just those. To show a patch it unpacks and searches all files of a commit again, which takes longer than finding it did. So up to one git per core shows a part of the hits, and what git puts between two commits is put between the parts.
 
 ## What was measured
 
@@ -1164,7 +1170,7 @@ And with two or four other programs that keep a core busy (`BUSY=4`), the median
 
 With two of them git wins nothing. With four it is ahead or level in three cells, all of them `-S -n20` in express with an index: 23 to 27 ms against 27 and 28. It loses the others.
 
-**What stays with git,** wholly: patches in colour with `diff.colorMoved`, a converter that has something to say, `diff.NAME.algorithm`, and what the next section names. For one commit alone: files whose converter fails, binary patches, submodules shown as logs, files of more than 1 GB, and what depends on a locale that is not known.
+**What stays with git,** wholly: a converter that has something to say, `diff.NAME.algorithm`, and what the next section names. For one commit alone: files whose converter fails, binary patches, submodules shown as logs, files of more than 1 GB, and what depends on a locale that is not known.
 
 ### Options for details of a patch
 
@@ -1193,7 +1199,7 @@ What surprised, each with a test:
 - `--quiet` is a `-s` in front of all other options, wherever it stands.
 - `--binary` shows whole ids for a file that is binary, even if `-a` prints it as a text.
 
-What of these stays with git, wholly: `--remerge-diff`, which needs a merge done anew; `-m`, `--dd` and `--diff-merges=on` with a path limit, as git then no longer simplifies the history; `-c` and `--cc` with `-I`, where git ends at the first merge; `-m`, `-c` and `--cc` with `--parents`; `--exit-code` with an option about blanks, with several parents, with a graph or other parents under paths, or with anything that git prints; `--ext-diff` where a program is named; `-B`, `--check`, `--anchored`, `--rotate-to`, `--skip-to`, `--color-moved-ws`; short options in one word (`-pw`); names alone with an option about blanks where a setting or an option brings a pattern of its own, as since 2.52 git makes the whole patch then and stops at a pattern that it cannot read. For one commit alone: a binary patch, as its bytes depend on git's zlib; with `-c` and `--cc` a file that a program converts, and a merge of more than 30 parents; with `--binary` a file that a program converts; with `--submodule=log` a submodule in a patch.
+What of these stays with git, wholly: `--remerge-diff`, which needs a merge done anew; `-m`, `--dd` and `--diff-merges=on` with a path limit, as git then no longer simplifies the history; `-c` and `--cc` with `-I`, where git ends at the first merge; `-m`, `-c` and `--cc` with `--parents`; `--exit-code` with an option about blanks, with several parents, with a graph or other parents under paths, or with anything that git prints; `--ext-diff` where a program is named; `-B`, `--check`, `--anchored`, `--rotate-to`, `--skip-to`; short options in one word (`-pw`); names alone with an option about blanks where a setting or an option brings a pattern of its own, as since 2.52 git makes the whole patch then and stops at a pattern that it cannot read. For one commit alone: a binary patch, as its bytes depend on git's zlib; with `-c` and `--cc` a file that a program converts, and a merge of more than 30 parents; with `--binary` a file that a program converts; with `--submodule=log` a submodule in a patch.
 
 ### Merges beside all of their parents
 
@@ -1415,7 +1421,7 @@ The width of a terminal has nothing to do with it: that comes from `COLUMNS`. On
 
 - **Headers, names, `--raw`, `--stat`** and formats are coloured where they are made (`src/pretty.blood`, `src/stat.blood`), with the colours of `color.diff.*`, `diff.color.*` and `color.decorate.*` (`src/colours.blood`).
 - **A patch** is made as always, and then goes through `src/tint.blood`, one file at a time: the first letter of a line says what it is, and git's rules for blanks (`core.whitespace`, the attribute `whitespace`, `diff.wsErrorHighlight`) say what is marked in it. Which empty lines at the end of a file are new needs both versions, which are at hand there.
-- **`diff.colorMoved`** compares all lines of a commit with each other. Those patches are git's, but it is given the hits as they are found: the first one alone, then four, then sixteen, shared among the cores. So the first one is on the screen at once, as with everything else.
+- **Lines that moved** have colours of their own with `diff.colorMoved`, see [Lines that moved](#lines-that-moved).
 - `--color=always`, `color.ui=always` and `color.diff=always` come with it, pager or not.
 
 Without the variable and without colours nothing of this runs. With it, the newest five hits of the common word, medians on the machine of the benchmark. "Handed over" is what the variable used to do:
@@ -1432,6 +1438,38 @@ Without the variable and without colours nothing of this runs. With it, the newe
 | snapshots | `-p` | 1.2 s | 1.1 s | 391 ms | 381 ms |
 
 A search without a limit has its first hit on the screen after 8 ms in git's repository, 13 with `-p`, where git takes 18 and 28. In express git is there first, after 4.0 and 4.5 ms against 4.6 and 5.8.
+
+### Lines that moved
+
+`--color-moved` and `diff.colorMoved` give other colours to lines that went in one place and came in another, `--color-moved-ws` says which of their blanks count (`src/moved.blood`). Many people have the setting, as the pager delta recommends it. The three versions of git do the same here.
+
+git looks at all files of a commit together. So a patch stays without its colours until all of them are there (`Painted.plain`), and then whoever painted the commit gives them to it. Where several cores painted it in parts, the thread that prints does. Without the option or the setting none of this runs, and a commit in which lines only came, or only went, is done after a look at the first letters of its lines.
+
+- **What git does.** All lines that went and came are remembered, and equal ones get the same number. A block begins at the first line that stands on the other side as well, and goes on for as long as the lines there are the same, in the same order. With fewer than twenty letters and digits in it the block does not count, and the next one begins at its second line. Two blocks that touch take turns with two colours.
+- **The longest block.** git makes a list of all places where the first line stands on the other side, and crosses out those where the next one differs. For a thousand closing brackets that is a list of a thousand places, a thousand times, and where a block of them has too few letters it begins again a line further down. Here one place is followed to its end. A longer block has to hold the line that did not fit there, and most such lines stand in few places, so only those are looked at. A block that begins again a line further down keeps what is known of it.
+- **Where very many lines are equal** (50 places looked at for each line of the commit), pairs of lines get numbers as well, then fours, eights and so on, for as long as some stand on both sides. The list for the most lines that fit has few places in it. A block that may be indented in another way needs the same numbers and the same step from one half to the other, so these lists are exact for `allow-indentation-change` too.
+
+A commit of 100,000 lines, the best of two runs without an index, or of one where git takes seconds:
+
+| Lines | git | Here |
+|---|---|---|
+| Functions that went to another file, in another order | 221 ms | 106 ms |
+| The same with `allow-indentation-change` | 232 ms | 108 ms |
+| JSON that is indented less, with `allow-indentation-change` | 38 ms | 23 ms |
+| One line, 50,000 times | 6.7 s | 30 ms |
+| Brackets at random | 17.8 s | 104 ms |
+| Brackets at random, in and out, with `allow-indentation-change` (50,000 lines) | 4.3 s | 119 ms |
+| Brackets in two patterns that never meet | 17.5 s | 1.8 s |
+| 50,000 empty lines | stopped after 6 s | 23 ms |
+
+What surprised, each with a test:
+
+- `plain` marks a lone bracket, as the twenty letters do not count there. Letters beyond ASCII are none, and behind a NUL nothing is counted.
+- A missing line break at the end of a file stands between two blocks.
+- `no` in `--color-moved-ws` takes back what stands in front of it, and of several others the one counts that passes over most. `allow-indentation-change` goes with none of them.
+- `--color-moved` alone means what the setting says, and only without one `zebra`. After `--color-moved=plain` it changes nothing.
+
+With changed words (`--word-diff`), for a merge with `-c` or `--cc`, and for `-L` up to 2.53 git marks nothing.
 
 ### On a terminal
 
@@ -1544,6 +1582,7 @@ Before that, the fuzzers and reading the code again found seven mistakes in it, 
 
 - **Whole histories.** `-G^` finds nearly every commit, so `pickaxe -G^ -p` prints all patches of a history and is one comparison with git. express whole, long ranges of git and rust, and git's own repository with its real `.gitattributes`: with `-U0` to `-U10`, `--stat`, `--raw`, `--no-renames`, all algorithms, `-z` and settings at random (`history.py`).
 - **Hostile pairs of files** (`patches.py`): repeated, blank and indented lines for the sliding, few different lines, no newline at the end, CR, NUL, huge lines, names in other scripts and with quotes, in histories of hundreds of commits, so that each start of git compares thousands of them.
+- **Lines that moved** (`moved.py`): blocks that go from one place to another, within a file and between files, and are indented, cut, doubled or broken up on the way. Most lines have few letters or none and many are equal. Each question goes to one of three gits.
 - **Changed words** (`words.py`): lines whose words are changed, moved, joined and broken elsewhere, in files of the languages and with more than 60 patterns for a word, in ten installed locales and names of others. **Trailers and notes** (`trailers.py`): messages made of lines that are trailers, nearly are, belong to the line before, are comments or end the message, under settings at random. The general fuzzers draw some of both.
 - **The parts against git's own code,** compiled in: 103,000 pairs of files against three versions of git and 316,000 more against the newest, in every algorithm, and 434 million lines under the patterns of 30 languages. Zero differences.
 - **Dates against git's own code,** since they are read here: 8.1 million texts, as people type them, made of git's words in any order, or damaged, against git 2.98.0, 2.56.1 and 2.46.0, in all zones of the system and eleven odd values of `TZ`, at moments of which many are close to a change of the clocks. Another 5.1 million with the time functions of the C library of macOS, from Apple's published source, compiled in, and 1.3 million with a model of that of Windows (`tools/windows_time.c`), which was written from memory and is no proof. Zero differences. Of the usual forms 96% were settled here. `tools/fuzz/ages.py --git GIT` does the same with an installed git, for the systems themselves; there it has run only on Linux so far.
@@ -1588,7 +1627,7 @@ git's own test scripts pass with `git log` replaced by this program, 28 of them,
 
 What the comparisons found is worth more than their number. The order in which a tag's commits were read changes the answer in a history with odd dates. git can walk *further* with a path limit than without one. For `A...B` git reads commits ahead to find where the sides part, and that decides which side of a merge it follows under a path limit. `é?` makes a whole character optional in one locale and its last byte in another. A name whose commit is gone is not a file name, even if there is such a file. None of these would have shown on a well-kept repository, and the last three were in the first version, whose 890,000 comparisons had not met them.
 
-To run it again: `patches.py`, `history.py`, `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `cuts.py`, `config_fuzz.py`, `leaving.py`, `setups.py`, `folders.py`, `converters.py`, `few.py`, `alone.py`, `settling.py`, `damage.py`, `readers.py`, `locales.py`, `rules.py`, `shapes.py`, `ways.py`, `words.py`, `trailers.py`, `messages.py`, `ages.py`, `following.py`, `names.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
+To run it again: `patches.py`, `history.py`, `compare.py`, `index_attack.py`, `walks.py`, `limits.py`, `cuts.py`, `config_fuzz.py`, `leaving.py`, `setups.py`, `folders.py`, `converters.py`, `few.py`, `alone.py`, `settling.py`, `damage.py`, `readers.py`, `locales.py`, `rules.py`, `shapes.py`, `ways.py`, `words.py`, `trailers.py`, `messages.py`, `ages.py`, `following.py`, `names.py`, `bywords.py` and `upstream.py` in `tools/fuzz`. Each says how at its top.
 
 ### In a pager, compared
 
@@ -1616,9 +1655,15 @@ git compared with itself in the same way shows no difference but for the bell of
 
 ### Reflogs, compared
 
-`reflogs.py` writes reflogs as people and programs leave them: commits, amends, rebases, resets and entries that name the same commit again, times that go backwards or are the same, messages in other encodings or without a tab, entries whose commit is gone, lines that are damaged, logs without a ref and refs without a log. `compare.py --reflogs` asks nearly all questions about those, and the usual run does it for a part of its repositories. About 183,000 comparisons with git 2.98.0, 2.56.1 and 2.46.0 went along with the writing, about half of them answered here. They found two crashes, names in front of `-g` that counted, a hit that only git can judge and that was not printed, a warning about a name with two meanings that was missing, and one mistake that was there before: a loose object whose id differs from another one's in a single letter was taken for that one. The finished state had 26,633 more, 13,358 of them answered here, and no wrong answer. Neither was there one in 452 questions about express, git, t3code and rust with logs of 3,000 entries, in the setups, or where git's own scripts about reflogs call `git log`: 1,520 searches of `upstream.py suite --shadow`.
+`reflogs.py` writes reflogs as people and programs leave them: commits, amends, rebases, resets and entries that name the same commit again, times that go backwards or are the same, messages in other encodings or without a tab, entries whose commit is gone, lines that are damaged, logs without a ref and refs without a log. `compare.py --reflogs` asks nearly all questions about those, and the usual run does it for a part of its repositories. About 183,000 comparisons with git 2.98.0, 2.56.1 and 2.46.0 went along with the writing, about half of them answered here. They found two crashes, names in front of `-g` that counted, a hit that only git can judge and that was not printed, a warning about a name with two meanings that was missing, and one mistake that was there before: a loose object whose id differs from another one's in a single letter was taken for that one. The finished state had 26,633 more, 13,358 of them answered here, and no wrong answer. Neither was there one in 452 questions about express, git, a TypeScript project and rust with logs of 3,000 entries, in the setups, or where git's own scripts about reflogs call `git log`: 1,520 searches of `upstream.py suite --shadow`.
 
 Nine mistakes were planted, one at a time, and each was found within 40 seconds. One of them, `--since` at the very second of an entry, got through the first 4,000 comparisons, and was found after more questions had a text that nearly every entry matches.
+
+### Names and limits, compared
+
+`names.py` names commits in every way, in repositories where somebody has worked: with the times of commits and entries to the second, in reflogs whose old entries are gone or that have gaps, in linked worktrees, with names that mean two things or are files as well. `compare.py --names` and `walks.py --names` put such names and `--no-walk`, `--reflog`, `--max-age` and the like into their own questions. The finished state, together with the other parts of this version, had 36,299 comparisons that were answered here, with git 2.98.0, 2.56.1 and 2.46.0. One was wrong: `-L` beside a tag that leads to a tree, where git stops. Such searches are for git now. `bases.py` asked git's own code about 14,250 command lines, which commits they name, with which flags, and what has been read by then: no difference. `bywords.py` asks the C library about patterns for messages, 213,440 pairs without a difference, once those with a `^` or `$` in the middle were for git.
+
+Four mistakes were planted, one at a time. An entry of the very second that was asked for and an old entry that says where the branch was before were found within ten seconds, the refs in the wrong order within half a minute, and what git has read while it looked for a message, and that was not noted, after 50 seconds of `walks.py --names`. All four got through the first 25 seconds of the first questions, and so those have the times of real entries now, reflogs that have lost their old ones, and more commits of the same second.
 
 ### Filters, ranges and orders, compared
 

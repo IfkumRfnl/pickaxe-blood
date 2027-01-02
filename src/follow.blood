@@ -251,7 +251,7 @@ priv fn Follower.at_name(mut f: Follower, b: ByCommit, st: Store, x: Track, gues
 pub fn follow_file(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], graph: [GraphLayer], mut r: Reader, mut sink: Sink) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let watch = Stopwatch.start()
-    if !q.git_does.is_empty() || q.git_colours || q.full_diff { fail Handoff { why: "git prints a file that is followed" } }
+    if !q.git_does.is_empty() || q.full_diff { fail Handoff { why: "git prints a file that is followed" } }
     if question.tip_flags.any({ f => (f & LEFT) != 0 }) || question.names.len() > 0 || question.walk.limited { fail Handoff { why: "sides or names of commits whose file is followed" } }
     let w = question.walk
     if w.whole || w.sparse || w.pulls || w.edge { fail Handoff { why: "a file that is followed in another walk" } }

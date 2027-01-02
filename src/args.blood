@@ -6,13 +6,17 @@ pub enum Look { None, Text, Lines }
 
 /// One thing on the command line that names commits.
 @derive(Copy, Eq)
-pub enum RevKind { Name, All, Branches, Tags, Remotes, Glob }
+pub enum RevKind { Name, All, Branches, Tags, Remotes, Glob, Logs }
 
-/// `text`: the name, or for refs a pattern for their full names if there is one. `except`: patterns for those that `--exclude` leaves out.
-pub struct RevArg { kind: RevKind, text: str, negated: bool, except: Vec<str> }
+/// `text`: the name, or for refs a pattern for their full names if there is one.
+pub struct RevArg { kind: RevKind, text: str, now: Stance }
+
+/// What the options so far have to say about the next word that names commits. `except`: patterns for refs that `--exclude` leaves out.
+/// `alone`: after `--single-worktree`, and `lenient`: after `--ignore-missing`.
+pub struct Stance { negated: bool = false, except: Vec<str> = [], alone: bool = false, lenient: bool = false }
 
 /// Whether `--exclude` leaves out a ref with this name, as git calls it here: a branch by its short name for `--branches`, but not for `--all`.
-pub fn RevArg.is_left_out(a: RevArg, name: str) -> bool { a.except.any { x => wild_match(x, name, false, false) } }
+pub fn RevArg.is_left_out(a: RevArg, name: str) -> bool { a.now.except.any { x => wild_match(x, name, false, false) } }
 
 /// How every name begins that fits a pattern.
 pub fn plain_start(pattern: str) -> str {
@@ -82,8 +86,6 @@ pub struct Query {
     may_drop: bool = false
     /// What a filter has found in the messages is marked in colours.
     marks: bool = false
-    /// git prints the hits as well, but because of `diff.colorMoved`: it is given a few of them at a time, as they are found.
-    git_colours: bool = false
     /// The arguments without everything that chooses commits, for that same purpose.
     show_args: Vec<str>
     /// A `--` was given.
@@ -96,12 +98,40 @@ pub struct Query {
     logs: bool = false
     /// Only what stands behind the last `-g` names a reflog. git goes by nothing that came before it.
     logs_from: u64 = 0
+    /// `--default`: where to begin when nothing else says it.
+    fallback: str = "HEAD"
+    /// `--no-walk`: where in `revs` it stands, if nothing after it has taken it back; and whether the order of the command line counts.
+    still_from: Option<u64> = .None
+    unsorted: bool = false
 }
 
+/// A whole number as git's `strtol_i` reads it. It stops at everything else.
 priv fn whole_number(s: str) -> i64 fails { Handoff } {
-    let n = std.num.parse_i64(s) ?? -1000
-    if n < -1 || n > 2_000_000_000 || s.starts_with("+") { fail Handoff { why: "a number is unusual: $s" } }
-    n
+    let i: u64 = 0
+    while i < s.len() && is_space(s.byte(i)) { i += 1 }
+    let back = i < s.len() && s.byte(i) == '-'
+    if i < s.len() && (back || s.byte(i) == '+') { i += 1 }
+    let digits = s[i..]
+    if !is_digits(digits) || digits.len() > 18 { fail Handoff { why: "a number is unusual: $s" } }
+    let n = std.num.parse_i64(digits) ?? 0
+    if n > 2_147_483_647 { fail Handoff { why: "a number is unusual: $s" } }
+    if back { -n } else { n }
+}
+
+priv fn is_digits(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
+    s.len() > 0
+}
+
+/// How many commits are wanted. Any negative number is no limit.
+priv fn a_limit(s: str) -> i64 fails { Handoff } { std.num.max(whole_number(s)?, -1) }
+
+/// The value of `--max-age` and `--min-age`, which are in seconds. The largest number that there is stands for none at all.
+priv fn in_seconds(name: str, s: str) -> str fails { Handoff } {
+    if s == "-1" { return "--$name=-1" }
+    let digits: str = if s.starts_with("+") { s[1..].clone() } else { s.clone() }
+    if !is_digits(digits) || digits.len() > 12 { fail Handoff { why: "a number is unusual: $s" } }
+    "--$name=${std.num.parse_u64(digits) ?? 0}"
 }
 
 /// The value of `--name=value` or `--name value`.
@@ -120,6 +150,8 @@ priv fn long_value(args: [str], mut i: u64, name: str) -> Option<str> fails { Ha
 /// Options for the shape of a diff or the choice of commits by message. Git is asked to apply
 /// these to the few commits that the search has found.
 priv fn git_can_finish(a: str) -> bool {
+    // What is not known here about these is a mistake.
+    if a.starts_with("--color-moved") || a.starts_with("--no-color-moved") { return false }
     if only_shows(a) { return true }
     for exact in ["--no-prefix", "--full-index", "--minimal", "--patience", "--histogram",
         "--pickaxe-all", "--no-ext-diff", "--full-diff", "--find-renames", "--no-indent-heuristic", "--indent-heuristic"] {
@@ -147,8 +179,45 @@ priv fn only_shows(a: str) -> bool {
         "--binary", "-D", "--irreversible-delete", "-W", "--function-context", "--no-prefix", "--default-prefix", "--full-index", "--no-full-index", "--minimal", "--patience", "--histogram", "--indent-heuristic", "--no-indent-heuristic", "--no-ext-diff"] {
         if a == exact { return true }
     }
-    for start in ["-O", "--dirstat", "--stat=", "--stat-", "--diff-algorithm=", "--src-prefix=", "--dst-prefix=", "--ws-error-highlight=", "--inter-hunk-context="] { if a.starts_with(start) { return true } }
+    for start in ["-O", "--dirstat", "--stat=", "--stat-", "--diff-algorithm=", "--src-prefix=", "--dst-prefix=", "--ws-error-highlight=", "--inter-hunk-context=", "--color-moved", "--no-color-moved"] { if a.starts_with(start) { return true } }
     is_about_words(a)
+}
+
+/// Options that git takes and that mean nothing for `git log -S`, or what is so anyway.
+priv fn idle_option(a: str) -> bool {
+    ["--in-commit-order", "-v", "--always", "--root", "--no-filter", "--count", "--objects", "--objects-edge", "--objects-edge-aggressive"].any { x => x == a }
+}
+
+/// Takes in a word that names commits. An `--exclude` counts for the next of those that name many.
+priv fn Query.name(mut q: Query, kind: RevKind, text: str, now: Stance) { q.revs.push(RevArg { kind, text: text.clone(), now: now.clone() }) }
+priv fn Query.name_refs(mut q: Query, kind: RevKind, text: str, mut now: Stance) { q.name(kind, text, now); now.except.clear() }
+
+/// `-n` in any form. git goes along the history again when there is a limit, whatever `--no-walk` has said before.
+priv fn Query.limit(mut q: Query, n: i64) {
+    q.max_count = n
+    q.still_from = .None
+}
+
+/// git's `handle_revision_pseudo_opt`: options that name commits or say how the words that do are to be read.
+priv fn Query.names_refs(mut q: Query, args: [str], mut i: u64, mut now: Stance) -> bool fails { Handoff } {
+    let a = args[i]
+    if a == "--all" { q.name_refs(.All, "", mut now) }
+    else if a == "--not" { now.negated = !now.negated }
+    else if long_value(args, mut i, "--glob")? is .Some(v) { q.name_refs(.Glob, ref_pattern("refs/", v), mut now) }
+    else if long_value(args, mut i, "--exclude")? is .Some(v) { now.except.push(v) }
+    else if a == "--branches" || a == "--tags" || a == "--remotes" || a.starts_with("--branches=") || a.starts_with("--tags=") || a.starts_with("--remotes=") {
+        let (kind, folder) = if a.starts_with("--b") { (RevKind.Branches, "refs/heads/") } else if a.starts_with("--t") { (RevKind.Tags, "refs/tags/") } else { (RevKind.Remotes, "refs/remotes/") }
+        q.name_refs(kind, if (try a.find("=")) is .Ok(at) { ref_pattern(folder, a[at + 1..].clone()) } else { "" }, mut now)
+    }
+    else if a == "--reflog" { q.name(.Logs, "", now) }
+    else if a == "--single-worktree" { now.alone = true }
+    else if a == "--no-walk" || a == "--no-walk=sorted" || a == "--no-walk=unsorted" {
+        if q.still_from is .None { q.still_from = .Some(q.revs.len()) }
+        if a.len() > 9 { q.unsorted = a == "--no-walk=unsorted" }
+    }
+    else if a == "--do-walk" { q.still_from = .None }
+    else { return false }
+    true
 }
 
 /// Reads the arguments that follow `git log`. Everything not known here for certain is a `Handoff`.
@@ -156,10 +225,11 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     let q = Query { look: .None, text: "", revs: [], paths: [], walk: WalkOptions {}, waypoints: [], ages: [], shape: move shape, wish: Wish.new(), git_does: "", show_args: [] }
     // Whether git could leave out some of the hits if it is to print them.
     let drops = false
-    let negated = false
+    let now = Stance {}
     let merges = MergeWords {}
-    let except: Vec<str> = []
     let (picks, marks) = (false, false)
+    // After `--end-of-options`.
+    let names_only = false
     let i: u64 = 0
     while i < args.len() {
         let a = args[i]
@@ -168,13 +238,15 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
             for k in i + 1..args.len() { q.paths.push(args[k].clone()) }
             break
         }
-        if !a.starts_with("-") || a == "-" {
-            q.revs.push(RevArg { kind: .Name, text: a.clone(), negated, except: [] })
+        if a == "-" { fail Handoff { why: "a dash is no option" } }
+        if !a.starts_with("-") || names_only {
+            q.name(.Name, a, now)
             i += 1
             continue
         }
         let first = i
         let choosing = true
+        if idle_option(a) { q.before_options = q.revs.len(); i += 1; continue }
         if a.starts_with("-S") || a.starts_with("-G") {
             choosing = false
             let text = a[2..].clone()
@@ -201,28 +273,25 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
         else if a == "--no-textconv" { choosing = false; q.textconv = false }
         else if a == "--textconv" { choosing = false; q.textconv = true }
         else if a == "-r" { choosing = false }
-        else if a == "--all" { q.revs.push(RevArg { kind: .All, text: "", negated, except: std.mem.take(mut except) }) }
-        else if a == "--branches" { q.revs.push(RevArg { kind: .Branches, text: "", negated, except: std.mem.take(mut except) }) }
-        else if a == "--tags" { q.revs.push(RevArg { kind: .Tags, text: "", negated, except: std.mem.take(mut except) }) }
-        else if a == "--remotes" { q.revs.push(RevArg { kind: .Remotes, text: "", negated, except: std.mem.take(mut except) }) }
-        else if long_value(args, mut i, "--glob")? is .Some(v) { q.revs.push(RevArg { kind: .Glob, text: ref_pattern("refs/", v), negated, except: std.mem.take(mut except) }) }
-        else if a.starts_with("--branches=") { q.revs.push(RevArg { kind: .Branches, text: ref_pattern("refs/heads/", a[11..].clone()), negated, except: std.mem.take(mut except) }) }
-        else if a.starts_with("--tags=") { q.revs.push(RevArg { kind: .Tags, text: ref_pattern("refs/tags/", a[7..].clone()), negated, except: std.mem.take(mut except) }) }
-        else if a.starts_with("--remotes=") { q.revs.push(RevArg { kind: .Remotes, text: ref_pattern("refs/remotes/", a[10..].clone()), negated, except: std.mem.take(mut except) }) }
-        else if long_value(args, mut i, "--exclude")? is .Some(v) { except.push(v) }
+        else if q.names_refs(args, mut i, mut now)? {}
         // No git prints beside this one then.
         else if long_value(args, mut i, "--line-prefix")? is .Some(v) { q.margin = v }
-        else if a == "--not" { negated = !negated }
         else if a == "--left-only" { q.walk.left_only = true }
         else if a == "--right-only" { q.walk.right_only = true }
         else if a == "--cherry-pick" { picks = true }
         else if a == "--cherry-mark" { choosing = false; marks = true }
         else if a == "--cherry" { choosing = false; marks = true; q.walk.right_only = true; q.walk.max_parents = 1 }
-        else if a == "--ignore-missing" { q.ignores_missing = true }
+        else if a == "--ignore-missing" { q.ignores_missing = true; now.lenient = true }
+        else if a == "--end-of-options" { names_only = true }
+        else if a == "--default" { i += 1; if i >= args.len() || args[i].is_empty() { fail Handoff { why: "--default needs a value" } }; q.fallback = args[i].clone() }
         else if a == "--reverse" { q.reverse = !q.reverse }
         else if q.order_option(a, mut style)? {}
         else if a == "--no-merges" { q.walk.max_parents = 1 }
         else if a == "--merges" { q.walk.min_parents = 2 }
+        else if a == "--no-min-parents" { q.walk.min_parents = 0 }
+        else if a == "--no-max-parents" { q.walk.max_parents = std.u64.MAX }
+        else if a.starts_with("--min-parents=") { q.walk.min_parents = std.num.max(whole_number(a[14..])?, 0).to_u64() }
+        else if a.starts_with("--max-parents=") { let n = whole_number(a[14..])?; q.walk.max_parents = if n < 0 { std.u64.MAX } else { n.to_u64() } }
         else if a == "--first-parent" { choosing = false; q.walk.first_parent = true }
         // A git that is asked about single commits is not to hear of it.
         else if a == "-g" || a == "--walk-reflogs" { q.logs = true; q.logs_from = q.revs.len() }
@@ -232,23 +301,30 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
         else if a == "--abbrev" { choosing = false; q.abbrev = .None }
         else if a.starts_with("--abbrev=") {
             choosing = false
-            let n = whole_number(a[9..])?
-            if n < 4 || n > 40 { fail Handoff { why: "the length of --abbrev is unusual" } }
-            q.abbrev = .Some(n.to_u64())
+            // git reads on until there is no digit any more, and takes the nearest length that there is.
+            let text: str = a[9..].clone()
+            let n: u64 = 0
+            while n < text.len() && text.byte(n) >= '0' && text.byte(n) <= '9' { n += 1 }
+            if n > 9 || n == 0 && !text.is_empty() && !is_letter(text.byte(0)) { fail Handoff { why: "the length of --abbrev is unusual" } }
+            q.abbrev = .Some(std.num.clamp(std.num.parse_u64(text[0..n]) ?? 0, 4, 40))
         }
-        else if long_value(args, mut i, "--max-count")? is .Some(v) { q.max_count = whole_number(v)? }
-        else if long_value(args, mut i, "--skip")? is .Some(v) { q.skip = whole_number(v)? }
-        else if a.len() > 1 && a.byte(1) >= '0' && a.byte(1) <= '9' { q.max_count = whole_number(a[1..])? }
+        else if long_value(args, mut i, "--max-count")? is .Some(v) { q.limit(a_limit(v)?) }
+        else if long_value(args, mut i, "--skip")? is .Some(v) { q.skip = std.num.max(whole_number(v)?, 0) }
+        else if a.byte(1) >= '0' && a.byte(1) <= '9' { q.limit(a_limit(a[1..])?) }
         else if a == "-n" {
             i += 1
             if i >= args.len() || args[i].starts_with("-") { fail Handoff { why: "-n needs a value" } }
-            q.max_count = whole_number(args[i])?
+            q.limit(a_limit(args[i])?)
         }
-        else if a.starts_with("-n") { q.max_count = whole_number(a[2..])? }
+        else if a.starts_with("-n") { q.limit(a_limit(a[2..])?) }
         else if long_value(args, mut i, "--since")? is .Some(v) { q.ages.push("--since=$v") }
         else if long_value(args, mut i, "--after")? is .Some(v) { q.ages.push("--after=$v") }
         else if long_value(args, mut i, "--until")? is .Some(v) { q.ages.push("--until=$v") }
         else if long_value(args, mut i, "--before")? is .Some(v) { q.ages.push("--before=$v") }
+        else if long_value(args, mut i, "--since-as-filter")? is .Some(v) { q.ages.push("--since-as-filter=$v") }
+        else if long_value(args, mut i, "--max-age")? is .Some(v) { q.ages.push(in_seconds("max-age", v)?) }
+        else if long_value(args, mut i, "--min-age")? is .Some(v) { q.ages.push(in_seconds("min-age", v)?) }
+        else if long_value(args, mut i, "--encoding")? is .Some(v) { choosing = false; if !is_utf8_name(v) { fail Handoff { why: "text in another encoding than UTF-8" } } }
         else {
             choosing = false
             // `--date` and the filters may have their value in the next argument.
@@ -257,7 +333,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
                 i += 1
                 if i >= args.len() || args[i].starts_with("-") { fail Handoff { why: "$a needs a value" } }
                 one = "$a=${args[i]}"
-            } else if a == "-O" || a == "--diff-merges" || a == "-I" || a == "--ignore-matching-lines" || a.starts_with("--output-indicator-") && !a.contains("=") {
+            } else if a == "-O" || a == "--diff-merges" || a == "-I" || a == "--ignore-matching-lines" || a == "--color-moved-ws" || a.starts_with("--output-indicator-") && !a.contains("=") {
                 i += 1
                 if i >= args.len() || args[i].starts_with("-") { fail Handoff { why: "$a needs a value" } }
                 one = if a == "-I" || a == "-O" { "$a${args[i]}" } else { "$a=${args[i]}" }
@@ -315,9 +391,6 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     if q.walk.sources && q.walk.first_parent && (q.walk.order != .Dates || q.drawing.on) { fail Handoff { why: "the names from which commits are reached by first parents in another order" } }
     // Then the last commit that git looks at decides, and with these options whatever it has seen before that.
     if q.shape.more.says && (q.merges.is_wide() || !q.git_does.is_empty() || q.shape.picks() || q.shape.goes_by_content() || q.shape.more.external) { fail Handoff { why: "--exit-code together with an option that may drop hits" } }
-    q.git_colours = q.git_does.is_empty() && q.shape.patch && q.shape.moved && q.shape.words == .None && style.colours.are_on()
-    // Of these git may leave some out, so it has to count them as well.
-    if q.git_colours && q.shape.picks() { q.git_colours = false; q.git_does = "colours for moved lines" }
     // Whatever git is to print, it looks at the files of each commit once more by its own rules.
     q.may_drop = drops
     q.weigh_drops()
@@ -342,7 +415,6 @@ pub fn Query.settle_marks(mut q: Query, mut style: Style, config: Config, sizes:
         .Err(e) => {
             if !q.git_does.is_empty() { return }
             q.git_does = e.why.clone()
-            q.git_colours = false
             q.weigh_drops()
             if q.logs { q.refuse_beside_logs(style)? }
         },
@@ -351,7 +423,7 @@ pub fn Query.settle_marks(mut q: Query, mut style: Style, config: Config, sizes:
 
 /// What does not go together with `-g`, or only git knows what comes of it.
 priv fn Query.refuse_beside_logs(q: Query, style: Style) fails { Handoff } {
-    let why = if q.revs.any({ r => r.negated }) { "something is excluded" }
+    let why = if q.revs.any({ r => r.now.negated }) { "something is excluded" }
         else if q.cherry || q.walk.left_only || q.walk.right_only || style.has_marks() { "an option about sides" }
         else if q.reverse || q.walk.order != .Dates || q.drawing.on || q.walk.kin { "another order, a graph, or other parents" }
         else if q.walk.edge || q.walk.children || q.walk.onward || q.walk.from_bottoms || q.walk.ties || q.walk.labels { "what hangs on the commits of a walk" }
@@ -363,13 +435,34 @@ priv fn Query.refuse_beside_logs(q: Query, style: Style) fails { Handoff } {
         else if q.follow is .Some(true) { "--follow" }
         else if q.shape.more.says { "--exit-code" }
         // Git prints commits by their ids, and knows of no entry then.
-        else if !q.git_does.is_empty() || q.git_colours { "options for git to print" }
+        else if !q.git_does.is_empty() { "options for git to print" }
         else { "" }
     if !why.is_empty() { fail Handoff { why: "-g together with $why" } }
 }
 
+/// After `--no-walk` a word that excludes something makes git go along the history all the same. `first`: where the commits of the word number `n` begin.
+pub fn Query.mind_excluded(mut q: Query, x: Named, n: u64, first: u64) {
+    let .Some(from) = q.still_from else { return }
+    if n < from { return }
+    for i in first..x.flags.len() {
+        // It may be one that was excluded before.
+        for k in 0..=i { if (x.flags[k] & UNINTERESTING) != 0 && (k == i || same_oid(x.ids, k * 20, x.ids, i * 20)) { q.still_from = .None; return } }
+    }
+}
+
+/// What does not go together with `--no-walk`, or only git knows what comes of it.
+pub fn Query.refuse_still(q: Query, o: WalkOptions, x: Named) fails { Handoff } {
+    let why = if x.sides.len() > 0 || x.bars || x.flags.any({ f => (f & UNINTERESTING) != 0 }) { "something is excluded" }
+        else if q.cherry || o.left_only || o.right_only { "an option about sides" }
+        else if o.draws || o.kin || o.edge || o.children || o.onward || o.ties || o.labels { "what hangs on the commits of a walk" }
+        else if q.lines.len() > 0 || q.follows || q.logs { "another walk" }
+        else if q.shape.more.says { "--exit-code" }
+        else { "" }
+    if !why.is_empty() { fail Handoff { why: "--no-walk together with $why" } }
+}
+
 /// Whether the files of the hits are shown here, have a say in which hits count, or have to be known to show a merge for the right parents.
-pub fn Query.paints(q: Query) -> bool { q.git_does.is_empty() && !q.git_colours && (q.shape.shows() || q.shape.picks() || q.merges == .Each) }
+pub fn Query.paints(q: Query) -> bool { q.git_does.is_empty() && (q.shape.shows() || q.shape.picks() || q.merges == .Each) }
 
 /// Whether so many certain hits are all that git needs to print what is asked for.
 pub fn Query.has_enough(q: Query, sure: u64) -> bool { !q.git_drops && q.has_settled(sure) }

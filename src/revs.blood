@@ -1,251 +1,115 @@
-/// Turning names into commits.
+/// What the words on the command line name that are no options: commits, ranges, and the files behind them.
 namespace pickaxe
 
-/// Letters that need no thought in the name of a ref.
-priv fn is_plain_name(s: str) -> bool {
-    if s.is_empty() || s.starts_with("/") || s.ends_with("/") || s.starts_with(".") || s.ends_with(".") || s.contains("..") || s.contains("//") || s.contains("@{") { return false }
-    for i in 0..s.len() {
-        let c = s.byte(i)
-        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '-' || c == '_' || c == '.' || c == '+' || c == '#' || c == '@' || c == '%' || c == '=' || c == ','
-        if !ok { return false }
-    }
-    true
+/// Where a mark like `^@` is at the end of a word, if it stands nowhere before that. git looks for each of them from the front on.
+priv fn end_mark(word: str, mark: str) -> Option<u64> { let at = word.find(mark) ?? return .None; if at + 2 == word.len() { .Some(at) } else { .None } }
+
+/// Adds an object that was named as `name`: the commit that it is or leads to. Trees and files are of no interest here, and git passes them over
+/// as well.
+pub fn Reader.point_at(mut r: Reader, st: Store, id: [u8; 20], flags: u8, name: str, mut x: Named) needs { std.sys.Fs } fails { Handoff } {
+    let (end, kind) = peel_tags(mut r, st, id)?
+    r.tidy()
+    if kind != KIND_COMMIT { if (flags & UNINTERESTING) != 0 { x.bars = true } else { x.asides = true }; return }
+    x.call(name)
+    // git reads the commit behind a tag when its turn comes.
+    x.add(end, if std.bytes.eq(end, id) { flags } else { flags | BEHIND_TAG })
 }
 
-priv fn is_hex(s: str) -> bool {
-    for i in 0..s.len() { if hex_digit(s.byte(i)) > 15 { return false } }
-    s.len() > 0
-}
-
-priv fn has_digits(oid: [u8], digits: [u8]) -> bool {
-    for i in 0..digits.len() {
-        let b = oid[i / 2]
-        if (if i % 2 == 0 { b >> 4 } else { b & 15 }) != hex_digit(digits[i]) { return false }
-    }
-    true
-}
-
-/// How many objects start with these hex digits, two at most, and one of them.
-priv fn short_matches(st: Store, digits: str, mut found: Vec<u8>) -> u64 needs { std.sys.Fs } {
-    let low = std.bytes.Bytes.new()
-    for i in 0..digits.len() { low.push_byte(lower_byte(digits.byte(i))) }
-    let full = low.clone()
-    while full.len() < 40 { full.push_byte('0') }
-    let floor: Vec<u8> = []
-    let _ = push_unhex_oid(full, 0, mut floor)
-    let seen = Oids.new()
-    for p in st.packs {
-        let i = p.lower_bound(floor)
-        while i < p.count && seen.len() < 2 {
-            let oid = p.idx[1032 + i * 20..1052 + i * 20]
-            if !has_digits(oid, low) { break }
-            let _ = seen.add(oid, 0)
-            i += 1
-        }
-    }
-    let folder = lossy(low.view_of()[0..2])
-    for dir in st.dirs {
-        let entries = try { std.sys.Fs.list("$dir/$folder")? } catch { std.sys.IoError { .. } => continue }
-        for e in entries {
-            if e.name.len() != 38 { continue }
-            let raw: Vec<u8> = []
-            if push_unhex_oid("$folder${e.name}", 0, mut raw) && has_digits(raw, low) { let _ = seen.add(raw, 0) }
-        }
-    }
-    found.clear()
-    if seen.len() > 0 { found.push_bytes(seen.id(0)) }
-    seen.len()
-}
-
-/// Follows tags to a commit. `.None` when it leads to a tree or a file.
-pub fn peel_to_commit(mut r: Reader, st: Store, oid: [u8]) -> Option<Vec<u8>> needs { std.sys.Fs } fails { Handoff } {
-    let at: Vec<u8> = oid.to_vec()
-    // What the tag says that it names. Git stops when it is something else.
-    let said = KIND_COMMIT
-    for n in 0u64..1000 {
-        if said == KIND_COMMIT && st.kind(at)? == KIND_COMMIT { return .Some(move at) }
-        let slot = r.load_oid(st, at)?
-        if n > 0 && r.kinds[slot] != said { fail Handoff { why: "a tag is wrong about what it names" } }
-        if r.kinds[slot] == KIND_COMMIT { return .Some(move at) }
-        if r.kinds[slot] != KIND_TAG { return .None }
-        let next: Vec<u8> = []
-        if !starts_with_at(r.data[slot], 0, b"object ") || !push_unhex_oid(r.data[slot], 7, mut next) { fail Handoff { why: "a tag is damaged" } }
-        let d: [u8] = r.data[slot]
-        said = if starts_with_at(d, 47, b"\ntype commit\n") { KIND_COMMIT } else if starts_with_at(d, 47, b"\ntype tag\n") { KIND_TAG }
-            else if starts_with_at(d, 47, b"\ntype tree\n") { KIND_TREE } else if starts_with_at(d, 47, b"\ntype blob\n") { KIND_BLOB } else { fail Handoff { why: "a tag is damaged" } }
-        // Its own name comes next, or git does not take it for a tag.
-        let line = std.bytes.find_byte(d, 48, d.len(), '\n') + 1
-        if !starts_with_at(d, line, b"tag ") || std.bytes.find_byte(d, line, d.len(), '\n') == d.len() { fail Handoff { why: "a tag is damaged" } }
-        at = move next
-    }
-    fail Handoff { why: "a tag has no end" }
-}
-
-/// Whether a word ends like what `git describe` prints, in `-g` and the first digits of an id: `v1.2-14-g2414721`.
-pub fn looks_described(word: str) -> bool {
-    let n = word.len()
-    while n > 0 && hex_digit(word.byte(n - 1)) <= 15 { n -= 1 }
-    n >= 2 && word.byte(n - 1) == 'g' && word.byte(n - 2) == '-' && word.len() - n >= 4
-}
-
-/// Whether git could take a word for a revision that `resolve_commit` finds not simple. With an operator in it
-/// that is not worth finding out; `../` at the start is none.
-pub fn may_be_revision(refs: Refs, word: str) -> bool needs { std.sys.Fs } fails { Handoff } {
-    if [":", "^", "~", "@{"].any({ o => word.contains(o) }) || word.contains("..") && !word.starts_with("../") { return true }
-    if !is_ref_name("refs/heads/$word") { return false }
-    for k in 0u64..6 {
-        if k == 0 && !word.starts_with("refs/") { continue }
-        if refs.lookup(if k == 5 { "refs/remotes/$word/HEAD" } else { "${PLACES[k]}$word" })? is .Some(_) { return true }
-    }
-    false
-}
-
-const PLACES: [str; 6] = ["", "refs/", "refs/tags/", "refs/heads/", "refs/remotes/", "refs/remotes/"]
-
-/// The commit that `name` stands for. Only what is certain is answered: a name that git would warn
-/// about, look for in the reflog or fail on is a `Handoff`. `passed` gets the commits on the way there:
-/// git has read them, and that shows in histories with odd dates. `notes` gets what is in them, see `LazyCommits.take_notes`. `graph`: the commit-graph, or nothing. `behind`: gets `BEHIND_TAG` if
-/// the name is that of a tag, and 0 if not.
-pub fn resolve_commit(mut r: Reader, st: Store, refs: Refs, settings: Config, graph: [GraphLayer], name: str, mut passed: Vec<u8>, mut notes: Notes, mut behind: u8) -> Vec<u8> needs { std.sys.Fs } fails { Handoff } {
-    behind = 0
-    let cut = name.len()
-    for i in 0..name.len() { if name.byte(i) == '^' || name.byte(i) == '~' { cut = i; break } }
-    let base: str = name[0..cut].clone()
-    if base == "@" { base = "HEAD" }
-    // The ref that `@{u}` means, and the commit that `@{2}` does.
-    let full = ""
-    let oid: Vec<u8> = []
-    if base.contains("@{") {
-        match refs.look_back(settings, base, mut full)? { .Commit { id } => oid.push_bytes(id), .Name { name: other } => { base = other.clone() } }
-    }
-    if oid.len() == 0 && !is_plain_name(base) { fail Handoff { why: "the revision $name is not simple" } }
-    if oid.len() > 0 {}
-    else if base.len() == 40 && is_hex(base) {
-        for k in 1u64..6 { if refs.lookup(if k == 5 { "refs/remotes/$base/HEAD" } else { "${PLACES[k]}$base" })? is .Some(_) { fail Handoff { why: "the name $base is ambiguous" } } }
-        let _ = push_unhex_oid(base, 0, mut oid)
-    }
-    else {
-        let found: u64 = 0
-        for k in 0u64..6 {
-            let place = if k == 5 { "refs/remotes/$base/HEAD" } else { "${PLACES[k]}$base" }
-            // Anything may lie in the git directory itself; only the usual heads are names there.
-            if k == 0 && !base.starts_with("refs/") {
-                let caps = true
-                for i in 0..base.len() { let c = base.byte(i); if !((c >= 'A' && c <= 'Z') || c == '_') { caps = false } }
-                if !caps {
-                    let odd = "${refs.git_dir}/$base"
-                    if path_exists(odd) && !is_dir(odd) { fail Handoff { why: "there is a file $base in the git directory" } }
-                    continue
-                }
-            }
-            let dangling = false
-            if refs.trace(place, mut dangling)? is .Some(o) {
-                found += 1
-                if found == 1 { oid.push_bytes(o) }
-                if !full.is_empty() && place != full { fail Handoff { why: "the name $base is ambiguous" } }
-            }
-            // Git says that it leaves it out.
-            if dangling { fail Handoff { why: "the ref $place leads nowhere" } }
-        }
-        if found > 1 { fail Handoff { why: "the name $base is ambiguous" } }
-        if is_hex(base) && base.len() >= 4 && base.len() < 40 {
-            let short: Vec<u8> = []
-            let n = short_matches(st, base, mut short)
-            if n > 1 || (n == 1 && found > 0) { fail Handoff { why: "the name $base is ambiguous" } }
-            if n == 1 { oid = move short }
-        }
-        if oid.len() == 0 { fail Handoff { why: "there is no revision $base" } }
-    }
-    let i = cut
+/// `add_parents_only`: adds the parents of a commit, or the one with the number `only`. False when it is no commit, or has no such parent.
+priv fn Reader.point_at_parents(mut r: Reader, st: Store, refs: Refs, place: Place, graph: [GraphLayer], word: str, flags: u8, only: u64, mut x: Named) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    let not = word.starts_with("^")
+    let name: str = if not { word[1..].clone() } else { word.clone() }
+    if name.is_empty() { return false }
+    let .Some(id) = r.meaning(st, refs, place, graph, name, .Committish, mut x)? else { return false }
+    let .Some(c) = peel_to_commit(mut r, st, id)? else { return false }
+    x.passed.push_bytes(c)
     let links: Vec<u8> = []
-    while true {
-        let .Some(c) = peel_to_commit(mut r, st, oid)? else { fail Handoff { why: "$name is not a commit" } }
-        if cut == name.len() && !std.bytes.eq(c, oid) { behind = BEHIND_TAG }
-        oid = move c
-        if i >= name.len() { break }
-        let op = name.byte(i)
-        i += 1
-        // To the commit that a tag names, and that is where this is already.
-        let peel = if op == '^' { ["{commit}", "{}", "{object}"].any { x => name[i..].starts_with(x) } } else { false }
-        let n: u64 = 0
-        let digits: u64 = 0
-        if peel { i = (name.find_from("}", i) ?? i) + 1 }
-        while !peel && i < name.len() && name.byte(i) >= '0' && name.byte(i) <= '9' && digits < 9 { n = n * 10 + (name.byte(i) - '0').to_u64(); i += 1; digits += 1 }
-        if i < name.len() && name.byte(i) != '^' && name.byte(i) != '~' { fail Handoff { why: "the revision $name is not simple" } }
-        if digits == 0 && !peel { n = 1 }
-        if op == '^' && n == 0 { continue }
-        let left: u64 = if op == '~' { n } else { 1 }
-        while left > 0 {
-            if op == '~' && graph.len() > 0 { left -= go_back(graph, mut oid, left, mut passed); if left == 0 { break } }
-            left -= 1
-            passed.push_bytes(oid)
-            let slot = r.load_oid(st, oid)?
-            // The tree and then the parents.
-            links.clear()
-            let date = commit_links(st, oid, r.data[slot], mut links)?
-            // Without a graph the walk needs the same once more.
-            if graph.len() == 0 { notes.add(oid, date, links, r.data[slot]) }
-            r.tidy()
-            let k: u64 = if op == '^' { n } else { 1 }
-            if links.len() < (k + 1) * 20 { fail Handoff { why: "there is no revision $name" } }
-            oid = links[k * 20..(k + 1) * 20].to_vec()
-        }
-    }
-    oid
+    commit_links(st, c, r.data[r.load_oid(st, c)?], mut links)?
+    r.tidy()
+    let count = links.len() / 20 - 1
+    if only > count { return false }
+    x.call(name)
+    for k in 1..=count { if only == 0 || k == only { x.add(links[k * 20..k * 20 + 20], if not { flags ^ (UNINTERESTING | BOTTOM) } else { flags }) } }
+    true
 }
 
-/// Adds the commits of `A..B`, `A...B`, `^A`, `A^@`, `A^!`, `A^-2` or a plain name. Answers the word that git then makes sure is no file.
-pub fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, settings: Config, graph: [GraphLayer], text: str, flags: u8, mut x: Named) -> str needs { std.sys.Fs } fails { Handoff } {
-    let dots = text.find("..") ?? text.len()
+/// `handle_revision_arg`: adds the commits of `A..B`, `A...B`, `^A`, `A^@`, `A^!`, `A^-2` or a plain name. False when git finds that the word is no
+/// revision, and has said nothing about it yet. `files`: nothing keeps paths and revisions apart, so a name must not be that of a file as well.
+/// `lenient`: after `--ignore-missing` a name that leads nowhere is fine.
+pub fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, place: Place, graph: [GraphLayer], word: str, flags: u8, files: bool, lenient: bool, mut x: Named) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    if files && word == ".." { return false }
     let against = flags ^ (UNINTERESTING | BOTTOM)
-    if dots < text.len() {
-        if text == ".." { fail Handoff { why: ".. is no revision" } }
-        let both = dots + 2 < text.len() && text.byte(dots + 2) == '.'
-        let a: str = text[0..dots].clone()
-        let b: str = text[(if both { dots + 3 } else { dots + 2 })..].clone()
-        let (behind, behind_two) = (0u8, 0u8)
-        let one = resolve_commit(mut r, st, refs, settings, graph, if a.is_empty() { "HEAD" } else { a }, mut x.passed, mut x.notes, mut behind)?
-        let two = resolve_commit(mut r, st, refs, settings, graph, if b.is_empty() { "HEAD" } else { b }, mut x.passed, mut x.notes, mut behind_two)?
-        // To find what both have in common git has read them.
-        if both { behind = 0; behind_two = 0 }
-        if both { x.sides.push((x.flags.len(), x.flags.len() + 1)) }
-        x.call(if a.is_empty() { "HEAD" } else { a })
-        x.add(one, if both { flags | LEFT } else { against | behind })
-        x.call(if b.is_empty() { "HEAD" } else { b })
-        x.add(two, flags | behind_two)
-        return text.clone()
+    if (try word.find("..")) is .Ok(dots) { if r.name_sides(st, refs, place, graph, word, dots, flags, files, mut x)? { return true } }
+    if end_mark(word, "^@") is .Some(n) { if r.point_at_parents(st, refs, place, graph, word[0..n].clone(), flags, 0, mut x)? { return true } }
+    let left: str = word.clone()
+    if end_mark(word, "^!") is .Some(n) { if r.point_at_parents(st, refs, place, graph, word[0..n].clone(), against, 0, mut x)? { left = word[0..n].clone() } }
+    if (try left.find("^-")) is .Ok(n) {
+        let only = if n + 2 == left.len() { 1 } else { whole_number(left[n + 2..]) ?? 0 }
+        if only < 1 { return false }
+        if r.point_at_parents(st, refs, place, graph, left[0..n].clone(), against, only.to_u64(), mut x)? { left = left[0..n].clone() }
     }
-    let not = text.starts_with("^")
-    let name: str = if not { text[1..].clone() } else { text.clone() }
-    let (own, other) = if not { (against, flags) } else { (flags, against) }
-    // What stands behind the name: the parents alone, or it without them, or without one of them.
-    let end = std.num.min(std.num.min(name.find("^@") ?? name.len(), name.find("^!") ?? name.len()), name.find("^-") ?? name.len())
-    // git looks for each of them from the `^` in front on, and only the first of a kind counts: `^@~2^@` is no revision.
-    if not && (name.starts_with("-") || (end < name.len() && name.byte(0) == name.byte(end + 1))) { fail Handoff { why: "the revision $text is not simple" } }
-    let base: str = name[0..end].clone()
-    let behind: u8 = 0
-    let oid = resolve_commit(mut r, st, refs, settings, graph, base, mut x.passed, mut x.notes, mut behind)?
-    x.call(base)
-    if end < name.len() {
-        behind = 0
-        let what = name.byte(end + 1)
-        let digits: str = name[end + 2..].clone()
-        let only = if what == '-' && !digits.is_empty() { if is_plain_number(digits) { std.num.parse_u64(digits) ?? 0 } else { 0 } } else { 1 }
-        if only == 0 || (what != '-' && !digits.is_empty()) { fail Handoff { why: "the revision $text is not simple" } }
-        let links: Vec<u8> = []
-        commit_links(st, oid, r.data[r.load_oid(st, oid)?], mut links)?
-        r.tidy()
-        let count = links.len() / 20 - 1
-        if what == '-' && only > count { fail Handoff { why: "there is no revision $text" } }
-        for k in 1..=count { if what != '-' || k == only { x.add(links[k * 20..k * 20 + 20], if what == '@' { own } else { other }) } }
-        // Whether there is a file with that name git does not ask then. But it has read the commit itself.
-        if what == '@' { x.passed.push_bytes(oid); return "" }
-    }
-    x.add(oid, own | behind)
-    base
+    let not = left.starts_with("^")
+    let name: str = if not { left[1..].clone() } else { left }
+    if name.is_empty() { return false }
+    let .Some(id) = r.meaning(st, refs, place, graph, name, .Committish, mut x)? else { return lenient }
+    if files { place.refuse_file(name)? }
+    r.point_at(st, id, if not { against } else { flags }, name, mut x)?
+    true
 }
 
-priv fn is_plain_number(s: str) -> bool {
-    for i in 0..s.len() { if s.byte(i) < '0' || s.byte(i) > '9' { return false } }
-    s.len() > 0 && s.len() < 9
+/// `handle_dotdot`
+priv fn Reader.name_sides(mut r: Reader, st: Store, refs: Refs, place: Place, graph: [GraphLayer], word: str, dots: u64, flags: u8, files: bool, mut x: Named) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    let both = dots + 2 < word.len() && word.byte(dots + 2) == '.'
+    let a: str = if dots == 0 { "HEAD" } else { word[0..dots].clone() }
+    let b: str = word[(if both { dots + 3 } else { dots + 2 })..].clone()
+    if b.is_empty() { b = "HEAD" }
+    let .Some(one) = r.meaning(st, refs, place, graph, a, .Committish, mut x)? else { return false }
+    let .Some(two) = r.meaning(st, refs, place, graph, b, .Committish, mut x)? else { return false }
+    if files { place.refuse_file(word)? }
+    if !both {
+        r.point_at(st, one, flags ^ (UNINTERESTING | BOTTOM), a, mut x)?
+        r.point_at(st, two, flags, b, mut x)?
+        return true
+    }
+    let (.Some(left), .Some(right)) = (peel_to_commit(mut r, st, one)?, peel_to_commit(mut r, st, two)?) else { fail Handoff { why: "a side of $word is no commit" } }
+    r.tidy()
+    // To find what both have in common git has read them, tag or not.
+    x.sides.push((x.flags.len(), x.flags.len() + 1))
+    x.call(a)
+    x.add(left, flags | LEFT)
+    x.call(b)
+    x.add(right, flags)
+    true
+}
+
+/// Whether something is there, if only a link that leads nowhere.
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } fails { Handoff } {
+    try { let _ = std.sys.Fs.stat_os(std.path.OsPath.from_str(path))?; true } catch { std.sys.IoError { kind, .. } => if is_absent(kind) { false } else { fail Handoff { why: "git may not get to $path" } } }
+}
+
+/// git's `check_filename`: whether a word is the name of a file. `:/x` is one at the top, and `:!x` leaves one out.
+pub fn Place.has_file(p: Place, word: str) -> bool needs { std.sys.Fs } fails { Handoff } {
+    let short = word.starts_with(":/") || word.starts_with(":!") || word.starts_with(":^")
+    if short && word.len() == 2 { return true }
+    let dir = if word.starts_with(":/") && !p.repo.work_tree.is_empty() { p.repo.work_tree.clone() } else { p.dir.clone() }
+    is_there(join(dir, if short { word[2..].clone() } else { word.clone() }))?
+}
+
+/// Git stops at a word that is both a revision and a file, where there is a working tree.
+priv fn Place.refuse_file(p: Place, word: str) needs { std.sys.Fs } fails { Handoff } {
+    if !p.repo.work_tree.is_empty() && p.has_file(word)? { fail Handoff { why: "$word is both a revision and a file" } }
+}
+
+/// `looks_like_pathspec`: a word with a wildcard or with words for git in front need not be a file.
+pub fn is_pattern(word: str) -> bool {
+    let i: u64 = 0
+    while i < word.len() {
+        let c = word.byte(i)
+        if c == '\\' { i += 1 } else if c == '*' || c == '?' || c == '[' { return true }
+        i += 1
+    }
+    word.starts_with(":(")
 }

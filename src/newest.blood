@@ -710,7 +710,8 @@ pub fn look_first(q: Query, question: Question, style: Style, place: Place, st: 
     match move answer { .Ok(x) => x, .Err(e) => fail e }
 }
 
-/// Answers a question about reflogs. There is no other way than this one, so it goes to the end, and no index has a say in it.
+/// Answers a question about reflogs, or about no more than the commits that are named. There is no other way than this one, so it goes to the end,
+/// and no index has a say in it.
 pub fn look_through_logs(q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut store: IndexFiles, graph: [GraphLayer], mut r: Reader, mut sink: Sink, mut known: Known, mut shows: Shows) -> u8
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     let crew = Crew.new(["${st.dirs[from[k]]}/pack/${names[k]}" for k in 0..names.len()])
@@ -718,7 +719,7 @@ pub fn look_through_logs(q: Query, question: Question, style: Style, place: Plac
     crew.dismiss(st)
     let looked = (move answer)?
     if looked is .Done { code } { return code }
-    fail Handoff { why: "a reflog with something in it that only git can tell" }
+    fail Handoff { why: "something that only git can tell, in a reflog or a commit that is named" }
 }
 
 priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Style, place: Place, st: Store, names: [str], from: [u64], mut store: IndexFiles, graph: [GraphLayer], goes_on: bool, mut r: Reader, mut sink: Sink, mut known: Known, mut shows: Shows) -> Looked
@@ -760,7 +761,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let l = Newest {
         commits: move commits, walk: move walk, options: o, queue: [], places: [], ranks: [], walked: false, cut_short: false, chunk: if question.limits.is_empty() { 8 } else { 1 }, asks: if question.limits.is_empty() { 24 } else { 4 }, since: std.perf.now_ns(), refusal: .None, passed: 0, given: [], last: std.u64.MAX, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
         front: Front { state: [], at: 0, hits: 0 }, told: 0, waiting: 0, hits: [], looker: move looker,
-        sent: 0, tried: [], hefts: [], shown: [], elsewhere: std.u64.MAX, sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0, awaits: "", owed: 0, glances: false, gathers: st.sizes.gather > 0 && q.git_does.is_empty() && !q.reverse && style.checks_signatures(), gathers_since: 0, wants_all: q.max_count < 0, reads_ahead: graph.len() == 0 && question.logs is .None && (excludes || (question.limits.is_empty() && question.sieve is .Some(_))), ahead: st.sizes.unread, looked_at: 0, looks: 0,
+        sent: 0, tried: [], hefts: [], shown: [], elsewhere: std.u64.MAX, sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0, awaits: "", owed: 0, glances: false, gathers: st.sizes.gather > 0 && q.git_does.is_empty() && !q.reverse && style.checks_signatures(), gathers_since: 0, wants_all: q.max_count < 0, reads_ahead: graph.len() == 0 && !question.is_listed_whole() && (excludes || (question.limits.is_empty() && question.sieve is .Some(_))), ahead: st.sizes.unread, looked_at: 0, looks: 0,
         ledger: if question.logs is .Some(x) { .Some(Ledger.open(x, question.refs, place.config.flag("core.warnambiguousrefs", true)?)?) } else { .None }, twins: [],
     }
     let shower: Option<Shower> = .None
@@ -905,7 +906,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     if !later && l.waiting == 0 && stake.now(l.found(finder, shower), wanted) <= l.work() { l.stuck = true }
     // With an index the other way takes over soon. All hits of -G take it several times as long as those of -S, so there
     // the look may go on for longer. And the direct way is quicker at many hits than this one.
-    let most_hits: u64 = if !endless || short || only_here || question.logs is .Some(_) { std.u64.MAX } else if !question.limits.is_empty() { ENDLESS / 4 } else if !store.keeps() { std.u64.MAX } else if q.look == .Lines { ENDLESS + 10 } else { ENDLESS / 2 }
+    let most_hits: u64 = if !endless || short || only_here || question.is_listed_whole() { std.u64.MAX } else if !question.limits.is_empty() { ENDLESS / 4 } else if !store.keeps() { std.u64.MAX } else if q.look == .Lines { ENDLESS + 10 } else { ENDLESS / 2 }
     let most_helpers = if l.awaits.is_empty() { std.tasks.Tasks.width() - 1 } else { 0 }
     // Where filters leave few commits to compare, what is done for them hangs together: one tree is unpacked from the one before. Others
     // would have to unpack the same again, and slow this one down, until there is a lot to do.
@@ -1192,7 +1193,7 @@ priv fn Newest.deliver(
             // To ask git takes longer than a small look may. And whether `--diff-filter` lets such a commit through is not known here, so
             // where git prints them nobody could say when there are enough.
             // The walk of `--full-diff` has met only some of the files that count.
-            if l.commits.wide || ((q.max_count < 0 || q.by_letter) && !is_whole(q, question) && question.logs is .None) {
+            if l.commits.wide || ((q.max_count < 0 || q.by_letter) && !is_whole(q, question) && !question.is_listed_whole()) {
                 l.stuck = true
                 // The hits before it are the end of the answer then, and the other way begins with its beginning.
                 if q.reverse { return false }

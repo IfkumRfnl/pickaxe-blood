@@ -299,9 +299,24 @@ pub struct Named {
     names: Vec<str>
     keeps_names: bool
     name: str
+    /// What git says about names that it takes all the same, each without the word `warning` in front.
+    said: Vec<str> = []
+    /// Some of those in `passed` were not met on the way back from a name, but by a search for a message that went along everywhere.
+    strays: bool = false
+    /// A tree or a file was excluded, or is to be shown.
+    bars: bool = false
+    asides: bool = false
+    /// The files of the packs, without their endings.
+    packs: Vec<str> = []
 }
 
 pub fn Named.new() -> Named { Named { ids: [], flags: [], sides: [], passed: [], notes: Notes.new(), names: [], keeps_names: false, name: "" } }
+
+/// Notes what git says about a name. It says so in the language of the user.
+pub fn Named.complain(mut x: Named, what: str) needs { std.sys.Env } fails { Handoff } {
+    if !DateLocale.Messages.is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), "", env_or_empty("LANG"), env_or_empty("LANGUAGE")) { fail Handoff { why: "git has something to say about a name" } }
+    x.said.push("warning: $what")
+}
 
 pub fn Named.add(mut x: Named, id: [u8], flags: u8) { x.ids.push_bytes(id); x.flags.push(flags); if x.keeps_names { x.names.push(x.name.clone()) } }
 

@@ -151,20 +151,33 @@ pub struct Ages {
     old: bool
     /// Looked up when it is needed.
     zone: Option<Zone> = .None
+    /// The text says anything about a time at all.
+    touched: bool = false
 }
 
 /// What git makes of a text, in seconds since 1970. `version` is git's, 2098 for 2.98.
 pub fn Ages.read(text: [u8], now: i64, version: u64, move zone: Option<Zone> = .None) -> i64 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unclear } {
+    Ages.read_whole(text, now, version, move zone)?.0
+}
+
+/// The same for what stands in the brackets of `main@{yesterday}`: nothing when there is no word and no number in it that says anything about a time.
+pub fn Ages.read_named(text: [u8], now: i64, version: u64) -> Option<i64> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unclear } {
+    let (t, touched) = Ages.read_whole(text, now, version, .None)?
+    if touched { .Some(t) } else { .None }
+}
+
+priv fn Ages.read_whole(text: [u8], now: i64, version: u64, move zone: Option<Zone>) -> (i64, bool) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unclear } {
     for c in text { if c >= 0x80 || c == 0 { fail Unclear { why: "a date that is not ASCII" } } }
     let a = Ages { now, old: version < 2_055, zone: move zone }
     let answer = a.either(text)?
+    let touched = a.touched
     // One that was built between two versions calls itself by the older one.
-    if version == 2_054 { a.old = false; if a.either(text)? != answer { fail Unclear { why: "a date that this git may read in two ways" } } }
-    answer
+    if version == 2_054 { a.old = false; a.touched = false; if a.either(text)? != answer || a.touched != touched { fail Unclear { why: "a date that this git may read in two ways" } } }
+    (answer, touched)
 }
 
 priv fn Ages.either(mut a: Ages, text: [u8]) -> i64 needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unclear } {
-    if a.exact(text)? is .Some(t) { return t }
+    if a.exact(text)? is .Some(t) { a.touched = true; return t }
     a.about(text)?
 }
 
@@ -377,6 +390,7 @@ priv fn Ages.about(mut a: Ages, d: [u8]) -> i64 needs { std.sys.Env, std.sys.Fs,
             i = ages_word_end(d, i)
         } else if ages_is_digit(c) {
             ages_settle(mut p, mut number)?
+            a.touched = true
             let (n, end) = ages_number(d, i)?
             let stop = if ages_joins(d, end) { ages_joined(d, n, end, mut p, a.now)? } else { 0 }
             if stop > 0 { i = stop; continue }
@@ -404,6 +418,7 @@ priv fn Ages.at_hour(mut a: Ages, mut p: Pieces, now: Pieces, hour: i64) needs {
 
 /// `approxidate_alpha`
 priv fn Ages.word(mut a: Ages, d: [u8], at: u64, mut p: Pieces, now: Pieces, mut number: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unclear } {
+    let before = std.mem.replace(mut a.touched, true)
     if ages_among(d, at, DATES_MONTHS) is .Some((k, _)) { p.touch()?; p.month = k; return }
     for special in AGES_SPECIAL {
         if ages_match(d, at, special) != special.len() || (a.old && special == "today") { continue }
@@ -412,7 +427,7 @@ priv fn Ages.word(mut a: Ages, d: [u8], at: u64, mut p: Pieces, now: Pieces, mut
     }
     if number == 0 {
         for k in 0..AGES_NUMBERS.len() { if ages_match(d, at, AGES_NUMBERS[k]) == AGES_NUMBERS[k].len() { number = k.to_i64() + 1; return } }
-        if ages_match(d, at, "last") == 4 { number = 1 }
+        if ages_match(d, at, "last") == 4 { number = 1 } else { a.touched = before }
         return
     }
     for unit in AGES_LENGTHS {
@@ -444,7 +459,9 @@ priv fn Ages.word(mut a: Ages, d: [u8], at: u64, mut p: Pieces, now: Pieces, mut
         p.touch()?
         p.year -= number
         number = 0
+        return
     }
+    a.touched = before
 }
 
 priv fn Ages.special(mut a: Ages, name: str, mut p: Pieces, now: Pieces, mut number: i64) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } fails { Unclear } {
@@ -480,12 +497,15 @@ pub fn read_ages(mut walk: WalkOptions, ages: [str], place: Place) needs { std.s
         if std.sys.Env.var("GIT_TEST_DATE_NOW") is .Some(_) { fail Unclear { why: "a clock for tests" } }
         for a in ages {
             let from = (a.find("=") ?? a.len() - 1) + 1
+            if a.starts_with("--max-age=") || a.starts_with("--min-age=") { let n = std.num.parse_i64(a[from..]) ?? -1; if a.starts_with("--max") { walk.max_age = n } else { walk.min_age = n }; continue }
             let t = Ages.read(a[from..], place.now, place.config.version)?
-            if a.starts_with("--since") || a.starts_with("--after") { walk.max_age = t } else { walk.min_age = t }
+            if a.starts_with("--since-as-filter") { walk.filter_age = t } else if a.starts_with("--since") || a.starts_with("--after") { walk.max_age = t } else { walk.min_age = t }
         }
         true
     } catch { Unclear { .. } => false }
     if known { return }
+    // Nobody can ask for that one.
+    if ages.any({ a => a.starts_with("--since-as-filter") }) { fail Handoff { why: "a date for --since-as-filter" } }
     let args: Vec<str> = ["rev-parse"]
     for a in ages { args.push(a.clone()) }
     for line in lossy(ask_git(place.dir, args)?).lines() {

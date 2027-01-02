@@ -13,6 +13,7 @@
 --few-hits                nearly every question has -n with 1 to 60, many with -G, -p, --stat, --skip, --reverse or -i
 --prints                  most questions print patches, --stat and the like, with all that changes how they look (prints.py)
 --orders                  nearly every question has --topo-order, --graph, --parents, --full-history or the like (orders.py)
+--names                   nearly every question has a name with a date or a message in it, --no-walk, --reflog, --max-parents or the like
 --reflogs                 every repository has reflogs, and nearly every question is about them (reflogs.py)
 --save DIR                where differences go (default ./fuzz-failures)
 --keep-going N            stop after N differences (default 20)
@@ -371,6 +372,7 @@ class Tally(collections.Counter):
 
 def ask_all(o, asker, rng, tally, reports, label, deadline):
     maker = gen_query.Maker(rng, asker.repo, o.few_hits, o.prints)
+    maker.named = 0.95 if o.names else maker.named
     maker.version, maker.ordered = orders.version_of(o.git), 0.9 if o.orders else maker.ordered
     dice = random.Random("settings " + label)
     settings = Settings(dice, o.set, large=not asker.repo.root)
@@ -659,6 +661,7 @@ def options(doc=__doc__, modes=("fuzz", "real", "replay")):
     p.add_argument("--set", action="append", default=[], metavar="NAME=VALUE")
     p.add_argument("--few-hits", action="store_true")
     p.add_argument("--prints", action="store_true", help="most questions print patches, --stat and the like, in all their forms")
+    p.add_argument("--names", action="store_true", help="nearly every question has a name with a date or a message in it, --no-walk, --reflog, --max-parents or the like")
     p.add_argument("--orders", action="store_true", help="nearly every question has --topo-order, --graph, --parents, --full-history or the like")
     p.add_argument("--reflogs", action="store_true", help="questions with -g about repositories with reflogs")
     p.add_argument("--pairs", action="store_true", help="any two options meet as often as any other two, see pairs.py")
