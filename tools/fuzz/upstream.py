@@ -25,6 +25,7 @@ SCRIPTS = ["t4209-log-pickaxe.sh", "t4202-log.sh", "t4013-diff-various.sh", "t40
            "t4064-diff-oidfind.sh",
            "t6111-rev-list-treesame.sh", "t6130-pathspec-noglob.sh",
            "t6132-pathspec-exclude.sh", "t5318-commit-graph.sh", "t6050-replace.sh", "t3900-i18n-commit.sh",
+           "t4038-diff-combined.sh", "t4048-diff-combined-binary.sh", "t4057-diff-combined-paths.sh",
            "t4210-log-i18n.sh", "t1410-reflog.sh", "t1411-reflog-show.sh", "t1414-reflog-walk.sh", "t5537-fetch-shallow.sh"]
 
 
@@ -776,12 +777,18 @@ SHADOW = """#!/bin/bash
 n=0; at=
 for a in "$@"; do
 	n=$((n + 1))
-	case "$a" in log) at=$n; break;; -C|-c) skip=1;; -*) ;; *) [ -n "$skip" ] && skip= || break;; esac
+	case "$a" in log) at=$n; more=; break;; show) at=$n; more="--cc -1"; break;; diff-tree) at=$n; more="--format=%s -1"; break;; diff) case " $* " in *" -c "*|*" --cc "*) at=$n; more="--format=%s -1";; esac; break;; -C|-c) skip=1;; -*) ;; *) [ -n "$skip" ] && skip= || break;; esac
 done
 if [ -n "$at" ] && [[ " $* " != *" --stdin "* ]] && [ -z "$PICKAXE_SHADOW" ]; then
 	export PICKAXE_SHADOW=1
-	before=("${@:1:$((at - 1))}"); after=("${@:$((at + 1))}")
+	before=("${@:1:$((at - 1))}"); after=()
+	# Two things that change nothing here, or only the length of ids, and that the program leaves to git.
+	for a in "${@:$((at + 1))}"; do [ "$a" = --root ] || after+=("$a"); done
+	ellipsis=$GIT_PRINT_SHA1_ELLIPSIS; unset GIT_PRINT_SHA1_ELLIPSIS
+	# t4013 switches off what the program has no other way to do.
+	[ -z "$GIT_CONFIG_COUNT" ] && roots=1 && export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=log.showRoot GIT_CONFIG_VALUE_0=true
 	for ask in "-G." "-Se" "-G. --pickaxe-all" "-Sthree"; do
+		ask="$ask $more"
 		for way in "" "PICKAXE_NO_INDEX=1" "PICKAXE_WAY=index" "PICKAXE_WAY=direct"; do
 			dir=$(mktemp -d @LOG@/case.XXXXXX)
 			if [ -z "$way" ]; then
@@ -808,6 +815,8 @@ if [ -n "$at" ] && [[ " $* " != *" --stdin "* ]] && [ -z "$PICKAXE_SHADOW" ]; th
 		done
 	done
 	unset PICKAXE_SHADOW
+	[ -n "$roots" ] && unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+	[ -n "$ellipsis" ] && export GIT_PRINT_SHA1_ELLIPSIS=$ellipsis
 fi
 exec @GIT@ "$@"
 """
@@ -895,7 +904,7 @@ def main():
     p.add_argument("--git", default="git")
     p.add_argument("--git-src")
     p.add_argument("--scripts", help="comma separated, instead of the usual list")
-    p.add_argument("--shadow", action="store_true", help="suite: the scripts run with git, and each `git log` of theirs is asked of both programs with -G and -S")
+    p.add_argument("--shadow", action="store_true", help="suite: the scripts run with git, and each `git log` of theirs is asked of both programs with -G and -S; so is each `git show`, `git diff-tree` and `git diff --cc`, as a log of one commit")
     p.add_argument("--save", help="with --shadow: a folder for what differs, with a copy of the repository")
     p.add_argument("--timeout", type=float, default=600)
     p.add_argument("-v", "--verbose", action="store_true")

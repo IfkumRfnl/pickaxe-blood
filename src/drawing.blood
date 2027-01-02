@@ -582,7 +582,7 @@ pub fn Query.order_option(mut q: Query, a: str, mut style: Style) -> bool fails 
 /// What does not go together with `--line-prefix`, or is not done here.
 priv fn Query.refuse_beside_margin(q: Query) fails { Handoff } {
     for i in 0..q.margin.len() { if q.margin.byte(i) < ' ' || q.margin.byte(i) > '~' { fail Handoff { why: "--line-prefix with more than plain letters" } } }
-    if q.logs || q.lines.len() > 0 || q.merges.is_wide() || !q.git_does.is_empty() || q.shape.words != .None || (q.shape.nul && q.shape.shows()) { fail Handoff { why: "--line-prefix together with an option that prints in its own way" } }
+    if q.logs || q.lines.len() > 0 || q.merges == .Each || !q.git_does.is_empty() || q.shape.words != .None || (q.shape.nul && q.shape.shows()) { fail Handoff { why: "--line-prefix together with an option that prints in its own way" } }
 }
 
 /// After the last option.

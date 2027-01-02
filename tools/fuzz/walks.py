@@ -303,6 +303,7 @@ def walk_seed(o, seed, deadline):
                 tally["git failed"] += bool(want.code)
                 if got.handed is None:
                     tally["native"] += 1
+                    tally["with a git"] += got.gits > 0
                 else:
                     tally["handed"] += 1
                     tally["handed", got.handed] += 1

@@ -514,6 +514,8 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
     // git stops at a pattern that it cannot read, whether it is needed or not.
     if q.shape.more.patterns.len() > 0 { let _ = ignored_lines(q, st.sizes)? }
     if q.whole && !limits.is_empty() { fail Handoff { why: "merges that are compared under path limits" } }
+    // There git compares a merge with the parents that the graph gives it, and one that is left with a single parent is none any more.
+    if q.merges.is_wide() && walk.kin && (walk.labels || !limits.is_empty()) { fail Handoff { why: "merges beside the parents that a graph gives them" } }
     let scope = if q.full_diff { PathSpec.none() } else { limits.clone() }
     scope.within = q.shape.more.within.clone()
     if links is .Some(_) && (q.follows || q.lines.len() > 0 || q.merges == .Together || q.shape.harder) { fail Handoff { why: "submodules are left out of something else than a plain diff" } }
@@ -2057,7 +2059,11 @@ priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h:
             for p in move done { ready[places[k]] = move p; k += 1 }
         }
         if merges.len() > 0 {
-            if s.press is .None { s.press = .Some(Press.new(Painter.new(q, place, s.packs, s.homes)?)) }
+            if s.press is .None {
+                let p = Painter.new(q, place, s.packs, s.homes)?
+                if q.shape.harder { p.limits = facts.limits.to_owned() }
+                s.press = .Some(Press.new(move p))
+            }
             let .Some(press) = std.mem.replace(mut s.press, .None) else { fail Handoff { why: "there is nothing to paint with" } }
             let done = press.paint_merges(st, merges, facts.limits)
             s.press = .Some(move press)
@@ -2176,7 +2182,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
         let c = hits[n]
         if q.max_count >= 0 && !q.reverse && s.shown >= q.max_count { break }
         // Of which files it shows any only git can say when it is to show them.
-        if q.shape.picks() && n < painted.len() { if painted[n].is_blank() || (!painted[n].why.is_empty() && painted[n].why != HALTED && !s.is_picked(q, place, h, c)?) { continue } }
+        if q.shape.picks() && n < painted.len() { if painted[n].is_blank() || (!painted[n].why.is_empty() && painted[n].why != HALTED && !painted[n].bare && !s.is_picked(q, place, h, c)?) { continue } }
         s.shown += 1
         s.last = c
         sink.told.shown = s.shown
@@ -2265,8 +2271,14 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
                 if n >= painted.len() || !q.shape.shows() { continue }
                 let margin = s.trail.drawing.margin()
                 try { if q.shape.stat { p.stats.print(q.shape, s.columns - s.trail.drawing.margin_width(margin).to_i64(), mut table)? } } catch { NeedsGit { why } => fail Handoff { why } }
+                if p.bare {
+                    // git forgets the margin in front of some lines of such a merge.
+                    if !s.format.blank { push_behind(mut sink.out, margin, b"\n") }
+                    p.print_joined(q.shape, table, margin, mut sink.out)
+                    continue
+                }
                 let files = std.bytes.Bytes.new()
-                if p.bare { if !s.format.blank { files.push_str("\n") } } else if !(s.format.kind is .Oneline) && !s.format.blank { files.push_str(if q.shape.stat && q.shape.patch { "---\n" } else { "\n" }) }
+                if !(s.format.kind is .Oneline) && !s.format.blank { files.push_str(if q.shape.stat && q.shape.patch { "---\n" } else { "\n" }) }
                 p.print(q.shape, table, mut files)
                 push_behind(mut sink.out, margin, files)
             }

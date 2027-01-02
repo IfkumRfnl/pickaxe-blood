@@ -1187,8 +1187,8 @@ With two of them git wins nothing. With four it is ahead or level in three cells
 - **`-O` and `diff.orderFile`** (`src/filing.blood`) sort the files of a commit when those that moved are pairs, as the order in which git looks for them must not change. A name goes where the first pattern stands that fits it or one of its folders. The order is read once, before the search. If it is not in a plain file, git gets the search: it stops at a missing one with its first hit, and a pipe can be read only once. For one commit alone: several copies of a file that went, as the last one in the new order is the one that moved.
 - **`--diff-filter` with a `*`** shows all hits of a commit if one of them fits. Each file is painted, and one that does not fit is counted as a guest. A commit with nothing but guests is left out.
 - **`-D`** leaves out the content of a file that went. A file that turns into a link counts as one that went and one that came.
-- **`--line-prefix`** goes through the code that draws graphs, as in git, where the same functions put the lines of a graph and this text in front of everything. `--stat` is narrower by its width. Only plain letters are done, and not together with `-g`, `-L`, marked words, options for merges, `-z` with names, or anything that git prints.
-- **Merges** (`src/merges.blood`): with `-m` a merge is compared with one parent after the other, on all cores. With `-c` and `--cc` git shows every merge, hit or not, and of its files only those that are hits against each parent. There is hardly ever one, and to find out takes only the folders that differ from those of all parents. If there is, git prints that merge.
+- **`--line-prefix`** goes through the code that draws graphs, as in git, where the same functions put the lines of a graph and this text in front of everything. `--stat` is narrower by its width. Only plain letters are done, and not together with `-g`, `-L`, marked words, `-m`, `-z` with names, or anything that git prints.
+- **Merges** (`src/merges.blood`): with `-m` a merge is compared with one parent after the other, on all cores. `-c` and `--cc` have a section of their own below.
 
 What surprised, each with a test:
 
@@ -1201,7 +1201,29 @@ What surprised, each with a test:
 - `--quiet` is a `-s` in front of all other options, wherever it stands.
 - `--binary` shows whole ids for a file that is binary, even if `-a` prints it as a text.
 
-What of these stays with git, wholly: `--remerge-diff` and `--combined-all-paths`, which need a merge done anew; `-m`, `--dd` and `--diff-merges=on` with a path limit, as git then no longer simplifies the history; `-c` and `--cc` with `--first-parent`, `-R` or `-I`; `-m`, `-c` and `--cc` with `--parents`; `--exit-code` with an option about blanks, with several parents, with a graph or other parents under paths, or with anything that git prints; `--ext-diff` where a program is named; `-B`, `--check`, `--anchored`, `--rotate-to`, `--skip-to`; short options in one word (`-pw`); names alone with an option about blanks where a setting or an option brings a pattern of its own, as since 2.52 git makes the whole patch then and stops at a pattern that it cannot read. For one commit alone: a binary patch, as its bytes depend on git's zlib; with `-c` and `--cc` a merge with a file of its own, or with `--stat` and the like; with `--binary` a file that a program converts; with `--submodule=log` a submodule in a patch.
+What of these stays with git, wholly: `--remerge-diff`, which needs a merge done anew; `-m`, `--dd` and `--diff-merges=on` with a path limit, as git then no longer simplifies the history; `-c` and `--cc` with `-I`, where git ends at the first merge; `-m`, `-c` and `--cc` with `--parents`; `--exit-code` with an option about blanks, with several parents, with a graph or other parents under paths, or with anything that git prints; `--ext-diff` where a program is named; `-B`, `--check`, `--anchored`, `--rotate-to`, `--skip-to`; short options in one word (`-pw`); names alone with an option about blanks where a setting or an option brings a pattern of its own, as since 2.52 git makes the whole patch then and stops at a pattern that it cannot read. For one commit alone: a binary patch, as its bytes depend on git's zlib; with `-c` and `--cc` a file that a program converts, and a merge of more than 30 parents; with `--binary` a file that a program converts; with `--submodule=log` a submodule in a patch.
+
+### Merges beside all of their parents
+
+With `-c` and `--cc` git shows every merge, hit or not, and of its files those that are hits against every parent, with a column of signs for each parent (`src/joined.blood`, `src/combined.blood`).
+
+- **Which files.** git compares the merge with one parent after the other. Each time it pairs the files that moved and searches all that is left, and in the end it keeps the paths that are in every list. One of these lists is what the whole project has done while a branch was open, so three merges in git's own repository take it 230 ms. Here the trees of the merge and of all parents are gone through side by side first, and only folders that are like those of no parent are opened. Hardly any merge has a file that is like that of no parent. If it has one, its own versions say whether it is a hit. Only where one side lacks the file may it have moved, and then the list for that parent is made as git makes it.
+- **The lines.** Each parent is compared with the merge, without context. What a parent has and the merge has not hangs in front of the next line of the merge. Where several parents had lines there, what they have in common is found as the longest common sequence, and it matters which one: git goes back from the end and takes equal lines wherever it meets them, so the table of all pairs is made as it makes it, but with a byte for each pair and not eight, and not for the lines that are equal at the end. `--cc` then drops the hunks in which all differences are to the same parents, unless those are all of them.
+- **Tables** (`--stat`, `--summary`, `--dirstat` and so on) are about the first parent alone, with all files that are hits against that one. They stand in front of the raw lines here, and not behind them.
+- **With `--first-parent`** the walk does not read the other parents, and it must not, as the order of the commits depends on what has been read. So their trees are looked up when such a merge is painted.
+- **Beside a graph** git forgets the lines of the graph in front of some lines: `mode ...`, `Binary files differ`, and the names of `--name-only`. And with `-U0` it has them twice in others. The patch keeps the places where they go (`Painted.margins`).
+- **In another order** (`-O`) the lists of the parents are still gone through in the order of the trees, and only what is shown in the end is sorted. So several copies of one file are no trouble here.
+
+What surprised, each with a test or in the fuzzer:
+
+- Nothing says that the last line of a file has no line break, and such a line is equal to one that has it.
+- With `-U0`, lines that were lost at the end of a file make git count one line too few, so it prints `+3,18446744073709551615`. On Windows it is 4294967295.
+- The text behind a hunk's head is cut after 40 letters, and lacks the last one even if it is short.
+- `-w -b` is stricter about lost lines than `-w` alone, though not about the lines that are compared.
+- Links and submodules go by the attribute of their path here, which they do nowhere else. `-a`, `-W`, `--word-diff`, `--submodule`, `--output-indicator-new` and the colours for blanks have no effect, `--relative` shows whole names, and git says nothing about too many files for renames.
+- `-R` shows the file of the first parent as the result, beside that of the merge, as often as the merge has parents.
+
+What is left to git: a file that a program converts, as git has to run that program in any case; a merge of more than 30 parents, for which git's bits run out; one where the lines that were lost make more than 200 million pairs; and the whole question with `-I`, where git ends at the first merge, or with a graph under paths or with `--simplify-by-decoration`. There git compares a merge with the parents that the graph gives it, and one that is left with a single parent is no merge any more.
 
 ### Other orders, other parents and graphs
 
@@ -1285,7 +1307,7 @@ With `-C`, `--find-copies` or `diff.renames = copies` a new file may be a copy o
 
 **`--find-copies-harder`, `-C -C`, or `-C` when the settings ask for copies already:** any file of the parent may be the source. Then every commit that brings a file needs the whole tree before it, and nobody can tell from the changed files whether it is a hit. So these are looked at as if they were to be printed, on all cores. Sizes and chunk counts of files are kept from one commit to the next (`Shelf`), as nearly all of them are the same. When there are too many, git looks at the changed ones alone and says so at the end, and so does this program.
 
-Left to git: copies together with `-R`, with merges against several parents, or with options that only git prints and that change what it compares (`-M80%`, `-U1`), and copies of any file with `--relative`, `--exit-code` or anything that git has to print.
+Left to git: copies together with `-R`, with merges against one parent after the other (`-m`), or with options that only git prints and that change what it compares (`-M80%`, `-U1`), and copies of any file with `--relative`, `--exit-code` or anything that git has to print.
 
 ### A file that is followed
 
@@ -1702,6 +1724,10 @@ It did not see that many versions lose whole matches, in patterns as common as `
 **`messages.py`** draws `-P` for a third of its questions and is run with a git that has the library and with others that lack it. It found what the library alone cannot show: git stops at a line that is too much for it behind a line that matches, when there is an `--author` as well.
 
 **`signed.py`** signs with gpg and ssh-keygen where they are there, by keys that are trusted, unknown, run out or gone, and makes up everything else: text that was changed, tags of merges, two signatures, commits without a committer, odd settings. It found a name that is no UTF-8 in what gpg says, complaints that were printed twice, the place of a signature in a graph, and two gpgsm that disturb each other. For a third of the questions both streams are the same pipe, file or terminal. That showed complaints in the wrong place, and a warning about the settings that came at the end and not first.
+
+### Merges beside all of their parents, compared
+
+In most histories hardly any merge has a file that is like that of no parent, so `joined.py` makes them: it keeps each line of a file with its place in the first version, and merges two to 33 sides as people do, with lines of one side, of both, and new ones, with files that are new, gone, moved or something else on one side or in the merge alone. Its questions have every option that changes such a patch or must not change it, a graph beside it, and another order of files. More than 160,000 comparisons with git 2.98, 2.56.1 and 2.46.0 found three mistakes of ours on the way, the last 100,000 none. Two were about parents: with `--first-parent` nobody had read the others, and a graph under paths gives a merge other parents than it has. The third was a note about a missing line break that git makes and then drops. 12,355 merges of six real repositories had no difference either, and 1,686 of them showed something of their own. git's own tests `t4013`, `t4038`, `t4048` and `t4057` are asked as searches by `upstream.py suite --shadow`. Six mistakes were planted, and the fuzzer found each within a minute: five in 8 to 31 seconds, and the one about `-w -b` only when that pair was drawn more often.
 
 ### Why 2.3 million comparisons did not see a wrong answer
 

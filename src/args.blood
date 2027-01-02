@@ -377,11 +377,16 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     if merges.implies && !q.shape.shows() && !q.shape.silent && !q.shape.more.quiet { q.shape.patch = true }
     q.shape.settle()?
     q.whole = merges.whole
-    if q.merges == .Together && (q.walk.first_parent || q.shape.more.turned || q.shape.hunks.skips_matching) { fail Handoff { why: "a combined diff with other options" } }
-    if q.merges.is_wide() && q.shape.picks() { fail Handoff { why: "--diff-filter for merges" } }
+    q.shape.more.dense = merges.dense
+    q.shape.more.all_paths = merges.all_paths
+    if merges.all_paths && q.merges != .Together { fail Handoff { why: "--combined-all-paths without -c or --cc" } }
+    // git ends there when it comes to a merge.
+    if q.merges == .Together && q.shape.hunks.skips_matching { fail Handoff { why: "a combined diff with -I" } }
+    if q.merges == .Together && q.shape.takes_guests() { fail Handoff { why: "--diff-filter with a * for merges" } }
+    if q.merges == .Each && q.shape.picks() { fail Handoff { why: "--diff-filter for merges" } }
     // Which merges are left then depends on how git simplifies the history.
     if q.merges.is_wide() && (q.walk.whole || q.walk.sparse || q.walk.pulls) { fail Handoff { why: "merges against all parents in a history that is not simplified as usual" } }
-    if q.shape.pairing == .Copies && (q.shape.more.turned || q.merges.is_wide()) { fail Handoff { why: "copies together with -R or options for merges" } }
+    if q.shape.pairing == .Copies && (q.shape.more.turned || q.merges == .Each) { fail Handoff { why: "copies together with -R or options for merges" } }
     if q.shape.harder && q.shape.more.relative { fail Handoff { why: "copies of any file with --relative" } }
     q.wish.fold = q.fold
     // git marks in colours what it has found there. Otherwise it need not look again.

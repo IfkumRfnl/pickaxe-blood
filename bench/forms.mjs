@@ -81,7 +81,10 @@ function about(dir) {
     common: "error", medium: near(6, 0), rare: near(1, 7),
     author: people[0]?.[0] ?? "nobody", quiet: (people.find(([, n]) => n <= 3) ?? people.at(-1))?.[0] ?? "nobody",
     file, folder: tops[0]?.[0] ?? ".", small: busy[0]?.[0] ?? tops.at(-1)?.[0] ?? ".", ext,
-    merge: said(dir, "log", "--merges", "-n1", "--format=%H").trim(), dates: lines(said(dir, "log", "-n400", "--format=%ct")).map(Number),
+    merge: said(dir, "log", "--merges", "-n1", "--format=%H").trim(),
+    // The newest merge with a file that is like that of no parent.
+    solved: said(dir, "log", "--merges", "-n300", "--format=%x00%H", "--cc", "--no-renames").split("\0").find((m) => m.includes("\ndiff --cc "))?.slice(0, 40),
+    dates: lines(said(dir, "log", "-n400", "--format=%ct")).map(Number),
   };
 }
 
@@ -139,6 +142,9 @@ function formsOf(w, x) {
     [w, o, `-L1,40:${x.file}`, "HEAD~30.."], [w, o, `-L1,40:${x.file}`, `--since=${day(100)}`], [w, "-n3", `-L1,40:${x.file}`, `--author=${x.author}`], [w, o, "--reverse", "-s", `-L1,40:${x.file}`], [w, "-n3", "--name-only", `-L1,40:${x.file}`], [w, o, "-s", "--first-parent", `-L1,40:${x.file}`], [w, "-n3", "--word-diff", `-L1,40:${x.file}`],
     [w, "-n3", "--follow", "--", x.file], [w, "-n3", "--full-history", "--", x.file], [w, "-n3", "--simplify-merges", "--", x.file], [w, "-n3", "--ancestry-path", "HEAD~30.."], [w, "-n3", "--full-diff", "--", x.file], [w, "-n3", "--", ":!docs"], [w, "-n3", "--", `*${x.ext}`], [w, "-n3", "--", ":(glob)**/*.md"],
   ];
+  // Merges beside all of their parents.
+  list.push([w, "-n3", "--cc", "--first-parent"], [w, "-n3", "-c", "--stat", "--raw"], [w, "-n3", "--cc", "-R"], [w, "-n3", "--cc", "-C"], [w, "-n3", "-c", "--pickaxe-all", "--name-status"], [w, "-n20", "-c", "-p", "--combined-all-paths"], [w, "-n5", "--cc", "--merges", o], [w, "-n3", "--cc", "--diff-filter=M"], [w, "-n3", "--graph", "--cc", "-p"], [w, "-n3", "--line-prefix=> ", "-c", "-p"]);
+  if (x.solved) list.push(["-G.", "-n1", "--cc", "-p", x.solved], ["-G.", "-n1", "-c", "--raw", "--stat", x.solved], [w, "-n3", "--cc", "-p", x.solved], [w, "-c", "-p", "--pickaxe-all", "-n1", x.solved]);
   if (x.merge) list.push([w, "-p", `${x.merge}^!`], [w, o, `${x.merge}^1..${x.merge}`], [w, o, `${x.merge}^1...${x.merge}^2`]);
   return list;
 }

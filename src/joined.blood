@@ -1,0 +1,394 @@
+/// The files of a merge that is compared with all of its parents at once: `-c` and `--cc`.
+///
+/// git compares the merge with one parent after the other, pairs the files that moved, leaves out those that are no hits, and then
+/// takes the paths that are in every one of these lists. So a path only counts if it has something else in each parent. That is found
+/// out first here, from the folders that are like those of no parent, and hardly any merge has such a file. Whether it is a hit takes no
+/// more than its own versions, unless there is none on one side: then it may have moved, and the list for that parent is made as
+/// git makes it for every merge.
+///
+/// What a file looks like beside its parents is in `src/combined.blood`. Tables such as `--stat` are about the first parent alone, and
+/// are printed before anything else.
+namespace pickaxe
+
+/// What a parent has in the place of a file: the letter says what has become of it, and `name` is its name there if that is another one.
+priv struct Forebear { mode: u32, id: [u8; 20], state: u8, name: Vec<u8> }
+
+/// A file that is shown of a merge.
+priv struct MergedFile { path: Vec<u8>, mode: u32, id: [u8; 20], before: Vec<Forebear> }
+
+/// Whether any of the tables is asked for.
+priv fn Shape.has_tables(s: Shape) -> bool { s.counts() || s.summary || s.more.dirs }
+
+/// Whether each file has a line with its name.
+priv fn Shape.has_names(s: Shape) -> bool { s.raw || s.names || s.states }
+
+/// The same trees, with that of a commit in the place of the commit.
+priv fn trees_alone(mut r: Reader, st: Store, ids: [u8]) -> Vec<u8> needs { std.sys.Fs } fails { Handoff } {
+    let out: Vec<u8> = []
+    for k in 0..ids.len() / 20 {
+        let id = ids[k * 20..k * 20 + 20]
+        let slot = r.load_oid(st, id)?
+        if r.kinds[slot] == KIND_COMMIT { if !push_unhex_oid(r.data[slot], 5, mut out) { fail Handoff { why: "a commit is damaged" } } } else { out.push_bytes(id) }
+    }
+    out
+}
+
+/// Paints a merge beside all of its parents. `ids`: see `push_tree`.
+pub fn Painter.paint_joined(mut p: Painter, mut r: Reader, st: Store, limits: PathSpec, ids: [u8]) -> Painted needs { std.sys.Fs } fails { NeedsGit } {
+    // git goes through the lists in the order of the trees, and gives the files another one in the end.
+    let order = std.mem.replace(mut p.shape.order, FileOrder {})
+    let got = try p.paint_in_order(mut r, st, limits, ids, order)
+    p.shape.order = move order
+    (move got)?
+}
+
+priv fn Painter.paint_in_order(mut p: Painter, mut r: Reader, st: Store, limits: PathSpec, ids: [u8], order: FileOrder) -> Painted needs { std.sys.Fs } fails { NeedsGit } {
+    let out = Painted.new()
+    out.bare = true
+    if !p.shape.shows() { return out }
+    let trees = trees_alone(mut r, st, ids) catch { Handoff { why } => fail NeedsGit { why } }
+    let parents = trees.len() / 20 - 1
+    let sheets: Vec<Option<Sheet>> = []
+    for _ in 0..parents { sheets.push(.None) }
+    if p.shape.has_tables() {
+        let s = p.sheet_beside(mut r, st, limits, trees, 1)?
+        let shape = p.shape.clone()
+        p.shape.raw = false
+        p.shape.names = false
+        p.shape.states = false
+        p.shape.patch = false
+        let got = if order.patterns.len() > 0 {
+            let sorted = s.clone()
+            order.line_up(mut sorted)
+            p.paint(mut r, st, sorted, 0, sorted.rows.len())
+        } else { p.paint(mut r, st, s, 0, s.rows.len()) }
+        p.shape = move shape
+        if !got.why.is_empty() { fail NeedsGit { why: got.why.clone() } }
+        out = move got
+        out.files = 0
+        out.bare = true
+        sheets[0] = .Some(move s)
+    }
+    if !p.shape.has_names() && !p.shape.patch { return out }
+    if parents > MOST_PARENTS { fail NeedsGit { why: "a merge with very many parents" } }
+    let text = CombinedText { out: std.bytes.Bytes.new(), margins: [], wanted: p.draws }
+    let files = p.files_of_merge(mut r, st, limits, trees, mut sheets)?
+    let places: Vec<(u64, u64)> = []
+    for i in 0..files.len() { places.push((order.place(files[i].path), i)) }
+    places.sort()
+    for x in places {
+        let f = files[x.1]
+        out.files += 1
+        if p.shape.has_names() { p.list_merged(st, f, mut out.raw)? }
+        if p.shape.patch { p.patch_merged(mut r, st, f, mut text)?; r.tidy() }
+    }
+    out.patch = move text.out
+    out.margins = move text.margins
+    out
+}
+
+/// The files that differ from those of parent number `k`, from 1 on, once those that moved are pairs. With `--pickaxe-all` there are none when none is a hit.
+priv fn Painter.sheet_beside(mut p: Painter, mut r: Reader, st: Store, limits: PathSpec, trees: [u8], k: u64) -> Sheet needs { std.sys.Fs } fails { NeedsGit } {
+    let two = trees[0..20].to_vec()
+    two.push_bytes(trees[k * 20..k * 20 + 20])
+    let s = sheet_of_trees(mut r, st, two, limits) catch { Handoff { why } => fail NeedsGit { why } }
+    if p.options.harder { s.parent = .Some(own_oid(trees[k * 20..k * 20 + 20])) }
+    p.pair_up(mut r, st, mut s)?
+    if p.shape.all { p.leave_hits(mut r, st, mut s)? }
+    s
+}
+
+/// A file and what parent number `k` has at its path, as the only ones of a sheet.
+priv fn Painter.pair_of(p: Painter, f: Joined, k: u64) -> Sheet {
+    let s = Sheet.new()
+    s.add(f.path, f.modes[k], f.ids[k * 20..k * 20 + 20], f.modes[0], f.ids[0..20])
+    s.paired = true
+    if p.shape.more.turned { s.turn() }
+    s
+}
+
+/// The files that are in the list of every parent, in git's order.
+priv fn Painter.files_of_merge(mut p: Painter, mut r: Reader, st: Store, limits: PathSpec, trees: [u8], mut sheets: Vec<Option<Sheet>>) -> Vec<MergedFile> needs { std.sys.Fs } fails { NeedsGit } {
+    let list = try { joined_files(mut r, st, limits, trees)? } catch { Handoff { why } => fail NeedsGit { why } }
+    if list.len() == 0 { return [] }
+    let parents = trees.len() / 20 - 1
+    let all = p.shape.all
+    // Those that are not in one of the lists, as far as that can be seen without the others; and the lists that are to be made.
+    let wanted: Vec<bool> = Vec.filled(parents, all)
+    if !all {
+        let kept: Vec<Joined> = []
+        for f in move list {
+            let there = true
+            let asks: Vec<u64> = []
+            for k in 1..parents + 1 {
+                let s = p.pair_of(f, k)
+                let x = s.rows[0]
+                let alone = !p.options.git_renames || (x.state != 'A' && x.state != 'D')
+                // One that is gone is either a hit as it is, or belongs to another one.
+                if (alone || x.state == 'D') && !(p.is_shown(mut r, st, s, x)? && p.shape.takes(x.state)) { there = false; break }
+                if !alone { asks.push(k) }
+            }
+            if !there { continue }
+            for k in asks { wanted[k - 1] = true }
+            kept.push(move f)
+        }
+        list = move kept
+        if list.len() == 0 { return [] }
+    }
+    for k in 1..parents + 1 {
+        if !wanted[k - 1] { sheets[k - 1] = .None; continue }
+        if sheets[k - 1] is .None { sheets[k - 1] = .Some(p.sheet_beside(mut r, st, limits, trees, k)?) }
+        // With --pickaxe-all one list without a hit is enough.
+        if sheets[k - 1] is .Some(s) { if s.rows.len() == 0 { return [] } }
+    }
+    list.sort_by { a, b => a.path.view_of().cmp(b.path.view_of()) }
+    let places: Vec<u64> = Vec.filled(parents, 0)
+    let out: Vec<MergedFile> = []
+    for f in list {
+        let m = MergedFile { path: f.path.clone(), mode: 0, id: [0; 20], before: [] }
+        for k in 1..parents + 1 {
+            let own = Sheet.new()
+            let at: u64 = 0
+            let there = true
+            if sheets[k - 1] is .Some(s) {
+                at = places[k - 1]
+                while at < s.rows.len() && s.name(s.rows[at]).cmp(f.path) is .Less { at += 1 }
+                places[k - 1] = at
+                there = at < s.rows.len() && std.bytes.eq(s.name(s.rows[at]), f.path)
+                if there && !all { there = p.is_shown(mut r, st, s, s.rows[at])? && p.shape.takes(s.rows[at].state) }
+            } else { own = p.pair_of(f, k) }
+            if !there { break }
+            let s: Sheet = if sheets[k - 1] is .Some(s) { s } else { own }
+            let x = s.rows[at]
+            if k == 1 { m.mode = x.new_mode; m.id = x.new }
+            m.before.push(Forebear { mode: x.old_mode, id: x.old, state: x.state, name: if x.has_moved() { s.old_name(x).to_vec() } else { [] } })
+        }
+        if m.before.len() == parents { out.push(move m) }
+    }
+    out
+}
+
+/// The line of a file for `--raw`, `--name-status` or `--name-only`: git's `show_raw_diff`.
+priv fn Painter.list_merged(mut p: Painter, st: Store, f: MergedFile, mut out: std.bytes.Bytes) needs { std.sys.Fs } fails { NeedsGit } {
+    let (high, nul) = (p.shape.high, p.shape.nul)
+    let gap: u8 = if nul { 0 } else { '\t' }
+    if p.shape.raw {
+        for _ in f.before { out.push_byte(':') }
+        for x in f.before { push_mode(mut out, x.mode); out.push_byte(' ') }
+        push_mode(mut out, f.mode)
+        let least = if p.least is .Some(n) { p.least } else { p.usual }
+        for k in 0..f.before.len() + 1 {
+            let id = if k < f.before.len() { f.before[k].id } else { f.id }
+            out.push_byte(' ')
+            push_hex(mut out, id, p.shorten(st, id, least)?)
+        }
+        out.push_byte(' ')
+    }
+    if p.shape.raw || p.shape.states {
+        for x in f.before { out.push_byte(x.state) }
+        out.push_byte(gap)
+    }
+    if p.shape.more.all_paths {
+        for x in f.before {
+            let name: [u8] = if x.name.len() > 0 { x.name } else { f.path }
+            if nul { out.push_bytes(name) } else { push_quoted(mut out, name, high) }
+            out.push_byte(gap)
+        }
+    }
+    if nul { out.push_bytes(f.path) } else { push_quoted(mut out, f.path, high) }
+    out.push_byte(if nul { 0 } else { '\n' })
+}
+
+/// What one side has: nothing where there is no file. `own` is for a submodule.
+priv fn load_side(mut r: Reader, st: Store, mode: u32, id: [u8; 20], mut own: Vec<u8>) -> Loaded1 needs { std.sys.Fs } fails { NeedsGit } {
+    if mode != 0o160000 && id == [0; 20] { return Loaded1 { slot: 0, there: false } }
+    load_version(mut r, st, mode, id, mut own)?
+}
+
+/// The patch of a file: git's `show_patch_diff`. Of the options it knows none about functions, texts that are binary, words or signs.
+priv fn Painter.patch_merged(mut p: Painter, mut r: Reader, st: Store, f: MergedFile, mut t: CombinedText) needs { std.sys.Fs } fails { NeedsGit } {
+    let parents = f.before.len()
+    // A link and a submodule are treated as their path says, unlike in any other patch.
+    let kind = p.about(f.path, 0o100644)?.kind
+    if kind == AS_CONVERTED { fail NeedsGit { why: "a file of a merge that is converted" } }
+    let owns: Vec<Vec<u8>> = Vec.filled(parents + 1, [])
+    let sides: Vec<Loaded1> = [load_side(mut r, st, f.mode, f.id, mut owns[parents])?]
+    for k in 0..parents { sides.push(load_side(mut r, st, f.before[k].mode, f.before[k].id, mut owns[k])?) }
+    let d: [u8] = if sides[0].there { r.data[sides[0].slot].view_of() } else { owns[parents].view_of() }
+    let binary = kind == AS_BINARY
+    let largest = d.len()
+    for k in 0..parents {
+        let a: [u8] = if sides[k + 1].there { r.data[sides[k + 1].slot].view_of() } else { owns[k].view_of() }
+        largest = std.num.max(largest, a.len())
+        if kind == AS_AUTO && !binary { binary = begins_binary(a) || (k == 0 && begins_binary(d)) }
+    }
+    let other_mode = f.before.any { x => x.mode != f.mode }
+    if binary {
+        p.head_merged(st, f, other_mode, false, mut t)?
+        t.out.push_str("Binary files differ\n")
+        return
+    }
+    if largest > XDIFF_MAX_SIZE { fail NeedsGit { why: "a very large file" } }
+    let c = Combined.new(d, parents)
+    let o = p.shape.hunks
+    let context = o.context
+    o.functions = false
+    o.context = 0
+    o.between = 0
+    let rule = LostRule { blanks: o.blanks, amount: p.shape.more.amount }
+    for k in 0..parents {
+        if f.before[0..k].find_index({ x => x.id == f.before[k].id }) is .Some(same) { c.add_same(k, same); continue }
+        let a: [u8] = if sides[k + 1].there { r.data[sides[k + 1].slot].view_of() } else { owns[k].view_of() }
+        let changes = p.hunker.changes_with(a, d, o)?
+        c.add(k, a, changes, rule)?
+    }
+    if !c.choose(context, p.shape.more.dense) && !other_mode { return }
+    p.head_merged(st, f, other_mode, true, mut t)?
+    let coloured = p.shape.colours.are_on()
+    c.print(d, context, if coloured { .Some(p.shape.colours) } else { .None }, mut t)
+}
+
+/// A line about the file, with a name at its end.
+priv fn CombinedText.name_line(mut t: CombinedText, meta: str, reset: str, start: str, prefix: [u8], name: [u8], high: bool) {
+    t.margin()
+    t.out.push_str(meta)
+    t.out.push_str(start)
+    push_two_quoted(mut t.out, prefix, name, high)
+    t.out.push_str(reset)
+    t.out.push_byte('\n')
+}
+
+/// The lines about a file: git's `show_combined_header`. `named`: those with its names as well.
+priv fn Painter.head_merged(mut p: Painter, st: Store, f: MergedFile, other_mode: bool, named: bool, mut t: CombinedText) needs { std.sys.Fs } fails { NeedsGit } {
+    let coloured = p.shape.colours.are_on()
+    let meta = if coloured { p.shape.colours.meta.clone() } else { "" }
+    let reset = if coloured { RESET.clone() } else { "" }
+    let high = p.shape.high
+    let none: [u8] = []
+    t.name_line(meta, reset, if p.shape.more.dense { "diff --cc " } else { "diff --combined " }, none, f.path, high)
+    t.margin()
+    t.out.push_str(meta)
+    t.out.push_str("index ")
+    // `--abbrev` is not meant for this line.
+    for k in 0..f.before.len() + 1 {
+        let id = if k < f.before.len() { f.before[k].id } else { f.id }
+        if k > 0 { t.out.push_str(if k < f.before.len() { "," } else { ".." }) }
+        push_hex(mut t.out, id, if p.shape.full_index { 40 } else { p.shorten(st, id, p.usual)? })
+    }
+    t.out.push_str(reset)
+    t.out.push_byte('\n')
+    let gone = other_mode && f.mode == 0
+    let fresh = other_mode && !gone && !f.before.any({ x => x.state != 'A' })
+    if other_mode {
+        if fresh { t.margin(); t.out.push_str(meta); t.out.push_str("new file mode "); push_mode(mut t.out, f.mode) } else {
+            // Without these words git forgets the colour and the lines of a graph.
+            if gone { t.margin(); t.out.push_str(meta); t.out.push_str("deleted file ") }
+            t.out.push_str("mode ")
+            for k in 0..f.before.len() { if k > 0 { t.out.push_byte(',') }; push_mode(mut t.out, f.before[k].mode) }
+            if !gone { t.out.push_str(".."); push_mode(mut t.out, f.mode) }
+        }
+        t.out.push_str(reset)
+        t.out.push_byte('\n')
+    }
+    if !named { return }
+    // git takes no notice of -R here.
+    let (before, after): ([u8], [u8]) = if p.shape.more.turned { (p.shape.after, p.shape.before) } else { (p.shape.before, p.shape.after) }
+    if p.shape.more.all_paths {
+        for x in f.before {
+            if x.state == 'A' { t.name_line(meta, reset, "--- ", none, b"/dev/null", high) } else { t.name_line(meta, reset, "--- ", before, if x.name.len() > 0 { x.name } else { f.path }, high) }
+        }
+    } else if fresh { t.name_line(meta, reset, "--- ", none, b"/dev/null", high) } else { t.name_line(meta, reset, "--- ", before, f.path, high) }
+    if gone { t.name_line(meta, reset, "+++ ", none, b"/dev/null", high) } else { t.name_line(meta, reset, "+++ ", after, f.path, high) }
+}
+
+/// Prints a merge that is compared with all parents. `margin`: what a graph has in front of each line, or nothing. git forgets it in front of some.
+pub fn Painted.print_joined(p: Painted, s: Shape, table: [u8], margin: [u8], mut out: std.bytes.Bytes) {
+    let tables = std.bytes.Bytes.new()
+    tables.push_bytes(p.numbers)
+    tables.push_bytes(table)
+    if s.short { p.stats.print_sum(mut tables) }
+    if s.more.dirs { p.folders.print(s.more, mut tables) }
+    tables.push_bytes(p.summary)
+    push_behind(mut out, margin, tables)
+    if s.raw { push_behind(mut out, margin, p.raw) } else { out.push_bytes(p.raw) }
+    if !s.patch || p.files == 0 { return }
+    if s.has_names() || s.has_tables() { out.push_bytes(margin); out.push_byte(if s.nul { 0 } else { '\n' }) }
+    let from: u64 = 0
+    for at in p.margins { out.push_bytes(p.patch.view_of()[from..at]); out.push_bytes(margin); from = at }
+    out.push_bytes(p.patch.view_of()[from..])
+}
+
+/// A file that differs from the one at its path in every parent: the modes and ids in the merge and in the parents, 0 where there is none.
+priv struct Joined { path: Vec<u8>, modes: Vec<u32>, ids: Vec<u8> }
+
+/// Lists them. A folder is opened only where it is the same in no parent.
+priv fn joined_files(mut r: Reader, st: Store, limits: PathSpec, trees: [u8]) -> Vec<Joined> needs { std.sys.Fs } fails { Handoff } {
+    let out: Vec<Joined> = []
+    let n = trees.len() / 20
+    let none: [u8; 20] = [0; 20]
+    // Folders to open: their paths, and their trees, null where a side has none.
+    let paths: Vec<Vec<u8>> = [[]]
+    let ids: Vec<u8> = trees.to_vec()
+    let at: u64 = 0
+    while at < paths.len() {
+        r.tidy()
+        let slots: Vec<u64> = []
+        for k in 0..n {
+            let id = own_oid(ids[(at * n + k) * 20..(at * n + k) * 20 + 20])
+            if std.bytes.eq(id, none) { slots.push(NO_TREE); continue }
+            let slot = r.load_oid(st, id)?
+            if r.kinds[slot] != KIND_TREE { fail Handoff { why: "a tree is not a tree" } }
+            slots.push(slot)
+        }
+        // The same names stand in the same order everywhere, a folder as if its name ended in a slash.
+        let places: Vec<u64> = Vec.filled(n, 0)
+        let last: Option<(Vec<u8>, bool)> = .None
+        while true {
+            let next: Option<(Vec<u8>, bool)> = .None
+            for k in 0..n {
+                if slots[k] == NO_TREE || places[k] >= r.data[slots[k]].len() { continue }
+                let d: [u8] = r.data[slots[k]]
+                let e = tree_entry(d, places[k])?
+                let first = if next is .Some((name, dir)) { tree_name_cmp(d[e.name..e.id - 1], e.mode == MODE_DIR, name, dir) is .Less } else { true }
+                if first { next = .Some((d[e.name..e.id - 1].to_vec(), e.mode == MODE_DIR)) }
+            }
+            let .Some((name, dir)) = next else { break }
+            if last is .Some((before, was_dir)) { if !(tree_name_cmp(before, was_dir, name, dir) is .Less) { fail Handoff { why: "a tree that is not in order" } } }
+            last = .Some((name.clone(), dir))
+            let modes: Vec<u32> = []
+            let here: Vec<u8> = []
+            for k in 0..n {
+                let found = false
+                if slots[k] != NO_TREE && places[k] < r.data[slots[k]].len() {
+                    let d: [u8] = r.data[slots[k]]
+                    let e = tree_entry(d, places[k])?
+                    if (e.mode == MODE_DIR) == dir && std.bytes.eq(d[e.name..e.id - 1], name) {
+                        found = true
+                        modes.push(e.mode)
+                        here.push_bytes(d[e.id..e.id + 20])
+                        places[k] = e.id + 20
+                    }
+                }
+                if !found { modes.push(0); here.push_bytes(none) }
+            }
+            let apart = for k in 1..n { if modes[k] == modes[0] && std.bytes.eq(here[0..20], here[k * 20..k * 20 + 20]) { break false } } else { true }
+            if !apart { continue }
+            let path = paths[at].clone()
+            path.push_bytes(name)
+            if dir {
+                path.push('/')
+                if !limits.is_empty() && !limits.may_hold(path) { continue }
+                if paths.len() > 100_000 { fail Handoff { why: "a merge with very many folders" } }
+                paths.push(move path)
+                ids.push_bytes(here)
+                continue
+            }
+            if modes.contains(MODE_GITLINK) { st.note_link() }
+            if !limits.is_empty() && !limits.matches(path, false) && !limits.matches(path, true) { continue }
+            out.push(Joined { path: move path, modes: [git_mode(m << BLOB_BITS) for m in modes], ids: move here })
+        }
+        at += 1
+    }
+    out
+}
+
