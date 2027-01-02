@@ -518,8 +518,22 @@ priv fn Looker.moves(mut w: Looker, st: Store) -> u8 needs { std.sys.Fs } fails 
 /// Settles one commit, with at most `most` bytes to unpack. `OPEN` when it was stopped before the end.
 pub fn Looker.settle(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], list: Option<TreeDiffs>, most: u64) -> u8 needs { std.sys.Fs } {
     if trees.len() > 40 { return w.settle_merge(st, limits, trees, false) }
-    let got = w.settle_it(st, limits, trees, list, most)
+    let got = w.doubt_big_one(st, w.settle_it(st, limits, trees, list, most))
     if got == HIT && w.folded { st.note_folded() }
+    got
+}
+
+/// A hit of -G is for git when there is a file from `core.bigFileThreshold` on in what is open.
+priv fn Looker.doubt_big_one(mut w: Looker, st: Store, got: u8) -> u8 needs { std.sys.Fs } {
+    if got != HIT || !w.case.options.lines { return got }
+    let .Some(most) = w.case.options.big else { return got }
+    for i in 0..w.diffs.pairs.len() / 3 { for side in 1u64..3 {
+        let file = w.diffs.pairs[i * 3 + side]
+        if file == 0 || w.is_link(file) || w.case.records.has(file, BINARY) { continue }
+        let size = w.judge.reader.size_of(st, w.h.blobs.id((file & BLOB_MASK).to_u64())) ?? std.u64.MAX
+        w.judge.reader.tidy()
+        if size > most { return HARD }
+    } }
     got
 }
 
@@ -626,7 +640,7 @@ pub fn Looker.do_part(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], l
         let answer = MISS
         for n in files {
             if w.judge.reader.is_stopped(st) { return OPEN }
-            let v = w.one_file(st, n.to_u64())?
+            let v = w.doubt_big_one(st, w.one_file(st, n.to_u64())?)
             if v == HIT { return HIT }
             if v == HARD { answer = HARD }
             if n.to_u64() < w.changed.len() { continue }
@@ -656,7 +670,7 @@ pub fn Looker.take_counts(mut w: Looker, list: [Counted]) {
 
 /// The answer about a commit that was done in parts, once none of them has made it a hit.
 pub fn Looker.put_together(mut w: Looker, st: Store, hard: bool) -> u8 needs { std.sys.Fs } {
-    let moved = try { w.moves(st)? } catch { Handoff { .. } => HARD }
+    let moved = w.doubt_big_one(st, try { w.moves(st)? } catch { Handoff { .. } => HARD })
     if moved == MISS && hard { HARD } else { moved }
 }
 

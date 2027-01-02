@@ -27,7 +27,7 @@ pub struct MergeWords {
 /// Takes in one of these options. False when it is none of them, or one that only git knows.
 pub fn MergeWords.option(mut m: MergeWords, a: str) -> bool {
     let value: str = if a.starts_with("--diff-merges=") { a[14..].clone() } else { "" }
-    if (a == "-m" || value == "m" || value == "on") && !m.usual.is_empty() && m.usual != "m" && m.usual != "on" {
+    if (a == "-m" || value == "m" || value == "on") && !m.usual.is_empty() {
         let known = m.option("--diff-merges=${m.usual}")
         if a == "-m" { m.implies = false }
         return known
@@ -126,6 +126,7 @@ priv fn Painter.refuse_joined(mut p: Painter, mut r: Reader, st: Store, limits: 
 priv fn Painter.differs(mut p: Painter, a: [u8], b: [u8], kind: u8) -> bool fails { NeedsGit } {
     if p.options.lines && !p.options.as_text && (kind == AS_BINARY || (kind == AS_AUTO && (is_binary(a) || is_binary(b)))) { return false }
     if a.len() > XDIFF_MAX_SIZE || b.len() > XDIFF_MAX_SIZE { fail NeedsGit { why: "a very large file" } }
+    if p.options.big is .Some(most) { if a.len() > most || b.len() > most { fail NeedsGit { why: "a file from core.bigFileThreshold on" } } }
     let compared = false
     p.is_hit(a, b, mut compared)?
 }

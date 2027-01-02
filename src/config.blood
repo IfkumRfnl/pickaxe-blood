@@ -436,7 +436,7 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
         c.refuse_odd(i)?
         // This is the driver of all files that have none.
         if k.starts_with("diff.default.") && !k.ends_with("funcname") && !k.ends_with(".wordregex") { fail Handoff { why: "$k is set" } }
-        if k == "diff.orderfile" || k == "core.bigfilethreshold" { fail Handoff { why: "$k is set" } }
+        if k == "diff.orderfile" { fail Handoff { why: "$k is set" } }
         if k.starts_with("remote.") && (k.ends_with(".promisor") || k.ends_with(".partialclonefilter")) { fail Handoff { why: "this is a partial clone" } }
         if k.starts_with("extensions.") {
             let w = lower_text(v)
@@ -599,7 +599,7 @@ priv fn Config.refuse_odd(c: Config, i: u64) fails { Handoff } {
         if k == "core.lockfilepid" { let _ = read_flag(k, v)? }
         if k == "core.fsync" { ok = is_kept_safe(v) }
         if k == "core.fsyncmethod" { ok = v == "fsync" || v == "writeout-only" || v == "batch" }
-        for name in ["packedgitwindowsize", "packedgitlimit", "deltabasecachelimit"] { if k == "core.$name" && !is_size(v) { ok = false } }
+        for name in ["packedgitwindowsize", "packedgitlimit", "deltabasecachelimit", "bigfilethreshold"] { if k == "core.$name" && !is_size(v) { ok = false } }
     } else if k.starts_with("color.") {
         if k == "color.pager" { let _ = read_flag(k, v)? }
         else if dots == 1 { ok = is_when(w) }

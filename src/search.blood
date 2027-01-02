@@ -315,6 +315,15 @@ pub fn Question.listen(mut x: Question, q: Query, mut style: Style, place: Place
     x.sieve = .Some(move s)
 }
 
+/// Leaves it to git when it has something to say about the notes or the mailmaps, for a search that has had no commit to look at. Who shows commits
+/// finds out by itself, and git does so before it looks at any.
+pub fn refuse_complaints(q: Query, style: Style, place: Place, st: Store, mut r: Reader) needs { std.sys.Fs, std.sys.Env } fails { Handoff } {
+    if st.heeded.load(.Relaxed) || !q.git_does.is_empty() { return }
+    let refs = Refs.open(place.repo, st.sizes.refs)?
+    if style.shows_notes() { let _ = NoteBook.open(style.notes, place.config, refs, mut r, st)? }
+    if style.maps_people() { refuse_odd_mailmap(q, place, st, refs, mut r)? }
+}
+
 /// Whether only git can tell which messages are asked for.
 pub fn Question.hears_git(x: Question) -> bool { if x.sieve is .Some(s) { s.is_foreign() } else { false } }
 
@@ -823,7 +832,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
         case: Case {
             counts: Counts.new(), records, probe: make_probe(q, sizes)?,
             options: JudgeOptions {
-                lines: q.look == .Lines, as_text: q.as_text, renames: !loose && pairs, git_renames: loose || pairs, copies, harder: q.shape.harder, rename_limit: if q.shape.most is .Some(n) { n } else { place.config.rename_limit()? }, alike: q.shape.alike, trims: q.shape.hunks.context == 0, crowd: sizes.crowd, inside: [], attrs: .None, loose, turned: q.shape.more.turned, merges: q.merges,
+                lines: q.look == .Lines, as_text: q.as_text, renames: !loose && pairs, git_renames: loose || pairs, copies, harder: q.shape.harder, rename_limit: if q.shape.most is .Some(n) { n } else { place.config.rename_limit()? }, alike: q.shape.alike, trims: q.shape.hunks.context == 0, crowd: sizes.crowd, inside: [], attrs: .None, loose, turned: q.shape.more.turned, merges: q.merges, big: big_from(place.config),
                 // One that moved has come and gone. With --pickaxe-all it is enough that another file is a hit.
                 came: q.shape.all || q.shape.takes(if q.shape.more.turned { 'D' } else { 'A' }) || q.shape.takes('R') || q.shape.takes('C'), went: q.shape.all || q.shape.takes(if q.shape.more.turned { 'A' } else { 'D' }) || q.shape.takes('R'), stayed: q.shape.all || q.shape.takes('M') || q.shape.takes('T'),
             },
@@ -1062,6 +1071,26 @@ priv fn Finder.leave_out(f: Finder, h: History, place: Place, q: Query, limits: 
 }
 
 /// Searches a batch of commits and shows the hits, or collects them. True when no more are wanted.
+/// Leaves those hits to git that have a file from `core.bigFileThreshold` on.
+priv fn Finder.doubt_big_ones(mut f: Finder, h: History, st: Store, found: [u32], most: u64, mut r: Reader) needs { std.sys.Fs } fails { Handoff } {
+    let doubted: Set<u32> = Set.new()
+    for c in f.doubtful { let _ = doubted.insert(c) }
+    let pairs: Vec<u8> = []
+    for c in found {
+        // What was settled by itself, as all merges are, has been through this by then.
+        if !h.has_pairs(c.to_u64()) { continue }
+        pairs.clear()
+        h.expand(c.to_u64(), mut pairs)
+        for i in 0..pairs.len() / 12 { for side in 1u64..3 {
+            let file = nth(pairs, i * 3 + side)
+            if file == 0 || (file >> BLOB_BITS) == MODE_GITLINK || doubted.contains(c) || f.case.records.has(file, BINARY) { continue }
+            if r.size_of(st, h.blobs.id((file & BLOB_MASK).to_u64()))? > most { let _ = doubted.insert(c) }
+            r.tidy()
+        } }
+    }
+    f.doubtful = [c for c in found if doubted.contains(c)]
+}
+
 pub fn Finder.show_some(
     mut f: Finder, mut h: History, mut index: Index, st: Store, q: Query, place: Place, limits: PathSpec, all: [u32], workers: u64,
     mut shower: Option<Shower>, mut r: Reader, mut sink: Sink, mut hits: Vec<u32>, mut watch: Stopwatch,
@@ -1105,6 +1134,7 @@ pub fn Finder.show_some(
             f.doubtful = [c for c in found if asked.contains(c)]
         }
     }
+    if f.case.options.lines && f.case.options.big is .Some(most) { f.doubt_big_ones(h, st, found, most, mut r)? }
     if sifts { f.sift(h, st, mut found, workers)? }
     f.complain(q, batch, found, q.max_count - (if shower is .Some(s) { s.shown } else { hits.len().to_i64() }))?
     let trouble = ""
@@ -1792,7 +1822,6 @@ priv fn label_commits(rules: RefRules, st: Store, refs: Refs, mut r: Reader, mut
     all = refs.all()?
     if refs.resolve("HEAD")? is .Some(oid) { all.push(Ref { name: "HEAD", oid, target: "" }) }
     let out: Vec<Label> = []
-    rules.refuse_odd()?
     for i in 0..all.len() {
         let name = all[i].name
         if !rules.take(name) { continue }
@@ -1874,6 +1903,7 @@ pub fn Shower.new(
     let f = try { Format.compile(style)? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }
     f.read_trailers(place.config)?
     if q.walk.draws && f.pads.any({ p => p.column }) { fail Handoff { why: "a format counts columns beside a graph" } }
+    st.heeded.store(true, .Relaxed)
     let notes = if f.shows_notes() { NoteBook.open(style.notes, place.config, refs, mut r, st)? } else { NoteBook.none() }
     if !f.locale().is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), env_or_empty("LC_TIME"), env_or_empty("LANG"), env_or_empty("LANGUAGE")) {
         fail Handoff { why: "dates depend on the language" }

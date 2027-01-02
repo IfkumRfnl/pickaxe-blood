@@ -170,7 +170,8 @@ SETTINGS = [
     (1, "color.diff.old", ["red", "bold red", "#ff0000", "#f00", "255", "300", "-1", "normal", "reset", "nobold ul", "no-bold", "brightred", "default", "red blue green", "red blue", ""]), (0.4, "color.diff.meta", ["bold", "x"]),
     (0.5, "color.branch.current", ["green", "nocolor"]), (0.3, "color.status.added", ["nocolor"]), (0.4, "color.decorate.head", ["blue", "nocolor"]), (0.2, "color.decorate.grafted", ["blue", "red", "nocolor"]), (0.3, "color.grep.match", ["nocolor"]), (0.3, "color.interactive", ["x", "auto"]), (0.7, "core.autocrlf", ["true", "input"]), (0.3, "core.eol", ["crlf"]), (0.5, "core.attributesFile", ["/nowhere/attributes"]),
     (0.5, "log.showRoot", ["false", "true"]), (0.5, "log.abbrevCommit", ["true"]), (0.5, "log.decorate", ["short", "full", "no"]), (0.5, "log.date", ["iso", "short"]), (0.3, "log.follow", ["true", "false"]),
-    (0.3, "log.diffMerges", ["first-parent", "off", "combined"]), (0.5, "format.pretty", ["oneline", "format:%h", "fuller"]), (0.3, "log.mailmap", ["false"]),
+    (0.8, "log.diffMerges", ["first-parent", "off", "combined", "cc", "separate", "on"]), (0.6, "log.excludeDecoration", ["refs/tags/*", "heads", "HEAD", "refs/heads/m*"]), (0.4, "log.initialDecorationSet", ["all", "none"]),
+    (0.6, "notes.displayRef", ["refs/notes/*", "refs/notes/o*"]), (0.3, "core.notesRef", ["refs/notes/other"]), (0.4, "diff.compactionHeuristic", ["true"]), (0.5, "format.pretty", ["oneline", "format:%h", "fuller"]), (0.3, "log.mailmap", ["false"]),
     (0.3, "color.ui", ["always", "false", "auto"]), (0.3, "color.diff", ["always", "false"]), (0.3, "submodule.recurse", ["true"]), (0.2, "diff.nobodyKnows", ["1"]), (0.3, "log.showSignature", ["false"]),
 ]
 REFUSED = [("diff.context", "-1"), ("diff.context", "x"), ("diff.interHunkContext", "-2"), ("diff.algorithm", "nope"), ("diff.renames", "maybe"), ("diff.statNameWidth", "x"), ("diff.noprefix", "2x"), ("diff.wsErrorHighlight", "x"),

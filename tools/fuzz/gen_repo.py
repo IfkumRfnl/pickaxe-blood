@@ -69,6 +69,7 @@ CONFIG = [  # settings that change what `git log` prints; the program has to hon
     "diff.relative=true", "diff.external=/bin/true", "diff.dstPrefix=q/", "diff.colorMoved=zebra",
     "log.date=iso", "log.date=format:%Y", "log.follow=true", "log.abbrevCommit=true", "log.decorate=full", "log.decorate=short",
     "log.showRoot=false", "log.mailmap=false", "log.diffMerges=first-parent", "log.excludeDecoration=refs/tags/*",
+    "log.excludeDecoration=refs/heads/t*", "log.excludeDecoration=refs/snapshots", "log.diffMerges=cc", "log.diffMerges=separate", "diff.ignoreSubmodules=dirty", "mailmap.file=.mailmap", "mailmap.blob=HEAD:.mailmap",
     "log.initialDecorationSet=all", "log.showSignature=true", "format.pretty=oneline", "format.pretty=fuller",
     "format.pretty=mine", "core.quotepath=false", "core.abbrev=5", "core.abbrev=no", "core.abbrev=40", "core.bigFileThreshold=200",
     "core.commitGraph=false", "core.ignoreCase=true", "core.precomposeUnicode=true", "core.warnAmbiguousRefs=false",

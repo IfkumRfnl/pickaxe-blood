@@ -366,6 +366,9 @@ class Maker:
               b"--full-index", b"--abbrev=0")
         maybe(0.03, b"--decorate", b"--decorate=short", b"--decorate=full", b"--no-decorate", b"--decorate=auto", b"--clear-decorations", b"--decorate-refs=refs/tags/*",
               b"--decorate-refs-exclude=main", b"--source")
+        maybe(0.04, [b"--clear-decorations", b"--decorate"], [b"--decorate-refs=heads", b"--decorate"], [b"--decorate-refs-exclude=refs/heads/t*", b"--format=%h%d"], [b"--decorate-refs=refs/snapshots", b"--oneline", b"--decorate=full"], [b"--decorate-refs", b"[rt]*s/v*", b"--decorate"])
+        maybe(0.04, b"--notes", b"--notes=*", b"--notes=other", b"--show-notes=refs/notes/o*", b"--show-notes-by-default", [b"--notes", b"--oneline"], [b"--no-standard-notes", b"--notes=*"], b"--format=%h%+N", [b"--notes=*", b"--format=%h[%N]%s"])
+        maybe(0.03, b"--ignore-submodules", b"--ignore-submodules=all", b"--ignore-submodules=dirty", [b"--ignore-submodules", b"-p"])
         maybe(0.02, b"-a", b"--text", b"--binary", b"--textconv", b"--no-textconv", b"--ext-diff", b"--no-ext-diff")
         maybe(0.025, b"-w", b"-b", b"--ignore-space-at-eol", b"--ignore-blank-lines", b"-U0", b"-U1", b"--unified=10", b"-W", b"--patience", b"--histogram",
               b"--minimal", b"--diff-algorithm=myers", b"--inter-hunk-context=2", b"--indent-heuristic", b"-R", b"-z", b"--word-diff", b"--color-words", b"--word-diff=porcelain", b"--color-words=[a-z]+", b"--word-diff-regex=.",

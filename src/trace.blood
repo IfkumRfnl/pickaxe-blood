@@ -444,6 +444,7 @@ priv fn file_at(mut r: Reader, st: Store, tree: [u8], path: [u8]) -> Option<(u32
 /// The ranges as they are in the commit that the search begins with: git's `parse_lines`.
 priv fn first_lines(q: Query, place: Place, st: Store, mut r: Reader, mut p: Painter, tree: [u8]) -> Vec<Traced> needs { std.sys.Fs, std.sys.Env } fails { Handoff } {
     for k in place.config.keys { if k == "diff.default.xfuncname" || k == "diff.default.funcname" { fail Handoff { why: "a pattern for the files without a driver" } } }
+    if big_from(place.config) is .Some(_) { fail Handoff { why: "-L with a core.bigFileThreshold" } }
     let out: Vec<Traced> = []
     for x in q.lines {
         let left: u64 = 0

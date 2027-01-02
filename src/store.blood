@@ -26,6 +26,8 @@ pub struct Store {
     talking: std.sync.Atomic<bool>
     /// git has read what is asked of the messages, and has nothing to say about it.
     reads: std.sync.Atomic<bool>
+    /// Somebody has looked whether git has something to say about notes and mailmaps, see `refuse_complaints`.
+    heeded: std.sync.Atomic<bool>
     /// See `ObjectDir.cut`.
     cut: Oids
 }
@@ -33,7 +35,7 @@ pub struct Store {
 pub fn Store.new(move packs: Vec<PackView>, places: [ObjectDir], sizes: Sizes, signals: view std.sync.Shared<Signals>) -> Store {
     let cut = Oids.new()
     for p in places { for i in 0..p.cut.len() / 20 { let _ = cut.add(p.cut, i * 20) } }
-    Store { packs: move packs, cut: move cut, dirs: [d.path.clone() for d in places], places: places.to_vec(), sizes, halt: std.sync.Atomic.new(false), signals, talking: std.sync.Atomic.new(false), reads: std.sync.Atomic.new(false) }
+    Store { packs: move packs, cut: move cut, dirs: [d.path.clone() for d in places], places: places.to_vec(), sizes, halt: std.sync.Atomic.new(false), signals, talking: std.sync.Atomic.new(false), reads: std.sync.Atomic.new(false), heeded: std.sync.Atomic.new(false) }
 }
 
 /// Whether the history ends at this commit because nobody has fetched what comes before it.

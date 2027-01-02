@@ -32,9 +32,19 @@ pub struct JudgeOptions {
     came: bool
     went: bool
     stayed: bool
+    /// `core.bigFileThreshold`, when it is not the usual one: see `is_too_big`.
+    big: Option<u64> = .None
     /// `-R`: git compares the new version with the old one, and what came may come from what went.
     turned: bool = false
     merges: Merges = .Skipped
+}
+
+/// From `core.bigFileThreshold` on git takes a file for binary without a look into it, if nobody has looked into it before: whoever has compared it
+/// for a rename may have. So only git can tell, unless the file is binary anyway.
+pub fn big_from(c: Config) -> Option<u64> {
+    let .Some(v) = c.get("core.bigfilethreshold") else { return .None }
+    let n = size_value(v)
+    if n == BIG_FILE { .None } else { .Some(std.num.min(n, BIG_FILE)) }
 }
 
 /// Attributes speak of regular files only, not of links and submodules.

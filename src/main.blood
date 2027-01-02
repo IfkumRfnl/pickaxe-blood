@@ -298,6 +298,7 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
             code = run_search(q, move question, style, place, st, names, from, store, files, mut r, mut sink, move known, mut shows)?
         }
         if unread is .Some(s) { s.have_read(st)? }
+        if scribe != .Keeper { refuse_complaints(q, style, place, st, mut r)? }
         .Ok(code)
     } catch { e => .Err(e) }
     let over = match answer { .Ok(_) => true, .Err(e) => e.why == HALTED }
