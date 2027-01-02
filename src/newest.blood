@@ -141,6 +141,10 @@ struct Newest {
     /// The folder of an index that somebody is writing. This look goes on alone until it is there, so that the other one gets on. When it has last been looked for,
     /// and how often.
     awaits: str
+    /// A program is run for each hit, to check its signature. Several take hardly longer than one, so the first hits wait for each other, but not
+    /// for long. Since when they do.
+    gathers: bool
+    gathers_since: u64
     /// Whether to read commits ahead of the walk, and how far that has come.
     reads_ahead: bool
     wants_all: bool
@@ -707,7 +711,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     let l = Newest {
         commits: move commits, walk: move walk, options: o, queue: [], places: [], ranks: [], walked: false, cut_short: false, chunk: if question.limits.is_empty() { 8 } else { 1 }, refusal: .None, passed: 0, given: [], last: std.u64.MAX, first: -1, used: 0, steps: 0, ended: false, broken: false, stuck: false,
         front: Front { state: [], at: 0, hits: 0 }, told: 0, waiting: 0, hits: [], looker: move looker,
-        sent: 0, tried: [], hefts: [], shown: [], elsewhere: std.u64.MAX, sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0, awaits: "", owed: 0, glances: false, wants_all: q.max_count < 0, reads_ahead: graph.len() == 0 && question.logs is .None && (excludes || (question.limits.is_empty() && question.sieve is .Some(_))), ahead: st.sizes.unread, looked_at: 0, looks: 0,
+        sent: 0, tried: [], hefts: [], shown: [], elsewhere: std.u64.MAX, sheets: [], tickets: 0, out: 0, window: 8, hand: .None, apart: .None, stale: false, lent: 0, wish: 0, waits_since: 0, asked_at: 0, awaits: "", owed: 0, glances: false, gathers: st.sizes.gather > 0 && q.git_does.is_empty() && !q.reverse && style.checks_signatures(), gathers_since: 0, wants_all: q.max_count < 0, reads_ahead: graph.len() == 0 && question.logs is .None && (excludes || (question.limits.is_empty() && question.sieve is .Some(_))), ahead: st.sizes.unread, looked_at: 0, looks: 0,
         ledger: if question.logs is .Some(x) { .Some(Ledger.open(x, question.refs, place.config.flag("core.warnambiguousrefs", true)?)?) } else { .None }, twins: [],
     }
     let shower: Option<Shower> = .None
@@ -748,8 +752,9 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
         let before = l.found(finder, shower)
         for _ in 0..2 {
             let found = l.found(finder, shower)
-            if alone > 0 { l.begin(st, question.scope, stake, alone, wanted, limit - found, found - before, found == 0 && !q.reverse, q.skip) }
+            if alone > 0 { l.begin(st, question.scope, stake, alone, wanted, limit - found, found - before, found == 0 && !q.reverse && !l.gathers, q.skip) }
             watch.lap("first commits")
+            if l.gathers_more(st, mut r, limit - found)? { break }
             over = l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)?
             if alone == 0 || over || l.stuck || found > 0 || l.found(finder, shower) == 0 { break }
         }
@@ -969,9 +974,17 @@ priv fn Newest.go_on(
 ) -> Stage needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.sys.Threads, std.tasks.Tasks } fails { Handoff } {
     while true {
         match l.step(crew, st, question.scope, stake, limit, l.found(finder, shower), wanted, q.skip)? {
-            .GivesUp => { return .Over },
+            .GivesUp => {
+                if l.gathers && l.front.hits > 0 { if l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? { return .Complete } }
+                return .Over
+            },
             .Settled => {
+                if l.gathers_more(st, mut r, limit - l.found(finder, shower))? { continue }
+                // All are there now, and the programs that check them want the cores.
+                let last = l.gathers && l.front.hits > 0 && l.front.hits >= limit - l.found(finder, shower)
+                if last { crew.send_home(st) }
                 if l.deliver(q, question, style, place, st, names, from, mut finder, mut shower, mut shows, mut r, mut sink, mut watch)? { return .Complete }
+                if last { l.stuck = true }
                 if l.stuck || l.found(finder, shower) >= most_hits { return .Over }
                 if l.is_through() { return .Through }
             },
@@ -981,6 +994,29 @@ priv fn Newest.go_on(
         if l.wish > helpers { return .Wants }
     }
     .Over
+}
+
+/// Whether the hits in front wait for more to come.
+priv fn Newest.gathers_more(mut l: Newest, st: Store, mut r: Reader, left: u64) -> bool needs { std.sys.Fs, std.tasks.Tasks } fails { Handoff } {
+    if !l.gathers || l.front.hits == 0 { return false }
+    let since = l.gathers_since
+    l.gathers_since = 0
+    if l.front.hits >= std.num.min(left, std.tasks.Tasks.width()) || l.is_through() { return false }
+    let now = std.perf.now_ns()
+    if since == 0 {
+        since = now
+        let any = false
+        for i in l.told..l.front.at {
+            if l.front.state[i] == MISS { continue }
+            let slot = r.load_oid(st, l.commits.id(l.queue[i].to_u64()))?
+            any = any || is_sealed(r.data[slot], true)
+            r.tidy()
+        }
+        if !any { return false }
+    }
+    if now - since >= st.sizes.gather { return false }
+    l.gathers_since = since
+    true
 }
 
 /// The end of an answer: what git prints, or has to say. `.None` when it is not for us to tell after all.

@@ -7,13 +7,13 @@
 //   --hurry                 the next search begins at once, while the index of the one before may still be written
 //
 // Each other tool here times a search that finds no index or a whole one. What people have is something in between: the index that their
-// last few searches have left. So every program begins each day with nothing, and keeps what it writes until the evening, which is after
+// last few searches have left. So every program begins each day without one for this repository, and keeps what it writes until the evening, which is after
 // eight searches: words that are common or rare, all hits, a few, `| head -5`, the last 200 commits, the last weeks, one author, and half
 // of them in a folder or a file. A third of them go where the search before went, in the same folder, file or stretch of the history, as
 // somebody does who is looking for something there. Nobody asks the next question before the index is there that the last one has left to
 // another process: that takes less time than to read an answer. Outputs are compared.
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { settled } from "./harness.mjs";
@@ -40,14 +40,25 @@ const random = () => {
 };
 const any = (list) => list[Math.floor(random() * list.length)];
 
+// The settings of nobody. Git for Windows cannot open the device that is always empty.
+const nothing = path.join(mkdtempSync(path.join(os.tmpdir(), "pickaxe-nothing-")), "config");
+writeFileSync(nothing, "");
+process.on("exit", () => rmSync(path.dirname(nothing), { recursive: true, force: true }));
+
 const base = {
   ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GIT_|PICKAXE|LC_|LANG|TZ|COLUMNS|TERM$|PAGER)/.test(k))),
-  GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: os.devNull, LC_ALL: "C", TZ: "UTC",
+  GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: nothing, LC_ALL: "C", TZ: "UTC",
 };
 if (path.isAbsolute(git)) base.PATH = path.dirname(git) + path.delimiter + process.env.PATH;
 const said = (dir, ...args) => spawnSync(git, ["-C", dir, ...args], { env: base, maxBuffer: 1 << 30 }).stdout.toString("latin1");
 const lines = (text) => text.split("\n").filter(Boolean);
 const count = (list) => { const m = new Map(); for (const x of list) m.set(x, (m.get(x) ?? 0) + 1); return m; };
+
+/** Another repository, for a first search there: which git it is the program asks once on each machine, and not each morning. */
+const other = mkdtempSync(path.join(os.tmpdir(), "pickaxe-other-"));
+process.on("exit", () => rmSync(other, { recursive: true, force: true }));
+said(other, "init", "-q");
+said(other, "-c", "user.name=N", "-c", "user.email=n@example.com", "commit", "-q", "--allow-empty", "-m", "m");
 
 /** Words, people, files and folders that the newest commits are about. */
 function about(dir) {
@@ -60,6 +71,8 @@ function about(dir) {
   return {
     common: [...words].sort((a, b) => b[1] - a[1]).slice(0, 200).map(([w]) => w), rare: [...words].filter(([, n]) => n === 2).map(([w]) => w),
     people: lines(said(dir, "log", "-n300", "--format=%an")).filter((n) => /^[\w .-]+$/.test(n)), files, folders,
+    // A young history may not go back that far.
+    stretches: ["HEAD~200", "HEAD~1000"].filter((c) => said(dir, "rev-parse", "-q", "--verify", c)).map((c) => `${c}..`),
     since: [14, 60, 210].map((days) => new Date((dates[0] - days * 86400) * 1000).toISOString().slice(0, 10)),
   };
 }
@@ -67,7 +80,7 @@ function about(dir) {
 function draw(x, last) {
   const args = [`-${any(["S", "S", "S", "G"])}${any(random() < 0.7 || !x.rare.length ? x.common : x.rare)}`];
   const again = (last.place || last.stretch) && random() < 0.3;
-  const kind = again && last.stretch ? "again" : any(["all", "all", "-n1", "-n5", "-n20", "-p -n3", "| head -5", "HEAD~200..", "HEAD~1000..", "--author", "--since"]);
+  const kind = again && last.stretch ? "again" : any(["all", "all", "-n1", "-n5", "-n20", "-p -n3", "| head -5", ...x.stretches, "--author", "--since"]);
   if (/^-/.test(kind) && !kind.startsWith("--")) args.push(...kind.split(" "));
   else if (kind.startsWith("HEAD~")) args.push(kind);
   else if (kind === "again") args.push(last.stretch);
@@ -112,6 +125,7 @@ for (const repo of argv) {
   let days = 0;
   for (; Date.now() < until; days += 1) {
     const home = mkdtempSync(path.join(os.tmpdir(), "pickaxe-day-"));
+    for (const n of names) if (n !== "git") spawnSync(programs[n], ["-C", other, "log", "-Sm"], { env: { ...base, PICKAXE_CACHE_DIR: path.join(home, n) } });
     let last = {};
     for (let i = 0; i < 8; i += 1) {
       const { args, first, where, place, stretch } = draw(x, last);

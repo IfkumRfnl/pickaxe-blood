@@ -76,10 +76,11 @@ pub fn is_sealed(raw: [u8], lines: bool) -> bool {
 
 /// `lines` and `fields`: what the format shows of signatures.
 pub fn Sealer.new(c: Config, k: Colours, lines: bool, fields: bool) -> Sealer needs { std.sys.Env } {
-    let s = Sealer { lines, fields, coloured: k.are_on(), good: k.frag.clone(), bad: k.blank.clone(), program: "gpg", signers: "", ssh: true, folder: env_or_empty("TMPDIR"), home: "", ready: [], step: 1, cores: 1 }
+    let s = Sealer { lines, fields, coloured: k.are_on(), good: k.frag.clone(), bad: k.blank.clone(), program: "gpg", signers: "", ssh: true, folder: env_or_empty("TMPDIR"), home: "", ready: [], step: 1, cores: 0 }
     let english = DateLocale.Messages.is_english(env_or_empty("LC_ALL"), env_or_empty("LC_MESSAGES"), "", env_or_empty("LANG"), env_or_empty("LANGUAGE"))
     let home = env_or_empty("GNUPGHOME")
-    s.home = if home.is_empty() { "${env_or_empty("HOME")}/.gnupg" } else { home.clone() }
+    let own = env_or_empty("HOME")
+    s.home = if !home.is_empty() { home.clone() } else { "${if own.is_empty() && std.os.target() is .Windows { env_or_empty("USERPROFILE") } else { own }}/.gnupg" }
     // git reads all of these when it comes to the first signature, and stops at one that it does not know.
     let odd = std.os.target() is .Windows || !english || !home.is_empty() && !home.starts_with("/")
     for i in 0..c.keys.len() {
@@ -453,6 +454,11 @@ pub fn Sealer.take(mut s: Sealer, place: Place, st: Store, h: History, hits: [u3
         return if seal.again { s.take_alone(place, st, me)? } else { move seal }
     }
     s.ready.clear()
+    if s.cores == 0 {
+        s.cores = std.tasks.Tasks.width()
+        // The first one alone if gpg has to make its files.
+        if st.sizes.gather > 0 && !s.has_to_do() { s.step = s.cores }
+    }
     let due = s.step > 1 && s.is_due()
     // Only gpg itself can be told to leave that for later.
     let most = if due && s.program != "gpg" { 1 } else { s.step }
@@ -475,10 +481,8 @@ pub fn Sealer.take(mut s: Sealer, place: Place, st: Store, h: History, hits: [u3
         if shy || raws.len() == most { break }
     }
     let n = raws.len()
-    // The first one alone: gpg may have to make its files.
     s.step = std.num.min(std.num.max(s.step * 2, 8), 64)
     if n == 1 { return s.take_alone(place, st, me)? }
-    if s.cores == 1 { s.cores = std.tasks.Tasks.width() }
     let few = std.num.min(n, s.cores)
     let hurry: Hurry = if due { .SomeAndDue } else { .Some }
     let next = std.sync.Atomic.new(0u64)
