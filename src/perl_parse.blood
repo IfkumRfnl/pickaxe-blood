@@ -148,7 +148,9 @@ priv fn PerlParser.item(mut x: PerlParser, nest: u64) -> u32 fails { RegexError 
         tree = x.character()?
     }
     if begins { x.course.begun = true }
-    x.times(tree, repeats, before)?
+    let out = x.times(tree, repeats, before)?
+    if repeats { x.course.moved = true }
+    out
 }
 
 /// `(?:`, `(?i:` or `(?i)`, from the `?` on. False when it was the last of these, and that is no group.

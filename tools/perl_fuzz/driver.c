@@ -5,6 +5,7 @@
  *   driver gen SEED PATTERNS > cases     random cases
  *   driver everyday SEED PATTERNS > cases   patterns as people write them, and lines made out of them
  *   driver around SEED PATTERNS > cases     the same, and each of them looks around; of the others a fourth does
+ *   driver risky SEED PATTERNS > cases      patterns in which machine code may lose a match, and lines with one behind others that nearly are
  *   driver faults probes                 the mistakes that this version makes in machine code, by the output of `perl_fuzz probes`:
  *                                        for bytes and for UTF-8, as `perl_fuzz` wants them
  *   driver check cases answers           compares those of run.blood with the library's
@@ -44,6 +45,7 @@ static const char *atoms[] = {
 static char out[1 << 17];
 static size_t len;
 static int around;   /* this pattern is to look around */
+static int risky;    /* this one is to have choices and repetitions */
 static const char *pick[4];
 #define ONE(list) (list)[rnd(sizeof(list) / sizeof(*(list)))]
 
@@ -351,7 +353,7 @@ static Part *row(int depth, int most)
 {
 	Part *p;
 	int n = 1 + rnd(most), i;
-	if (depth == 0 && rnd(2)) return around ? look_around(skeleton()) : skeleton();
+	if (depth == 0 && rnd(risky ? 4 : 2)) return around ? look_around(skeleton()) : skeleton();
 	p = part(ROW, "");
 	if (n > 4) n = 4;
 	for (i = 0; i < n; i++) p->kid[p->kids++] = piece(depth);
@@ -381,7 +383,32 @@ static void sample(const Part *p)
 	}
 }
 
-static void everyday(uint64_t seed, long patterns, int all_around)
+/* `(\d+;7*)|9`: a group at the beginning that begins with a repetition. */
+static Part *head_group(Part *p)
+{
+	Part *g = part(GROUP, rnd(2) ? "(" : "(?:"), *q = part(ROW, "");
+	g->kid[g->kids++] = q;
+	q->kid[q->kids++] = kind(1, 5);
+	if (rnd(4)) q->kid[q->kids++] = part(TEXT, rnd(2) ? ONE(between) : ONE(words));
+	if (rnd(2)) q->kid[q->kids++] = kind(1, 15);
+	insert(p, 0, g);
+	return p;
+}
+
+/* Something off it, or twice. */
+static void spoil(int from)
+{
+	size_t at, many = 1 + rnd(2);
+	if ((int)len <= from) return;
+	at = from + rnd(len - from);
+	if (at + many > len) many = len - at;
+	if (rnd(2)) { memmove(out + at, out + at + many, len - at - many); len -= many; }
+	else { memmove(out + at + many, out + at, len - at); len += many; }
+}
+
+static int all_around;
+
+static void everyday(uint64_t seed, long patterns)
 {
 	state = seed * 0x9e3779b97f4a7c15u + 1;
 	while (patterns--) {
@@ -389,11 +416,11 @@ static void everyday(uint64_t seed, long patterns, int all_around)
 		uint16_t n;
 		int lines = count, k;
 		Part *all[3];
-		int rows = rnd(8) ? 1 : 2 + rnd(2);
+		int rows = rnd(risky ? 2 : 8) ? 1 : 2 + rnd(2);
 		used = 0;
 		len = 0;
-		around = all_around || !rnd(4);
-		for (k = 0; k < rows; k++) { if (k) add("|"); if (!rnd(6)) add("^"); all[k] = row(0, 5); spell(all[k]); if (!rnd(8)) add("$"); }
+		if (!all_around) around = !risky && !rnd(4);
+		for (k = 0; k < rows; k++) { if (k) add("|"); if (!rnd(6)) add("^"); all[k] = row(0, 5); if (risky && !rnd(3)) head_group(all[k]); spell(all[k]); if (!rnd(8)) add("$"); }
 		if (memchr(out, 0xc3, len)) flag = 0;
 		n = len;
 		put(&flag, 1); put(&n, 2); put(out, n); put(&count, 1);
@@ -401,15 +428,10 @@ static void everyday(uint64_t seed, long patterns, int all_around)
 			uint32_t m, from;
 			len = 0;
 			if (!rnd(3)) { add(rnd(2) ? ONE(words) : forms[rnd(sizeof(forms) / sizeof(*forms))][rnd(4)]); if (rnd(2)) add(ONE(between)); }
+			while (risky && rnd(2)) { k = len; sample(all[rnd(rows)]); spoil(k); if (rnd(2)) add(ONE(between)); }
 			k = len;
 			sample(all[rnd(rows)]);
-			/* Something off it, or twice. */
-			if (rnd(2) && (int)len > k) {
-				size_t at = k + rnd(len - k), many = 1 + rnd(2);
-				if (at + many > len) many = len - at;
-				if (rnd(2)) { memmove(out + at, out + at + many, len - at - many); len -= many; }
-				else { memmove(out + at + many, out + at, len - at); len += many; }
-			}
+			if (risky ? !rnd(4) : rnd(2)) spoil(k);
 			if (!rnd(4)) { if (rnd(2)) add(ONE(between)); add(ONE(words)); }
 			/* Many times over, that may be too much for the library. */
 			if (around && !rnd(200)) { size_t one = len, most = rnd(rnd(3) ? 400 : 3000); while (one && len + one < most) { memcpy(out + len, out, one); len += one; } }
@@ -523,11 +545,12 @@ static int check(const char *cases, const char *answers)
 		while (count--) {
 			uint32_t m, from;
 			char *text;
-			int k, part, asks = m < 16;
+			int k, part, asks;
 			Answer theirs[3][3][ENDS], mine[3][3];
 			get(f, &m, 4); get(f, &from, 4);
 			text = malloc(m + 1);
 			get(f, text, m);
+			asks = m < 16;
 			if (!ours) { free(text); continue; }
 			for (k = 0; k < 9; k++) {
 				Answer *a = &mine[k / 3][k % 3];
@@ -623,12 +646,13 @@ static int kinds(const char *answers)
 int main(int argc, char **argv)
 {
 	if (argc == 4 && !strcmp(argv[1], "gen")) { generate(strtoull(argv[2], NULL, 10), atol(argv[3])); return 0; }
-	if (argc == 4 && !strcmp(argv[1], "everyday")) { everyday(strtoull(argv[2], NULL, 10), atol(argv[3]), 0); return 0; }
-	if (argc == 4 && !strcmp(argv[1], "around")) { everyday(strtoull(argv[2], NULL, 10), atol(argv[3]), 1); return 0; }
+	if (argc == 4 && !strcmp(argv[1], "everyday")) { everyday(strtoull(argv[2], NULL, 10), atol(argv[3])); return 0; }
+	if (argc == 4 && !strcmp(argv[1], "around")) { around = all_around = 1; everyday(strtoull(argv[2], NULL, 10), atol(argv[3])); return 0; }
+	if (argc == 4 && !strcmp(argv[1], "risky")) { risky = 1; everyday(strtoull(argv[2], NULL, 10), atol(argv[3])); return 0; }
 	state = 1;
 	if (argc == 4 && !strcmp(argv[1], "check")) return check(argv[2], argv[3]);
 	if (argc == 3 && !strcmp(argv[1], "faults")) return faults(argv[2]);
 	if (argc == 3 && !strcmp(argv[1], "kinds")) return kinds(argv[2]);
-	fprintf(stderr, "driver gen SEED PATTERNS | everyday SEED PATTERNS | around SEED PATTERNS | check CASES ANSWERS | faults PROBES | kinds ANSWERS\n");
+	fprintf(stderr, "driver gen SEED PATTERNS | everyday SEED PATTERNS | around SEED PATTERNS | risky SEED PATTERNS | check CASES ANSWERS | faults PROBES | kinds ANSWERS\n");
 	return 2;
 }

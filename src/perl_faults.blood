@@ -16,12 +16,14 @@ pub const FAULT_COUNT: u32 = 4
 pub const FAULT_NONE: u32 = 8
 /// `(?=j)[i-k]?j` is not found in "j": it takes the first character that has to come for the one in front of the last.
 pub const FAULT_AHEAD: u32 = 16
+/// `(\d+;7*)|9` is not found in "89": where the first alternative has failed, the next one is not tried again before the end of the digits.
+pub const FAULT_SKIP: u32 = 32
 /// What is not known for certain may have all of them.
-pub const ALL_FAULTS: u32 = 31
+pub const ALL_FAULTS: u32 = 63
 
 /// A pattern, a line in which it is found, and the mistake that gets in its way. No other pattern here is found in that line. Without the
 /// first one in the answer nothing of it counts.
-pub const PERL_PROBES: [(u32, str, str); 10] = [
+pub const PERL_PROBES: [(u32, str, str); 11] = [
     (0, "con.rol", "control"),
     (FAULT_CHOICE, "(added|add).*[a-z]+", "added"),
     (FAULT_CHOICE, "(?:fixes|fix)\\w*s", "fixes"),
@@ -32,6 +34,7 @@ pub const PERL_PROBES: [(u32, str, str); 10] = [
     (FAULT_NONE, "x?yz[a-c]{0,2}", "yz"),
     (FAULT_NONE, "(ui|u)q[a-z]{0,3}", "uq"),
     (FAULT_AHEAD, "(?=j)[i-k]?j", "j"),
+    (FAULT_SKIP, "(\\d+;7*)|9", "89"),
 ]
 
 const PERL_LINES: str = "git-perl-lines"
@@ -135,8 +138,12 @@ struct PerlCourse {
     looked: bool = false
     /// Something stands in front of this place that is no `\b` and does not look around.
     begun: bool = false
+    /// Something that takes a character does.
+    moved: bool = false
     /// How many single characters repeat without a limit, a few times, or up to a few times.
     runs: u32 = 0
+    /// How many of the first kind with nothing in front of them.
+    heads: u32 = 0
     counts: u32 = 0
     nones: u32 = 0
     /// The mistakes that may hit this pattern.
@@ -147,9 +154,11 @@ struct PerlCourse {
 fn PerlCourse.choose(mut c: PerlCourse, before: PerlCourse) {
     if c.counts > before.counts { c.risks |= FAULT_COUNT }
     if c.nones > before.nones { c.risks |= FAULT_NONE }
+    if c.heads > before.heads { c.risks |= FAULT_SKIP }
     c.choice = true
     c.looked = before.looked
     c.begun = before.begun
+    c.moved = before.moved
 }
 
 /// Behind something that looks around, `ahead` for what has to come. The library looks for no first characters in it, and from there on it does not remember where a repetition
@@ -167,6 +176,8 @@ fn PerlCourse.repeat(mut c: PerlCourse, low: i64, high: i64) {
     if high == -1 && !c.looked {
         if c.choice { c.risks |= FAULT_CHOICE }
         if c.choice || c.repeats { c.risks |= FAULT_RANGE }
+        if c.choice && !c.moved { c.risks |= FAULT_SKIP }
+        if !c.moved { c.heads += 1 }
         c.runs += 1
     }
     let open = c.choice || c.optional
