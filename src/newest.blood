@@ -216,7 +216,8 @@ priv fn Newest.walk_on(mut l: Newest, skip: i64, crew: Option<view Crew>) needs 
     if !l.walked && !l.go_a_step(crew) {
         // What it has given before that is still to be looked at.
         l.walked = true
-        l.broken = l.commits.ear is .None || l.used == l.walk.out.len()
+        // The last one of those may be shown with parents that are not the ones that git knows.
+        l.broken = l.commits.ear is .None || l.walk.is_unsure() || l.used == l.walk.out.len()
         if l.broken { return }
         l.cut_short = true
     }

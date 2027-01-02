@@ -62,6 +62,8 @@ def filters(rng):
         out.append("--invert-grep")
     if rng.random() < 0.15:
         out += filters(rng)
+    if rng.random() < 0.08:   # the last commit that is compared decides, and a filter says which one that is
+        out.append("--exit-code")
     if rng.random() < 0.1:
         out.append(rng.choice(["--all-match", "-i", "-E"]))
     return out
