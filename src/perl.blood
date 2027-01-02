@@ -294,13 +294,12 @@ pub fn PerlPattern.matches(p: PerlPattern, mut x: PerlScratch, line: [u8]) -> Re
 /// Whether git does not pass over the match in this line after all, in whatever way it is read.
 priv fn PerlPattern.is_safe(p: PerlPattern, mut x: PerlScratch, line: [u8]) -> bool {
     if p.looks_around() { return false }
-    let faults = p.risks & p.faults
-    if !p.is_odd(line) { return p.plain.is_safe(line, false, faults) }
+    if !p.is_odd(line) { return p.plain.is_safe(line, false, p.faults) }
     let .Some(ways) = p.ways(line) else { return false }
     for way in ways {
         let i = p.other(mut x, way)
         let .Some(m) = x.others[i].program else { return false }
-        if !m.is_safe(line, false, faults) { return false }
+        if !m.is_safe(line, false, p.faults) { return false }
     }
     true
 }
@@ -390,7 +389,7 @@ priv fn PerlPattern.find_in(p: PerlPattern, program: PerlProgram, line: [u8], go
     let unsure = RegexMatch { verdict: .Unsure, start: 0, end: 0 }
     if line.len() > p.safe && !p.is_done(program, line) { return unsure }
     let found = program.find(line, goes_on)
-    if found.verdict == .Yes && p.may_be_lost() && !program.is_safe(line, goes_on, p.risks & p.faults) { unsure } else { found }
+    if found.verdict == .Yes && p.may_be_lost() && !program.is_safe(line, goes_on, p.faults) { unsure } else { found }
 }
 
 /// Goes along all ways at once, in the order in which the library would try them: what stands behind one that ends here does not count.
