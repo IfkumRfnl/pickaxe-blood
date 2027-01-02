@@ -218,6 +218,8 @@ def main():
                 # Now and then a commit is painted in parts.
                 if rng.random() < 0.2:
                     env["PICKAXE_CANVAS"] = rng.choice(["1", "300", "2000"])
+                if rng.random() < 0.6:
+                    env["PICKAXE_TWINS"] = rng.choice(["1", "1", "3"])
                 want = run([git, b"log"] + args, env, work)
                 if want.code < 0:   # git 2.46 stops at an assertion with some -L
                     continue

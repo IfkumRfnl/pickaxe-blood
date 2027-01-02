@@ -80,28 +80,41 @@ pub fn Moved.option(mut m: Moved, a: str) -> bool {
 /// The indentation of a line in which there is nothing else.
 const NO_INDENT: i64 = std.i64.MIN
 
+/// So many lines in a row, numbered so that two of them can be one block exactly when they have the same number. First there is a list for
+/// single lines. Where many are equal there are more, each for twice as many lines as the one before.
+priv struct MovedList {
+    count: u64
+    /// The number of those that begin with each line, or `NONE` if there is nothing like them on the other side.
+    names: Vec<u32>
+    /// Where each number stands: `places` from `first[2 * name]` on among the lines that went, and from `first[2 * name + 1]` on among those that came.
+    first: Vec<u32>
+    places: Vec<u32>
+    /// How far the first of them that is not empty is indented. Empty where that does not matter.
+    indents: Vec<i64>
+}
+
 /// The lines that went and came, numbered in their order.
 priv struct MovedLines {
     runs: Vec<MovedRun>
-    /// The run of each, and the number of its text. Lines are the same to git exactly when that is.
+    /// The run of each.
     run: Vec<u32>
-    texts: Vec<u32>
-    /// How far each is indented. Empty where that does not matter.
-    indents: Vec<i64>
     /// How many letters and digits there are in front of each, as far as they count.
     letters: Vec<u32>
-    /// Where each text stands: `places` from `first[2 * text]` on among the lines that went, and from `first[2 * text + 1]` on among those that came.
-    first: Vec<u32>
-    places: Vec<u32>
+    one: MovedList
+    more: Vec<MovedList>
+    /// How many places may be looked at before there are more lists, and whether there are.
+    patience: u64
+    many: bool
 }
 
-/// Says of each line that went or came whether it moved. Empty when none can have.
-pub fn Moved.find(m: Moved, patch: [u8], files: [Uncoloured]) -> Vec<u8> {
-    let x = MovedLines { runs: [], run: [], texts: [], indents: [], letters: [], first: [], places: [] }
+/// Says of each line that went or came whether it moved. Empty when none can have. `patience`: see `Sizes.twins`.
+pub fn Moved.find(m: Moved, patch: [u8], files: [Uncoloured], patience: u64) -> Vec<u8> {
+    let x = MovedLines { runs: [], run: [], letters: [], one: MovedList.new(1), more: [], patience: 0, many: false }
     // Where they begin, behind their signs.
     let at: Vec<u64> = []
     let (went, came) = x.take_runs(patch, files, mut at)
     if !went || !came { return [] }
+    x.patience = at.len() * patience
     let text: Vec<u8> = []
     if m.shifts { x.measure(patch, files, at, mut text) } else { for i in at { text.push_bytes(patch[i..line_end(patch, i, patch.len())]) } }
     if m.blanks != .Nothing {
@@ -112,10 +125,10 @@ pub fn Moved.find(m: Moved, patch: [u8], files: [Uncoloured]) -> Vec<u8> {
     x.number(text)
     let out: Vec<u8> = Vec.filled(at.len(), 0)
     if m.how == .Plain {
-        for r in x.runs { for i in r.from..r.to { if x.has_twin(i, r.came) { out[i] = HAS_MOVED } } }
+        for r in x.runs { for i in r.from..r.to { if x.one.has_twin(i, r.came) { out[i] = HAS_MOVED } } }
         return out
     }
-    for r in x.runs { x.mark_blocks(r, m, mut out) }
+    for k in 0..x.runs.len() { let r = x.runs[k]; x.mark_blocks(r, m, mut out) }
     if m.how == .Dimmed { x.dim(mut out) }
     out
 }
@@ -164,7 +177,7 @@ priv fn MovedLines.measure(mut x: MovedLines, patch: [u8], files: [Uncoloured], 
             i += 1
         }
         let bare = !d[i..].any({ c => !is_blank(c) })
-        x.indents.push(if bare { NO_INDENT } else { width })
+        x.one.indents.push(if bare { NO_INDENT } else { width })
         if bare { text.push('\n') } else { text.push_bytes(d[i..]) }
     }
 }
@@ -203,24 +216,100 @@ priv fn MovedLines.number(mut x: MovedLines, d: [u8]) {
             if hashes[t - 1] == hash && starts_with_at(d, begins[t - 1], line) { found = t - 1; break }
             slot = (slot + 1) & (size - 1)
         }
-        x.texts.push(found.to_u32())
+        x.one.names.push(found.to_u32())
         let side: u64 = if x.runs[x.run[i].to_u64()].came { 1 } else { 0 }
         counts[found * 2 + side] += 1
         sum += letters_in(line)
         x.letters.push(sum)
         at = to
     }
+    x.one.list_places(x.runs, x.run, counts)
+}
+
+priv fn MovedList.new(count: u64) -> MovedList { MovedList { count, names: [], first: [], places: [], indents: [] } }
+
+/// Lists where each number stands. `counts`: how often among the lines that went and among those that came, for each.
+priv fn MovedList.list_places(mut l: MovedList, runs: [MovedRun], run: [u32], counts: [u32]) {
     let next: Vec<u32> = []
     let all: u32 = 0
     for c in counts { next.push(all); all += c }
-    x.first = next.clone()
-    x.first.push(all)
-    x.places = Vec.filled(n, 0)
-    for i in 0..n {
-        let k = x.texts[i].to_u64() * 2 + (if x.runs[x.run[i].to_u64()].came { 1 } else { 0 })
-        x.places[next[k].to_u64()] = i.to_u32()
+    l.first = next.clone()
+    l.first.push(all)
+    l.places = Vec.filled(all.to_u64(), 0)
+    for i in 0..l.names.len() {
+        if l.names[i] == NONE { continue }
+        let k = l.names[i].to_u64() * 2 + (if runs[run[i].to_u64()].came { 1 } else { 0 })
+        l.places[next[k].to_u64()] = i.to_u32()
         next[k] += 1
     }
+}
+
+/// Where the lines from `i` on stand on the other side: from one place in `places` up to another.
+@inline
+priv fn MovedList.twins(l: MovedList, i: u64, came: bool) -> (u64, u64) {
+    if l.names[i] == NONE { return (0, 0) }
+    let k = l.names[i].to_u64() * 2 + (if came { 0 } else { 1 })
+    (l.first[k].to_u64(), l.first[k + 1].to_u64())
+}
+
+@inline
+priv fn MovedList.has_twin(l: MovedList, i: u64, came: bool) -> bool { let (from, to) = l.twins(i, came); from < to }
+
+/// The list for twice as many lines, made from this one: two halves with the same numbers, of which the second is indented against the
+/// first in the same way. Nothing when none of them stands on both sides.
+priv fn MovedList.twice(l: MovedList, runs: [MovedRun], run: [u32]) -> Option<MovedList> {
+    let out = MovedList.new(l.count * 2)
+    let n = l.names.len()
+    let size: u64 = 16
+    while size < n * 2 { size *= 2 }
+    // One more than the number, by its hash, and a line with which each number begins.
+    let slots: Vec<u32> = Vec.filled(size, 0)
+    let begins: Vec<u32> = []
+    let counts: Vec<u32> = []
+    let shifts = l.indents.len() > 0
+    for i in 0..n {
+        let r = runs[run[i].to_u64()]
+        let half = i + l.count
+        if shifts { out.indents.push(if l.indents[i] == NO_INDENT && half < r.to { l.indents[half] } else { l.indents[i] }) }
+        if i + out.count > r.to || !l.has_twin(i, r.came) || !l.has_twin(half, r.came) { out.names.push(NONE); continue }
+        let bend = l.bend(i)
+        let slot = mixed(l.names[i], l.names[half], bend) & (size - 1)
+        let found: u64 = 0
+        while true {
+            let t = slots[slot].to_u64()
+            if t == 0 {
+                begins.push(i.to_u32())
+                counts.push(0)
+                counts.push(0)
+                found = begins.len() - 1
+                slots[slot] = begins.len().to_u32()
+                break
+            }
+            let like = begins[t - 1].to_u64()
+            if l.names[like] == l.names[i] && l.names[like + l.count] == l.names[half] && l.bend(like) == bend { found = t - 1; break }
+            slot = (slot + 1) & (size - 1)
+        }
+        out.names.push(found.to_u32())
+        counts[found * 2 + (if r.came { 1 } else { 0 })] += 1
+    }
+    let some = for k in 0..counts.len() / 2 { if counts[k * 2] > 0 && counts[k * 2 + 1] > 0 { break true } } else { false }
+    if !some { return .None }
+    out.list_places(runs, run, counts)
+    .Some(move out)
+}
+
+@inline @overflow(wrap)
+priv fn mixed(a: u32, b: u32, bend: i64) -> u64 {
+    let h = ((a.to_u64() << 32) ^ b.to_u64() ^ (bend.to_u64() * 0xD6E8FEB86659FD93)) * 0x9E3779B97F4A7C15
+    h ^ (h >> 32)
+}
+
+/// How much further in the second half is than the first. It says nothing if one of them has nothing but empty lines.
+@inline
+priv fn MovedList.bend(l: MovedList, i: u64) -> i64 {
+    if l.indents.len() == 0 { return 0 }
+    let (a, b) = (l.indents[i], l.indents[i + l.count])
+    if a == NO_INDENT || b == NO_INDENT { 0 } else { b - a }
 }
 
 /// Letters and digits of a line, up to as many as make a block. To git a line ends at a NUL there.
@@ -233,75 +322,91 @@ priv fn letters_in(line: [u8]) -> u32 {
     n
 }
 
-/// Where the text of a line stands on the other side: from one place in `places` up to another.
-@inline
-priv fn MovedLines.twins(x: MovedLines, i: u64, came: bool) -> (u64, u64) {
-    let k = x.texts[i].to_u64() * 2 + (if came { 0 } else { 1 })
-    (x.first[k].to_u64(), x.first[k + 1].to_u64())
-}
-
-@inline
-priv fn MovedLines.has_twin(x: MovedLines, i: u64, came: bool) -> bool { let (from, to) = x.twins(i, came); from < to }
-
 /// How many lines from `i` on, and before `to`, are those from `p` on.
 priv fn MovedLines.follow(x: MovedLines, i: u64, to: u64, p: u64) -> u64 {
     let most = std.num.min(to - i, x.runs[x.run[p].to_u64()].to - p)
-    if x.indents.len() == 0 { return xdiff_same_ids(x.texts[i..i + most], x.texts[p..p + most]) }
+    let l = x.one
+    if l.indents.len() == 0 { return xdiff_same_ids(l.names[i..i + most], l.names[p..p + most]) }
     let shift: Option<i64> = .None
     for n in 0..most {
-        if x.texts[i + n] != x.texts[p + n] { return n }
+        if l.names[i + n] != l.names[p + n] { return n }
         // How far an empty line is indented does not count.
-        if x.indents[i + n] == NO_INDENT { continue }
-        let here = x.indents[i + n] - x.indents[p + n]
+        if l.indents[i + n] == NO_INDENT { continue }
+        let here = l.indents[i + n] - l.indents[p + n]
         if shift is .Some(s) { if s != here { return n } } else { shift = .Some(here) }
     }
     most
 }
 
-/// The longest block that begins with line `i` of a run that ends at `to`: how many lines, and where they come from. `hint`: such a place, if
-/// one is known.
-priv fn MovedLines.longest(x: MovedLines, i: u64, to: u64, came: bool, hint: Option<u64>) -> (u64, u64) {
-    let (at, end) = x.twins(i, came)
-    let (best, place): (u64, u64) = (0, 0)
+/// The same for the lines behind `i`, when these `n` are known to be those from `p` on. Without its first line a block goes on as far as
+/// before, unless that was the only one that said how far it is shifted.
+priv fn MovedLines.follow_on(x: MovedLines, i: u64, to: u64, p: u64, n: u64) -> u64 {
+    if x.one.indents.len() == 0 || x.one.indents[i] == NO_INDENT { return n - 1 }
+    for k in i + 1..i + n { if x.one.indents[k] != NO_INDENT { return n - 1 } }
+    x.follow(i + 1, to, p + 1)
+}
+
+/// The longest block that begins with line `i` of a run that ends at `to`: how many lines, and where they come from. `hint`: one that is known,
+/// or 0 and 0.
+priv fn MovedLines.longest(mut x: MovedLines, i: u64, to: u64, came: bool, hint: (u64, u64)) -> (u64, u64) {
+    if !x.one.has_twin(i, came) { return (0, 0) }
+    if !x.many && x.patience == 0 {
+        x.many = true
+        let next = x.one.twice(x.runs, x.run)
+        while next is .Some(_) {
+            if std.mem.replace(mut next, .None) is .Some(l) { x.more.push(move l) }
+            next = x.more[x.more.len() - 1].twice(x.runs, x.run)
+        }
+    }
+    // Of the lists the one for most lines says where the longest block is.
+    let level = x.more.len()
+    while level > 0 && !x.more[level - 1].has_twin(i, came) { level -= 1 }
+    let l: view MovedList = if level == 0 { x.one } else { x.more[level - 1] }
+    let (at, end) = l.twins(i, came)
+    let (best, place) = hint
     // The places at hand are those of line `i + ahead`.
     let ahead: u64 = 0
-    if hint is .Some(p) {
-        best = x.follow(i, to, p)
-        place = p
-        if i + best == to { return (best, place) }
-        let (from, until) = x.twins(i + best, came)
-        if until - from < end - at { at = from; end = until; ahead = best }
+    if best > 0 {
+        if i + best == to { return hint }
+        if best >= l.count {
+            let (from, until) = l.twins(i + best + 1 - l.count, came)
+            if until - from < end - at { at = from; end = until; ahead = best + 1 - l.count }
+        }
     }
+    let looked: u64 = 0
     while at < end {
-        let q = x.places[at].to_u64()
+        let q = l.places[at].to_u64()
         at += 1
+        looked += 1
         let r = x.runs[x.run[q].to_u64()]
         if q < r.from + ahead { continue }
         let p = q - ahead
         // The line at which the best one ended has to fit in a better one.
-        if p + best >= r.to || x.texts[p + best] != x.texts[i + best] { continue }
+        if p + best >= r.to || x.one.names[p + best] != x.one.names[i + best] { continue }
         let n = x.follow(i, to, p)
         if n <= best { continue }
         best = n
         place = p
         if i + best == to { break }
-        let (from, until) = x.twins(i + best, came)
-        if until - from < end - at { at = from; end = until; ahead = best }
+        // So do the last lines of a better one together.
+        let (from, until) = l.twins(i + best + 1 - l.count, came)
+        if until - from < end - at { at = from; end = until; ahead = best + 1 - l.count }
     }
+    x.patience -= std.num.min(looked, x.patience)
     (best, place)
 }
 
 /// Cuts a run into blocks, and marks those that moved.
-priv fn MovedLines.mark_blocks(x: MovedLines, r: MovedRun, m: Moved, mut out: Vec<u8>) {
+priv fn MovedLines.mark_blocks(mut x: MovedLines, r: MovedRun, m: Moved, mut out: Vec<u8>) {
     let i = r.from
-    let hint: Option<u64> = .None
+    let hint: (u64, u64) = (0, 0)
     // A block has just ended here, and whether it had the other colour.
     let (touches, other) = (false, false)
     while i < r.to {
         let (n, place) = x.longest(i, r.to, r.came, hint)
         if x.letters[i + n] - x.letters[i] < BLOCK_LETTERS {
             touches = false
-            hint = if n > 1 { .Some(place + 1) } else { .None }
+            hint = if n > 1 { (x.follow_on(i, r.to, place, n), place + 1) } else { (0, 0) }
             i += 1
             continue
         }
@@ -309,7 +414,7 @@ priv fn MovedLines.mark_blocks(x: MovedLines, r: MovedRun, m: Moved, mut out: Ve
         let mark = if other && m.how != .Blocks { HAS_MOVED | IS_OTHER } else { HAS_MOVED }
         for k in i..i + n { out[k] = mark }
         touches = true
-        hint = .None
+        hint = (0, 0)
         i += n
     }
 }

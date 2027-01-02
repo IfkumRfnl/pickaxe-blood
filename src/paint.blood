@@ -70,11 +70,11 @@ pub fn Painted.print(p: Painted, s: Shape, table: [u8], mut out: std.bytes.Bytes
 }
 
 /// Gives the patch its colours, if it waits for them. All files of the commit have to be there.
-pub fn Painted.give_colours(mut p: Painted, s: Shape) {
+pub fn Painted.give_colours(mut p: Painted, s: Shape, sizes: Sizes) {
     if p.plain.len() == 0 { return }
     let files = std.mem.take(mut p.plain)
     let patch = std.mem.replace(mut p.patch, std.bytes.Bytes.new()).into_vec()
-    let marks = s.moved.find(patch, files)
+    let marks = s.moved.find(patch, files, sizes.twins)
     let next: u64 = 0
     let trouble = try {
         for k in 0..files.len() {
