@@ -362,6 +362,8 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let size: u64 = if !at_once { std.u64.MAX } else if o.labels { 1 } else if early { std.num.min(st.sizes.first, 16) } else if q.max_count >= 0 { std.num.clamp(q.max_count.to_u64(), 1, st.sizes.first) } else if budget is .Some(b) { std.num.min(st.sizes.first, b.commits / 2) } else { st.sizes.first }
     let more = true
     let any = false
+    // Of a walk that goes all the way first only so many commits are looked at in one go, and their files listed only then.
+    commits.brief = is_brief(q, walk, o)
     // A graph has to know the next two commits.
     let beyond: u64 = if o.draws { q.looks_ahead(1) } else { 0 }
     let before: u64 = 0
@@ -435,6 +437,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         }
         before += walked
         if more && !at_once { continue }
+        let batch_size = size
         if at_once { size = std.num.min(size * 4, 1 << 40) }
         // --skip counts from the front, and with --reverse so does -n. Merges have no diff of their
         // own, except with --first-parent.
@@ -442,6 +445,10 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
         let places: Vec<u64> = []
         let ranks: Vec<i64> = []
         let end = if more { walk.out.len() - std.num.min(beyond, walk.out.len()) } else { walk.out.len() }
+        if commits.brief {
+            end = std.num.min(end, used + batch_size)
+            commits.list_files(walk.out[std.num.min(used, end)..end])?
+        }
         if question.sieve is .Some(_) {
             let some = walk.out[std.num.min(used, end)..end].to_vec()
             commits.hear(some, .None)

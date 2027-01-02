@@ -750,6 +750,7 @@ priv fn look_with(crew: Crew, way: str, q: Query, question: Question, style: Sty
     if (o.order != .Dates || o.lists()) && !commits.list_all(mut walk, question, o, way.is_empty() && !store.home.is_empty() && store.is_there(), !way.is_empty())? { return .Nothing }
     // Whoever wants a few hits does not want to compare the whole way.
     commits.surveyed = true
+    commits.brief = is_brief(q, walk, o)
     let looker = Looker.new(finder.case, finder.converts, st.sizes)
     finder.case.options.attrs = .None
     looker.weighs = !q.git_does.is_empty()

@@ -55,6 +55,9 @@ pub struct LazyCommits {
     every_parent: bool
     /// The files that a merge has changed against its first parent matter like those of any other commit.
     counts_merges: bool = false
+    /// The walk goes all the way before anything is shown, and then few of its commits are looked at. So of one with a single parent it only
+    /// asks whether anything has changed, and `list_files` tells what: a commit may bring thousands of files.
+    brief: bool = false
     layers: Vec<GraphLayer>
     /// How many commits are in the graph, and which number each has got, plus one. A walk that ends soon
     /// is only ever in a few places, so this comes in pages of `PAGE`, made when they are needed.
@@ -191,7 +194,7 @@ priv fn later_key(c: u64, n: u64) -> u64 { (c << 24) | n }
 /// Whether it is enough to know of a commit that it differs from its first parent. The files of a merge do not
 /// matter, unless it is compared like any other commit.
 @inline
-pub fn LazyCommits.is_quick(s: LazyCommits, c: u64) -> bool { !s.first_parent && !s.counts_merges && s.parent_count(c) > 1 && !s.heirs.contains(c.to_u32()) }
+pub fn LazyCommits.is_quick(s: LazyCommits, c: u64) -> bool { if s.parent_count(c) == 1 { s.brief } else { !s.first_parent && !s.counts_merges && s.parent_count(c) > 1 && !s.heirs.contains(c.to_u32()) } }
 
 /// Which layer holds this position.
 @inline
@@ -1378,6 +1381,21 @@ pub fn LazyCommits.files_of(s: LazyCommits, c: u32) -> Option<TreeDiffs> {
         }
     }
     .Some(move d)
+}
+
+/// Lists the files of those among these commits of which a brief walk only knows that they change some.
+pub fn LazyCommits.list_files(mut s: LazyCommits, list: [u32]) needs { std.sys.Fs, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    if !s.brief { return }
+    let tasks: Vec<Task> = []
+    let trees: Vec<u8> = []
+    for x in list {
+        let c = x.to_u64()
+        if s.parent_count(c) != 1 || (s.state[c] & FIRST_KNOWN) != FIRST_DIFFERS || s.changed.contains(x) { continue }
+        tasks.push(Task { commit: x, at: (trees.len() / 20).to_u32(), first: 0, end: 1, quick: false })
+        trees.push_bytes(s.tree(c))
+        trees.push_bytes(s.tree(s.parent(c, 0).to_u64()))
+    }
+    s.compare(tasks, trees, .None)?
 }
 
 /// Makes sure that the files of these commits are known, for `show_only`.
