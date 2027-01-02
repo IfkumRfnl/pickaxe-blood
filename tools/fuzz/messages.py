@@ -224,12 +224,14 @@ def marked_pattern(rng, people, extended):
 
 def marked_question(rng, n):
     """Everything in colours, with patterns for which that is not easy to tell."""
-    extended, a = rng.random() < 0.6, [rng.choice([b"-G.", b"-G.", b"-G.", b"-Sfoo", b"-Gfoo"]), b"--color=always"]
-    if extended:
+    perl, extended, a = rng.random() < 0.4, rng.random() < 0.6, [rng.choice([b"-G.", b"-G.", b"-G.", b"-Sfoo", b"-Gfoo"]), b"--color=always"]
+    if perl:
+        a.append(b"-P")
+    elif extended:
         a.append(rng.choice([b"-E", b"-E", b"--extended-regexp"]))
     for _ in range(rng.choice([1, 1, 1, 2, 2, 3])):
         who = rng.choice([b"--grep", b"--grep", b"--grep", b"--author", b"--committer"])
-        value = marked_pattern(rng, who != b"--grep", extended) if rng.random() < 0.85 else pattern(rng, who != b"--grep")
+        value = pattern(rng, who != b"--grep", True) if perl else marked_pattern(rng, who != b"--grep", extended) if rng.random() < 0.85 else pattern(rng, who != b"--grep")
         a.append(who + b"=" + value)
     for chance, more in ((0.2, [b"-i"]), (0.1, [b"--all-match"]), (0.1, [b"--invert-grep"]), (0.1, [b"-n%d" % rng.choice([1, 2, 3, 9])]), (0.1, [b"--no-mailmap"]), (0.15, [rng.choice([b"--expand-tabs=4", b"--no-expand-tabs", b"--expand-tabs=1"])]), (0.1, [b"--reverse"]), (0.1, [b"-p"]), (0.05, [b"-g"]), (0.05, [b"--graph"]), (0.05, [b"-z"]), (0.05, [b"--stat"])):
         if rng.random() < chance:
