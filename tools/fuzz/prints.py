@@ -98,10 +98,19 @@ MANNERS = [
     (0.06, lambda rng: ignored(rng)), (0.02, lambda rng: ignored(rng)),
     (0.03, lambda rng: [b"--output-indicator-%s=%s" % (rng.choice([b"old", b"new", b"context"]), rng.choice([b">", b"<", b"#", b"-", b"+", b" ", b"@", b"\\", b"|"]))]),
     (0.05, lambda rng: [b"--binary"]), (0.09, lambda rng: [b"-R"]), (0.04, lambda rng: [rng.choice([b"--relative", b"--relative=src", b"--relative=src", b"--relative=src/", b"--relative=s", b"--relative=lib", b"--relative=f", b"--relative=", b"--no-relative"])]),
-    (0.03, lambda rng: [rng.choice([b"--submodule", b"--submodule=short", b"--submodule=log", b"--submodule=diff"])]), (0.02, lambda rng: [rng.choice([b"--color-moved=no", b"--color-moved", b"--color-moved=zebra"])]),
+    (0.03, lambda rng: [rng.choice([b"--submodule", b"--submodule=short", b"--submodule=log", b"--submodule=diff"])]), (0.07, lambda rng: moved(rng)),
     (0.02, lambda rng: [b"--ext-diff"]), (0.04, lambda rng: [b"--exit-code"]), (0.005, lambda rng: [b"--no-exit-code"]), (0.02, lambda rng: [rng.choice([b"--quiet", b"-q"])]),
     (0.09, lambda rng: merges(rng)), (0.02, lambda rng: merges(rng)),
 ]
+
+
+def moved(rng):
+    """Colours for lines that moved, which do nothing without others."""
+    out = [rng.choice([b"--color-moved", b"--color-moved", b"--color-moved=plain", b"--color-moved=blocks", b"--color-moved=zebra", b"--color-moved=dimmed-zebra", b"--color-moved=no", b"--no-color-moved"])]
+    if rng.random() < 0.5:
+        out.append(b"--color-moved-ws=" + rng.choice([b"no", b"ignore-space-at-eol", b"ignore-space-change", b"ignore-all-space", b"allow-indentation-change", b"allow-indentation-change", b"ignore-all-space,no,ignore-space-at-eol"]))
+    return out + [b"--color=always"] * (rng.random() < 0.9)
+
 
 # Few people type these, and what goes wrong with them mostly does so together with other options. So this often one of them is there.
 RARE, RARELY = [merges, merges, dirstat, ignored, lambda rng: [b"-R"], lambda rng: [rng.choice([b"--relative=src", b"--relative=lib", b"--relative=s"])], lambda rng: [rng.choice(BLANKS)], lambda rng: [b"--ignore-blank-lines"],
@@ -110,7 +119,7 @@ RARE, RARELY = [merges, merges, dirstat, ignored, lambda rng: [b"-R"], lambda rn
 # What git may go on doing itself. The way there has to be clean: nothing printed before, and the rest of the answer the same.
 # Two blanks lie between two arguments.
 STAYS = [b"--check",
-         b"--diff-filter=A", b"--diff-filter=d", b"--diff-filter=M", b"--diff-filter=R", b"--diff-filter=C", b"--diff-filter=T", b"--author=Bob", b"--grep=e", b"--invert-grep", b"--color=always", b"--color-moved-ws=no", b"--textconv", b"-B", b"-C  -C", b"-D",
+         b"--diff-filter=A", b"--diff-filter=d", b"--diff-filter=M", b"--diff-filter=R", b"--diff-filter=C", b"--diff-filter=T", b"--author=Bob", b"--grep=e", b"--invert-grep", b"--color=always", b"--textconv", b"-B", b"-C  -C", b"-D",
          b"--remerge-diff", b"--diff-merges=remerge", b"--combined-all-paths  --cc", b"--anchored=foo", b"--line-prefix=> ", b"--ws-error-highlight=all",
          b"--ignore-submodules", b"--patch-with-stat  --patch-with-raw", b"--graph", b"--log-size", b"-O.order", b"--rotate-to=b", b"--skip-to=b", b"--ita-visible-in-index"]
 WRONG = [b"-Ux", b"-U", b"-U-1", b"--unified=", b"--unified", b"--stat=x", b"--stat=-1", b"--stat-width=x", b"--abbrev=x", b"-Mx", b"-M%", b"--diff-algorithm=nope", b"--diff-algorithm", b"--inter-hunk-context=-1",
@@ -163,7 +172,7 @@ SETTINGS = [
     (3, "diff.renames", ["false", "true", "copies", "copies", "copy"]), (2, "diff.renameLimit", ["0", "1", "2", "4", "100"]), (0.7, "diff.relative", ["true", "false"]), (1, "diff.submodule", ["log", "diff", "short"]),
     (1, "diff.wsErrorHighlight", ["all", "none", "old,new"]), (2, "diff.suppressBlankEmpty", ["true", "false"]), (1, "diff.ignoreSubmodules", ["all", "none", "dirty", "untracked"]),
     (4, "diff.indentHeuristic", ["false", "false", "true"]), (2, "diff.statNameWidth", ["1", "5", "10", "20", "50", "200"]), (2, "diff.statGraphWidth", ["1", "3", "10", "25", "300"]),
-    (1, "diff.colorMoved", ["zebra", "no", "plain", "default"]), (1, "diff.orderFile", [".order", "/nowhere/order"]), (0.7, "diff.external", ["/bin/true", "echo", "false"]),
+    (1.5, "diff.colorMoved", ["zebra", "no", "plain", "default", "blocks", "dimmed-zebra"]), (0.5, "diff.colorMovedWS", ["no", "ignore-all-space", "ignore-space-change,ignore-space-at-eol", "allow-indentation-change", "allow-indentation-change,no", "x"]), (1, "diff.orderFile", [".order", "/nowhere/order"]), (0.7, "diff.external", ["/bin/true", "echo", "false"]),
     (0.5, "diff.trustExitCode", ["true"]), (1, "diff.dirstat", ["lines,5", "files", "cumulative,0", "changes,1", "x"]), (1.5, "diff.wordRegex", OWN_WORDS), (0.3, "diff.color", ["never"]), (0.5, "diff.autoRefreshIndex", ["false"]),
     (3, "core.quotePath", ["false", "false", "true"]), (3, "core.abbrev", ["4", "5", "7", "12", "39", "40", "no", "auto"]), (2, "core.bigFileThreshold", ["1", "50", "300", "2000", "10k", "1m"]),
     (1.5, "core.whitespace", ["blank-at-eol,tab-in-indent", "-trailing-space", "cr-at-eol,tabwidth=4", "trail", "space", "cr", "-cr", "tab", "-t", "blank-at", "indent", "tabwidth=3", "-tabwidth=3", "tabw", "tabwidth=010", ",", "", "a", " trail , space", "trail;space"]),
