@@ -136,7 +136,7 @@ function formsOf(w, x) {
     [w, "-n3", "--follow", "--", x.file], [w, "-n3", "--full-history", "--", x.file], [w, "-n3", "--simplify-merges", "--", x.file], [w, "-n3", "--ancestry-path", "HEAD~30.."], [w, "-n3", "--full-diff", "--", x.file], [w, "-n3", "--", ":!docs"], [w, "-n3", "--", `*${x.ext}`], [w, "-n3", "--", ":(glob)**/*.md"],
   ];
   // Merges beside all of their parents.
-  list.push([w, "-n3", "--cc", "--first-parent"], [w, "-n3", "-c", "--stat", "--raw"], [w, "-n3", "--cc", "-R"], [w, "-n3", "--cc", "-C"], [w, "-n3", "-c", "--pickaxe-all", "--name-status"], [w, "-n20", "-c", "-p", "--combined-all-paths"], [w, "-n5", "--cc", "--merges", o], [w, "-n3", "--cc", "--diff-filter=M"]);
+  list.push([w, "-n3", "--cc", "--first-parent"], [w, "-n3", "-c", "--stat", "--raw"], [w, "-n3", "--cc", "-R"], [w, "-n3", "--cc", "-C"], [w, "-n3", "-c", "--pickaxe-all", "--name-status"], [w, "-n20", "-c", "-p", "--combined-all-paths"], [w, "-n5", "--cc", "--merges", o], [w, "-n3", "--cc", "--diff-filter=M"], [w, "-n3", "--graph", "--cc", "-p"], [w, "-n3", "--line-prefix=> ", "-c", "-p"]);
   if (x.solved) list.push(["-G.", "-n1", "--cc", "-p", x.solved], ["-G.", "-n1", "-c", "--raw", "--stat", x.solved], [w, "-n3", "--cc", "-p", x.solved], [w, "-c", "-p", "--pickaxe-all", "-n1", x.solved]);
   if (x.merge) list.push([w, "-p", `${x.merge}^!`], [w, o, `${x.merge}^1..${x.merge}`], [w, o, `${x.merge}^1...${x.merge}^2`]);
   return list;
