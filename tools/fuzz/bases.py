@@ -70,6 +70,8 @@ def lines_alike(rng, repo, top, path, env, ours, theirs, seed, tally):
                 tally["handed"] += 1
                 if x != "failed":
                     tally["why", y[13:]] += 1
+            elif x == "failed":   # options that do not go together. Our part that is asked here knows nothing of that, and walks.py compares it
+                tally["refused"] += 1
             elif not alike(x, y):
                 wrong += 1
                 names = {c.decode(): "t%d" % i for i, c in enumerate(repo.commits)}
@@ -135,7 +137,7 @@ def main():
             seed += 1
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-    print("%(lines)d command lines, %(handed)d handed over" % tally, [(k[1], n) for k, n in tally.most_common(12) if isinstance(k, tuple)])
+    print("%d command lines, %d handed over, %d that git refuses" % (tally["lines"], tally["handed"], tally["refused"]), [(k[1], n) for k, n in tally.most_common(12) if isinstance(k, tuple)])
     print("%d pairs in %d repositories, %d with several bases, %d handed over, %d wrong; next seed %d" % (pairs, repos, several, handed, wrong, seed))
     return 1 if wrong else 0
 
