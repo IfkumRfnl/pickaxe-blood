@@ -1,0 +1,227 @@
+/// A graph, or other parents, together with a filter for messages: `git log --graph --author=X`.
+///
+/// Otherwise such a filter only leaves out some of what a walk has given. But git asks it before it gives a commit its parents, and for a graph
+/// once more about each of these, as there is a line only to one that will be shown. So here the walk itself has to know what the messages
+/// say. It does not read them: a commit that counts in every other way is put on a list, and when enough of them are on it the walk waits
+/// until somebody has read those ([[Walk.is_waiting]], [[Walk.let_in]]). `Walk.out` has the others alone, and all that is known about rows,
+/// skipped commits and the edge is about these.
+///
+/// How many may wait makes no difference where no other parents have to be found. Under path limits git looks for them on the way, and where it
+/// goes next depends on that. There the walk waits for each of them, and what is likely to come is read together with it.
+namespace pickaxe
+
+pub struct Hearing {
+    on: bool
+    /// What the walk does next may depend on what the next message says.
+    strict: bool
+    /// The commits that count but for their messages, and up to where they have been let in or left out. So many may wait.
+    asked: Vec<u32>
+    at: u64
+    most: u64
+    /// The walk itself has nothing more to give.
+    over: bool
+    /// It goes down in another order, and has stopped in the middle of a step to wait. More may wait by now, and then it goes on with that step.
+    paused: bool
+    /// For how many of the commits in `Walk.out` it is known to which parents there is a line.
+    rows: u64
+    /// Something has to be known that nobody has read.
+    unknown: bool
+}
+
+pub fn Hearing.new(o: WalkOptions, limits: bool) -> Hearing {
+    Hearing { on: o.hears && o.kin && (o.draws || limits), strict: limits || o.first_parent, asked: [], at: 0, most: 1, over: false, paused: false, rows: 0, unknown: false }
+}
+
+/// How many wait.
+@inline
+pub fn Hearing.count(x: Hearing) -> u64 { x.asked.len() - x.at }
+
+/// Whether the walk goes no further before somebody has heard the commit that is `upcoming`.
+@inline
+pub fn Walk.is_waiting(w: Walk) -> bool { w.hearing.asked.len() > w.hearing.at && w.kin.turn == NONE && (w.hearing.over || w.hearing.count() >= w.hearing.most) }
+
+/// When the walk itself is over. False when nobody waits any more either.
+pub fn Walk.comes_to_an_end<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
+    w.hearing.over = true
+    if w.hearing.count() > 0 { return true }
+    w.end_kin(s, o)
+    false
+}
+
+/// The next step of a walk that waits: takes in those that have been heard, and goes on.
+pub fn Walk.let_in<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
+    w.hearing.paused = false
+    while w.hearing.count() > 0 && w.kin.turn == NONE && w.out.len() != w.sides.stop {
+        let c = w.hearing.asked[w.hearing.at]
+        let said = s.said(c.to_u64())
+        if said != COUNTS && said != LEFT_OUT { break }
+        w.hearing.at += 1
+        if said == LEFT_OUT { continue }
+        w.begin_kin(s, o, c)
+    }
+    if w.kin.turn != NONE { return true }
+    if w.hearing.over { return w.comes_to_an_end(s, o) }
+    !w.down.on || w.go_down(s, o)
+}
+
+/// The parents to which there is a line if their messages are among those that are asked for. With `--boundary` a line leads to all of them.
+pub fn Walk.lines_in_question(w: Walk) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if !w.hearing.on || !w.kin.draws || w.sides.options.edge || w.out.len() == 0 { return out }
+    for k in w.first_open()..w.kin.parents.len() { if leads_on(w.kin.marks[k]) && w.kin.spot[w.kin.parents[k].to_u64()] == 0 { out.push(w.kin.parents[k]) } }
+    out
+}
+
+/// More may be known by now about the last two.
+priv fn Walk.first_open(w: Walk) -> u64 { if w.hearing.rows < 3 { 0 } else { w.kin.run(w.hearing.rows - 2).0 } }
+
+@inline
+priv fn leads_on(mark: u8) -> bool { (mark & 3) == COMES || ((mark >> 2) & 3) == COMES || ((mark >> 4) & 3) == COMES }
+
+/// Takes back the lines to those that have been left out.
+pub fn Walk.cut_lines<S: Commits>(mut w: Walk, s: S) {
+    if !w.hearing.on || !w.kin.draws || w.sides.options.edge || w.out.len() == 0 { return }
+    for k in w.first_open()..w.kin.parents.len() {
+        let p = w.kin.parents[k].to_u64()
+        if !leads_on(w.kin.marks[k]) || w.kin.spot[p] != 0 { continue }
+        let said = s.said(p)
+        if said == COUNTS { continue }
+        if said != LEFT_OUT { w.hearing.unknown = true; continue }
+        for shift in [0u8, 2, 4] { if ((w.kin.marks[k] >> shift) & 3) == COMES { w.kin.marks[k] &= ~(3u8 << shift) } }
+    }
+    w.hearing.rows = w.out.len()
+}
+
+/// Whether the message of a commit that counts otherwise is one that is asked for.
+pub fn Walk.lets_in<S: Commits>(mut w: Walk, s: S, c: u64) -> bool {
+    if !w.hearing.on { return true }
+    let said = s.said(c)
+    if said != COUNTS && said != LEFT_OUT { w.hearing.unknown = true }
+    said == COUNTS
+}
+
+/// Whether it waits for somebody whom nobody has heard.
+pub fn Walk.is_lost<S: Commits>(w: Walk, s: S) -> bool { if !w.is_waiting() { return false }; let said = s.said(w.hearing.asked[w.hearing.at].to_u64()); said != COUNTS && said != LEFT_OUT }
+
+/// The commits to hear next, up to `n`: those that wait, and behind a single one what is likely to come, along the first parents and as far as it
+/// is known there which of them change anything.
+pub fn LazyCommits.to_hear(mut s: LazyCommits, w: Walk, n: u64) -> Vec<u32> needs { std.sys.Fs } {
+    let x = w.hearing
+    let out = x.asked[x.at..std.num.min(x.at + n, x.asked.len())].to_vec()
+    if !x.strict || x.over || out.len() != 1 { return out }
+    let at = out[0].to_u64()
+    for _ in 0..n * 8 {
+        if out.len() >= n || !s.is_known(at) || s.parent_count(at) == 0 { break }
+        at = s.parent(at, 0).to_u64()
+        if s.from[at] >= OTHER && !s.is_known(at) { break }
+        if (try s.read(at)) is .Err(_) { break }
+        if s.date(at) < s.oldest || (at < w.flags.len() && w.has(at, UNINTERESTING)) { break }
+        if s.has_limits() {
+            if !s.is_compared(at) { break }
+            if s.same(at, 0) { continue }
+        }
+        let said = s.heard(at.to_u32())
+        if said == UNHEARD || said == DOUBTED { out.push(at.to_u32()) }
+    }
+    out
+}
+
+/// Hears the commits that a walk waits for.
+pub fn LazyCommits.hear_next(mut s: LazyCommits, mut w: Walk) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
+    let first = w.upcoming()
+    let said = s.heard(first)
+    if said == COUNTS || said == LEFT_OUT { return }
+    let list = s.to_hear(w, s.hears_at_once)
+    s.hears_at_once = std.num.min(s.hears_at_once * 2, 4096)
+    s.hear(list, .None)
+    s.clear_doubts(list)?
+    if s.heard(first) == UNREAD { fail Handoff { why: OBJECT_MISSING } }
+}
+
+/// Finds out to which parents of the commits so far a graph has a line.
+pub fn LazyCommits.hear_lines(mut s: LazyCommits, mut w: Walk, crew: Option<view Crew>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
+    let list = w.lines_in_question()
+    if list.len() > 0 {
+        s.hear(list, crew)
+        s.clear_doubts(list)?
+    }
+    w.cut_lines(s)
+    if w.hearing.unknown { fail Handoff { why: OBJECT_MISSING } }
+}
+
+/// The way with the index knows all commits at once, but not what their messages say. Goes through them until nothing is open any more that the walk
+/// has asked about, and answers with what it has given and with the walk. `said`: what has been heard of each commit so far.
+pub fn walk_and_hear(
+    h: History, st: Store, sieve: Sieve, tips: [Tip], read: [u32], o: WalkOptions, sums: [u64], ranks: [u64], authors: [u64], points: [(u32, bool)], mut said: Vec<u8>, workers: u64,
+) -> (Vec<u32>, Walk) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
+    while said.len() < h.len() { said.push(UNHEARD) }
+    while true {
+        let list: Vec<u32> = []
+        {
+            let all = AllCommits.new(h, sums, ranks, authors, said)
+            let w = Walk.start(all, tips, read, o)
+            w.go_by(points, o)
+            while w.step(all, o) { if w.is_lost(all) { break } }
+            if w.is_waiting() {
+                // Where it goes from here is not known, but mostly it does not matter.
+                let free = WalkOptions { hears: false, draws: false, ..o }
+                let (out, _) = walk_commits(h, tips, read, free, sums, ranks, authors, points)
+                list = [c for c in out if said[c.to_u64()] == UNHEARD]
+                if list.len() == 0 { list.push(w.upcoming()) }
+            } else {
+                list = [c for c in w.lines_in_question() if said[c.to_u64()] == UNHEARD]
+                if list.len() == 0 {
+                    w.cut_lines(all)
+                    if w.hearing.unknown { fail Handoff { why: OBJECT_MISSING } }
+                    return (std.mem.take(mut w.out), w)
+                }
+            }
+        }
+        sieve.hear_all(st, h, list, workers, mut said)?
+    }
+    fail Handoff { why: OBJECT_MISSING }
+}
+
+/// The same without hearing anybody: all wait. That is enough where nothing that the messages say has a say in where the walk goes.
+pub fn walk_unheard(h: view History, tips: [Tip], read: [u32], o: WalkOptions, ranks: [u64], authors: [u64], points: [(u32, bool)]) -> (Vec<u32>, Walk) {
+    let all = AllCommits.new(h, [], ranks, authors)
+    let w = Walk.start(all, tips, read, o)
+    w.go_by(points, o)
+    w.hearing.most = std.u64.MAX
+    while !w.hearing.over && w.step(all, o) {}
+    (w.hearing.asked.clone(), w)
+}
+
+/// A walk over the whole history of an index of which no more is heard than hits need: each draws the lines up to its row, and what comes behind the last
+/// one nobody has to read.
+pub struct Listener { walk: Walk, sieve: Sieve, ranks: Vec<u64>, authors: Vec<u64>, said: Vec<u8>, place: Vec<u32>, chunk: u64 }
+
+/// `walk` is over, and everybody waits. Nothing of the filter has a say in where it has been.
+pub fn Listener.new(move walk: Walk, move sieve: Sieve, move ranks: Vec<u64>, move authors: Vec<u64>) -> Listener {
+    let n = walk.flags.len()
+    let place: Vec<u32> = Vec.filled(n, NONE)
+    for i in 0..walk.hearing.asked.len() { place[walk.hearing.asked[i].to_u64()] = i.to_u32() }
+    Listener { walk: move walk, sieve: move sieve, ranks: move ranks, authors: move authors, said: Vec.filled(n, UNHEARD), place: move place, chunk: 32 }
+}
+
+/// Goes on to this commit, which is a hit, and until `more` others have been let in behind it.
+pub fn Listener.reach(mut x: Listener, st: Store, h: History, c: u32, more: u64, mut rows: Rows) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { Handoff } {
+    let o = x.walk.sides.options
+    while x.walk.hearing.count() > 0 {
+        let at = x.walk.kin.spot[c.to_u64()].to_u64()
+        if at > 0 && x.walk.out.len() >= at + more { break }
+        let here = x.walk.hearing.at
+        let to = std.num.min(std.num.max(here + x.chunk, if at > 0 { 0 } else { x.place[c.to_u64()].to_u64() + 1 }), x.walk.hearing.asked.len())
+        x.chunk = std.num.min(x.chunk * 2, 4096)
+        let list = [k for k in x.walk.hearing.asked[here..to] if x.said[k.to_u64()] == UNHEARD]
+        x.sieve.hear_all(st, h, list, std.tasks.Tasks.width(), mut x.said)?
+        let all = AllCommits.new(h, [], x.ranks, x.authors, x.said)
+        let _ = x.walk.let_in(all, o)
+    }
+    let list = [p for p in x.walk.lines_in_question() if x.said[p.to_u64()] == UNHEARD]
+    x.sieve.hear_all(st, h, list, std.tasks.Tasks.width(), mut x.said)?
+    x.walk.cut_lines(AllCommits.new(h, [], x.ranks, x.authors, x.said))
+    if x.walk.hearing.unknown { fail Handoff { why: OBJECT_MISSING } }
+    if x.walk.is_unsure() { fail Handoff { why: UNSURE_WALK } }
+    rows.follow(x.walk.out, x.walk.kin)
+}

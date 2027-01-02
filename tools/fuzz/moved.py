@@ -168,6 +168,9 @@ def setup(rng, work):
         f.write("[core]\n\trepositoryformatversion = 0\n\tbare = false\n" + config_text(items))
     with open(os.path.join(work, ".gitattributes"), "wb") as f:
         f.write(b"\n".join(rules) + b"\n")
+    # The order of the files for -O, and so the order of the lines.
+    with open(os.path.join(work, ".order"), "wb") as f:
+        f.write(b"\n".join(rng.sample([b"z*", b"d/e.txt", b"*.py", b"b.c", b"d", b"*.c"], rng.choice([1, 2, 4]))) + b"\n")
     return items, rules
 
 
@@ -182,7 +185,7 @@ def question(rng):
     for chance, choices in ((0.3, [b"-U0", b"-U1", b"-U2", b"-U9"]), (0.12, [b"--ws-error-highlight=all", b"--ws-error-highlight=old", b"--ws-error-highlight=none"]), (0.1, [b"--histogram", b"--patience", b"--minimal"]),
                             (0.12, [b"-w", b"-b", b"--ignore-space-at-eol", b"--ignore-blank-lines", b"-I}"]), (0.05, [b"-W"]), (0.05, [b"--inter-hunk-context=3"]), (0.12, [b"-R"]), (0.05, [b"--word-diff", b"--word-diff=porcelain", b"--color-words"]),
                             (0.08, [b"--stat", b"--numstat", b"--raw"]), (0.25, [b"-a"]), (0.1, [b"--no-renames", b"-C", b"-M20%"]), (0.06, [b"--output-indicator-new=>", b"--output-indicator-old=<"]), (0.06, [b"--diff-filter=M", b"--diff-filter=AD"]),
-                            (0.06, [b"--graph"]), (0.05, [b"--reverse"]), (0.05, [b"--pickaxe-all"]), (0.06, [b"--relative=d"]), (0.1, [b"-n3", b"-n1"])):
+                            (0.12, [b"--graph"]), (0.1, [b"--grep=[1-5]", b"--grep=7", b"--author=C", b"--committer=nobody"]), (0.12, [b"--line-prefix=> ", b"--line-prefix=|", b"--line-prefix="]), (0.1, [b"-D", b"--irreversible-delete"]), (0.12, [b"-O.order"]), (0.05, [b"--reverse"]), (0.05, [b"--pickaxe-all"]), (0.06, [b"--relative=d"]), (0.1, [b"-n3", b"-n1"])):
         if rng.random() < chance:
             args.append(rng.choice(choices))
     if rng.random() < 0.3:

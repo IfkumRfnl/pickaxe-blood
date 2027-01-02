@@ -2,15 +2,19 @@
 namespace pickaxe
 
 /// The line with `<` and `>` around what these options find in it, or `git` when that has to say.
-priv fn in_colour(options: [str], line: [u8], field: Field) -> str {
+priv fn in_colour(options: [str], line: [u8], field: Field) -> str { in_colour_in("C.UTF-8", options, line, field) }
+
+priv fn in_colour_in(locale: str, options: [str], line: [u8], field: Field) -> str {
     let w = Wish.new()
     for a in options { if a == "-i" { w.fold = true } else { assert w.option(a) } }
-    let .Some(f) = w.finds() else { return "git" }
-    f.sure = true
-    let k = Colours { found: "<" }
-    let out = std.bytes.Bytes.new()
-    if (try f.push(mut out, line, field, k)) is .Err(_) { return "git" }
-    lossy(out.view_of()).replace(RESET, ">")
+    let map = std.sys.EnvMap.from([("LC_ALL", locale.clone())]) ?? std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(map) } {
+        let .Ok(f) = try w.finds(if w.syntax == .Usual { .Basic } else { w.syntax }, true, Sizes.usual()) else { return "git" }
+        let k = Colours { found: "<" }
+        let (x, out) = (FindScratch.none(), std.bytes.Bytes.new())
+        if (try f.push(mut x, mut out, line, field, k)) is .Err(_) { return "git" }
+        lossy(out.view_of()).replace(RESET, ">")
+    }
 }
 
 test "colours: the first text from the left, and the longest that begins there" {
@@ -29,6 +33,41 @@ test "colours: an empty text ends the search, unless a longer one begins there" 
 test "colours: without regard to the case, and what only git can tell" {
     assert in_colour(["--grep=FiX", "-i"], b"FIX fix", .Message) == "<FIX> <fix>" && in_colour(["--grep=fix", "-i"], "\u{e9} Fix", .Message) == "\u{e9} <Fix>"
     assert in_colour(["--grep=fix", "-i"], "\u{17f} fix", .Message) == "git" && in_colour(["--grep=fix"], "\u{17f} fix", .Message) == "\u{17f} <fix>"
-    assert in_colour(["--grep=fix"], b"\xff fix", .Message) == "git" && in_colour(["--grep=f.x"], b"fix", .Message) == "git"
+    assert in_colour(["--grep=fix"], b"\xff fix", .Message) == "git" 
     assert in_colour(["--grep=f.x", "-F"], b"fix f.x", .Message) == "fix <f.x>" && in_colour(["--grep=a\nb"], b"fix", .Message) == "git"
+}
+
+test "colours: a pattern takes the longest match that begins first" {
+    assert in_colour(["--grep=f.x"], b"a fix, foxes", .Message) == "a <fix>, <fox>es" && in_colour(["--grep=fix.*e"], b"fix the prefix here", .Message) == "<fix the prefix here>"
+    assert in_colour(["-E", "--grep=fi|fix|x t"], b"a fix the", .Message) == "a <fix> the" && in_colour(["--grep=fi\\|fix"], b"fix fi", .Message) == "<fix> <fi>"
+    // Perl takes the first that fits.
+    assert in_colour(["-P", "--grep=fi|fix|x t"], b"a fix the", .Message) == "a <fi><x t>he"
+    // Several of them, and a text beside them.
+    assert in_colour(["-E", "--grep=x+", "--grep=f[io]", "--grep=fox"], b"fixx fox", .Message) == "<fi><xx> <fox>"
+    assert in_colour(["-E", "--author=^A.n", "--author=b.b@"], b"Ann <bob@x> Ann", .Author) == "<Ann> <<bob@>x> Ann"
+}
+
+test "colours: what a pattern of Perl looks for around a match is not marked" {
+    assert in_colour(["-P", "--grep=fix(?=es)"], b"fix fixes", .Message) == "fix <fix>es" && in_colour(["-P", "--grep=(?<!pre)fix\\w*"], b"prefix fixes", .Message) == "prefix <fixes>"
+    assert in_colour(["-P", "--grep=^(?!Merge).*?b"], b"abab", .Message) == "<ab>ab" && in_colour(["-P", "--grep=^(?!Merge).*?b"], b"Merge b", .Message) == "Merge b"
+    assert in_colour(["-P", "--grep=(?<=a|bc)x(?!y)"], b"x ax bcx cx axy", .Message) == "x a<x> bc<x> cx axy"
+    // Behind a match nothing stands in front of the rest.
+    assert in_colour(["-P", "--grep=a|(?<!a)b"], b"abab", .Message) == "<a><b><a><b>" && in_colour(["-P", "--grep=a|(?<=a)b"], b"abab", .Message) == "<a>b<a>b"
+}
+
+test "colours: behind a match a line begins anew, but not for ^" {
+    assert in_colour(["--grep=^f"], b"ffix", .Message) == "<f>fix" && in_colour(["--grep=x$"], b"xfix", .Message) == "xfi<x>"
+    // Nobody remembers that a word has begun already.
+    assert in_colour(["--grep=\\<f"], b"ffix if", .Message) == "<f><f>ix if" && in_colour(["--grep=\\bi"], b"fix", .Message) == "fix" && in_colour(["--grep=f", "--grep=\\bi"], b"fix", .Message) == "<f><i>x"
+    // One that may be empty ends it all.
+    assert in_colour(["--grep=x*"], b"xfx", .Message) == "<x>fx" && in_colour(["-E", "--grep=(a|b)*", "--grep=f"], b"ab fix", .Message) == "<ab> fix"
+}
+
+test "colours: letters beyond ASCII" {
+    for locale in ["C", "C.UTF-8", "en_US.UTF-8"] {
+        assert in_colour_in(locale, ["--author=J\u{fc}r"], "J\u{fc}rgen <j@x>", .Author) == "<J\u{fc}r>gen <j@x>"
+        assert in_colour_in(locale, ["--author=J.*n"], "J\u{fc}rgen <j@x>", .Author) == "<J\u{fc}rgen> <j@x>"
+    }
+    // A character, a byte, or who knows.
+    assert in_colour_in("C.UTF-8", ["--author=J.r"], "J\u{fc}r", .Author) == "<J\u{fc}r>" && in_colour_in("C", ["--author=J.r"], "J\u{fc}r", .Author) == "J\u{fc}r" && in_colour_in("en_US.UTF-8", ["--author=J.r"], "J\u{fc}r", .Author) == "git"
 }

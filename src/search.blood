@@ -46,10 +46,11 @@ pub fn git_command(dir: str, args: [str], vars: Option<Vec<str>>) -> std.sys.Com
 }
 
 /// For a program whose streams are all ours. In a group of its own, which on Windows ends with it, and with it whatever it has started. But gpg
-/// leaves a service behind that keeps the keys, and where that is gone the next one waits for it for seconds.
+/// leaves a service behind that keeps the keys, and where that is gone the next one waits for it for seconds. And it needs no console there:
+/// one that nobody sees would be made for it, in 7 ms, and git takes care itself that what it starts opens none.
 pub fn all_piped() -> std.sys.SpawnOptions {
     let options = std.sys.SpawnOptions.piped()
-    if std.os.target() is .Windows { options.own_group = false }
+    if std.os.target() is .Windows { options.own_group = false; options.detached = true }
     options
 }
 
@@ -472,6 +473,8 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
         direct.push(behind == 0)
     }
     if walk.from_bottoms && !named.flags.any({ f => (f & BOTTOM) != 0 }) { fail Handoff { why: "--ancestry-path, and nothing is excluded" } }
+    // What a merge is compared with that has lost a parent there decides about the exit code as well.
+    if walk.kin && q.shape.more.says && !limits.is_empty() { fail Handoff { why: "--exit-code with other parents under paths" } }
     if walk.edge && q.full_diff && !limits.is_empty() { fail Handoff { why: "--full-diff with commits at the edge" } }
     let labels: Vec<u8> = []
     if walk.labels { let all: Vec<Ref> = []; let on = Oids.new(); let _ = label_commits(st, refs, mut r, mut all, mut on)?; labels = on.raw.clone() }
@@ -545,6 +548,9 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let points: Vec<(u32, bool)> = []
     for i in 0..direct.len() { let c = h.commits.find(waypoints, i * 20); if c != NONE { points.push((c, direct[i])) } }
     let (ranks, authors) = h.numbers_for(mut walk, st, place.config, workers)?
+    // What the messages say of each commit, where the walk has to know.
+    let said: Vec<u8> = []
+    let counts = q.skip > 0 || (q.reverse && q.max_count >= 0) || walk.edge || q.shape.more.says
     // One that speaks for a few commits only gets the others from a process that does nothing else.
     let writes = store.writes(st, h.len(), if known.slight { 0 } else { index.have.commits })
     sink.owes = !writes
@@ -556,18 +562,22 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     let covers = (0u64, 0u64, 0u64)
     let rim: Option<Rim> = .None
     if limits.is_empty() {
-        let (list, w) = walk_commits(h, tips, read, walk, [], ranks, authors, points)
+        // Where the messages have a say in a graph, the row of a hit can wait until there is one.
+        let (drawn, later) = (walk.hears && walk.draws, !walk.first_parent && !counts)
+        let (list, w) = if drawn && later { walk_unheard(h, tips, read, walk, ranks, authors, points) } else if drawn && sieve is .Some(s) { walk_and_hear(h, st, s, tips, read, walk, [], ranks, authors, points, mut said, workers)? } else { walk_commits(h, tips, read, walk, [], ranks, authors, points) }
+        if drawn && !later { sieve = .None; watch.lap("messages") }
         trail.take_all(h, w, list, [])?
         if walk.children { trail.kids = std.mem.replace(mut w.sides.kids, Kids.new()) }
         looked = move list
-        if w.sided { flags = if walk.edge { w.flags.clone() } else { std.mem.take(mut w.flags) } }
-        sources = std.mem.take(mut w.sources)
-        if walk.edge { w.out = looked.clone(); rim = .Some(Rim.new(move w, tips, read, [])) }
+        if w.sided { flags = if walk.edge || drawn { w.flags.clone() } else { std.mem.take(mut w.flags) } }
+        sources = if drawn { w.sources.clone() } else { std.mem.take(mut w.sources) }
+        if walk.edge { w.out = looked.clone(); rim = .Some(Rim.new(move w, tips, read, [], move said)) }
+        else if drawn && later { if sieve is .Some(s) { trail.listener = .Some(Listener.new(move w, s.clone(), std.mem.take(mut ranks), std.mem.take(mut authors))) } }
     } else {
         // Which commits are looked at depends on the files of those passed on the way. A walk without
         // limits passes nearly all of them. But where dates run backwards, git may stop later when
         // there are limits, so this goes on until a walk stays among the commits that are known.
-        let (_, wide) = walk_commits(h, tips, read, walk, [], ranks, authors, points)
+        let (_, wide) = walk_commits(h, tips, read, WalkOptions { hears: false, ..walk }, [], ranks, authors, points)
         let passes = in_order(wide.asked, h.len())
         st.is_heard()?
         index.rest(mut h, mut records, workers)?
@@ -588,18 +598,19 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
             covers = history_of_paths(h)
             let sums = path_sums(h, passes, edges, inside)
             st.is_heard()?
-            let (list, w) = walk_commits(h, tips, read, walk, sums, ranks, authors, points)
+            let (list, w) = if walk.hears && sieve is .Some(s) { walk_and_hear(h, st, s, tips, read, walk, sums, ranks, authors, points, mut said, workers)? } else { walk_commits(h, tips, read, walk, sums, ranks, authors, points) }
             let more = false
             let within: Vec<bool> = Vec.filled(h.len(), false)
             for c in passes { within[c.to_u64()] = true }
             for c in w.asked { if !within[c.to_u64()] { passes.push(c); more = true } }
             if more { passes = in_order(passes, h.len()); continue }
+            if walk.hears { sieve = .None }
             trail.take_all(h, w, list, sums)?
             if walk.children { trail.kids = std.mem.replace(mut w.sides.kids, Kids.new()) }
             looked = move list
             if w.sided { flags = if walk.edge { w.flags.clone() } else { std.mem.take(mut w.flags) } }
             sources = std.mem.take(mut w.sources)
-            if walk.edge { w.out = looked.clone(); rim = .Some(Rim.new(move w, tips, read, move sums)) }
+            if walk.edge { w.out = looked.clone(); rim = .Some(Rim.new(move w, tips, read, move sums, std.mem.take(mut said))) }
             break
         }
     }
@@ -610,7 +621,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
     // every commit looked at and otherwise only those shown.
     // The filter for messages comes before that. Without an index only what it leaves has to be searched. With one nearly everything is
     // known by the time the hits are, and there are fewer of those to ask about.
-    if sieve is .Some(s) { if (!writes && index.have.commits == 0) || q.skip > 0 || (q.reverse && q.max_count >= 0) || walk.edge {
+    if sieve is .Some(s) { if (!writes && index.have.commits == 0) || counts {
         looked = s.choose(st, h, looked, workers)?
         sieve = .None
         watch.lap("messages")
@@ -820,7 +831,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             options: JudgeOptions {
                 lines: q.look == .Lines, as_text: q.as_text, renames: !loose && pairs, git_renames: loose || pairs, copies, harder: q.shape.harder, rename_limit: if q.shape.most is .Some(n) { n } else { place.config.rename_limit()? }, alike: q.shape.alike, trims: q.shape.hunks.context == 0, crowd: sizes.crowd, inside: [], attrs: .None, loose, turned: q.shape.more.turned, merges: q.merges,
                 // One that moved has come and gone. With --pickaxe-all it is enough that another file is a hit.
-                came: q.shape.all || q.shape.takes(if q.shape.more.turned { 'D' } else { 'A' }) || q.shape.takes('R') || q.shape.takes('C'), went: q.shape.all || q.shape.takes(if q.shape.more.turned { 'A' } else { 'D' }) || q.shape.takes('R'), stayed: q.shape.all || q.shape.takes('M') || q.shape.takes('T'),
+                came: q.shape.all || q.shape.takes_guests() || q.shape.takes(if q.shape.more.turned { 'D' } else { 'A' }) || q.shape.takes('R') || q.shape.takes('C'), went: q.shape.all || q.shape.takes_guests() || q.shape.takes(if q.shape.more.turned { 'A' } else { 'D' }) || q.shape.takes('R'), stayed: q.shape.all || q.shape.takes_guests() || q.shape.takes('M') || q.shape.takes('T'),
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
@@ -2120,7 +2131,7 @@ priv fn Shower.short_of(mut s: Shower, st: Store, id: [u8]) -> u64 needs { std.s
 /// Has git print a few commits in a row that cannot be printed here as it would.
 priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, commits: [u32], why: str, mut sink: Sink) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Handoff } {
     // The file may have had another name by then. And without `-g` git knows nothing of a reflog.
-    if q.walk.kin || q.follows || q.logs || q.lines.len() > 0 || (q.walk.edge && commits.any({ c => s.trail.edge.contains(c) })) { fail Handoff { why: why.clone() } }
+    if q.walk.kin || !q.margin.is_empty() || q.follows || q.logs || q.lines.len() > 0 || (q.walk.edge && commits.any({ c => s.trail.edge.contains(c) })) { fail Handoff { why: why.clone() } }
     if s.flags.len() > 0 || s.format.pluses || s.sources.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
     for a in q.show_args { args.push(a.clone()) }
@@ -2195,6 +2206,8 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
     let foreign: Vec<u32> = []
     let why_foreign = ""
     let table = std.bytes.Bytes.new()
+    let no_files = Painted.new()
+    let woven = q.walk.draws || !q.margin.is_empty()
     for n in 0..hits.len() {
         let c = hits[n]
         if q.max_count >= 0 && !q.reverse && s.shown >= q.max_count { break }
@@ -2209,7 +2222,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             let p = painted[n]
             if p.why == HALTED { fail Handoff { why: HALTED } }
             why_foreign = if p.why.is_empty() && p.files == 0 && !p.bare { "a hit without a file" } else { p.why.clone() }
-            if why_foreign.is_empty() && q.shape.stat && !q.walk.draws { why_foreign = try { p.stats.print(q.shape, s.columns, mut table)?; for o in p.others { let own = std.bytes.Bytes.new(); o.stats.print(q.shape, s.columns, mut own)? }; "" } catch { NeedsGit { why } => why.clone() } }
+            if why_foreign.is_empty() && q.shape.stat && !woven { why_foreign = try { p.stats.print(q.shape, s.columns, mut table)?; for o in p.others { let own = std.bytes.Bytes.new(); o.stats.print(q.shape, s.columns, mut own)? }; "" } catch { NeedsGit { why } => why.clone() } }
             if !why_foreign.is_empty() { foreign.push(c); continue }
         }
         if foreign.len() > 0 { s.show_foreign(q, place, h, foreign, "git did not show a commit", mut sink)?; foreign.clear() }
@@ -2267,22 +2280,28 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             joined: n < painted.len() && painted[n].bare && q.shape.shows(), source: if k < s.sources.len() && s.sources[k] != NONE { s.names[s.sources[k].to_u64()] } else { "" },
             seals, entry: if k < s.entries.len() { .Some(s.entries[k].line()) } else { .None },
         }
-        if q.walk.draws {
+        if woven {
             let text = std.bytes.Bytes.new()
-            let row = s.trail.row_of[k]
-            s.trail.drawing.reach(s.trail.rows, row.to_u64(), if q.max_count < 0 || q.walk.edge { -1 } else { q.max_count - s.shown })
-            let first = s.shown == 1
-            let cut = try { s.printer.bare(s.format, one, s.people, mut text)? } catch { NeedsGit { why } => fail Handoff { why } }
+            if q.walk.draws {
+                s.trail.reach(st, h, k, if q.max_count < 0 || q.walk.edge { -1 } else { q.max_count - s.shown })?
+                s.trail.drawing.is_left = k < s.flags.len() && (s.flags[k] & LEFT) != 0
+            }
             let signature: [u8] = nobody
             if seals.len() > 0 && s.format.shows_signatures() { signature = seals[0].lines }
-            s.trail.weave(s.format, first, text, cut, signature, mut sink.out)
-            if complains { sink.complain(seals[0], s.trail.drawing.sealed)?; if sink.closed { return true } }
-            if n < painted.len() && q.shape.shows() {
+            // A merge comes once for each parent that it is compared with, and the second time the graph has nothing to say about it any more.
+            for turn in 0..1 + (if n < painted.len() { painted[n].others.len() } else { 0 }) {
+                let p: view Painted = if n >= painted.len() { no_files } else if turn == 0 { painted[n] } else { painted[n].others[turn - 1] }
+                text.clear()
+                table.clear()
+                let cut = try { if turn == 0 { s.printer.bare(s.format, one, s.people, mut text)? } else { s.printer.bare(s.format, Commit { from: h.parent_id(k, p.parent - 1), from_short: s.short_of(st, h.parent_id(k, p.parent - 1)), joined: false, ..one }, s.people, mut text)? } } catch { NeedsGit { why } => fail Handoff { why } }
+                s.trail.weave(s.format, s.shown == 1 && turn == 0, text, cut, signature, mut sink.out)
+                if complains { sink.complain(seals[0], s.trail.drawing.sealed)?; if sink.closed { return true } }
+                if n >= painted.len() || !q.shape.shows() { continue }
                 let margin = s.trail.drawing.margin()
-                try { if q.shape.stat { painted[n].stats.print(q.shape, s.columns - s.trail.drawing.margin_width(margin).to_i64(), mut table)? } } catch { NeedsGit { why } => fail Handoff { why } }
+                try { if q.shape.stat { p.stats.print(q.shape, s.columns - s.trail.drawing.margin_width(margin).to_i64(), mut table)? } } catch { NeedsGit { why } => fail Handoff { why } }
                 let files = std.bytes.Bytes.new()
-                if !(s.format.kind is .Oneline) && !s.format.blank { files.push_str(if q.shape.stat && q.shape.patch { "---\n" } else { "\n" }) }
-                painted[n].print(q.shape, table, mut files)
+                if p.bare { if !s.format.blank { files.push_str("\n") } } else if !(s.format.kind is .Oneline) && !s.format.blank { files.push_str(if q.shape.stat && q.shape.patch { "---\n" } else { "\n" }) }
+                p.print(q.shape, table, mut files)
                 push_behind(mut sink.out, margin, files)
             }
             if sink.out.len() > std.num.min(sink.sent, st.sizes.print) { sink.flush(); if sink.closed { return true } }

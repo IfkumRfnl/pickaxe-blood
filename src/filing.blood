@@ -1,0 +1,58 @@
+/// `-O` and `diff.orderFile`: in which order the files of a commit are shown.
+///
+/// The file has a pattern on each line. A name goes where the first pattern stands that fits it or a folder that it is in, those with
+/// the same place stay as they were, and those that none fits come last. git sorts when it has paired the files that moved and has left out
+/// those that are no hits: `diffcore_order`. A `*` crosses folders here.
+namespace pickaxe
+
+/// Which file says so, and whether it was named on the command line.
+pub struct FileOrder { from: str = "", asked: bool = false, patterns: Vec<Vec<u8>> = [] }
+
+/// Reads the patterns. A file that is missing ends git at the first hit, and whoever gives something else than a file can give it only once.
+pub fn Shape.read_order(mut s: Shape, dir: str, top: str, config: Config) needs { std.sys.Fs, std.sys.Env } fails { Handoff } {
+    let path = s.order.from.clone()
+    if !s.order.asked {
+        let .Some(i) = config.keys.find_index({ k => k == "diff.orderfile" }) else { return }
+        while true { match config.keys.view_of()[i + 1..].find_index({ k => k == "diff.orderfile" }) { .Some(n) => { i += n + 1 }, .None => break } }
+        path = config.values[i].clone()
+        if config.alone[i] || path.starts_with(":(") { fail Handoff { why: "diff.orderFile is unusual" } }
+        // Without a home git has been given the search by now, see `Config.refuse_homeless`.
+        if path.starts_with("~/") { let home = (try home_for_git()).ok() ?? Option.None; path = "${home ?? ""}${path[1..]}" }
+        else if !is_absolute(path) { if top.is_empty() { fail Handoff { why: "diff.orderFile has no place" } }; path = join(top, path) }
+    } else { path = join(dir, path) }
+    if path == "/dev/null" { return }
+    let kind = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .File } catch { std.sys.IoError { .. } => false }
+    if !kind { fail Handoff { why: "the order of files is not in a file" } }
+    let .Some(d) = read_file(path) else { fail Handoff { why: "the file with the order does not open" } }
+    if std.bytes.find_byte(d, 0, d.len(), 0) < d.len() { fail Handoff { why: "the file with the order has a NUL" } }
+    let at: u64 = 0
+    while at < d.len() {
+        let end = std.bytes.find_byte(d, at, d.len(), '\n')
+        if end > at && d[at] != '#' { s.order.patterns.push(d[at..end].to_vec()) }
+        at = end + 1
+    }
+}
+
+/// Whether the files have to be sorted at all.
+pub fn Shape.sorts(s: Shape) -> bool { s.order.patterns.len() > 0 }
+
+/// The number of the first pattern that fits this name, or how many there are.
+priv fn FileOrder.place(o: FileOrder, name: [u8]) -> u64 {
+    for i in 0..o.patterns.len() {
+        let end = name.len()
+        while end > 0 {
+            if wild_match(o.patterns[i], name[0..end], false, false) { return i }
+            end = std.bytes.rfind_byte(name[0..end], '/') ?? 0
+        }
+    }
+    o.patterns.len()
+}
+
+/// Sorts the files of a commit.
+pub fn FileOrder.line_up(o: FileOrder, mut s: Sheet) {
+    let list: Vec<(u64, u64)> = []
+    for i in 0..s.rows.len() { list.push((o.place(s.name(s.rows[i])), i)) }
+    list.sort()
+    let rows = [s.rows[x.1] for x in list]
+    s.rows = move rows
+}

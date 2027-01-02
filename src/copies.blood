@@ -107,6 +107,8 @@ pub fn Painter.name_copies(mut p: Painter, mut r: Reader, st: Store, mut s: Shee
 /// The letters for the pairs that were made of one file.
 priv fn Painter.name_takers(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet, rows: [u64]) needs { std.sys.Fs } fails { NeedsGit } {
     if rows.len() < 2 { return }
+    // The last one in the order in which they are shown is the one that moved.
+    if p.shape.sorts() { fail NeedsGit { why: "copies in another order of files" } }
     let all = true
     for i in rows { if all && !p.is_shown(mut r, st, s, s.rows[i])? { all = false } }
     for i in rows { if s.rows[i].state == 'R' && !(all && i == rows[rows.len() - 1]) { s.rows[i].state = 'C' } }

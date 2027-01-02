@@ -33,6 +33,7 @@ pub fn Press.paint(mut p: Press, st: Store, mut sheets: Vec<Sheet>, mut r: Reade
     let s = p.easels[0].painter.shape.clone()
     let lines = p.easels[0].painter.options.lines
     if s.more.turned { for i in 0..sheets.len() { sheets[i].turn() } }
+    if s.sorts() { for i in 0..sheets.len() { if !sheets[i].paired && !p.easels[0].painter.may_pair(sheets[i]) { s.order.line_up(mut sheets[i]) } } }
     let weights: Vec<u64> = []
     let all: u64 = 0
     for x in sheets {

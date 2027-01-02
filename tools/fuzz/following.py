@@ -191,6 +191,8 @@ def question(rng, n, *_):
     for _ in range(rng.choice([0, 0, 1, 1, 2, 3])):
         more += rng.choice([["-n%d" % rng.choice([1, 1, 2, 3, 5, 9, 60])]] * 4 + [["--skip=%d" % rng.randrange(1, 9)], ["--reverse"], ["--reverse"], ["--first-parent"], ["--first-parent"], ["--no-merges"], ["--merges"], ["--author=Ann"], ["--grep=m1"], ["--grep=m2", "--invert-grep"],
                              ["-i"], ["-a"], ["--no-renames"], ["-M"], ["-M%d" % rng.randint(10, 99)], ["-C"], ["-C%d" % rng.randint(10, 99)], ["--pickaxe-all"], ["--no-textconv"], ["--diff-filter=" + rng.choice("AMDRCrc")], ["--diff-filter=RC"], ["--full-diff"], ["-z"], ["--word-diff"], ["-R"], ["-m"], ["--topo-order"], ["--graph"], ["--parents"], ["--relative"], ["--exit-code"], ["--full-history"], ["--color=always"], ["-p", "--color", "--color-moved"], ["-w"], ["--dirstat"], ["--since-as-filter=%d" % (START + 200)]])
+    if rng.random() < 0.25:   # a graph has to know of all commits, also of those without the file
+        more += rng.choice([["--graph"], ["--graph"], ["--graph", "--oneline"], ["--graph", "--date-order"], ["--graph", "--all"], ["--graph", "--grep=m[1-5]"], ["--graph", "--author=Ann"], ["--parents"], ["--parents", "--oneline"], ["--topo-order"], ["--date-order"], ["--author-date-order"]])
     follow = pick(rng, [(20, ["--follow"]), (4, []), (1, ["--no-follow"]), (0.5, ["--follow=merges"]), (0.5, ["--no-follow", "--follow"])])
     paths = [path] if rng.random() < 0.97 else rng.choice([[], [path, rng.choice(FILES)]])
     args = [look, rng.choice(["--format=%h %s", "--format=%h %s", "--oneline", "--format=%h %p"])] + more + follow + rng.choice(SHOWS)

@@ -254,19 +254,20 @@ pub fn follow_file(q: Query, question: Question, style: Style, place: Place, st:
     if !q.git_does.is_empty() || q.full_diff { fail Handoff { why: "git prints a file that is followed" } }
     if question.tip_flags.any({ f => (f & LEFT) != 0 }) || question.names.len() > 0 || question.walk.limited { fail Handoff { why: "sides or names of commits whose file is followed" } }
     let w = question.walk
-    if w.order != .Dates || w.kin || w.whole || w.sparse || w.pulls || w.edge { fail Handoff { why: "a file that is followed in another walk" } }
+    if w.whole || w.sparse || w.pulls || w.edge { fail Handoff { why: "a file that is followed in another walk" } }
     // git compares merges as well then, or not even with --first-parent.
     if w.merges != w.first_parent || q.merges.is_wide() || q.whole { fail Handoff { why: "a file that is followed, and options for merges" } }
     if q.shape.more.turned || q.shape.more.relative || q.shape.more.says { fail Handoff { why: "a file that is followed, and -R, --relative or --exit-code" } }
     if q.shape.harder { fail Handoff { why: "copies of any file while one is followed" } }
     for g in graph { if !g.dates_are_sound() { fail Handoff { why: GRAPH_DAMAGED } } }
-    let o = question.walk
+    let o = question.walk.over(graph)
     let everything = PathSpec.none()
     let commits = LazyCommits.new(st, everything, o.first_parent, graph.to_vec(), question.sieve.clone(), std.u64.MAX, 1)
     for k in 0..names.len() { commits.packs.push("${st.dirs[from[k]]}/pack/${names[k]}") }
     let (tips, read) = commits.take_tips(question)?
     let walk = Walk.start(commits, tips, read, o)
     commits.begin(walk, o)
+    if question.is_listed(walk, o) && graph.len() == 0 { commits.read_packs(o.order == .Written)? }
     let path = question.limits.items[0].text.clone()
     let f = Follower { commits: move commits, origins: Origins.new(), trackers: [], path: [], limits: PathSpec.none(), filter: .None, workers: 1, found: [], names: .None }
     f.goes_by(path)
@@ -288,9 +289,11 @@ pub fn follow_file(q: Query, question: Question, style: Style, place: Place, st:
     // The first few commits, then more and more. Backwards nothing can be said before all are there.
     let size: u64 = if q.reverse { std.u64.MAX } else if reads { 32 } else if q.max_count >= 0 { 64 } else { 256 }
     let more = true
+    // A graph is about all commits, and has to know what comes behind a hit.
+    let beyond: u64 = if o.draws { q.looks_ahead(1) } else { 0 }
     while more || used < walk.out.len() {
         st.is_heard()?
-        while more && walk.out.len() - used < size {
+        while more && walk.out.len() - used < size + beyond {
             let c = f.commits.next(mut walk, o)?
             if c != NONE {
                 walked += 1
@@ -304,16 +307,18 @@ pub fn follow_file(q: Query, question: Question, style: Style, place: Place, st:
             }
             more = walk.step(f.commits, o)
         }
+        if walk.is_unsure() { fail Handoff { why: UNSURE_WALK } }
+        let end = if more { walk.out.len() - beyond } else { walk.out.len() }
         // Without a graph each of them costs as much as it does git, so no more than twice as many as were needed.
         size = std.num.min(if graph.len() == 0 { std.num.max(walk.out.len(), 32) } else { std.num.min(size, 1 << 20) * 4 }, 16_384)
         if question.sieve is .Some(_) {
-            f.commits.hear(walk.out[used..].to_vec(), .None)
+            f.commits.hear(walk.out[used..end].to_vec(), .None)
             st.is_heard()?
-            f.commits.clear_doubts(walk.out[used..].to_vec())?
+            f.commits.clear_doubts(walk.out[used..end].to_vec())?
         }
         // --skip counts from the front, and with --reverse so does -n.
         let row: Vec<u32> = []
-        while used < walk.out.len() {
+        while used < end {
             let c = walk.out[used]
             used += 1
             let heard = f.commits.heard(c)
@@ -329,21 +334,22 @@ pub fn follow_file(q: Query, question: Question, style: Style, place: Place, st:
         if f.names is .Some(_) { f.go_by_commit(q, place, st, mut r, row)? } else { f.go(q, place, st, mut r, row)? }
         watch.lap("following")
         finder.mind_rules(st, f.commits.files, place.repo)?
-        if f.show(q, place, st, mut press, mut shower, mut r, mut sink)? { break }
+        f.commits.hear_lines(mut walk, .None)?
+        if f.show(walk, q, place, st, mut press, mut shower, mut r, mut sink)? { break }
         watch.lap("searching")
     }
     sink.failed
 }
 
 /// Searches and prints what has been found so far. True once no more is wanted.
-priv fn Follower.show(mut f: Follower, q: Query, place: Place, st: Store, mut press: Press, mut shower: Option<Shower>, mut r: Reader, mut sink: Sink) -> bool
+priv fn Follower.show(mut f: Follower, walk: Walk, q: Query, place: Place, st: Store, mut press: Press, mut shower: Option<Shower>, mut r: Reader, mut sink: Sink) -> bool
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let found = std.mem.take(mut f.found)
-    show_found(mut f.commits, f.limits, move found, q, place, st, mut press, mut shower, mut r, mut sink)?
+    show_found(mut f.commits, .Some(walk), f.limits, move found, q, place, st, mut press, mut shower, mut r, mut sink)?
 }
 
-/// The same for commits whose files are known.
-pub fn show_found(mut commits: LazyCommits, limits: PathSpec, move found: Vec<(u32, Sheet)>, q: Query, place: Place, st: Store, mut press: Press, mut shower: Option<Shower>, mut r: Reader, mut sink: Sink) -> bool
+/// The same for commits whose files are known. `walk`: where they come from, if a graph may want to know.
+pub fn show_found(mut commits: LazyCommits, walk: Option<view Walk>, limits: PathSpec, move found: Vec<(u32, Sheet)>, q: Query, place: Place, st: Store, mut press: Press, mut shower: Option<Shower>, mut r: Reader, mut sink: Sink) -> bool
     needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let at: u64 = 0
     // The first ones soon. More of them when nothing of the files is shown.
@@ -367,7 +373,7 @@ pub fn show_found(mut commits: LazyCommits, limits: PathSpec, move found: Vec<(u
             let c = some[k]
             k += 1
             if !p.why.is_empty() { fail Handoff { why: p.why.clone() } }
-            if p.files == 0 { continue }
+            if p.is_blank() { continue }
             hits.push(c)
             painted.push(.Some(move p))
         }
@@ -375,6 +381,7 @@ pub fn show_found(mut commits: LazyCommits, limits: PathSpec, move found: Vec<(u
         for c in hits { let count = commits.parent_count(c.to_u64()); for n in 0..count { commits.read(commits.parent(c.to_u64(), n).to_u64())? } }
         commits.show_only(hits, false)?
         let list = [i.to_u32() for i in 0..hits.len()]
+        if walk is .Some(w) { if q.walk.draws { if std.mem.replace(mut shower, .None) is .Some(s) { s.trail.follow(w, hits); shower = .Some(move s) } } }
         let done = show_batch(mut shower, q, place, st, commits.files, list, Facts { limits: limits, case: .None, known: .None, keeps: false }, mut painted, mut r, mut sink)?
         sink.flush()
         st.talking.store(true, .Relaxed)

@@ -42,16 +42,16 @@ pub fn Config.open(dir: str, repo: Repo, home: str, given: [(str, str)], doubt: 
             return c.with_attributes(git)
         }
         // Most likely git says what we have read. So the search begins, and prints nothing before git has said so. But no program is started
-        // that this repository names.
+        // that this repository names. Those that convert files are started by a git, which makes sure itself that it trusts the repository.
         if doubt is .Some(d) {
             let c = Config.parse(s.listing)
             c.version = git.version
-            if c.local && !has_converters(c) && !c.keys.any({ k => k.starts_with("gpg.") }) {
-                let child = begin_settings(dir, given)?
+            if c.local && !c.keys.any({ k => k.starts_with("gpg.") }) {
+                // Which git this is its note has said already.
+                let child = begin_settings(dir, given, false)?
                 std.sync.Shared.with_mutex(d) { mut x =>
                     x.child.push_linear(move child)
                     x.listing = s.listing.clone()
-                    x.version = git.version
                     x.standing = move standing
                     x.home = home.clone()
                 }
@@ -137,16 +137,26 @@ priv fn end_changed(move child: std.sys.IoChild) -> Option<(std.bytes.Bytes, str
     } catch { std.sys.IoError { .. } => fail Handoff { why: "git does not run" } }
 }
 
-/// Asks git for its settings. It is made to report on itself as it goes, so that the same process
-/// tells its version as well.
+/// Asks git for its settings and its version. It can be made to report on itself as it goes, so that one process tells both. But on Windows
+/// it then looks through all processes for the one that has started it, which takes 20 ms, and a second git only 8 beside the first.
 priv fn ask_settings(dir: str, given: [(str, str)]) -> Listing needs { std.sys.Process, std.sys.Env } fails { Handoff } {
-    let said = hear_settings(begin_settings(dir, given)?)?
-    if said.version.is_empty() { said.version = lossy(ask_git(dir, ["version"])?).trim().clone() }
+    let reports = !(std.os.target() is .Windows)
+    let second = Vec.new_linear<std.sys.IoChild>()
+    if !reports { match try begin_changed(dir, ["version"], [], []) { .Ok(child) => second.push_linear(move child), .Err(_) => {} } }
+    let answer = try { hear_settings(begin_settings(dir, given, reports)?)? }
+    let version = ""
+    Vec.drain_with(move second) { move child =>
+        let told = (try end_changed(move child)).ok() ?? Option<(std.bytes.Bytes, str)>.None
+        if move told is .Some((out, _)) { version = lossy(out).trim().clone() }
+    }
+    let said = (move answer)?
+    if said.version.is_empty() { said.version = if version.is_empty() { lossy(ask_git(dir, ["version"])?).trim().clone() } else { version } }
     said
 }
 
-priv fn begin_settings(dir: str, given: [(str, str)]) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env } fails { Handoff } {
-    let with: Vec<(str, str)> = [("GIT_TRACE2_EVENT", "1")]
+/// `reports`: whether it is to tell its version on the way.
+priv fn begin_settings(dir: str, given: [(str, str)], reports: bool) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env } fails { Handoff } {
+    let with: Vec<(str, str)> = if reports { [("GIT_TRACE2_EVENT", "1")] } else { [] }
     if given.len() > 0 {
         let before = try { variable(GIVEN)? ?? "" } catch { Unusual { what } => fail Handoff { why: what } }
         with.push((GIVEN, for_a_child(before, given)))
@@ -177,19 +187,18 @@ priv fn hear_settings(move child: std.sys.IoChild) -> Listing needs { std.sys.Pr
 pub linear struct Doubt {
     child: Vec<std.sys.IoChild>
     listing: std.bytes.Bytes
-    version: u64
     standing: Standing
     home: str
     /// git has said something else, or nothing.
     refused: bool
 }
 
-pub fn Doubt.none() -> Doubt { Doubt { child: Vec.new_linear<std.sys.IoChild>(), listing: std.bytes.Bytes.new(), version: 0, standing: Standing.none(), home: "", refused: false } }
+pub fn Doubt.none() -> Doubt { Doubt { child: Vec.new_linear<std.sys.IoChild>(), listing: std.bytes.Bytes.new(), standing: Standing.none(), home: "", refused: false } }
 
 /// Waits for the answer, if there is one to wait for. False when the search was about a repository as git does not see it.
 pub fn Doubt.settle(mut d: Doubt) -> bool needs { std.sys.Process, std.sys.Fs } {
     Vec.drain_with(std.mem.replace(mut d.child, Vec.new_linear<std.sys.IoChild>())) { move child =>
-        d.refused = match try hear_settings(move child) { .Ok(said) => !std.bytes.eq(said.listing, d.listing) || version_number(said.version) != d.version, .Err(_) => true }
+        d.refused = match try hear_settings(move child) { .Ok(said) => !std.bytes.eq(said.listing, d.listing), .Err(_) => true }
         if !d.refused { d.standing.remember(d.home) }
     }
     !d.refused
@@ -259,7 +268,7 @@ pub fn switched_on(name: str) -> bool needs { std.sys.Env } fails { Unusual } {
 }
 
 /// The home directory as git sees it. On Windows git works it out if nobody has set it.
-priv fn home_for_git() -> Option<str> needs { std.sys.Env, std.sys.Fs } fails { Unusual } {
+pub fn home_for_git() -> Option<str> needs { std.sys.Env, std.sys.Fs } fails { Unusual } {
     let h = variable("HOME")?
     if h is .None && std.os.target() is .Windows {
         if variable("HOMEDRIVE")? is .Some(drive) { if variable("HOMEPATH")? is .Some(path) { if is_dir("$drive$path") { h = .Some("$drive$path") } } }
@@ -438,7 +447,7 @@ pub fn Config.refuse_special(c: Config) fails { Handoff } {
         // This is the driver of all files that have none.
         if k.starts_with("diff.default.") && !k.ends_with("funcname") && !k.ends_with(".wordregex") { fail Handoff { why: "$k is set" } }
         if (k == "i18n.logoutputencoding" || k == "i18n.commitencoding") && !is_utf8_name(v) { fail Handoff { why: "$k is not UTF-8" } }
-        if k == "log.diffmerges" || k == "diff.orderfile" || k == "log.excludedecoration" || k == "log.initialdecorationset" {
+        if k == "log.diffmerges" || k == "log.excludedecoration" || k == "log.initialdecorationset" {
             fail Handoff { why: "$k is set" }
         }
         if k == "core.bigfilethreshold" || k == "diff.ignoresubmodules" || (k.starts_with("submodule.") && k.ends_with(".ignore")) {

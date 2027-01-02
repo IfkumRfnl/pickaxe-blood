@@ -2,7 +2,7 @@
 namespace pickaxe
 
 /// A history made by hand: parents, dates, and which files each commit has under the path limits, if there are any.
-struct Toy { parents: Vec<Vec<u32>>, dates: Vec<i64>, files: Vec<u64>, ranks: Vec<u64> }
+struct Toy { parents: Vec<Vec<u32>>, dates: Vec<i64>, files: Vec<u64>, ranks: Vec<u64>, said: Vec<u8> = [] }
 
 impl Commits for Toy {
     fn size(s: Toy) -> u64 { s.parents.len() }
@@ -14,6 +14,7 @@ impl Commits for Toy {
     fn has_nothing(s: Toy, c: u64) -> bool { s.files[c] == 0 }
     fn rank(s: Toy, c: u64) -> u64 { s.ranks[c] }
     fn written(s: Toy, c: u64) -> u64 { s.dates[c].to_u64() }
+    fn said(s: Toy, c: u64) -> u8 { if s.said.len() > 0 { s.said[c] } else { COUNTS } }
 }
 
 /// Ranks are how many commits lie behind each other.
