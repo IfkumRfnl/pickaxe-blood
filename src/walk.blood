@@ -486,7 +486,8 @@ pub fn Walk.step<S: Commits>(mut w: Walk, s: S, o: WalkOptions) -> bool {
     let c = w.get()
     if c == NONE { return false }
     w.lowest = std.num.min(w.lowest, s.date(c.to_u64()))
-    if o.max_age != -1 && s.date(c.to_u64()) < o.max_age { return true }
+    // They come by their dates, so all that are left are older still.
+    if o.max_age != -1 && s.date(c.to_u64()) < o.max_age { w.heap.clear(); return false }
     w.process(s, c.to_u64())
     w.show(s, o, c)
     true
