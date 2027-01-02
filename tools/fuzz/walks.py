@@ -256,6 +256,10 @@ def question(rng, n, version=2098, ordered=False, odd=False):
         more += orders.sides(rng, ref)
         if "--ancestry-path" in more and rng.random() < 0.8 and not any(".." in r or r.startswith("^") or r == "--not" for r in revs):   # without that it is an error
             revs = revs + ["^" + ref()]
+    if FILTERS == 1 and rng.random() < 0.3:
+        # Under paths git looks for the parents to show at a certain moment, and with these it matters which one that is.
+        more = rng.choice([["--graph"], ["--graph"], ["--parents", "--topo-order"], ["--parents"]]) + ["--first-parent"] * (rng.random() < 0.7) + rng.choice([[], [], ["--full-history"], ["--date-order"], ["-n%d" % rng.randrange(1, 9)]])
+        limit = ["--"] + rng.choice(LIMITS)
     if rng.random() < FILTERS:
         more += orders.filters(rng)
     return Query([a if isinstance(a, bytes) else a.encode() for a in (["-S[^a]", "--pickaxe-regex"] if odd else ["-G."]) + ["--format=%h %ct"] + more + revs + limit], env=prints.config_variables(settings))
