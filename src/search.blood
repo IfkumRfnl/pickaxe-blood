@@ -1083,7 +1083,9 @@ priv fn Finder.doubt_big_ones(mut f: Finder, h: History, st: Store, found: [u32]
         h.expand(c.to_u64(), mut pairs)
         for i in 0..pairs.len() / 12 { for side in 1u64..3 {
             let file = nth(pairs, i * 3 + side)
-            if file == 0 || (file >> BLOB_BITS) == MODE_GITLINK || doubted.contains(c) || f.case.records.has(file, BINARY) { continue }
+            if file == 0 || (file >> BLOB_BITS) == MODE_GITLINK || doubted.contains(c) { continue }
+            // Nobody has made records where all hits were known before.
+            if (file & BLOB_MASK).to_u64() < f.case.records.flags.size() && f.case.records.has(file, BINARY) { continue }
             if r.size_of(st, h.blobs.id((file & BLOB_MASK).to_u64()))? > most { let _ = doubted.insert(c) }
             r.tidy()
         } }
@@ -1822,10 +1824,12 @@ priv fn label_commits(rules: RefRules, st: Store, refs: Refs, mut r: Reader, mut
     all = refs.all()?
     if refs.resolve("HEAD")? is .Some(oid) { all.push(Ref { name: "HEAD", oid, target: "" }) }
     let out: Vec<Label> = []
+    let usual = rules.is_usual()
     for i in 0..all.len() {
         let name = all[i].name
-        if !rules.take(name) { continue }
         let kind = kind_of_ref(name)
+        // There may be thousands, and mostly nobody has a wish.
+        if if usual { kind == .Other && !name.starts_with("refs/stash/") } else { !rules.take(name) } { continue }
         let what = st.kind(all[i].oid)?
         if what == 0 { what = r.kinds[r.load_oid(st, all[i].oid)?] }
         if what == KIND_COMMIT { out.push(Label { commit: named.add(all[i].oid, 0).0, ref: i.to_u32(), kind }) }

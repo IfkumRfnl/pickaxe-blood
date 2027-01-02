@@ -41,6 +41,9 @@ pub fn RefRules.refuse_odd(r: RefRules) fails { Handoff } {
     if r.include.any({ p => p.starts_with("/") }) || r.exclude.any({ p => p.starts_with("/") }) || r.settled.any({ p => p.starts_with("/") }) { fail Handoff { why: "a pattern for refs begins with a slash" } }
 }
 
+/// Whether nobody has said anything about them.
+pub fn RefRules.is_usual(r: RefRules) -> bool { !r.all && r.include.len() == 0 && r.exclude.len() == 0 && r.settled.len() == 0 }
+
 /// git's `ref_filter_match`.
 pub fn RefRules.take(r: RefRules, name: str) -> bool {
     if r.exclude.any({ p => fits_ref(p, name) }) { return false }
