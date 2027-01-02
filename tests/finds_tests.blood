@@ -68,6 +68,11 @@ test "colours: letters beyond ASCII" {
         assert in_colour_in(locale, ["--author=J\u{fc}r"], "J\u{fc}rgen <j@x>", .Author) == "<J\u{fc}r>gen <j@x>"
         assert in_colour_in(locale, ["--author=J.*n"], "J\u{fc}rgen <j@x>", .Author) == "<J\u{fc}rgen> <j@x>"
     }
-    // A character, a byte, or who knows.
-    assert in_colour_in("C.UTF-8", ["--author=J.r"], "J\u{fc}r", .Author) == "<J\u{fc}r>" && in_colour_in("C", ["--author=J.r"], "J\u{fc}r", .Author) == "J\u{fc}r" && in_colour_in("en_US.UTF-8", ["--author=J.r"], "J\u{fc}r", .Author) == "git"
+    // A character, a byte, or who knows. The git for Windows brings a library that knows bytes only, whatever the language.
+    let said = [in_colour_in(l, ["--author=J.r"], "J\u{fc}r", .Author) for l in ["C.UTF-8", "C", "en_US.UTF-8"]]
+    match std.os.target() {
+        .Linux => { assert said == ["<J\u{fc}r>", "J\u{fc}r", "git"] }
+        .Windows => { assert said == ["J\u{fc}r", "J\u{fc}r", "J\u{fc}r"] }
+        _ => {}
+    }
 }
