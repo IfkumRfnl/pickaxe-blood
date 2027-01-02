@@ -1,0 +1,115 @@
+/// Lines that moved. tools/fuzz/moved.py compares whole patches with git; these are the rules one by one.
+namespace pickaxe
+
+/// A letter for each line of these hunks that went or came: `.` for none, `m` for one that moved, `o` for the other colour, and the same in
+/// capitals where it is pale. The files are divided by a line with a `=`.
+priv fn marks_of(how: str, blanks: str, hunks: str, patience: u64) -> str {
+    let m = Moved { how: moving_from(how) ?? .No }
+    if !m.read_blanks(blanks) { return "refused" }
+    let patch = std.bytes.Bytes.new()
+    let files: Vec<Uncoloured> = []
+    for one in hunks.split("=\n") {
+        files.push(Uncoloured { from: patch.len(), blanks: USUAL_BLANKS, ends: (0, 0) })
+        patch.push_str("diff --git a/x b/x\n@@ -1 +1 @@\n")
+        patch.push_str(one)
+    }
+    let out = ""
+    for x in m.find(patch, files, patience) {
+        let letter: str = if x == 0 { "." } else if x == HAS_MOVED { "m" } else if x == HAS_MOVED | IS_OTHER { "o" } else if x == HAS_MOVED | IS_PALE { "M" } else { "O" }
+        out.push(letter)
+    }
+    out
+}
+
+const LONG_A: str = "first line with many letters"
+const LONG_B: str = "second line with many letters"
+
+/// Both ways of looking for a block have to say the same.
+priv fn marks(how: str, blanks: str, hunks: str) -> str {
+    let out = marks_of(how, blanks, hunks, 50)
+    if marks_of(how, blanks, hunks, 0) == out { out } else { "two answers" }
+}
+
+test "moved: a block needs twenty letters and digits, but not with plain" {
+    assert marks("zebra", "no", "-abcdefghijklmnopqrst\n x\n+abcdefghijklmnopqrst\n") == "mm"
+    assert marks("zebra", "no", "-abcdefghijklmnopqrs-\n x\n+abcdefghijklmnopqrs-\n") == ".."
+    assert marks("plain", "no", "-}\n x\n+}\n") == "mm"
+    // Several lines have them together, and letters beyond ASCII are none.
+    assert marks("zebra", "no", "-abcdefghij\n-}\n-0123456789\n x\n+abcdefghij\n+}\n+0123456789\n") == "mmmmmm"
+    assert marks("zebra", "no", "-abcdefghijklmnopqrs\u{e4}\n x\n+abcdefghijklmnopqrs\u{e4}\n") == ".."
+    // Behind a NUL nothing counts.
+    assert marks("zebra", "no", "-abc\0defghijklmnopqrstuvw\n x\n+abc\0defghijklmnopqrstuvw\n") == ".."
+}
+
+test "moved: blocks go on between files, and not beyond a line that stayed" {
+    assert marks("zebra", "no", "-$LONG_A\n-$LONG_B\n=\n+$LONG_A\n+$LONG_B\n") == "mmmm"
+    assert marks("zebra", "no", "-$LONG_A\n") == "" && marks("zebra", "no", "-$LONG_A\n+$LONG_B\n") == ".."
+    assert marks("zebra", "no", "-abcdefghij\n x\n-klmnopqrst\n=\n+abcdefghij\n+klmnopqrst\n") == "...."
+    // A missing line break at the end stands between them as well.
+    assert marks("zebra", "no", "-abcdefghij\n\\ No newline at end of file\n-klmnopqrst\n=\n+abcdefghij\n+klmnopqrst\n") == "...."
+}
+
+test "moved: blocks that touch take turns, unless they are not to be told apart" {
+    let turned: str = "-$LONG_A\n-$LONG_B\n x\n+$LONG_B\n+$LONG_A\n"
+    assert marks("zebra", "no", turned) == "momo" && marks("default", "no", turned) == "momo" && marks("blocks", "no", turned) == "mmmm"
+    // What went and what came do not touch each other, and a block that is too small comes in between.
+    assert marks("zebra", "no", "-$LONG_A\n-}\n-$LONG_B\n x\n+$LONG_B\n+}\n+$LONG_A\n") == "m.mm.m"
+}
+
+test "moved: a block that is too small is looked at again from its second line on" {
+    assert marks("zebra", "no", "-}\n-{\n-$LONG_A\n x\n+}\n+{\n+y\n+{\n+$LONG_A\n") == ".mm...mm"
+    assert marks("zebra", "no", "-a\n-b\n-$LONG_A\n x\n+a\n+b\n+c\n+b\n+$LONG_A\n") == ".mm...mm"
+}
+
+test "moved: what is inside of a block is pale" {
+    assert marks("dimmed-zebra", "no", "-$LONG_A\n-$LONG_B\n x\n+$LONG_A\n+$LONG_B\n") == "MMMM"
+    assert marks("dimmed_zebra", "no", "-$LONG_A\n-$LONG_B\n x\n+$LONG_B\n+$LONG_A\n") == "momo"
+    assert marks("dimmed-zebra", "no", "-$LONG_A\n-}\n-)\n-$LONG_B\n x\n+$LONG_B\n+$LONG_A\n+}\n+)\n") == "MMmomoOO"
+}
+
+test "moved: blanks that do not count" {
+    let wide: str = "-int  first_line = of_very_many;\n x\n+int first_line\t= of_very_many; \n"
+    assert marks("zebra", "no", wide) == ".." && marks("zebra", "ignore-space-at-eol", wide) == ".." && marks("zebra", "ignore-space-change", wide) == "mm" && marks("zebra", "ignore-all-space", wide) == "mm"
+    let end: str = "-$LONG_A\n x\n+$LONG_A \t\r\n"
+    assert marks("zebra", "no", end) == ".." && marks("zebra", "ignore-space-at-eol", end) == "mm"
+    // The one that passes over most counts, and `no` takes back what stands in front of it.
+    assert marks("zebra", "ignore-all-space,ignore-space-at-eol", wide) == "mm" && marks("zebra", "ignore-all-space, no ,ignore-space-at-eol", wide) == ".."
+    for v in ["", "x", "no,x", "x,no", "Ignore-all-space", "allow-indentation-change,ignore-all-space"] { assert marks("zebra", v, wide) == "refused" }
+    assert marks("zebra", "ignore-all-space,no,allow-indentation-change", wide) == ".."
+}
+
+test "moved: a block that is indented in another way, as a whole" {
+    let how: str = "allow-indentation-change"
+    assert marks("zebra", how, "-  $LONG_A\n-    $LONG_B\n x\n+$LONG_A\n+  $LONG_B\n") == "mmmm"
+    // A tab goes up to the next multiple of eight.
+    assert marks("zebra", how, "-  $LONG_A\n-  \t$LONG_B\n x\n+$LONG_A\n+      $LONG_B\n") == "mmmm"
+    // By different amounts these are two blocks.
+    assert marks("zebra", how, "-  $LONG_A\n-  $LONG_B\n x\n+$LONG_A\n+ $LONG_B\n") == "momo"
+    // An empty line goes with any block, however many blanks are in it.
+    assert marks("zebra", how, "-  $LONG_A\n-\n-  $LONG_B\n x\n+$LONG_A\n+      \n+$LONG_B\n") == "mmmmmm"
+    assert marks("zebra", how, "-\n-  $LONG_A\n x\n+     \n+$LONG_A\n") == "mmmm"
+    // Form feeds in front count for nothing.
+    assert marks("zebra", how, "-\u{c}$LONG_A\n x\n+$LONG_A\n") == "mm"
+}
+
+test "moved: many equal lines" {
+    let hunks = std.bytes.Bytes.new()
+    let (went, came) = ("", "")
+    for i in 0u64..400 { hunks.push_str(if i % 7 < 3 { "-}\n" } else { "-{\n" }); if i < 396 { went.push(".") } }
+    hunks.push_str("-$LONG_A\n x\n")
+    for i in 0u64..400 { hunks.push_str(if i % 5 < 3 { "+}\n" } else { "+{\n" }); if i < 398 { came.push(".") } }
+    hunks.push_str("+{\n+}\n+$LONG_A\n")
+    // Both end with three of one bracket, one of the other and the long line.
+    for how in ["no", "ignore-all-space", "allow-indentation-change"] { assert marks("zebra", how, lossy(hunks)) == "${went}mmmmm${came}mmmmm" }
+}
+
+test "moved: options and settings" {
+    let m = Moved {}
+    assert m.option("--color-moved") && m.how == .Zebra
+    assert m.option("--color-moved=plain") && m.how == .Plain && m.option("--color-moved") && m.how == .Plain
+    m.usual = .Blocks
+    assert m.option("--color-moved") && m.how == .Blocks && m.option("--no-color-moved") && m.how == .No && m.option("--color-moved") && m.how == .Blocks
+    assert m.option("--color-moved=") && m.how == .No && !m.option("--color-moved=Plain") && !m.option("--color-moved=7") && !m.option("--color-moved-ws") && !m.option("--colour-moved")
+    assert m.option("--color-moved-ws=allow-indentation-change") && m.shifts && m.option("--no-color-moved-ws") && !m.shifts
+    assert moving_from("YES") == .Some(.Zebra) && moving_from("Off") == .Some(.No) && moving_from("Zebra") is .None
+}
