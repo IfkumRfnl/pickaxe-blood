@@ -304,6 +304,9 @@ pub fn Question.listen(mut x: Question, q: Query, mut style: Style, place: Place
     x.sieve = .Some(move s)
 }
 
+/// Whether only git can tell which messages are asked for.
+pub fn Question.hears_git(x: Question) -> bool { if x.sieve is .Some(s) { s.is_foreign() } else { false } }
+
 /// Whether this is about a stretch of the history that has an end: something is excluded, or all before some day.
 pub fn Question.is_stretch(x: Question) -> bool { x.walk.max_age != -1 || x.tip_flags.any { f => (f & UNINTERESTING) != 0 } }
 
@@ -519,6 +522,7 @@ pub fn run_search(q: Query, move question: Question, style: Style, place: Place,
         }
     }
     let Question { refs, tip_ids, tip_flags, passed, names: called, limits, walk, scope, sieve, waypoints, direct, .. } = move question
+    if std.mem.replace(mut sieve, .None) is .Some(s) { s.told = std.mem.replace(mut known.told, Answers.new()); sieve = .Some(move s) }
     if walk.ties && (walk.labels || !limits.is_empty()) { fail Handoff { why: "merges are simplified without the index alone" } }
     let Loaded { index, history: h, records } = move loaded
     h.extend(st, tip_ids, place.config.flag("core.commitgraph", true)?, workers)?

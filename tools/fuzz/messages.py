@@ -35,7 +35,7 @@ MAPS = [b"Anna Bee <anna@example.com> <ann@example.com>", b"<robert@example.com>
 PERL = [b"\\bfix\\b", b"fix.*the", b"^fix", b"fix$", b"(fix|bug)(es)?\\b", b"\\d+", b"#\\d{2}", b"\\[x\\]", b"a\\.b", b"^(feat|fix)(\\(.+\\))?!?:", b"\\bbug\\(ui\\)", b"(?i)wip", b"(?i:fi)x", b"fi(?-i)X", b"\\w+\\s\\w+$", b"^\\S+$", b"[[:upper:]]{3}", b"[^\\x00-\\x7f]",
         b"M.ll", b"M..ll", b"M\\wll", b"^.$", b"^\\s*$", b"fix.*?the", b"fix++ ", b"fix(?=es)", b"(?<!F)IX", b"(f)ix.*\\1", b"\\Kfix", b"[a", b"(fix", b"*x", b"fix\\", b"\\p{Lu}IX", b"f{2,1}", b"fix\\r", b"fix.$", b"\\Afix\\z", b"fix\\Z", b"\\t", b"k.m", b"fix|", b"^author", b"(a|b)*c$", b"(\\w+\\s?)*;$", b"\\x66ix",
         b"(?:a|ab)(?:c|bcd)", b"\\$5", b"(?s)fix.", b"[\\w.-]+@", b"the\\b.+\\bfix", b"^.", b"^\\w", b"(a|b)*", b"(a|b)*$", b"(\\w+ ?)+$", b"(?:ab)+;"]
-PERL_PEOPLE = [b"^Ann\\b", b"@example\\.(com|org)>$", b"(?i)ANN", b"\\w+@example", b"^[^<]+<", b"bot\\[bot\\]", b"J.rgen", b"J\\wrgen", b"^Bob|Kim", b"\\d+", b"Anna?\\s", b"k\\.m|isa", b"(?=Ann)", b"^<", b">.", b"(Ann|Bob", b"^.", b"^[^ ]+ ?"]
+PERL_PEOPLE = [b"^((?!Ann).*)$", b"^(?!Ann|Bob)", b"Ann(?= Bee)", b"@example(?!\\.com)", b"(?<!\\w)ann@", b"(?<=<)[ab]", b"J(?!\\w)", b"(?<!b)ob", b"^Ann\\b", b"@example\\.(com|org)>$", b"(?i)ANN", b"\\w+@example", b"^[^<]+<", b"bot\\[bot\\]", b"J.rgen", b"J\\wrgen", b"^Bob|Kim", b"\\d+", b"Anna?\\s", b"k\\.m|isa", b"(?=Ann)", b"^<", b">.", b"(Ann|Bob", b"^.", b"^[^ ]+ ?"]
 # What people ask for and write: words and their forms, a few digits, something optional in front. In such patterns machine code of the
 # library has lost matches, and git with it.
 FORMS = [[b"added", b"add", b"adds"], [b"fixes", b"fix", b"fixed"], [b"closes", b"close", b"closed"], [b"tests", b"test", b"testing"], [b"config", b"conf"], [b"imports", b"import"], [b"docs", b"doc"], [b"Reverts", b"Revert"], [b"GH-", b"#"]]
@@ -56,6 +56,19 @@ def everyday_pattern(rng, forms=FORMS):
     then = rng.choice(KINDS) + rng.choice([b"*", b"*", b"+", b"+", b"*?", b"{2}", b"{2,}", b"{1,3}", b"{0,2}", b""])
     last = rng.choice([b"", rng.choice(KINDS) + rng.choice([b"", b"", b"+", b"*", b"{2}"]), rng.choice([b"0", b"s", b"e", b"d", b"t"]), b" " + rng.choice(KINDS)])
     return first + text + then + last
+
+
+def looking_around(rng, forms=FORMS):
+    """`fix(?=es)`, `(?<!\\w)fix(?!\\w)`, `^(?!Merge).*fix`, `^((?!fix).)*$` and their like, and a few that are for git."""
+    def text():
+        return rng.choice([lambda: rng.choice(rng.choice(forms)), lambda: rng.choice(PARTS).replace(b".", b"\\."), lambda: rng.choice([b"fix", b"the", b"bug", b"Fix", b"foo"])])()
+    def sought():
+        return rng.choice([text, text, lambda: rng.choice(KINDS), lambda: b"|".join(rng.sample(rng.choice(forms), 2)), lambda: text()[:2], lambda: text()[-2:], lambda: rng.choice([b" ", b"-", b"\\s", b"\\b", b"\\W", b"\\D", b"$", b"s", b"e"]), lambda: b".*" + text(), lambda: b" " + text()])()
+    ahead = lambda: rng.choice([b"(?=", b"(?=", b"(?!", b"(?!"]) + sought() + b")"
+    behind = lambda: rng.choice([b"(?<=", b"(?<!", b"(?<!"]) + rng.choice([text, lambda: rng.choice(KINDS), lambda: text()[:2], lambda: rng.choice([b" ", b"\\W", b"s", b"-"]), lambda: b"|".join(rng.sample(rng.choice(forms), 2))])() + b")"
+    core = rng.choice([text, text, lambda: everyday_pattern(rng, forms), lambda: rng.choice(KINDS) + rng.choice([b"", b"+"])])()
+    return rng.choice([lambda: core + ahead(), lambda: core + ahead(), lambda: behind() + core, lambda: behind() + core + ahead(), lambda: b"^(?!" + sought() + b").*" + core, lambda: b"^(?!" + sought() + b")", lambda: b"^((?!" + text() + b").)*$",
+                       lambda: b"^(?=.*" + text() + b")(?=.*" + text() + b")", lambda: b"^(?!.*" + text() + b").*" + core, lambda: core + ahead() + b"|" + text(), lambda: core + rng.choice([ahead, ahead, behind])() + rng.choice(KINDS) + rng.choice([b"", b"*"])])()
 
 
 def everyday_line(rng, forms=FORMS):
@@ -159,8 +172,8 @@ def pattern(rng, people, perl=False):
         some = [who, who.split(b" <")[0], who.rpartition(b"<")[2].rstrip(b">"), who[:4], b"^" + who[:3], b"example.com>$", b"@example", b"bot[bot]", b"[Bb]ob", b"^Ann.*org", b"Anna", b"Robert", b"Two Blanks", b"^$", b"", b"\\(Ann\\|Bob\\)", b"(Ann|Bob)", b"nobody at all", b"anna@example.com\nzz", b"Bob\nKim", b"[[:alpha:]]nna\\|\xc3\xbc", b">$", b"^<", b"ANN", b"kim", b"isa"]
     else:
         w = rng.choice(WORDS)
-        if perl and rng.random() < 0.5:
-            return everyday_pattern(rng)
+        if perl and rng.random() < 0.6:
+            return rng.choice([everyday_pattern, looking_around])(rng)
         if perl:
             return rng.choice(PERL + [b"\\b" + w + b"\\b", w + b"$", b"(?i)" + w, b"^" + w + b".*", w + b"\\s", w + b"|bug"])
         some = [w, w, w, w[:2], b"^" + w, w + b"$", b"^fix", b"fix.*the", b"fix\\|bug", b"fix|bug", b"fi\\+x", b"fi+x", b"\\bfix\\b", b"\\<fix", b"^$", b"", b"bug(ui)", b"a.b", b"a\\*b", b"[[:upper:]]IX", b"Ann Bee", b"^author", b"fix{1,2}", b"fix\\{1,2\\}", b"*x", b"\\(fix", b"(fix", b"[", b"x\ny", b"fix\nzz", b"the\nBob", b"\\d", b".", b"M.ll", b"M..ll", b"anna@example.com"]
@@ -169,7 +182,7 @@ def pattern(rng, people, perl=False):
 
 def everyday_question(rng, n):
     a = [rng.choice([b"-G.", b"-G.", b"-Sfoo", b"-Gfoo"]), rng.choice([b"-P", b"-P", b"-P", b"--perl-regexp"])]
-    a += [b"--grep=" + everyday_pattern(rng, build.everyday) for _ in range(rng.choice([1, 1, 1, 1, 2]))]
+    a += [b"--grep=" + rng.choice([everyday_pattern, looking_around])(rng, build.everyday) for _ in range(rng.choice([1, 1, 1, 1, 2]))]
     for chance, more in ((0.1, [b"-i"]), (0.1, [b"--invert-grep"]), (0.1, [b"--all-match"]), (0.3, [b"-n%d" % rng.choice([1, 2, 3, 9])]), (0.2, [b"--color=always"]), (0.1, [b"--reverse"])):
         if rng.random() < chance:
             a += more

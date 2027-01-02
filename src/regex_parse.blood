@@ -37,9 +37,9 @@ priv const RX_DUP_MAX: i64 = 0x7fff
 priv enum RxTok { Char, Alt, Star, Plus, Question, OpenBrace, CloseBrace, OpenGroup, CloseGroup, OpenBracket, Dot, Anchor, Word, NotWord, Space, NotSpace, BackRef, Backslash, End }
 
 @derive(Copy, Eq)
-priv enum RxKind { Set, Anchor, Cat, Alt, Star, Group, Open, Close, End }
+priv enum RxKind { Set, Anchor, Cat, Alt, Star, Group, Open, Close, Look, End }
 
-/// A tree node. `arg` is the set of a `Set`, the constraint of an `Anchor`, the number of a group.
+/// A tree node. `arg` is the set of a `Set`, the constraint of an `Anchor`, the number of a group. Only patterns of Perl have a `Look`.
 @derive(Copy)
 priv struct RxTree {
     kind: RxKind

@@ -27,6 +27,14 @@ test "front: a heavy commit holds everything up" {
     assert f.at == 1 && f.hits == 0
 }
 
+test "messages for git: the next question takes about as long as all before" {
+    // 24 commits in 2.4 ms, of which git took 2, and then the same with a start that takes 16 ms.
+    assert chunk_for_git(2_400_000, 2_000_000, 24) == 83 && chunk_for_git(16_400_000, 16_000_000, 24) == 572
+    // Most of it is to read the messages by then.
+    assert chunk_for_git(60_000_000, 30_000_000, 3_000) == 2_727
+    assert chunk_for_git(3_000_000_000, 2_900_000_000, 100_000) == 16_384 && chunk_for_git(1_000, 2_000, 0) == 0
+}
+
 test "stake: a rare text is worth next to nothing, a common one a part of what the index would cost" {
     let rare = Stake.of(Weight { some: 300_000, total: 640_000_000, tables: 15_000_000, commits: 80_000, gaps: 0, part: 1 }, 4_000_000)
     let common = Stake.of(Weight { some: 600_000_000, total: 640_000_000, tables: 15_000_000, commits: 80_000, gaps: 0, part: 93 }, 4_000_000)

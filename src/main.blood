@@ -272,13 +272,17 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
         watch.lap("packs")
         let question = Question.read(mut q, place, st, mut r)?
         question.listen(q, mut style, place, st, mut r)?
+        let unread: Option<Sieve> = if scribe != .Keeper && question.hears_git() { question.sieve.clone() } else { .None }
+        // An ordinary search begins with a question for git about the newest commits, and these do not.
+        if q.follows || q.lines.len() > 0 { if unread is .Some(s) { s.have_read(st)? } }
         // An index is of no use for the entries of a reflog, so nobody has to write one for them.
         if question.logs is .Some(_) || q.follows || q.lines.len() > 0 { store.scribe = .Itself }
         // To print for somebody who is gone must not end this process before it has said what is still to be done.
         if store.scribe == .Another && !store.home.is_empty() { sink.wary = true }
         let known = Known.new()
         if scribe == .Keeper { question = question.of_all(); q = Query.nothing()? }
-        if run_direct(false, q, question, style, place, st, names, from, mut store, mut r, mut sink, mut known, mut shows)? is .Some(code) { .Ok(code) } else {
+        let code: u8 = 0
+        if run_direct(false, q, question, style, place, st, names, from, mut store, mut r, mut sink, mut known, mut shows)? is .Some(x) { code = x } else {
             store.find()
             if vast && store.scribe == .Itself && !store.home.is_empty() && !store.is_there() {
                 match store.begin_writing() { .Some(f) => { locks.push_linear(move f); store.note_work(); noted = true }, .None => store.scribe = .Another }
@@ -286,8 +290,10 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
             if scribe == .Keeper { match store.begin_writing() { .Some(f) => locks.push_linear(move f), .None => fail Handoff { why: TAKEN } } }
             if !fresh_index { store.open(sizes) }
             let files = [store.maps[k].view_of() for k in 0..(if fresh_index { 0 } else { store.names.len() })]
-            .Ok(run_search(q, move question, style, place, st, names, from, store, files, mut r, mut sink, move known, mut shows)?)
+            code = run_search(q, move question, style, place, st, names, from, store, files, mut r, mut sink, move known, mut shows)?
         }
+        if unread is .Some(s) { s.have_read(st)? }
+        .Ok(code)
     } catch { e => .Err(e) }
     let over = match answer { .Ok(_) => true, .Err(e) => e.why == HALTED }
     if scribe == .Keeper && !store.dir.is_empty() && !(match answer { .Ok(_) => false, .Err(e) => e.why == INDEX_DAMAGED || e.why == TAKEN }) { store.has_written(sink.owes || answer is .Err(_)) }

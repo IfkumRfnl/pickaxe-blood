@@ -1,0 +1,202 @@
+/// What looks around in a pattern of Perl, as in `fix(?=\w)`, `(?<!-)fix` and `^(?!Merge).*fix`. For a filter only yes or no counts, and then
+/// what a pattern looks for ahead can go along beside the rest of it, character by character: the one has to come, whatever else does, and
+/// the other must not. That holds to the end of the line, where the rest may have been through long before.
+///
+/// Behind it only looks at its very beginning, where what it looks for can stand in front of the pattern.
+namespace pickaxe
+
+// `RxTree.arg` of a `Look`, and of the step that is made of it.
+priv const PERL_BEHIND: u32 = 1
+priv const PERL_NEVER: u32 = 2
+
+/// A place in the pattern, as steps: where it goes on, what has to come from here on as well, and what must not. `asks` is asked of both sides.
+struct PerlPlace { at: u32, asks: u32, must: Vec<u32>, never: Vec<u32> }
+
+priv fn perl_place(at: u32) -> PerlPlace { PerlPlace { at, asks: 0, must: [], never: [] } }
+
+/// Names a part of a place.
+fn PerlPlace.name(x: PerlPlace, part: u32) -> Vec<u32> {
+    let out: Vec<u32> = [x.at, x.asks, part, x.must.len().to_u32()]
+    for m in x.must { out.push(m) }
+    for n in x.never { out.push(n) }
+    out
+}
+
+priv fn PerlPlace.with(x: PerlPlace, at: u32, asks: u32) -> PerlPlace { PerlPlace { at, asks: x.asks | asks, must: x.must.clone(), never: x.never.clone() } }
+
+/// Whether no character is asked to be both, a part of a word and none.
+priv fn PerlPlace.is_possible(x: PerlPlace) -> bool { x.asks & (RX_PREV_WORD | RX_PREV_NOTWORD) != RX_PREV_WORD | RX_PREV_NOTWORD && x.asks & (RX_NEXT_WORD | RX_NEXT_NOTWORD) != RX_NEXT_WORD | RX_NEXT_NOTWORD }
+
+/// All that can come next, in the order in which it is tried: places where a character is taken, or the end. Nothing empty is repeated, so this
+/// comes to an end.
+fn PerlSteps.reach(b: PerlSteps, from: PerlPlace, mut ways: u64) -> Vec<PerlPlace> fails { RegexError } {
+    let out: Vec<PerlPlace> = []
+    let stack: Vec<PerlPlace> = [from.clone()]
+    while stack.try_pop() is .Some(x) {
+        if !x.is_possible() { continue }
+        ways += 1
+        if ways > PERL_MOST_WAYS { rx_refuse("a pattern that expands too much")? }
+        let s = b.steps[x.at.to_u64()]
+        match s.what {
+            .Fork => { stack.push(x.with(s.other, 0)); x.at = s.next; stack.push(move x) }
+            .Ask => stack.push(x.with(s.next, s.arg)),
+            .Look => {
+                if s.arg & PERL_NEVER != 0 { rx_insert(mut x.never, s.other) } else { rx_insert(mut x.must, s.other) }
+                x.at = s.next
+                stack.push(move x)
+            }
+            _ => { if !b.looks_on(x, mut stack) { out.push(move x) } }
+        }
+    }
+    out
+}
+
+/// Goes a step on with something that is looked for, as long as that takes no character. False when there is nothing like it.
+priv fn PerlSteps.looks_on(b: PerlSteps, x: PerlPlace, mut stack: Vec<PerlPlace>) -> bool {
+    if x.must.find_index({ m => b.steps[m.to_u64()].what != .Take }) is .Some(i) {
+        let s = b.steps[x.must[i].to_u64()]
+        let y = x.with(x.at, if s.what == .Ask { s.arg } else { 0 })
+        y.must.retain { m => m != x.must[i] }
+        // One of two ways is enough.
+        if s.what == .Fork { let z = y.clone(); rx_insert(mut z.must, s.other); stack.push(move z) }
+        if s.what != .End { rx_insert(mut y.must, s.next) }
+        stack.push(move y)
+        return true
+    }
+    let .Some(i) = x.never.find_index({ n => b.steps[n.to_u64()].what != .Take }) else { return false }
+    let s = b.steps[x.never[i].to_u64()]
+    // It has come after all.
+    if s.what == .End { return true }
+    let y = x.with(x.at, 0)
+    y.never.retain { n => n != x.never[i] }
+    if s.what == .Fork { rx_insert(mut y.never, s.other) }
+    // What is asked of a side may be otherwise: each bit for a part of a word is beside the one for none.
+    else { for k in 0..4u32 { if s.arg >> k & 1 == 1 { stack.push(y.with(y.at, 1 << (k ^ 1))) } } }
+    rx_insert(mut y.never, s.next)
+    stack.push(move y)
+    true
+}
+
+/// What a place comes to: the end of a match, or characters that are taken, and where it goes on behind them.
+struct PerlPart { end: bool, asks: u32, accepts: [u64; 4], next: PerlPlace }
+
+/// Each of them for characters that are all the same to what must not come.
+fn PerlSteps.parts(b: PerlSteps, x: PerlPlace) -> Vec<PerlPart> {
+    let s = b.steps[x.at.to_u64()]
+    let end = s.what == .End
+    let out: Vec<PerlPart> = []
+    if end && x.must.is_empty() {
+        // What must not come may still do so, unless the line is over.
+        out.push(PerlPart { end: true, asks: if x.never.is_empty() { x.asks } else { x.asks | RX_NEXT_ENDBUF }, accepts: [0; 4], next: perl_place(x.at) })
+        if x.never.is_empty() { return out }
+    }
+    let (accepts, next) = (if end { b.all } else { b.accepts[s.arg.to_u64()] }, perl_place(if end { x.at } else { s.next }))
+    for m in x.must {
+        let also = b.steps[m.to_u64()]
+        accepts = perl_both(accepts, b.accepts[also.arg.to_u64()], false)
+        rx_insert(mut next.must, also.next)
+    }
+    let first = out.len()
+    out.push(PerlPart { end: false, asks: x.asks, accepts, next: move next })
+    for n in x.never {
+        let other = b.steps[n.to_u64()]
+        for i in first..out.len() {
+            let part = PerlPart { end: false, asks: x.asks, accepts: perl_both(out[i].accepts, b.accepts[other.arg.to_u64()], false), next: out[i].next.clone() }
+            out[i].accepts = perl_both(out[i].accepts, b.accepts[other.arg.to_u64()], true)
+            rx_insert(mut part.next.never, other.next)
+            out.push(move part)
+        }
+    }
+    if x.must.len() + x.never.len() > 0 { out.retain { p => p.end || p.accepts != [0; 4] } }
+    out
+}
+
+/// The symbols that are in both sets, or in the first one alone.
+priv fn perl_both(a: [u64; 4], b: [u64; 4], alone: bool) -> [u64; 4] {
+    let out = a
+    for i in 0..4 { out[i] &= if alone { ~b[i] } else { b[i] } }
+    out
+}
+
+/// Lays out something that looks around, see `PerlSteps.lay`.
+fn PerlSteps.look(mut b: PerlSteps, p: RxParser, t: RxTree, next: u32, first: bool, depth: u64) -> u32 fails { RegexError } {
+    let end = b.add(.End, 0, RX_NONE, RX_NONE)
+    if b.how == .Tries || t.arg & PERL_BEHIND == 0 {
+        // Without machine code PCRE2 10.30 may go back into what it has found ahead, if there is more than one way to it.
+        let again = b.how == .Tries && t.arg == 0 && rx_postorder(p.tree, t.left).any({ id => p.tree[id.to_u64()].kind == .Star || p.tree[id.to_u64()].kind == .Alt })
+        let body = b.lay(p, t.left, if again { next } else { end }, false, depth + 1)?
+        return b.add(if b.how == .Tries { .Fork } else { .Look }, t.arg, next, body)
+    }
+    if !first { rx_refuse("a look behind in the middle of a pattern")? }
+    if t.arg & PERL_NEVER == 0 { return b.lay(p, t.left, next, false, depth + 1)? }
+    b.how = .Back
+    let body = b.lay(p, t.left, end, false, depth + 1)?
+    b.how = .Usual
+    let out = b.without_behind(end, [body], next, depth + 1)?
+    if out == RX_NONE { rx_refuse("something that is always there")? }
+    out
+}
+
+/// Lays out in front of `next` all that is not one of `never`, which are read from their ends. It may begin where the line does. `RX_NONE` when
+/// there is nothing left.
+priv fn PerlSteps.without_behind(mut b: PerlSteps, end: u32, never: Vec<u32>, next: u32, depth: u64) -> u32 fails { RegexError } {
+    if depth > 1500 || b.steps.len() > PERL_MOST_NODES { rx_refuse("a pattern that expands too much")? }
+    let out = RX_NONE
+    let ways: u64 = 0
+    for x in b.reach(PerlPlace { at: end, asks: 0, must: [], never: never.clone() }, mut ways)? { for part in b.parts(x) {
+        let one: u32 = 0
+        if part.end { one = b.add(.Ask, RX_PREV_BEGBUF, next, RX_NONE) }
+        else {
+            b.accepts.push(part.accepts)
+            one = b.add(.Take, (b.accepts.len() - 1).to_u32(), next, RX_NONE)
+            if !part.next.never.is_empty() { one = b.without_behind(end, part.next.never, one, depth + 1)? }
+            // All of one of them has been read.
+            if one == RX_NONE { continue }
+        }
+        out = if out == RX_NONE { one } else { b.add(.Fork, 0, out, one) }
+    } }
+    out
+}
+
+/// The length of what this matches, if that is always the same. Older versions of the library look back only for that.
+priv fn perl_length(tree: Vec<RxTree>, id: u32, depth: u64) -> Option<u64> {
+    if id == RX_NONE { return .Some(0) }
+    if depth > 100 { return .None }
+    let t = tree[id.to_u64()]
+    match t.kind {
+        .Set => .Some(1),
+        .Anchor => .Some(0),
+        .Group => perl_length(tree, t.left, depth + 1),
+        .Cat | .Alt => {
+            let (.Some(a), .Some(b)) = (perl_length(tree, t.left, depth + 1), perl_length(tree, t.right, depth + 1)) else { return .None }
+            if t.kind == .Cat { .Some(a + b) } else if a == b { .Some(a) } else { .None }
+        }
+        _ => .None,
+    }
+}
+
+/// `=`, `!`, `<=` or `<!` behind a `(?`.
+fn PerlParser.looks(mut x: PerlParser) -> Option<u32> {
+    let behind = x.ahead(1) == '<'
+    let c = x.ahead(if behind { 2 } else { 1 })
+    if x.ahead(0) != '?' || c != '=' && c != '!' { return .None }
+    x.p.at += if behind { 3 } else { 2 }
+    .Some((if behind { PERL_BEHIND } else { 0 }) | (if c == '!' { PERL_NEVER } else { 0 }))
+}
+
+/// Something that looks around; `body` is what it looks for.
+fn PerlParser.look(mut x: PerlParser, kind: u32, body: u32) -> u32 fails { RegexError } {
+    if body == RX_NONE { rx_refuse("a look for nothing")? }
+    // That an end of the line must not come is a question of its own.
+    if kind & PERL_NEVER != 0 { for id in rx_postorder(x.p.tree, body) { let t = x.p.tree[id.to_u64()]; if t.kind == .Anchor && (t.arg & ~RX_ANY_WORD != 0 || kind & PERL_BEHIND != 0) { rx_refuse("an end of the line that must not be there")? } } }
+    if kind & PERL_BEHIND != 0 {
+        let one = body
+        while x.p.tree[one.to_u64()].kind == .Alt && x.p.tree[one.to_u64()].left != RX_NONE {
+            let other = x.p.tree[one.to_u64()].right
+            if other == RX_NONE || perl_length(x.p.tree, other, 0) is .None { rx_refuse("a look behind for something of no certain length")? }
+            one = x.p.tree[one.to_u64()].left
+        }
+        if perl_length(x.p.tree, one, 0) is .None { rx_refuse("a look behind for something of no certain length")? }
+    }
+    rx_node(mut x.p, .Look, body, RX_NONE, kind)?
+}

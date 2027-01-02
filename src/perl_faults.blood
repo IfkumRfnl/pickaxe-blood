@@ -127,6 +127,8 @@ struct PerlCourse {
     choice: bool = false
     repeats: bool = false
     optional: bool = false
+    /// There was something that looks around, and no `|` after it in the same group.
+    looked: bool = false
     /// How many single characters repeat without a limit, a few times, or up to a few times.
     runs: u32 = 0
     counts: u32 = 0
@@ -140,11 +142,19 @@ fn PerlCourse.choose(mut c: PerlCourse, before: PerlCourse) {
     if c.counts > before.counts { c.risks |= FAULT_COUNT }
     if c.nones > before.nones { c.risks |= FAULT_NONE }
     c.choice = true
+    c.looked = before.looked
+}
+
+/// Behind something that looks around. The library looks for no first characters in it, and from there on it does not remember where a repetition
+/// has failed, up to the next alternative.
+fn PerlCourse.look(mut c: PerlCourse, before: PerlCourse) {
+    c = before
+    c.looked = true
 }
 
 /// A single character that is there `low` to `high` times.
 fn PerlCourse.repeat(mut c: PerlCourse, low: i64, high: i64) {
-    if high == -1 {
+    if high == -1 && !c.looked {
         if c.choice { c.risks |= FAULT_CHOICE }
         if c.choice || c.repeats { c.risks |= FAULT_RANGE }
         c.runs += 1
