@@ -286,7 +286,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
         else if a == "--cherry" { choosing = false; marks = true; q.walk.right_only = true; q.walk.max_parents = 1 }
         else if a == "--ignore-missing" { q.ignores_missing = true; now.lenient = true }
         else if a == "--end-of-options" { names_only = true }
-        else if a == "--default" { i += 1; if i >= args.len() || args[i].is_empty() { fail Handoff { why: "--default needs a value" } }; q.fallback = args[i].clone() }
+        else if a == "--default" { i += 1; if i >= args.len() || args[i].is_empty() || args[i].starts_with("-") { fail Handoff { why: "--default needs a value" } }; q.fallback = args[i].clone() }
         else if a == "--reverse" { q.reverse = !q.reverse }
         else if q.order_option(a, mut style)? {}
         else if a == "--no-merges" { q.walk.max_parents = 1 }
@@ -449,18 +449,10 @@ priv fn Query.refuse_beside_logs(q: Query, style: Style) fails { Handoff } {
     if !why.is_empty() { fail Handoff { why: "-g together with $why" } }
 }
 
-/// After `--no-walk` a word that excludes something makes git go along the history all the same. `first`: where the commits of the word number `n` begin.
-pub fn Query.mind_excluded(mut q: Query, x: Named, n: u64, first: u64) {
-    let .Some(from) = q.still_from else { return }
-    if n < from { return }
-    for i in first..x.flags.len() {
-        // It may be one that was excluded before.
-        for k in 0..=i { if (x.flags[k] & UNINTERESTING) != 0 && (k == i || same_oid(x.ids, k * 20, x.ids, i * 20)) { q.still_from = .None; return } }
-    }
-}
-
 /// What does not go together with `--no-walk`, or only git knows what comes of it.
 pub fn Query.refuse_still(q: Query, o: WalkOptions, x: Named) fails { Handoff } {
+    // A word that excludes something makes git go along the history after all, unless there is another `--no-walk` behind it, or the same commit
+    // was excluded by the name of a tag.
     let why = if x.sides.len() > 0 || x.bars || x.flags.any({ f => (f & UNINTERESTING) != 0 }) { "something is excluded" }
         else if q.cherry || o.left_only || o.right_only { "an option about sides" }
         else if o.draws || o.kin || o.edge || o.children || o.onward || o.ties || o.labels { "what hangs on the commits of a walk" }

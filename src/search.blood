@@ -390,7 +390,6 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
                 // A tag that is an object of its own is no commit, and git walks no reflog for it.
                 if q.logs && (named.bars || named.flags.any({ f => (f & UNINTERESTING) != 0 })) { fail Handoff { why: "-g together with something excluded" } }
                 if q.logs && named.flags.len() > first { let one = refs.log_name(place.config, text, place.now)?; if named.flags[named.flags.len() - 1] == 0 && n >= q.logs_from { logs.push(move one) } }
-                q.mind_excluded(named, n, first)
                 continue
             }
             // Without `--`, everything from the first word that is no revision on is a path.
@@ -406,7 +405,6 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
         if a.kind == .Logs {
             if q.logs { fail Handoff { why: "-g together with --reflog" } }
             r.ends_of_logs(st, refs, a.now.alone, flags, mut named)?
-            q.mind_excluded(named, n, first)
             continue
         }
         given = true
@@ -448,7 +446,6 @@ priv fn Question.read_with(mut q: Query, place: Place, st: Store, graph: [GraphL
                 named.add(ref.oid, flags)
             }
         }
-        q.mind_excluded(named, n, first)
     }
     if !given && named.flags.len() == 0 {
         if q.fallback == "HEAD" {
