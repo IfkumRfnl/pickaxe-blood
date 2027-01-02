@@ -1,5 +1,6 @@
-/// Mistakes that the library for patterns of Perl makes when it translates a pattern to machine code: it passes over a match that is there,
-/// and git with it, so the answer to give is the wrong one. PCRE2 10.35 to 10.42 do so, which are in many a system, and 10.45 to 10.48.
+/// Mistakes that the library for patterns of Perl makes when it translates a pattern to machine code, or looks for where a match may begin: it
+/// passes over one that is there, and git with it, so the answer to give is the wrong one. PCRE2 10.35 to 10.42 do so, which are in many a
+/// system, and 10.45 to 10.48, and for what looks ahead all up to 10.44.
 ///
 /// Nobody can see which version git has. So it is asked to find a few lines with patterns that these mistakes hit, all at once, and what it
 /// said is noted beside what is known about git. Of a pattern that such a mistake may hit only a `.No` counts then: git is asked about the rest.
@@ -13,12 +14,14 @@ pub const FAULT_RANGE: u32 = 2
 pub const FAULT_COUNT: u32 = 4
 /// `x?yz[a-c]{0,2}` is not found in "yz".
 pub const FAULT_NONE: u32 = 8
+/// `(?=j)[i-k]?j` is not found in "j": it takes the first character that has to come for the one in front of the last.
+pub const FAULT_AHEAD: u32 = 16
 /// What is not known for certain may have all of them.
-pub const ALL_FAULTS: u32 = 15
+pub const ALL_FAULTS: u32 = 31
 
 /// A pattern, a line in which it is found, and the mistake that gets in its way. No other pattern here is found in that line. Without the
 /// first one in the answer nothing of it counts.
-pub const PERL_PROBES: [(u32, str, str); 9] = [
+pub const PERL_PROBES: [(u32, str, str); 10] = [
     (0, "con.rol", "control"),
     (FAULT_CHOICE, "(added|add).*[a-z]+", "added"),
     (FAULT_CHOICE, "(?:fixes|fix)\\w*s", "fixes"),
@@ -28,6 +31,7 @@ pub const PERL_PROBES: [(u32, str, str); 9] = [
     (FAULT_COUNT, "(GH-|#)\\d{2}", "close #12"),
     (FAULT_NONE, "x?yz[a-c]{0,2}", "yz"),
     (FAULT_NONE, "(ui|u)q[a-z]{0,3}", "uq"),
+    (FAULT_AHEAD, "(?=j)[i-k]?j", "j"),
 ]
 
 const PERL_LINES: str = "git-perl-lines"
@@ -129,6 +133,8 @@ struct PerlCourse {
     optional: bool = false
     /// There was something that looks around, and no `|` after it in the same group.
     looked: bool = false
+    /// Something stands in front of this place that is no `\b` and does not look around.
+    begun: bool = false
     /// How many single characters repeat without a limit, a few times, or up to a few times.
     runs: u32 = 0
     counts: u32 = 0
@@ -143,13 +149,17 @@ fn PerlCourse.choose(mut c: PerlCourse, before: PerlCourse) {
     if c.nones > before.nones { c.risks |= FAULT_NONE }
     c.choice = true
     c.looked = before.looked
+    c.begun = before.begun
 }
 
-/// Behind something that looks around. The library looks for no first characters in it, and from there on it does not remember where a repetition
+/// Behind something that looks around, `ahead` for what has to come. The library looks for no first characters in it, and from there on it does not remember where a repetition
 /// has failed, up to the next alternative.
-fn PerlCourse.look(mut c: PerlCourse, before: PerlCourse) {
+fn PerlCourse.look(mut c: PerlCourse, before: PerlCourse, ahead: bool) {
     c = before
     c.looked = true
+    if !ahead { return }
+    if !c.begun { c.risks |= FAULT_AHEAD }
+    c.begun = true
 }
 
 /// A single character that is there `low` to `high` times.

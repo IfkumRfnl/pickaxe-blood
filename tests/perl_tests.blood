@@ -132,7 +132,7 @@ test "perl: a line that is too much for the library" {
 /// Which mistakes of the library may hide a match of this pattern.
 priv fn perl_risks(pattern: str) -> u32 fails { RegexError } {
     let risks: u32 = 0
-    for fault in [FAULT_CHOICE, FAULT_RANGE, FAULT_COUNT, FAULT_NONE] { let p = PerlPattern.new(std.bytes.of_str(pattern), false, WHO_KNOWS, 1 << 14)?; p.faults = fault; if p.may_be_lost() { risks |= fault } }
+    for fault in [FAULT_CHOICE, FAULT_RANGE, FAULT_COUNT, FAULT_NONE, FAULT_AHEAD] { let p = PerlPattern.new(std.bytes.of_str(pattern), false, WHO_KNOWS, 1 << 14)?; p.faults = fault; if p.may_be_lost() { risks |= fault } }
     risks
 }
 
@@ -151,6 +151,9 @@ test "perl: patterns that lose a match in the machine code of some versions" {
     assert perl_risks("a?b.{2}")? == FAULT_COUNT && perl_risks("a\\d{2}|b")? == FAULT_COUNT && perl_risks("(?:x|y)[a-z]{0,2}")? == FAULT_NONE && perl_risks("a[bc]{0,2}|d")? == FAULT_NONE
     // Something that looks around hides what comes behind it, up to the next alternative, but not what is in front of it.
     assert perl_risks("(ab|a).*(?=x)")? == FAULT_CHOICE | FAULT_RANGE && perl_risks("a(?=b)|c.*")? == FAULT_CHOICE | FAULT_RANGE && perl_risks("(a|b)(?=x).*")? == 0 && perl_risks("(a|b)(?!x)c{2}")? == FAULT_COUNT
+    // And what has to come at the very beginning is taken for the first character of a match.
+    for p in ["(?=b)", "\\b(?=b)b", "(?<!a)(?!b)(?=c).", "a|(?=b)[bc]", "((?=b).)c", "(?i)(?=.*b)"] { assert perl_risks(p)? == FAULT_AHEAD }
+    for p in ["^(?=b).", "a(?=b)", "(?!b).", "(?<=a)b", "\\d(?=b)", "(a)(?=b)"] { assert perl_risks(p)? == 0 }
     // And most patterns run no risk.
     for p in ["^(?!Merge|Revert).*fix", "fix(?=a|b)", "a(?=b?c+).+", "fix", "\\bfix(es|ed)?\\b", "fix.*crash", "^(feat|fix)!?: x", "#\\d+", "#\\d{4}", "^\\S+$", "(a|b)x{1}", "\\w{2}"] { assert perl_risks(p)? == 0 }
 }
@@ -159,9 +162,9 @@ test "perl: what git's answer to the probes says" {
     let all = ""
     for i in 0..PERL_PROBES.len() { all.push("${i + 1}:${PERL_PROBES[i].2}\n") }
     assert perl_probe_faults(std.bytes.of_str(all)) == .Some(0)
-    assert perl_probe_faults(b"1:control\n4:release 2.00\n5:abc xabak\n6:helper\n7:close #12\n8:yz\n9:uq\n") == .Some(FAULT_CHOICE)
+    assert perl_probe_faults(b"1:control\n4:release 2.00\n5:abc xabak\n6:helper\n7:close #12\n8:yz\n9:uq\n10:j\n") == .Some(FAULT_CHOICE)
     // One of two is enough.
-    assert perl_probe_faults(b"1:control\n2:added\n3:fixes\n4:release 2.00\n5:abc xabak\n7:close #12\n8:yz\n9:uq\n") == .Some(FAULT_COUNT)
+    assert perl_probe_faults(b"1:control\n2:added\n3:fixes\n4:release 2.00\n5:abc xabak\n7:close #12\n8:yz\n9:uq\n10:j\n") == .Some(FAULT_COUNT)
     for odd in ["", "2:added\n", "1:added\n", "1:control\n20:x\n", "control\n", "1:control\nwarning: x\n"] { assert perl_probe_faults(std.bytes.of_str(odd)) is .None }
 }
 

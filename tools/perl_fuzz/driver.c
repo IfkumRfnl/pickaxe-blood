@@ -274,11 +274,27 @@ static Part *look(int behind)
 	return p;
 }
 
+/* A text out of this part, or the beginning or the end of one: what is looked for is often there as well, and then it is easily mixed up. */
+static const char *echo(const Part *p)
+{
+	static const char letters[][2] = { "a", "b", "c", "d", "e", "f", "h", "i", "l", "m", "n", "o", "p", "r", "s", "t", "u", "v", "x", "#", "1", "2" };
+	const char *s = NULL, *from;
+	size_t i;
+	while (p->kids) p = p->kid[rnd(p->kids)];
+	if (p->kind == TEXT) s = p->text; else if (p->kind == KIND) s = p->chars;
+	if (!s || !*s) return NULL;
+	if (p->kind == TEXT && !rnd(3)) return s;
+	if (p->kind == TEXT && rnd(2)) return s + rnd(strlen(s));
+	from = s + rnd(strlen(s));
+	for (i = 0; i < sizeof(letters) / sizeof(*letters); i++) if (letters[i][0] == *from) return letters[i];
+	return NULL;
+}
+
 static void insert(Part *p, int at, Part *one) { if (p->kids < 8) { memmove(p->kid + at + 1, p->kid + at, (p->kids - at) * sizeof(one)); p->kid[at] = one; p->kids++; } }
 
 static Part *look_around(Part *p)
 {
-	int sort = rnd(8);
+	int sort = rnd(8), i;
 	if (sort < 4) insert(p, p->kids, look(0));
 	if (sort > 2 && sort < 6) insert(p, 0, look(rnd(4) != 0));
 	if (sort > 5) insert(p, rnd(p->kids + 1), look(!rnd(4)));
@@ -287,6 +303,10 @@ static Part *look_around(Part *p)
 		g->kid[g->kids++] = q; q->kid[q->kids++] = look(0); q->kid[q->kids++] = kind(0, 1);
 		repeat(g, 1, 6);
 		insert(p, rnd(p->kids + 1), g);
+	}
+	for (i = 0; i < p->kids; i++) if (p->kid[i]->kind == LOOK && rnd(2)) {
+		const char *s = echo(p->kid[rnd(p->kids)]);
+		if (s && !((unsigned char)*s & 0x80)) { p->kid[i]->kids = 1; p->kid[i]->kid[0] = part(TEXT, s); }
 	}
 	return p;
 }

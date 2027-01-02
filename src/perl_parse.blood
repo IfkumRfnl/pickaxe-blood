@@ -114,6 +114,8 @@ priv fn PerlParser.item(mut x: PerlParser, nest: u64) -> u32 fails { RegexError 
     let tree = RX_NONE
     // git says what it thinks of a repeated anchor.
     let repeats = true
+    // It may say nothing about where a match begins.
+    let begins = true
     let before = x.course
     if c == '(' {
         x.p.at += 1
@@ -129,7 +131,7 @@ priv fn PerlParser.item(mut x: PerlParser, nest: u64) -> u32 fails { RegexError 
         x.p.at += 1
         x.fold = fold
         x.dots = dots
-        if look is .Some(kind) { x.inside = false; repeats = false; x.course.look(before); tree = x.look(kind, body)? }
+        if look is .Some(kind) { x.inside = false; repeats = false; begins = false; x.course.look(before, kind == 0); tree = x.look(kind, body)? }
         else { tree = rx_node(mut x.p, .Group, body, RX_NONE, 0)? }
     } else if c == '[' { x.p.at += 1; tree = x.bracket()? }
     else if c == '.' { x.p.at += 1; tree = x.dot()? }
@@ -140,11 +142,12 @@ priv fn PerlParser.item(mut x: PerlParser, nest: u64) -> u32 fails { RegexError 
         tree = rx_node(mut x.p, .Anchor, RX_NONE, RX_NONE, if c == '^' { RX_PREV_NEWLINE } else { RX_NEXT_NEWLINE })?
     }
     else if c == '*' || c == '+' || c == '?' { rx_refuse("a repetition of nothing")? }
-    else if c == '\\' { tree = x.escape(mut repeats)? }
+    else if c == '\\' { begins = x.ahead(1) != 'b' && x.ahead(1) != 'B'; tree = x.escape(mut repeats)? }
     else {
         if c == '{' && x.may_repeat() { rx_refuse("a repetition of nothing")? }
         tree = x.character()?
     }
+    if begins { x.course.begun = true }
     x.times(tree, repeats, before)?
 }
 

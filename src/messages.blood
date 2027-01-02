@@ -392,6 +392,7 @@ pub fn a_few(sizes: Sizes) -> u64 { std.num.min(A_FEW, sizes.messages) }
 /// Hears these commits, whose ids are in `ids`: with the crew, if somebody helps in it, else on so many cores, or alone.
 pub fn Ear.hear(mut e: Ear, st: Store, list: [u32], ids: [u8], cores: u64, crew: Option<view Crew>, helpers: u64) needs { std.sys.Fs, std.tasks.Tasks } {
     let n = list.len()
+    if n == 0 { return }
     let before = e.reader.work
     let out: Vec<u8> = []
     if crew is .Some(c) { if helpers > 0 && n >= st.sizes.messages / 4 { out = e.hear_with(st, c, ids, helpers) } }
