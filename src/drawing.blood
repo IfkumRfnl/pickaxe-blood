@@ -625,6 +625,8 @@ pub fn Query.settle_order(mut q: Query) fails { Handoff } {
     }
     if !q.walk.kin { return }
     q.walk.hears = !q.wish.is_empty()
+    // Where a merge of that chain is filtered out, git stays in its column, and here the next commit would move to the right.
+    if d.on && q.walk.first_parent && (q.walk.left_only || q.walk.right_only) && q.walk.hears { fail Handoff { why: "a graph of first parents on one side, with a filter" } }
     if !q.git_does.is_empty() { fail Handoff { why: "git has to print a part of a graph, or parents" } }
     if q.full_diff { fail Handoff { why: "--full-diff with other parents" } }
     // The files that may have been copied are those of the parent that it has here, and the look knows those of the one it was made from.
