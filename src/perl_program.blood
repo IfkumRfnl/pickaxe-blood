@@ -89,7 +89,7 @@ priv fn perl_program(x: PerlParser, root: u32, whole_fold: bool, tries: bool) ->
     let chars: Vec<u32> = []
     for s in x.p.sets { for cp in s.chars { rx_insert(mut chars, cp) } }
     if chars.len() > 100 { rx_refuse("many different non-ASCII characters")? }
-    if x.reading == .Letters && x.p.uses != 0 { for cp in chars { if perl_kind(cp) >= PERL_MARK { rx_refuse("a character whose class is uncertain")? } } }
+    if x.reading == .Letters && x.p.uses != 0 { for cp in chars { if perl_kind(cp) >= PERL_MARK || x.p.uses & PERL_ASKS_MORE != 0 { rx_refuse("a character whose class is uncertain")? } } }
     let accepts = [perl_accepts(s, chars, x.reading) for s in x.p.sets]
     let b = PerlSteps { steps: [], kept: [], how: if tries { .Tries } else { .Usual }, accepts: accepts.clone(), all: perl_any(chars, x.reading) }
     let begin = b.lay(x.p, root, RX_NONE, true, 0)?

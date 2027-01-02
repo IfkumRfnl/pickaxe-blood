@@ -56,7 +56,7 @@ test "perl: flags count up to the end of their group" {
 
 test "perl: what is for git" {
     for p in ["a(?<=b)", "(a(?<!b))+", "(?=(?=a))", "(?<=a+)b", "(?<=a(b|cd))e", "(?<=a?)b", "(?<!\\bx)a", "(?!a$)b", "(?!^a)", "(?=)", "(?!)", "(?=a)*", "(?!a)?", "(?=a)b++", "(?<n>a)(?=b)", "(a)\\1", "\\Ka", "(?<n>a)", "(*FAIL)", "\\p{L}", "\\R", "(?x) a", "(?>a)", "a*+a", "(ab)++", "a\\", "(a", "a)", "[a", "*a", "a**", "a{2}{3}", "^*", "\\b+"] { assert perl_refused(p) }
-    for p in ["\\1", "\\08", "\\i", "\\xe9", "\\x{41}", "[a-\\d]", "[\\d-a]", "[b-a]", "[[.a.]]", "[[:foo:]]", "[[:graph:]]", "[\\W[:digit:]]", "[[:alpha:][:digit:]]", "[:digit:]", "[::]", "[.a.]", "a{,3}", "a{3,1}", "{2}", "(a*)*", "(\\b)*", "(|a)+", "a\\E"] { assert perl_refused(p) }
+    for p in ["\\1", "\\08", "\\i", "\\xe9", "\\x{41}", "[a-\\d]", "[\\d-a]", "[b-a]", "[[.a.]]", "[[:foo:]]", "[[:graph:]]", "[\\W[:digit:]]", "[[:alpha:][:digit:]]", "[:digit:]", "[::]", "[.a.]", "\u{2003}|[[:blank:]]", "\u{d6}[[:upper:]]", "a{,3}", "a{3,1}", "{2}", "(a*)*", "(\\b)*", "(|a)+", "a\\E"] { assert perl_refused(p) }
     // Nothing that comes next begins with what is kept.
     assert perl_yes(b"\\d++ \\w++$", b"12 ab") && perl_no(b"[^b]++b$", b"aaab ")
 }
@@ -178,8 +178,8 @@ test "perl: a match is safe when the library comes to it without going anywhere 
     assert perl_safe(b"(GH-|#)\\d{2}", b"see GH-12", FAULT_COUNT)? && !perl_safe(b"(GH-|#)\\d{2}", b"see #12", FAULT_COUNT)? && perl_safe(b"x?yz[a-c]{0,2}", b"xyzab", FAULT_NONE)? && !perl_safe(b"x?yz[a-c]{0,2}", b"yz", FAULT_NONE)?
     // So far behind its beginning no characters of a match are collected.
     assert perl_safe(b"abcdefghijklm(n|o)p{2}", b"abcdefghijklmopp", FAULT_COUNT)? && !perl_safe(b"abcdefghijk(n|o)p{2}", b"abcdefghijkopp", FAULT_COUNT)?
-    // What digits in front of it have been passed over.
-    assert perl_safe(b"(\\d+;7*)|9", b"9", FAULT_SKIP)? && perl_safe(b"(\\d+;7*)|9", b"8;", FAULT_SKIP)? && perl_safe(b"(\\d+;7*)|[a9]", b"88 a", FAULT_SKIP)? && !perl_safe(b"(\\d+;7*)|9", b"89", FAULT_SKIP)?
+    // Nothing is where places to begin are skipped, whatever else the library does wrong.
+    assert !perl_safe(b"(\\d+;7*)|9", b"9", FAULT_SKIP)? && !perl_safe(b"(added|add).*[a-z]+", b"added it", FAULT_CHOICE | FAULT_SKIP)?
     // Beyond ASCII in every way to read it, and never beside something that looks around.
     assert perl_safe(b"(fixes|fix).*\\w$", "it fixes \u{f6} x", FAULT_CHOICE)? && !perl_safe(b"(fixes|fix).*(?=x)", b"fixes x", FAULT_CHOICE)?
 }
