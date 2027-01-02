@@ -417,6 +417,8 @@ pub fn Query.settle_marks(mut q: Query, mut style: Style, config: Config, sizes:
         .Ok(f) => { style.finds = .Some(move f) },
         .Err(e) => {
             if !q.git_does.is_empty() { return }
+            // Of hits that git prints nobody here knows which was the last.
+            if q.shape.more.says { fail Handoff { why: "--exit-code together with an option that may drop hits" } }
             q.git_does = e.why.clone()
             q.weigh_drops()
             if q.logs { q.refuse_beside_logs(style)? }

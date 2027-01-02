@@ -1,0 +1,108 @@
+/// What a pattern of Perl can be written with besides: names of groups, comments, quoted text, blanks under `(?x)`, numbers of characters, and
+/// kinds of them that have no bracket. Only what every version of the library reads in the same way.
+namespace pickaxe
+
+/// Passes over what says nothing: a comment, a `\E`, and blanks under `(?x)`. Whether there is something else before the next `|` or `)`.
+fn PerlParser.goes_on(mut x: PerlParser) -> bool fails { RegexError } {
+    let from = x.p.at
+    while x.p.at < x.p.text.len() {
+        let c = x.ahead(0)
+        let ends = c == '\\' && x.ahead(1) == 'E'
+        if x.quoted && !ends { return true }
+        if ends { x.quoted = false; x.p.at += 2 }
+        else if c == '\\' && x.ahead(1) == 'Q' { x.quoted = true; x.p.at += 2 }
+        else if c == '(' && x.ahead(1) == '?' && x.ahead(2) == '#' {
+            x.p.at = std.bytes.find_byte(x.p.text, x.p.at, x.p.text.len(), ')') + 1
+            if x.p.at > x.p.text.len() { rx_refuse("a comment without an end")? }
+        }
+        else if x.spaced && (c == ' ' || c >= 9 && c <= 13) { x.p.at += 1 }
+        // It ends with the line, and a library may be built to end that in many a way.
+        else if x.spaced && c == '#' { if x.p.text.any({ b => b < ' ' && b != 9 }) { rx_refuse("a comment with control characters")? }; x.p.at = x.p.text.len() }
+        else {
+            if x.p.at > from && (c == '*' || c == '+' || c == '?' || c == '{' && x.may_repeat()) { rx_refuse("something between a character and how often it is there")? }
+            return c != '|' && c != ')'
+        }
+    }
+    false
+}
+
+/// The name of a group: `?<n>`, `?P<n>` or `?'n'`. False when there is none. Nothing here goes back to one.
+fn PerlParser.name(mut x: PerlParser) -> bool fails { RegexError } {
+    let at = x.p.at + (if x.ahead(1) == 'P' { 2 } else { 1 })
+    if x.ahead(0) != '?' || at >= x.p.text.len() || x.p.text[at] != '<' && (x.p.text[at] != '\'' || x.ahead(1) == 'P') { return false }
+    let from = at + 1
+    let to = from
+    while to < x.p.text.len() && pretty_among(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_", x.p.text[to]) { to += 1 }
+    let name = x.p.text[from..to]
+    // Twice the same is a mistake, and newer versions take longer ones.
+    if name.len() == 0 || name.len() > 32 || name[0] >= '0' && name[0] <= '9' || to >= x.p.text.len() || x.p.text[to] != (if x.p.text[at] == '<' { '>' } else { '\'' }) || x.names.any({ n => std.bytes.eq(n, name) }) { rx_refuse("the name of a group")? }
+    x.names.push(name.to_vec())
+    x.p.at = to + 1
+    true
+}
+
+/// A character by its number, from the letter or the first digit on: `\x41`, `\x{41}`, `\o{101}`, `\101` and `\cA`. Up to 255, as bytes have no more.
+fn PerlParser.number_of_one(mut x: PerlParser) -> u32 fails { RegexError } {
+    let c = x.ahead(0)
+    let braces = (c == 'x' || c == 'o') && x.ahead(1) == '{'
+    let base: u32 = if c == 'x' { 16 } else { 8 }
+    if c == 'c' {
+        let letter = std.text.ascii_lower(x.ahead(1))
+        if letter < 'a' || letter > 'z' { rx_refuse("a control character")? }
+        x.p.at += 2
+        return (letter - 'a').to_u32() + 1
+    }
+    if c == 'x' || c == 'o' { x.p.at += if braces { 2 } else { 1 } }
+    let (n, digits) = (0u32, 0u64)
+    while digits < (if braces { 6 } else if base == 16 { 2 } else { 3 }) {
+        let d = pretty_hex(x.ahead(0))
+        if d >= base.to_u64() { break }
+        n = n * base + d.to_u32()
+        digits += 1
+        x.p.at += 1
+    }
+    // A number of two digits or less may stand for a group, and so may one of more when there are as many.
+    let whole = if braces { digits > 0 && x.ahead(0) == '}' } else if base == 16 { digits == 2 } else { c != 'o' && digits == 3 && (x.ahead(0) < '0' || x.ahead(0) > '9') && x.groups < 100 }
+    if !whole || n == 0 || n > 255 || n > 127 && x.fold { rx_refuse("the number of a character")? }
+    if braces { x.p.at += 1 }
+    n
+}
+
+/// The characters of `\h`, blanks in a line, or of `\v`, what ends one. Whether letters are those of Unicode does not matter.
+fn PerlParser.add_blanks(mut x: PerlParser, mut set: RxSet, c: u8) {
+    x.blanks = true
+    let few: [u32] = if c == 'h' { [9, ' ', 0xa0, 0x1680, 0x180e, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x202f, 0x205f, 0x3000] } else { [11, 12, 13, 0x85, 0x2028, 0x2029] }
+    for cp in few { if cp < 256 || x.reading != .Bytes { x.add_one(mut set, cp) } }
+}
+
+/// What stands for one character of some kind outside of brackets, from the backslash on: `\h`, `\H`, `\v`, `\V` and `\N`.
+fn PerlParser.kind_of_one(mut x: PerlParser, c: u8) -> u32 fails { RegexError } {
+    let set = rx_no_chars()
+    x.p.at += 2
+    if c == 'N' {
+        // A `.` that no `(?s)` counts for.
+        if x.ahead(0) == '{' { rx_refuse("the name of a character")? }
+        let dots = x.dots
+        x.dots = false
+        let out = x.dot()?
+        x.dots = dots
+        return out
+    }
+    x.add_blanks(mut set, std.text.ascii_lower(c))
+    x.add(move set, c == 'H' || c == 'V', false)?
+}
+
+/// `\Z`: the end of the line, or in front of a carriage return that is the last of it, if that ends lines as well.
+fn PerlParser.near_end(mut x: PerlParser) -> u32 fails { RegexError } {
+    x.lines = true
+    x.near_end = true
+    let end = rx_node(mut x.p, .Anchor, RX_NONE, RX_NONE, RX_NEXT_ENDBUF)?
+    if !x.returns { return end }
+    if x.inside { rx_refuse("something that looks around inside another")? }
+    let set = rx_no_chars()
+    for c in perl_ends(x.reading) { rx_set_bit(mut set.bits, c) }
+    let last = x.add(move set, false, false)?
+    let also = rx_node(mut x.p, .Cat, last, end, 0)?
+    let either = rx_node(mut x.p, .Alt, also, end, 0)?
+    rx_node(mut x.p, .Look, either, RX_NONE, 0)?
+}
