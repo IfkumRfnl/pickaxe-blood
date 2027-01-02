@@ -288,12 +288,13 @@ pub fn Painter.leave_hits(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet
     let all = p.shape.all
     p.shape.all = false
     let hits: Vec<bool> = []
-    let done = try { for x in s.rows { hits.push(p.is_shown(mut r, st, s, x)?) } }
+    // With --pickaxe-all one is enough.
+    let some = false
+    let done = try { for x in s.rows { if all && some { break }; hits.push(p.is_shown(mut r, st, s, x)?); some = some || hits[hits.len() - 1] } }
     p.shape.all = all
     done?
-    let some = hits.any { x => x }
     let kept: Vec<Row> = []
-    for i in 0..s.rows.len() { if (hits[i] || (all && some)) && p.shape.takes(s.rows[i].state) { kept.push(s.rows[i]) } }
+    for i in 0..s.rows.len() { if (if all { some } else { hits[i] }) && p.shape.takes(s.rows[i].state) { kept.push(s.rows[i]) } }
     s.rows = move kept
 }
 

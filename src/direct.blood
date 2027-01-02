@@ -205,7 +205,10 @@ pub fn run_direct(again: bool, q: Query, question: Question, style: Style, place
                 if !g.dates_are_sound() { fail Handoff { why: GRAPH_DAMAGED } }
             }
             // What is left of merges that are simplified the index does not know.
-            let budget = if possible && !question.compares_whole() { Budget.of(way, again, known.slight, mut store) } else { Option<Budget>.None }
+            // Where messages have a say in a graph the walk goes along all commits, and only has to know of each whether it changes anything. Without an
+            // index the other way makes the lists of all their files first.
+            let whole = question.compares_whole() || (possible && !again && question.walk.draws && question.walk.hears && !store.is_there())
+            let budget = if possible && !whole { Budget.of(way, again, known.slight, mut store) } else { Option<Budget>.None }
             if possible && (again || !known.weighed || question.compares_whole()) { answer = search_directly(q, question, style, place, st, names, from, mut store, graph, budget, again, mut r, mut sink, mut known, move looked, mut shows)? }
         }
         .Ok(answer)

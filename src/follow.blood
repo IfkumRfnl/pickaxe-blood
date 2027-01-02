@@ -267,7 +267,8 @@ pub fn follow_file(q: Query, question: Question, style: Style, place: Place, st:
     let (tips, read) = commits.take_tips(question)?
     let walk = Walk.start(commits, tips, read, o)
     commits.begin(walk, o)
-    if question.is_listed(walk, o) && graph.len() == 0 { commits.read_packs(o.order == .Written)? }
+    let listed = question.is_listed(walk, o) && graph.len() == 0
+    if listed { commits.read_packs(o.order == .Written)? }
     let path = question.limits.items[0].text.clone()
     let f = Follower { commits: move commits, origins: Origins.new(), trackers: [], path: [], limits: PathSpec.none(), filter: .None, workers: 1, found: [], names: .None }
     f.goes_by(path)
@@ -283,11 +284,11 @@ pub fn follow_file(q: Query, question: Question, style: Style, place: Place, st:
     let used: u64 = 0
     let counted: i64 = 0
     let walked: u64 = 0
-    // Without a graph all cores read ahead, as far as it has come so far, and then the rest.
-    let reads = graph.len() == 0
+    // Without a graph all cores read ahead, as far as it has come so far, and then the rest, if not all of them have been read by now.
+    let reads = graph.len() == 0 && !listed
     let ahead: u64 = 0
     // The first few commits, then more and more. Backwards nothing can be said before all are there.
-    let size: u64 = if q.reverse { std.u64.MAX } else if reads { 32 } else if q.max_count >= 0 { 64 } else { 256 }
+    let size: u64 = if q.reverse { std.u64.MAX } else if graph.len() == 0 { 32 } else if q.max_count >= 0 { 64 } else { 256 }
     let more = true
     // A graph is about all commits, and has to know what comes behind a hit.
     let beyond: u64 = if o.draws { q.looks_ahead(1) } else { 0 }
@@ -308,9 +309,10 @@ pub fn follow_file(q: Query, question: Question, style: Style, place: Place, st:
             more = walk.step(f.commits, o)
         }
         if walk.is_unsure() { fail Handoff { why: UNSURE_WALK } }
-        let end = if more { walk.out.len() - beyond } else { walk.out.len() }
+        // In another order than that of their dates all may be there at once.
+        let end = std.num.min(if more { walk.out.len() - beyond } else { walk.out.len() }, used.saturating_add(size))
         // Without a graph each of them costs as much as it does git, so no more than twice as many as were needed.
-        size = std.num.min(if graph.len() == 0 { std.num.max(walk.out.len(), 32) } else { std.num.min(size, 1 << 20) * 4 }, 16_384)
+        size = std.num.min(if graph.len() == 0 { std.num.max(end, 32) } else { std.num.min(size, 1 << 20) * 4 }, 16_384)
         if question.sieve is .Some(_) {
             f.commits.hear(walk.out[used..end].to_vec(), .None)
             st.is_heard()?
