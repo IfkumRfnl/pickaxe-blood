@@ -132,6 +132,7 @@ pub fn Press.paint_merges(mut p: Press, st: Store, list: [(u64, Vec<u8>)], limit
 pub fn Painter.paint_whole(mut p: Painter, mut r: Reader, st: Store, mut s: Sheet) -> Painted needs { std.sys.Fs } {
     if (try p.pair_up(mut r, st, mut s)) is .Err(e) { let out = Painted.new(); out.why = e.why.clone(); return out }
     let out = p.paint(mut r, st, s, 0, s.rows.len())
+    out.give_colours(p.shape)
     out.crowd = s.crowd
     out
 }

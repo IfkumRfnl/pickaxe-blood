@@ -590,7 +590,7 @@ pub fn Query.settle_order(mut q: Query) fails { Handoff } {
     }
     if q.walk.edge {
         // git would not know that these stand at the edge.
-        if !q.git_does.is_empty() || q.git_colours { fail Handoff { why: "git has to print commits at the edge" } }
+        if !q.git_does.is_empty() { fail Handoff { why: "git has to print commits at the edge" } }
         if q.shape.more.says || q.walk.sources { fail Handoff { why: "--boundary together with --exit-code or names" } }
         if d.on && q.shape.version >= 2_056 && q.max_count > 0 {
             // For a graph git fetches two commits ahead. It takes that for the end of the walk once there are as many as are wanted, whether
@@ -604,7 +604,7 @@ pub fn Query.settle_order(mut q: Query) fails { Handoff } {
     // Who a parent is, and whether there is a line to it, depends on the messages of all commits then. But where the whole list is there
     // before the first is shown, no order depends on it.
     if !q.wish.is_empty() && (q.walk.draws || !q.walk.lists()) { fail Handoff { why: "other parents or a graph together with a filter for messages" } }
-    if !q.git_does.is_empty() || q.git_colours { fail Handoff { why: "git has to print a part of a graph, or parents" } }
+    if !q.git_does.is_empty() { fail Handoff { why: "git has to print a part of a graph, or parents" } }
     if q.full_diff { fail Handoff { why: "--full-diff with other parents" } }
     // The files that may have been copied are those of the parent that it has here, and the look knows those of the one it was made from.
     if q.shape.harder && q.paths.len() > 0 { fail Handoff { why: "copies of any file, and other parents under a path" } }

@@ -144,6 +144,7 @@ pub fn Style.option(mut s: Style, arg: [u8]) -> bool fails { Unsupported } {
     if arg == b"-z" { s.nul = true; return true }
     // Of these there is more to say, see `Shape.take_words`.
     if arg.starts_with("--word-diff") || arg.starts_with("--color-words") { if asks_for_colours(lossy(arg)) { s.colours.when = .Always }; return false }
+    if arg.starts_with("--color-moved") { return false }
     if arg == b"--left-right" { s.sides = true; return true }
     if arg == b"--source" { s.source = true; return true }
     if arg == b"--show-signature" || arg == b"--no-show-signature" { s.signatures = arg == b"--show-signature"; return true }

@@ -57,11 +57,10 @@ pub struct Shape {
     /// git's version, 2098 for 2.98.
     version: u64 = 0
     colours: Colours = Colours {}
-    /// What is wrong with a blank and in which lines that is marked, see `Tint`; and that lines which only moved have colours of
-    /// their own, which git gives them.
+    /// What is wrong with a blank and in which lines that is marked, see `Tint`; and the colours of lines that only moved.
     blanks: u32 = USUAL_BLANKS
     marks: u8 = MARK_NEW
-    moved: bool = false
+    moved: Moved = Moved {}
     /// `--word-diff`, and what a word is to `--word-diff-regex`.
     words: WordMarks = .None
     word: Option<str> = .None
@@ -104,7 +103,8 @@ pub fn Shape.new(c: Config) -> Shape fails { Handoff } {
     if c.get("diff.submodule") is .Some(v) { s.modules = v != "short" }
     if c.get("core.whitespace") is .Some(v) { s.blanks = blanks_from(v, c.version) }
     if c.get("diff.wserrorhighlight") is .Some(v) { s.marks = marks_from(v) ?? MARK_NEW }
-    if c.get("diff.colormoved") is .Some(v) { s.moved = v != "no" && v != "false" }
+    if c.get("diff.colormoved") is .Some(v) { s.moved.usual = moving_from(v) ?? .No; s.moved.how = s.moved.usual }
+    if c.get("diff.colormovedws") is .Some(v) { let _ = s.moved.read_blanks(v) }
     s
 }
 

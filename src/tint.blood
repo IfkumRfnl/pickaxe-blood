@@ -108,6 +108,20 @@ pub struct Tint { colours: view Colours, blanks: u32, marks: u8, version: u64, s
 
 /// Appends `patch` in colour. It is about the versions `a` and `b`.
 pub fn Tint.push(t: Tint, patch: [u8], a: [u8], b: [u8], mut out: std.bytes.Bytes) fails { NeedsGit } {
+    let none: [u8] = []
+    let next: u64 = 0
+    t.push_marked(patch, t.ends(a, b), none, mut next, mut out)?
+}
+
+/// Where the empty lines begin at the end of both versions, if there are more of them now and somebody asks.
+pub fn Tint.ends(t: Tint, a: [u8], b: [u8]) -> (u64, u64) {
+    if (t.blanks & BLANK_AT_EOF) == 0 || (t.marks & MARK_NEW) == 0 { return (0, 0) }
+    let (x, y) = (blank_tail(a), blank_tail(b))
+    if y > x { (count_lines(a) - x + 1, count_lines(b) - y + 1) } else { (0, 0) }
+}
+
+/// The same with a mark for each line that went or came, see [[Moved.find]], or none at all. That for the first one is number `next`.
+pub fn Tint.push_marked(t: Tint, patch: [u8], ends: (u64, u64), moved: [u8], mut next: u64, mut out: std.bytes.Bytes) fails { NeedsGit } {
     let k = t.colours
     let at: u64 = 0
     while at < patch.len() && patch[at] != '@' {
@@ -121,12 +135,7 @@ pub fn Tint.push(t: Tint, patch: [u8], a: [u8], b: [u8], mut out: std.bytes.Byte
         if tab { out.push_byte('\t') }
         out.push_byte('\n')
     }
-    // Where the empty lines begin at the end of both, if there are more of them now.
-    let (a_empty, b_empty): (u64, u64) = (0, 0)
-    if (t.blanks & BLANK_AT_EOF) != 0 && (t.marks & MARK_NEW) != 0 {
-        let (x, y) = (blank_tail(a), blank_tail(b))
-        if y > x { a_empty = count_lines(a) - x + 1; b_empty = count_lines(b) - y + 1 }
-    }
+    let (a_empty, b_empty) = ends
     let marks = if k.blank.is_empty() { 0 } else { t.marks }
     let (a_line, b_line): (u64, u64) = (0, 0)
     let last: u8 = ' '
@@ -169,6 +178,7 @@ pub fn Tint.push(t: Tint, patch: [u8], a: [u8], b: [u8], mut out: std.bytes.Byte
         if sign != '+' { a_line += 1 }
         if sign != '-' { b_line += 1 }
         let own: view str = if sign == '+' { k.new } else if sign == '-' { k.old } else { k.context }
+        if moved.len() > 0 && sign != ' ' { if moved[next] != 0 { own = k.of_moved(sign == '+', moved[next]) }; next += 1 }
         let kind = if sign == '+' { MARK_NEW } else if sign == '-' { MARK_OLD } else { MARK_CONTEXT }
         if (marks & kind) == 0 { push_line(mut out, line, own); continue }
         if sign == '+' && b_empty > 0 && a_empty <= a_line && b_empty <= b_line && !line[1..].any({ c => !pretty_space(c) }) { push_line(mut out, line, k.blank); continue }

@@ -2003,7 +2003,7 @@ pub struct Facts { limits: view PathSpec, case: Option<view Case>, known: Option
 pub fn show_batch(mut shower: Option<Shower>, q: Query, place: Place, st: Store, h: History, hits: [u32], facts: Facts, mut painted: Vec<Option<Painted>>, mut r: Reader, mut sink: Sink) -> bool
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let .Some(s) = std.mem.replace(mut shower, .None) else { return true }
-    let done = if q.git_colours { s.show_coloured(q, place, st, h, hits, mut sink)? } else if q.paints() { s.show_painted(q, place, st, h, hits, facts, mut painted, mut r, mut sink)? } else { s.show(q, place, st, h, hits, [], mut r, mut sink)? }
+    let done = if q.paints() { s.show_painted(q, place, st, h, hits, facts, mut painted, mut r, mut sink)? } else { s.show(q, place, st, h, hits, [], mut r, mut sink)? }
     shower = .Some(move s)
     done
 }
@@ -2089,6 +2089,8 @@ priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h:
             for one in move done { let (at, p) = move one; ready[at] = move p }
         }
         st.is_heard()?
+        // Those that were painted in parts.
+        for k in 0..ready.len() { ready[k].give_colours(q.shape) }
         let held: u64 = 0
         for p in ready { held += p.patch.len() + p.raw.len() + p.stats.text.len() }
         let done = s.show(q, place, st, h, hits[at..to], ready, mut r, mut sink)?
@@ -2100,40 +2102,6 @@ priv fn Shower.show_painted(mut s: Shower, q: Query, place: Place, st: Store, h:
         // The next window should hold no more than some tens of megabytes of patches, if its hits are like these.
         size = std.num.clamp(size * 4, 4, std.num.max(48_000_000 / (held / (to - at) + 1), 16))
         at = to
-    }
-    q.max_count >= 0 && !q.reverse && s.shown >= q.max_count
-}
-
-/// Has git print these hits in its colours: the first one at once, and then more and more of them at a time, shared among the cores.
-priv fn Shower.show_coloured(mut s: Shower, q: Query, place: Place, st: Store, h: History, hits: [u32], mut sink: Sink) -> bool
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
-    if s.flags.len() > 0 || s.format.pluses || s.sources.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
-    let left = if q.max_count >= 0 && !q.reverse { std.num.min(std.num.max(q.max_count - s.shown, 0).to_u64(), hits.len()) } else { hits.len() }
-    let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
-    for a in q.show_args { args.push(a.clone()) }
-    with_paths(q, mut args)
-    let at: u64 = 0
-    let size: u64 = 1
-    while at < left {
-        let some = hits[at..std.num.min(at + size, left)]
-        need_messages(q, st, h, some)?
-        // Nor shall two gpg run at once.
-        let few = if some.len() == 1 || s.sealer is .Some(_) { 1 } else { std.num.min(std.tasks.Tasks.width(), some.len()) }
-        let parts: Vec<Result<GitSaid, Handoff>> = if few == 1 { [try s.have_git_show(place, args, hex_lines(h, some))] } else { std.tasks.run_workers(few) { w => try run_and_read(place.dir, args, hex_lines(h, some[some.len() * w / few..some.len() * (w + 1) / few]), place.vars) } }
-        for part in move parts {
-            let said = (move part)?
-            if !said.ok || !said.quiet { fail Handoff { why: "git log did not take the commits" } }
-            s.printer.add_foreign(s.format, said.out, mut sink.out)
-        }
-        s.shown += some.len().to_i64()
-        sink.told.shown = s.shown
-        sink.told.hit = own_oid(h.commits.id(some[some.len() - 1].to_u64()))
-        sink.flush()
-        if sink.closed { return true }
-        st.is_heard()?
-        st.talking.store(true, .Relaxed)
-        at += some.len()
-        size = std.num.min(size * 4, 1024)
     }
     q.max_count >= 0 && !q.reverse && s.shown >= q.max_count
 }

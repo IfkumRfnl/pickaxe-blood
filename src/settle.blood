@@ -580,7 +580,7 @@ pub fn Looker.paint(mut w: Looker, st: Store, limits: PathSpec, trees: [u8], roo
             let .Some(p) = std.mem.replace(mut w.painter, .None) else { return .None }
             let sum: u64 = 0
             for x in s.rows { sum += 64 + weight_of(mut w.judge.reader, st, p.shape, p.options.lines, x); if sum > room { break } }
-            if sum <= room { out = .Some(p.paint(mut w.judge.reader, st, s, 0, s.rows.len())) } else { w.kept = .Some(move s) }
+            if sum <= room { let all = p.paint(mut w.judge.reader, st, s, 0, s.rows.len()); all.give_colours(p.shape); out = .Some(move all) } else { w.kept = .Some(move s) }
             w.painter = .Some(move p)
         },
         .Err(e) => { let x = Painted.new(); x.why = e.why.clone(); out = .Some(move x) },

@@ -27,6 +27,8 @@ pub struct Colours {
     pub func: str = ""
     pub context: str = ""
     pub blank: str = "\x1b[41m"
+    /// Of lines that moved: those that went and those that came, each in two colours that take turns, and both of these paler.
+    pub moved: [str; 8] = ["\x1b[1;35m", "\x1b[1;34m", "\x1b[2m", "\x1b[2;3m", "\x1b[1;36m", "\x1b[1;33m", "\x1b[2m", "\x1b[2;3m"]
     /// `color.decorate.*`
     pub branch: str = "\x1b[1;32m"
     pub remote: str = "\x1b[1;31m"
@@ -89,7 +91,14 @@ priv fn Colours.set_diff(mut k: Colours, slot: str, v: str) fails { Handoff } {
     if slot == "commit" { k.commit = sequence_of(v)? } else if slot == "old" { k.old = sequence_of(v)? } else if slot == "new" { k.new = sequence_of(v)? }
     else if slot == "meta" { k.meta = sequence_of(v)? } else if slot == "frag" { k.frag = sequence_of(v)? } else if slot == "func" { k.func = sequence_of(v)? }
     else if slot == "context" || slot == "plain" { k.context = sequence_of(v)? } else if slot == "whitespace" { k.blank = sequence_of(v)? }
+    else { for i in 0..MOVED_SLOTS.len() { if slot == MOVED_SLOTS[i] { k.moved[i] = sequence_of(v)? } } }
 }
+
+/// What the settings call them, in the order of `Colours.moved`.
+const MOVED_SLOTS: [str; 8] = ["oldmoved", "oldmovedalternative", "oldmoveddimmed", "oldmovedalternativedimmed", "newmoved", "newmovedalternative", "newmoveddimmed", "newmovedalternativedimmed"]
+
+/// The colour of a line that moved, by its mark, see `src/moved.blood`.
+pub fn Colours.of_moved(k: Colours, came: bool, mark: u8) -> view str from { k } { k.moved[(mark >> 1).to_u64() + (if came { 4u64 } else { 0 })] }
 
 priv fn Colours.set_names(mut k: Colours, slot: str, v: str) fails { Handoff } {
     if slot == "branch" { k.branch = sequence_of(v)? } else if slot == "remotebranch" { k.remote = sequence_of(v)? } else if slot == "tag" { k.tag = sequence_of(v)? }

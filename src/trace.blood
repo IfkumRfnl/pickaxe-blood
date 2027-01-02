@@ -484,7 +484,7 @@ pub fn Query.settle_lines(mut q: Query) fails { Handoff } {
     let s = q.shape
     if s.counts() || s.more.dirs || q.full_diff || q.paths.len() > 0 { fail Handoff { why: "-L with something that git does not take together with it" } }
     if s.more.turned || s.more.relative || s.more.says || s.modules || s.pairing == .Copies || s.harder { fail Handoff { why: "-L together with -R, --relative, --exit-code or copies" } }
-    if !q.git_does.is_empty() || q.git_colours { fail Handoff { why: "git prints a range of lines" } }
+    if !q.git_does.is_empty() { fail Handoff { why: "git prints a range of lines" } }
     let w = q.walk
     if w.kin || w.draws || q.drawing.on || w.sources || w.left_only || w.right_only || q.cherry || w.whole || w.sparse || w.pulls || w.edge || w.children || w.onward || w.from_bottoms || w.ties || w.labels || q.logs { fail Handoff { why: "a range of lines in another walk" } }
     if q.follow == .Some(true) || q.merges.is_wide() || w.merges != w.first_parent { fail Handoff { why: "a range of lines, and --follow or options for merges" } }
