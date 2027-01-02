@@ -285,6 +285,10 @@ def readings(args, world):
             sys.exit("the driver died at seed %d case %d" % (args.seed, i))
         got = driver.stdout.read(int(head))
         r = common.run([args.git, "config", "--list", "-z", "--show-scope"], env, world.at(place[0]))
+        if b"extensions.relativeworktrees" in got and b"unknown repository extension" in r.err:
+            # An old git. The program knows which one it is and asks it, and the driver does not.
+            asked["an extension that this git does not know"] += 1
+            continue
         if r.code != 0 or r.err or r.out != got:
             bad += 1
             fail(args, args.seed, i, place, env, (r.code, r.err, r.out), got)
