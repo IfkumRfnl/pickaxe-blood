@@ -361,22 +361,16 @@ priv fn Sealer.ask(s: Sealer, place: Place, id: [u8], raw: [u8], hurry: Hurry) -
     if hurry == .SomeAndDue { out.again = true; return out }
     out.said_when = s.when_said(raw)
     if s.lines {
-        let (parts, errors) = s.have_git_say(place, id, "--show-signature", "%x00")?
+        let (parts, errors) = s.have_git_say(place, id, true)?
         if parts.len() != 1 { fail Handoff { why: GIT_ON_SIGNATURES } }
         out.lines = std.mem.take(mut parts[0])
         out.errors = move errors
     }
     if s.fields {
-        let (parts, errors) = s.have_git_say(place, id, "--no-show-signature", "%x00%GG%x00%G?%x00%GT%x00%GS%x00%GK%x00%GF%x00%GP%x00")?
+        let (parts, errors) = s.have_git_say(place, id, false)?
         if parts.len() != 8 { fail Handoff { why: GIT_ON_SIGNATURES } }
         out.more = move errors
-        out.said = std.mem.take(mut parts[1])
-        out.result = if parts[2].len() == 1 { parts[2][0] } else { 0 }
-        out.trust = lossy(parts[3])
-        out.signer = std.mem.take(mut parts[4])
-        out.key = std.mem.take(mut parts[5])
-        out.print = std.mem.take(mut parts[6])
-        out.primary = std.mem.take(mut parts[7])
+        out.take_fields(parts)
     }
     // In any language the first line has a date, and what gpg says of a lock has none.
     out.again = hurry != .One && (starts_without_number(out.lines) || starts_without_number(out.said))
@@ -385,18 +379,59 @@ priv fn Sealer.ask(s: Sealer, place: Place, id: [u8], raw: [u8], hurry: Hurry) -
 
 const GIT_ON_SIGNATURES: str = "git has something to say about a signature"
 
-/// What git prints in this format, up to each NUL, and what it says on stderr.
-priv fn Sealer.have_git_say(s: Sealer, place: Place, id: [u8], option: str, format: str) -> (Vec<Vec<u8>>, Vec<u8>) needs { std.sys.Process } fails { Handoff } {
+/// Between the first two of these eight there is nothing but what git puts between two commits.
+priv fn Seal.take_fields(mut x: Seal, parts: [Vec<u8>]) {
+    x.said = parts[1].clone()
+    x.result = if parts[2].len() == 1 { parts[2][0] } else { 0 }
+    x.trust = lossy(parts[3])
+    x.signer = parts[4].clone()
+    x.key = parts[5].clone()
+    x.print = parts[6].clone()
+    x.primary = parts[7].clone()
+}
+
+/// The question to git: about the lines, or about the fields.
+priv fn Sealer.question(s: Sealer, lines: bool) -> Vec<str> {
+    let format = if lines { "%x00" } else { "%x00%GG%x00%G?%x00%GT%x00%GS%x00%GK%x00%GF%x00%GP%x00" }
+    ["log", "--no-walk=unsorted", "--stdin", "-s", "--no-notes", "--no-graph", if s.coloured { "--color=always" } else { "--no-color" }, if lines { "--show-signature" } else { "--no-show-signature" }, "--format=format:$format"]
+}
+
+/// What git prints for that, up to each NUL, and what it says on stderr.
+priv fn Sealer.have_git_say(s: Sealer, place: Place, id: [u8], lines: bool) -> (Vec<Vec<u8>>, Vec<u8>) needs { std.sys.Process } fails { Handoff } {
     let input = std.bytes.Bytes.new()
     push_hex(mut input, id, 40)
     input.push_byte('\n')
-    let args = ["log", "--no-walk=unsorted", "--stdin", "-s", "--no-notes", "--no-graph", if s.coloured { "--color=always" } else { "--no-color" }, option.clone(), "--format=format:$format"]
-    let .Ok(said) = hear_all(git_command(place.dir, args, place.vars), input) else { fail Handoff { why: "git does not run" } }
+    let .Ok(said) = hear_all(git_command(place.dir, s.question(lines), place.vars), input) else { fail Handoff { why: "git does not run" } }
     if said.code != 0 { fail Handoff { why: GIT_ON_SIGNATURES } }
-    let parts: Vec<Vec<u8>> = []
-    let (d, at): ([u8], u64) = (said.out, 0)
+    (cut_at_nul(said.out), said.err.view_of().to_vec())
+}
+
+priv fn cut_at_nul(d: [u8]) -> Vec<Vec<u8>> {
+    let (parts, at): (Vec<Vec<u8>>, u64) = ([], 0)
     while at < d.len() { let end = std.bytes.find_byte(d, at, d.len(), 0); parts.push(d[at..end].to_vec()); at = end + 1 }
-    (move parts, said.err.view_of().to_vec())
+    parts
+}
+
+/// The question for a git that starts before anybody knows which commits it will be about. Only where git has to be asked anyway, and for one
+/// answer, and where gpg has nothing to do before it checks.
+pub fn Sealer.early_question(s: Sealer) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Clock } {
+    if !s.program.is_empty() || s.lines == s.fields || s.has_to_do() { .None } else { .Some(s.question(s.lines)) }
+}
+
+/// Takes in what that one has said of these commits. If it has a complaint, or anything is odd, each of them is asked about again.
+pub fn Sealer.take_in(mut s: Sealer, ids: [u8], raws: Vec<Vec<u8>>, said: GitSaid) {
+    let (n, each): (u64, u64) = (raws.len(), if s.lines { 1 } else { 8 })
+    let parts = cut_at_nul(said.out)
+    if !said.ok || !said.err.is_empty() || parts.len() != n * each { return }
+    for i in 1..n { if !parts[i * each].view_of().starts_with(b"\n") { return } }
+    for i in 0..n {
+        let x = Seal.none()
+        x.said_when = s.when_said(raws[i])
+        if s.lines { x.lines = parts[i].view_of()[(if i > 0 { 1 } else { 0 })..].to_vec() } else { x.take_fields(parts.slice(i * 8, i * 8 + 8)) }
+        s.ready.push((own_oid(ids[i * 20..i * 20 + 20]), move x))
+    }
+    // gpg has what it needs now.
+    s.step = std.num.max(s.step, 8)
 }
 
 /// Whether there is no number in the first line, apart from its colours.
@@ -454,11 +489,7 @@ pub fn Sealer.take(mut s: Sealer, place: Place, st: Store, h: History, hits: [u3
         return if seal.again { s.take_alone(place, st, me)? } else { move seal }
     }
     s.ready.clear()
-    if s.cores == 0 {
-        s.cores = std.tasks.Tasks.width()
-        // The first one alone if gpg has to make its files.
-        if st.sizes.gather > 0 && !s.has_to_do() { s.step = s.cores }
-    }
+    if s.cores == 0 { s.cores = std.tasks.Tasks.width() }
     let due = s.step > 1 && s.is_due()
     // Only gpg itself can be told to leave that for later.
     let most = if due && s.program != "gpg" { 1 } else { s.step }
@@ -481,6 +512,8 @@ pub fn Sealer.take(mut s: Sealer, place: Place, st: Store, h: History, hits: [u3
         if shy || raws.len() == most { break }
     }
     let n = raws.len()
+    // The first one alone. gpg may have to make its files, or to start a service for its keys, and several that do so at once wait for each other
+    // for seconds.
     s.step = std.num.min(std.num.max(s.step * 2, 8), 64)
     if n == 1 { return s.take_alone(place, st, me)? }
     let few = std.num.min(n, s.cores)

@@ -37,6 +37,8 @@ priv fn Talk.run(move t: Talk) needs { std.sys.Process, std.sys.Clock } {
 /// The groups of hits that git shows.
 pub linear struct Shows {
     gits: Vec<EarlyGit>
+    /// One that is to say what it knows of the signatures of the first hits.
+    sealing: Vec<EarlyGit>
     dir: str
     args: Vec<str>
     vars: Option<Vec<str>>
@@ -56,7 +58,7 @@ pub linear struct Shows {
 }
 
 pub fn Shows.new(most: u64) -> Shows {
-    Shows { gits: Vec.new_linear<EarlyGit>(), dir: "", args: [], vars: .None, format: .None, idle: 0, on: false, most, lines: std.bytes.Bytes.new(), hefts: [], given: 0, weight: 0 }
+    Shows { gits: Vec.new_linear<EarlyGit>(), sealing: Vec.new_linear<EarlyGit>(), dir: "", args: [], vars: .None, format: .None, idle: 0, on: false, most, lines: std.bytes.Bytes.new(), hefts: [], given: 0, weight: 0 }
 }
 
 /// Starts as many gits as will be wanted: two show a few small commits in half the time.
@@ -73,28 +75,53 @@ pub fn Shows.get_ready(mut s: Shows, q: Query, style: Style, place: Place) needs
 }
 
 priv fn Shows.start_one(mut s: Shows) needs { std.sys.Process, std.sys.Clock, std.sys.Threads } {
+    // If there is no thread to be had, the hits are shown in the end.
+    if start_early(mut s.gits, s.dir, s.args, s.vars) { s.idle += 1 } else { s.on = false }
+}
+
+/// Starts a git, and a thread that talks to it. False when there is no thread to be had.
+priv fn start_early(mut into: Vec<EarlyGit>, dir: str, args: [str], vars: Option<Vec<str>>) -> bool needs { std.sys.Process, std.sys.Clock, std.sys.Threads } {
     let orders = std.sync.Channel.new<Order>(0)
     let said = std.sync.Channel.new<Result<GitSaid, Handoff>>(0)
     let own = std.sync.Channel.new<std.sys.Thread<()>>(0)
     let hand = own.sink()
     let order_door = orders.sink()
-    let made = std.sys.Thread.spawn(Talk { dir: s.dir.clone(), args: s.args.clone(), vars: s.vars.clone(), orders: move orders, said: said.sink(), own: move own }) { move t => t.run() }
+    let made = std.sys.Thread.spawn(Talk { dir: dir.clone(), args: args.to_vec(), vars: vars.clone(), orders: move orders, said: said.sink(), own: move own }) { move t => t.run() }
+    let there = true
     match move made {
         .Ok(t) => {
             leave_alone(move t, hand)
-            s.gits.push_linear(EarlyGit { orders: move order_door, said: move said })
-            s.idle += 1
+            into.push_linear(EarlyGit { orders: move order_door, said: move said })
         },
         .Err(e) => {
-            // There is no thread to be had. The hits are shown in the end.
             let std.sys.Thread.SpawnError { arg, .. } = move e
             arg.release()
             std.sync.Sink.release(move order_door)
             std.sync.Channel.release(move said)
-            s.on = false
+            there = false
         },
     }
     std.sync.Sink.release(move hand)
+    there
+}
+
+/// Starts the one for signatures.
+pub fn Shows.begin_sealing(mut s: Shows, place: Place, args: [str]) needs { std.sys.Process, std.sys.Clock, std.sys.Threads } { let _ = start_early(mut s.sealing, place.dir, args, place.vars) }
+
+pub fn Shows.is_sealing(s: Shows) -> bool { s.sealing.len() > 0 }
+
+/// Asks that one about these commits, a line for each.
+pub fn Shows.ask_about_seals(mut s: Shows, input: [u8]) -> Option<GitSaid> {
+    let got: Option<GitSaid> = .None
+    Vec.drain_with(std.mem.replace(mut s.sealing, Vec.new_linear<EarlyGit>())) { move g =>
+        let text = std.bytes.Bytes.new()
+        text.push_bytes(input)
+        let _ = g.orders.send(Order.Show { input: move text })
+        let x = g.said.recv() ?? .Err(Handoff { why: "git does not run" })
+        got = (move x).ok()
+        g.release()
+    }
+    got
 }
 
 /// One more hit, with so many bytes to unpack for it.
@@ -166,16 +193,20 @@ pub fn Shows.finish(mut s: Shows, mut sink: Sink) -> u8 needs { std.sys.Process,
 }
 
 /// Whether no git was started to print something.
-pub fn Shows.is_alone(s: Shows) -> bool { s.gits.len() == 0 }
+pub fn Shows.is_alone(s: Shows) -> bool { s.gits.len() == 0 && s.sealing.len() == 0 }
 
 /// Lets go of all that is still running.
 pub fn Shows.release(move s: Shows) {
-    let Shows { gits, idle, .. } = move s
+    let Shows { gits, sealing, idle, .. } = move s
     let _ = idle
-    Vec.drain_with(move gits) { move g => {
-        let EarlyGit { orders, said } = move g
-        let _ = orders.send(Order.Forget)
-        std.sync.Sink.release(move orders)
-        std.sync.Channel.release(move said)
-    } }
+    Vec.drain_with(move gits) { move g => g.release() }
+    Vec.drain_with(move sealing) { move g => g.release() }
+}
+
+/// One that has got its order does not hear the other any more.
+priv fn EarlyGit.release(move g: EarlyGit) {
+    let EarlyGit { orders, said } = move g
+    let _ = orders.send(Order.Forget)
+    std.sync.Sink.release(move orders)
+    std.sync.Channel.release(move said)
 }

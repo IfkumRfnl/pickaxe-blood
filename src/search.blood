@@ -2164,6 +2164,40 @@ priv fn Shower.have_git_show(s: Shower, place: Place, args: [str], input: [u8]) 
 /// Whether gpg has something to do before it checks a signature.
 priv fn Shower.is_due(s: Shower) -> bool needs { std.sys.Fs, std.sys.Clock } { match s.sealer { .Some(x) => x.has_to_do(), .None => false } }
 
+/// Where git has to say something of each signature one starts together with the search, as that takes as long as to find the first hits. But only
+/// if the newest commit has one.
+pub fn start_sealing(question: Question, style: Style, place: Place, st: Store, mut r: Reader, mut shows: Shows) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Threads } {
+    let .Ok(f) = try Format.compile(style) else { return }
+    if question.tip_ids.len() < 20 { return }
+    let s = Sealer.new(place.config, style.colours, f.shows_signatures(), f.asks_for_seals())
+    let .Some(args) = s.early_question() else { return }
+    let .Ok(slot) = try r.load_oid(st, question.tip_ids[0..20]) else { return }
+    if r.kinds[slot] == KIND_COMMIT && is_sealed(r.data[slot], f.shows_signatures()) { shows.begin_sealing(place, args) }
+    r.tidy()
+}
+
+/// Asks that git about the first of these commits that have a signature: about three, or about one where there are more, as the others are asked
+/// about side by side then.
+pub fn Shower.ask_about_first(mut s: Shower, mut shows: Shows, commits: LazyCommits, list: [u32], st: Store, mut r: Reader) needs { std.sys.Fs } fails { Handoff } {
+    let .Some(x) = std.mem.replace(mut s.sealer, .None) else { return }
+    let ids: Vec<u8> = []
+    let raws: Vec<Vec<u8>> = []
+    for c in list {
+        let id = commits.id(c.to_u64())
+        let slot = r.load_oid(st, id)?
+        if is_sealed(r.data[slot], s.format.shows_signatures()) { ids.push_bytes(id); raws.push(r.data[slot].clone()) }
+        r.tidy()
+        if raws.len() > 3 { break }
+    }
+    if raws.len() > 3 { raws.truncate(1); ids.truncate(20) }
+    if raws.len() > 0 {
+        let lines = std.bytes.Bytes.new()
+        for i in 0..raws.len() { push_hex(mut lines, ids[i * 20..i * 20 + 20], 40); lines.push_byte('\n') }
+        if shows.ask_about_seals(lines) is .Some(said) { x.take_in(ids, raws, said) }
+    }
+    s.sealer = .Some(move x)
+}
+
 /// What is to be said of the signature of the first of these commits, if it has one and somebody asks.
 priv fn Shower.seals_of(mut s: Shower, place: Place, st: Store, h: History, hits: [u32], most: u64, raw: [u8]) -> Vec<Seal> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { Handoff } {
     if s.sealer is .None || !is_sealed(raw, s.format.shows_signatures()) { return [] }
