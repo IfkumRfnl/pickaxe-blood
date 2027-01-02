@@ -43,8 +43,8 @@ pub struct Shape {
     /// `--diff-filter`: a bit for each letter of `LETTERS` that is asked for, and that is not wanted. 0 and 0: no filter.
     wanted: u32 = 0
     unwanted: u32 = 0
-    /// There is something else in it that only git can judge.
-    starred: bool = false
+    /// There is something in it that git stops at.
+    unread: bool = false
     /// `-M90%`: how alike two files have to be, out of 60000; 0 for the usual half.
     alike: u64 = 0
     /// `diff.renames`, `-M`, `-C` and `--no-renames`. `harder`: any file of the parent may have been copied.
@@ -65,6 +65,8 @@ pub struct Shape {
     /// `--word-diff`, and what a word is to `--word-diff-regex`.
     words: WordMarks = .None
     word: Option<str> = .None
+    /// `-O`, `diff.orderFile`.
+    order: FileOrder = FileOrder {}
     /// The rest, see `src/details.blood`.
     more: Details = Details {}
 }
@@ -134,6 +136,13 @@ priv fn alike_from(s: str) -> Option<u64> {
 /// has here.
 const LETTERS: [u8; 9] = ['A', 'C', 'D', 'M', 'R', 'T', 'X', 'U', 'B']
 
+/// The bit for a `*`: if one of the files fits, all of the commit are shown. git takes that for one more letter, so `*` alone fits nothing.
+priv const WITH_GUESTS: u32 = 1 << 10
+
+/// Whether a file that does not fit is shown because of another one.
+@inline
+pub fn Shape.takes_guests(s: Shape) -> bool { (s.wanted & WITH_GUESTS) != 0 }
+
 priv fn letter_bit(c: u8) -> u32 { for i in 0..LETTERS.len() { if LETTERS[i] == c { return 1u32 << i.to_u32() } }; 0 }
 
 /// Whether `--diff-filter` leaves any pairs out.
@@ -200,17 +209,18 @@ pub fn Shape.option(mut s: Shape, a: str) -> bool {
     if a == "--pickaxe-all" { s.all = true; return true }
     if a == "--no-ext-diff" { return true }
     if a.starts_with("--diff-filter=") {
-        // With a `*` one file decides about all, and what is none of these is a mistake. Then git judges by all of them together.
         for i in 14..a.len() {
             let c = a.byte(i)
+            if c == '*' { s.wanted |= WITH_GUESTS; continue }
             let small = c >= 'a' && c <= 'z'
             let bit = letter_bit(if small { c - 32 } else { c })
-            if bit == 0 { s.starred = true; return false }
+            if bit == 0 { s.unread = true; return false }
             if small { s.unwanted |= bit } else { s.wanted |= bit }
         }
         return a.len() > 14
     }
     if is_about_words(a) { s.take_words(a); return true }
+    if a.starts_with("-O") { s.order = FileOrder { from: a[2..].clone(), asked: true }; return a.len() > 2 && a != "-O-" }
     if a.starts_with("--ws-error-highlight=") {
         let .Some(n) = marks_from(a[21..]) else { return false }
         s.marks = n
@@ -276,7 +286,7 @@ pub fn Shape.settle(mut s: Shape) fails { Handoff } {
     if s.harder { s.pairing = .Copies }
     // Small letters alone ask for all others, and there are more kinds than these. When nothing is left git has no filter.
     if s.unwanted != 0 { s.wanted = (if s.wanted == 0 { (2u32 << LETTERS.len().to_u32()) - 1 } else { s.wanted }) & ~s.unwanted; s.unwanted = 0 }
-    if s.starred { s.wanted = 0 }
+    if s.unread { s.wanted = 0 }
     if !s.names && !s.states { return }
     let states = s.states
     s.show_nothing()

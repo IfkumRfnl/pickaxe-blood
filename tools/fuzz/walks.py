@@ -7,8 +7,9 @@
 wrong stays hidden. Each question is asked with PICKAXE_WAY=direct, =index and =newest, and without it (--set PICKAXE_WAY=... pins it). --prints: with -p, --stat and the like. --ranges: nearly all of them
 about `A...B`, `A^!` and patterns for refs, together with whatever else ends a walk. --orders: every question
 has --topo-order, --graph, --parents, --full-history or the like (orders.py). --sides: every question has --boundary, --children,
---ancestry-path, --simplify-merges or --simplify-by-decoration. --names: every question looks for messages, as in `t5^{/2}`, or has --no-walk,
---max-age and the like. Saved differences: compare.py replay.
+--ancestry-path, --simplify-merges or --simplify-by-decoration. --filters: every question has --grep, --author or --committer as well, which a graph and
+other parents have to go by. --names: every question looks for messages, as in `t5^{/2}`, or has --no-walk, --max-age and the like. Saved
+differences: compare.py replay.
 """
 import os
 import random
@@ -35,6 +36,7 @@ WAYS = ["direct", "index", "newest", ""]    # the last one leaves the choice to 
 MIDDLE = 0.1    # how often a search is to change its way while it goes on
 NAMES = False
 SIDES_ONLY = False
+FILTERS = 0.06  # how often a question has a filter for messages
 RANGES = 0.45   # how often a question is about `A...B` and its like
 PARENTS = []    # of the commits in the last repository, so that few names lead nowhere
 TAGS = []       # the names of its tags and other refs
@@ -61,6 +63,7 @@ def build(rng, root, git):
     # Mostly lines, or many branches beside each other, or merges with many parents, or histories that have nothing to do with each other.
     shape, lonely = pick(rng, [(6, ([1, 1, 1, 2, 2, 3], 0.04)), (1, ([1, 1, 1, 1, 1, 2], 0.02)), (1, ([1, 2, 2, 3, 4, 5, 7], 0.04)), (1, ([1, 1, 2], 0.3))])
     apart = rng.random() < 0.5   # the author's date is another one
+    encoded = rng.random() < 0.12   # what such a message says only git can tell
     for i in range(count):
         k = 0 if i == 0 or rng.random() < lonely else rng.choice(shape)
         parents = []
@@ -93,7 +96,7 @@ def build(rng, root, git):
         author = who if not apart else rng.choice([b"A <a@example.com> %d +0100\n" % max(0, when + rng.randrange(-9, 10)), b"A <a@example.com> %d +0000\n" % (START + rng.randrange(count)), b"A <a@example.com> %d +0000\n" % START]) \
             if rng.random() < 0.97 else rng.choice([b"A <a@example.com>\n", b"A a@example.com 5 +0000\n", b"A <a@example.com> 99999999999999999999999 +0000\n", b"A <a@example.com> 17e +0000\n", b"A <a@example.com> 1700000009\n"])
         commits.append(s.put(b"commit", b"tree " + s.tree(files).encode() + b"\n" + b"".join(b"parent " + commits[q].encode() + b"\n" for q in parents)
-                             + b"author " + author + b"committer " + who + b"\nm%d\n" % i + (b"\nmore\n\n  lines\n" if rng.random() < 0.1 else b"")))
+                             + b"author " + author + b"committer " + who + (b"encoding latin1\n" if encoded and rng.random() < 0.3 else b"") + b"\nm%d\n" % i + (b"\nmore\n\n  lines\n" if rng.random() < 0.1 else b"")))
     top = os.path.join(root, "r")
     for d in ("objects/info", "objects/pack", "refs/heads"):
         os.makedirs(os.path.join(top, d))
@@ -255,6 +258,12 @@ def question(rng, n, version=2098, ordered=False, odd=False):
         more += orders.sides(rng, ref)
         if "--ancestry-path" in more and rng.random() < 0.8 and not any(".." in r or r.startswith("^") or r == "--not" for r in revs):   # without that it is an error
             revs = revs + ["^" + ref()]
+    if FILTERS == 1 and rng.random() < 0.3:
+        # Under paths git looks for the parents to show at a certain moment, and with these it matters which one that is.
+        more = rng.choice([["--graph"], ["--graph"], ["--parents", "--topo-order"], ["--parents"]]) + ["--first-parent"] * (rng.random() < 0.7) + rng.choice([[], [], ["--full-history"], ["--date-order"], ["-n%d" % rng.randrange(1, 9)]])
+        limit = ["--"] + rng.choice(LIMITS)
+    if rng.random() < FILTERS:
+        more += orders.filters(rng)
     own = random.Random("names %r" % (more + revs + limit))
     if own.random() < (0.95 if NAMES else 0.06):   # what git reads to find a message counts as read when its walk begins
         digit = lambda: own.choice(["%d" % own.randrange(10), "%d$" % own.randrange(10), "%d%d" % (own.randrange(10), own.randrange(10)), "[%d-9]" % own.randrange(10), "!-%d" % own.randrange(10)])
@@ -316,7 +325,7 @@ def walk_seed(o, seed, deadline):
 
 
 def main():
-    global NAMES, RANGES, SIDES_ONLY
+    global NAMES, RANGES, SIDES_ONLY, FILTERS
     sys.argv.insert(1, "walks")
     if "--ranges" in sys.argv:
         sys.argv.remove("--ranges")
@@ -324,6 +333,9 @@ def main():
     if "--names" in sys.argv:
         sys.argv.remove("--names")
         NAMES = True
+    if "--filters" in sys.argv:
+        sys.argv.remove("--filters")
+        FILTERS = 1
     if "--sides" in sys.argv:
         sys.argv.remove("--sides")
         SIDES_ONLY = True

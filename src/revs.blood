@@ -17,7 +17,7 @@ pub fn Reader.point_at(mut r: Reader, st: Store, id: [u8; 20], flags: u8, name: 
 
 /// `add_parents_only`: adds the parents of a commit, or the one with the number `only`. False when it is no commit, or has no such parent.
 priv fn Reader.point_at_parents(mut r: Reader, st: Store, refs: Refs, place: Place, graph: [GraphLayer], word: str, flags: u8, only: u64, mut x: Named) -> bool
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let not = word.starts_with("^")
     let name: str = if not { word[1..].clone() } else { word.clone() }
     if name.is_empty() { return false }
@@ -38,7 +38,7 @@ priv fn Reader.point_at_parents(mut r: Reader, st: Store, refs: Refs, place: Pla
 /// revision, and has said nothing about it yet. `files`: nothing keeps paths and revisions apart, so a name must not be that of a file as well.
 /// `lenient`: after `--ignore-missing` a name that leads nowhere is fine.
 pub fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, place: Place, graph: [GraphLayer], word: str, flags: u8, files: bool, lenient: bool, mut x: Named) -> bool
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     if files && word == ".." { return false }
     let against = flags ^ (UNINTERESTING | BOTTOM)
     if (try word.find("..")) is .Ok(dots) { if r.name_sides(st, refs, place, graph, word, dots, flags, files, mut x)? { return true } }
@@ -61,7 +61,7 @@ pub fn Reader.name_tips(mut r: Reader, st: Store, refs: Refs, place: Place, grap
 
 /// `handle_dotdot`
 priv fn Reader.name_sides(mut r: Reader, st: Store, refs: Refs, place: Place, graph: [GraphLayer], word: str, dots: u64, flags: u8, files: bool, mut x: Named) -> bool
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let both = dots + 2 < word.len() && word.byte(dots + 2) == '.'
     let a: str = if dots == 0 { "HEAD" } else { word[0..dots].clone() }
     let b: str = word[(if both { dots + 3 } else { dots + 2 })..].clone()

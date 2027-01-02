@@ -159,12 +159,13 @@ pub fn Style.checks_signatures(s: Style) -> bool { s.signatures || std.bytes.fin
 /// Whether a commit has a mark in front of its id. A graph would draw it instead of its star.
 pub fn Style.has_marks(s: Style) -> bool { s.sides || s.pluses }
 
+/// Beside a graph the mark of a commit is the sign that stands for it there, and the plus of `--cherry-mark` is not shown. Answers whether the side is.
+pub fn Style.leave_marks_to_graph(mut s: Style) -> bool { let sides = s.sides; s.sides = false; s.pluses = false; sides }
+
 /// Whether git marks in colours what a filter has found: not in formats that pick single fields, nor in subjects.
 pub fn Style.shows_finds(s: Style) -> bool { s.colours.are_on() && !(s.kind is .User | .Oneline) }
 
-/// Whether it is known what a character is in this locale.
-pub fn Style.know_letters(mut s: Style, sure: bool, readings: PerlReadings) { if std.mem.take(mut s.finds) is .Some(f) { f.know_letters(sure, readings); s.finds = .Some(move f) } }
-/// The same for `Finds.know_faults`.
+/// See `Finds.know_faults`.
 pub fn Style.know_faults(mut s: Style, faults: u32) { if std.mem.take(mut s.finds) is .Some(f) { f.know_faults(faults); s.finds = .Some(move f) } }
 
 /// Whether names count as the mailmap has them, and whether notes are shown, which `--grep` searches as well then.
@@ -1056,10 +1057,11 @@ pub struct Printer {
     priv spare: std.bytes.Bytes
     /// Where the signature of the last commit stands, or would stand.
     priv sealed: u64
+    priv marks: FindScratch
 }
 
 pub fn Printer.new(now: i64) -> Printer {
-    Printer { now, shown: false, field: std.bytes.Bytes.new(), spare: std.bytes.Bytes.new(), sealed: 0 }
+    Printer { now, shown: false, field: std.bytes.Bytes.new(), spare: std.bytes.Bytes.new(), sealed: 0, marks: FindScratch.none() }
 }
 
 /// Appends the whole header of a commit, with what git puts between it and the one before.
@@ -1186,7 +1188,7 @@ priv fn Printer.named(mut p: Printer, f: Format, c: Commit, people: Mailmap, mut
         pretty_trim(mut out, base)
         return base
     }
-    pretty_push_body(mut out, msg, at, f)?
+    pretty_push_body(mut out, msg, at, f, mut p.marks)?
     pretty_trim(mut out, base)
     out.push_byte('\n')
     base
@@ -1255,7 +1257,7 @@ priv fn Printer.person(mut p: Printer, f: Format, what: str, people: Mailmap, li
     if f.finds is .Some(m) {
         let line = out.view_of()[from..].to_vec()
         out.truncate(from)
-        m.push(mut out, line, if what == "Author" { .Author } else { .Committer }, f.colours)?
+        m.push(mut p.marks, mut out, line, if what == "Author" { .Author } else { .Committer }, f.colours)?
     }
     out.push_byte('\n')
     if f.kind is .Medium {
@@ -1346,7 +1348,7 @@ priv fn pretty_skip_subject(msg: [u8], from: u64) -> u64 {
 }
 
 /// git's pp_remainder: the message, indented by four, with tabs as spaces.
-priv fn pretty_push_body(mut out: std.bytes.Bytes, msg: [u8], from: u64, f: Format) fails { NeedsGit } {
+priv fn pretty_push_body(mut out: std.bytes.Bytes, msg: [u8], from: u64, f: Format, mut marks: FindScratch) fails { NeedsGit } {
     let at = from
     while at < msg.len() {
         let end = std.bytes.find_byte(msg, at, msg.len(), '\n')
@@ -1354,14 +1356,14 @@ priv fn pretty_push_body(mut out: std.bytes.Bytes, msg: [u8], from: u64, f: Form
         // `from` is past the blank lines, so any blank one here ends a paragraph.
         if trimmed == at && f.kind is .Short { return }
         out.push_str("    ")
-        pretty_push_expanded(mut out, msg[at..trimmed], f)?
+        pretty_push_expanded(mut out, msg[at..trimmed], f, mut marks)?
         out.push_byte('\n')
         at = end + 1
     }
 }
 
 /// With blanks for its tabs, if they are wanted. git looks for what is to be marked between one and the next.
-priv fn pretty_push_expanded(mut out: std.bytes.Bytes, line: [u8], f: Format) fails { NeedsGit } {
+priv fn pretty_push_expanded(mut out: std.bytes.Bytes, line: [u8], f: Format, mut marks: FindScratch) fails { NeedsGit } {
     let tabs = f.tabs
     let at: u64 = 0
     while tabs > 0 {
@@ -1370,15 +1372,15 @@ priv fn pretty_push_expanded(mut out: std.bytes.Bytes, line: [u8], f: Format) fa
         // Text whose width is not known is left alone, with all that follows it.
         let width = pretty_strict_width(line[at..tab])
         if width < 0 { break }
-        f.push_marked(mut out, line[at..tab])?
+        f.push_marked(mut out, line[at..tab], mut marks)?
         for _ in 0..tabs - width.to_u64() % tabs { out.push_byte(' ') }
         at = tab + 1
     }
-    f.push_marked(mut out, line[at..])?
+    f.push_marked(mut out, line[at..], mut marks)?
 }
 
-priv fn Format.push_marked(f: Format, mut out: std.bytes.Bytes, text: [u8]) fails { NeedsGit } {
-    if f.finds is .Some(m) { m.push(mut out, text, .Message, f.colours)? } else { out.push_bytes(text) }
+priv fn Format.push_marked(f: Format, mut out: std.bytes.Bytes, text: [u8], mut marks: FindScratch) fails { NeedsGit } {
+    if f.finds is .Some(m) { m.push(mut marks, mut out, text, .Message, f.colours)? } else { out.push_bytes(text) }
 }
 
 /// Removes trailing spaces and line ends, back to `base` at most.

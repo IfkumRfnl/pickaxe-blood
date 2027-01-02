@@ -158,7 +158,7 @@ priv fn has_blank_part(s: str) -> bool {
 /// `peel_onion`: `v1.2^{tree}`, `v1.2^{}`, `main^{/text}`. Where that leads to nothing git reads the name once more, and may take all of it from an `@{` on
 /// for a date.
 priv fn Reader.peeled_object(mut r: Reader, st: Store, refs: Refs, place: Place, graph: [GraphLayer], name: str, mut x: Named) -> Option<[u8; 20]>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let n = name.len()
     let at = n - 1
     while at > 0 && !(name.byte(at) == '{' && name.byte(at - 1) == '^') { at -= 1 }
@@ -185,7 +185,7 @@ priv fn Reader.peeled_object(mut r: Reader, st: Store, refs: Refs, place: Place,
 
 /// `get_oid_1`: the object that a name without a path leads to.
 pub fn Reader.object_of(mut r: Reader, st: Store, refs: Refs, place: Place, graph: [GraphLayer], name: str, wanted: Wanted, mut x: Named) -> Option<[u8; 20]>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let n = name.len()
     let end = n
     while end > 0 && name.byte(end - 1) >= '0' && name.byte(end - 1) <= '9' { end -= 1 }
@@ -335,7 +335,7 @@ priv fn Reader.object_at(mut r: Reader, st: Store, id: [u8; 20], path: [u8]) -> 
 
 /// `get_oid_with_context`: the object that a word stands for, or nothing.
 pub fn Reader.meaning(mut r: Reader, st: Store, refs: Refs, place: Place, graph: [GraphLayer], name: str, wanted: Wanted, mut x: Named) -> Option<[u8; 20]>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     if name.is_empty() { fail Handoff { why: "a revision without a name" } }
     if r.object_of(st, refs, place, graph, name, wanted, mut x)? is .Some(id) { return .Some(id) }
     let .Some(at) = path_sign(name) else { return .None }

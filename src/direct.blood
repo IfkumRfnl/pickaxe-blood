@@ -360,7 +360,7 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
     let more = true
     let any = false
     // A graph has to know the next two commits.
-    let beyond: u64 = if o.draws { 2 } else { 0 }
+    let beyond: u64 = if o.draws { q.looks_ahead(1) } else { 0 }
     let before: u64 = 0
     let loose: u64 = 16
     // Where the last hit is that was wanted, plus one.
@@ -493,7 +493,10 @@ priv fn search_directly(q: Query, question: Question, style: Style, place: Place
             commits.close(mut walk, question, [i.to_u32() for i in std.num.max(q.skip, 0).to_u64()..walk.out.len()], std.u64.MAX, false)?
         }
         if o.children { if std.mem.replace(mut shower, .None) is .Some(s) { s.trail.name_kids(commits, walk, list); shower = .Some(move s) } }
-        if o.draws { if std.mem.replace(mut shower, .None) is .Some(s) { s.trail.follow(walk, list); shower = .Some(move s) } }
+        if o.draws {
+            commits.hear_lines(mut walk, .None)?
+            if std.mem.replace(mut shower, .None) is .Some(s) { s.trail.follow(walk, list); shower = .Some(move s) }
+        }
         if finder.show_some(mut commits.files, mut index, st, q, place, question.scope, batch, workers, mut shower, mut r, mut sink, mut hits, mut watch)? {
             if o.edge { if shower is .Some(s) { if s.last != NONE { last = .Some(places[s.last.to_u64()] + 1) } } }
             break

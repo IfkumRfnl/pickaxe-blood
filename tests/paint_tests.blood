@@ -91,3 +91,44 @@ test "-M: how alike two files have to be" {
         if x.0 != "12.5%" { assert s.alike == x.1 }
     }
 }
+
+/// Files that went into another order by these patterns, by their names and with their letters.
+priv fn sorted_by(patterns: [str], files: [str]) -> str {
+    let s = Sheet.new()
+    let (none, one): ([u8; 20], [u8; 20]) = ([0; 20], [1; 20])
+    for f in files { s.add(f, 0, none, 0o100644, one) }
+    FileOrder { patterns: [std.bytes.of_str(p) for p in patterns] }.line_up(mut s)
+    std.text.join([lossy(s.name(x)) for x in s.rows], " ")
+}
+
+test "-O: a file goes where the first pattern stands that fits it or a folder that it is in" {
+    let files = ["a.c", "b.h", "doc/a.h", "doc/sub/x", "src/z.c"]
+    assert sorted_by(["*.h", "src"], files) == "b.h doc/a.h src/z.c a.c doc/sub/x"
+    // A star crosses folders, and a folder is named without a slash behind it.
+    assert sorted_by(["d*x", "doc/", "*.c"], files) == "doc/sub/x a.c src/z.c b.h doc/a.h"
+    assert sorted_by(["doc/sub", "nothing", "b.h\\r"], files) == "doc/sub/x a.c b.h doc/a.h src/z.c"
+}
+
+test "--diff-filter with a star: one file that fits brings all others along" {
+    let c = Config.parse(b"")
+    c.version = 2_098
+    let cases: [(str, u8, bool, bool); 6] = [("A*", 'A', true, true), ("A*", 'M', false, true), ("A", 'M', false, false), ("*", 'A', false, true), ("a*", 'M', false, true), ("*Ma", 'M', true, true)]
+    for x in cases {
+        let s = Shape.new(c)?
+        assert s.option("--diff-filter=${x.0}")
+        s.settle()?
+        assert s.takes(x.1) == x.2 && s.takes_guests() == x.3 && s.picks()
+    }
+    // A hit is blank when all its files have only come along.
+    let p = Painted.new()
+    assert p.is_blank()
+    let guest = Painted.new()
+    guest.files = 2
+    guest.guests = 2
+    p.join(move guest)
+    assert p.is_blank() && p.files == 2
+    let fit = Painted.new()
+    fit.files = 1
+    p.join(move fit)
+    assert !p.is_blank() && p.files == 3
+}

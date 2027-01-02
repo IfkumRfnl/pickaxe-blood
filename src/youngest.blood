@@ -34,7 +34,7 @@ pub fn byword_regex(pattern: str, sizes: Sizes) -> Regex needs { std.sys.Env } f
 }
 
 /// The first commit, from `starts` on, whose message fits. All that git has read to find it goes to `x.passed`.
-pub fn youngest_with(st: Store, graph: [GraphLayer], starts: [u8], text: str, mut x: Named) -> Option<[u8; 20]> needs { std.sys.Fs, std.sys.Env, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
+pub fn youngest_with(st: Store, graph: [GraphLayer], starts: [u8], text: str, mut x: Named) -> Option<[u8; 20]> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Poll, std.tasks.Tasks } fails { Handoff } {
     let .Some((pattern, wanted)) = read_byword(text) else { return .None }
     let re = byword_regex(pattern, st.sizes)?
     let all = PathSpec.none()

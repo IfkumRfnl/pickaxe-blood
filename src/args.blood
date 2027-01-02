@@ -82,6 +82,10 @@ pub struct Query {
     /// itself knows as well.
     git_drops: bool = false
     by_letter: bool = false
+    /// Whether it could if it had to print them.
+    may_drop: bool = false
+    /// What a filter has found in the messages is marked in colours.
+    marks: bool = false
     /// git prints the hits as well, but because of `diff.colorMoved`: it is given a few of them at a time, as they are found.
     git_colours: bool = false
     /// The arguments without everything that chooses commits, for that same purpose.
@@ -90,6 +94,8 @@ pub struct Query {
     dashdash: bool = false
     /// `--graph`
     drawing: DrawingAsked = DrawingAsked {}
+    /// `--line-prefix`
+    margin: str = ""
     /// `-g`: the entries of reflogs, and not a history.
     logs: bool = false
     /// Only what stands behind the last `-g` names a reflog. git goes by nothing that came before it.
@@ -167,13 +173,13 @@ priv fn git_can_finish(a: str) -> bool {
 priv fn asks_for_copies(a: str) -> bool { a.starts_with("-C") || a.starts_with("--find-copies") }
 
 /// Those of them that only say what is shown of a hit. All others may make git drop some: `-M` and `-U` change which files are pairs and which
-/// lines of theirs differ, and a `*` in `--diff-filter` lets one file decide about all.
+/// lines of theirs differ.
 priv fn only_shows(a: str) -> bool {
     for exact in ["-p", "-u", "--patch", "--stat", "--shortstat", "--numstat", "--summary", "--compact-summary", "--name-only", "--name-status", "--raw", "--patch-with-stat", "--patch-with-raw", "-s", "--no-patch",
-        "--binary", "-W", "--function-context", "--no-prefix", "--default-prefix", "--full-index", "--no-full-index", "--minimal", "--patience", "--histogram", "--indent-heuristic", "--no-indent-heuristic", "--no-ext-diff"] {
+        "--binary", "-D", "--irreversible-delete", "-W", "--function-context", "--no-prefix", "--default-prefix", "--full-index", "--no-full-index", "--minimal", "--patience", "--histogram", "--indent-heuristic", "--no-indent-heuristic", "--no-ext-diff"] {
         if a == exact { return true }
     }
-    for start in ["--dirstat", "--stat=", "--stat-", "--diff-algorithm=", "--src-prefix=", "--dst-prefix=", "--ws-error-highlight=", "--inter-hunk-context="] { if a.starts_with(start) { return true } }
+    for start in ["-O", "--dirstat", "--stat=", "--stat-", "--diff-algorithm=", "--src-prefix=", "--dst-prefix=", "--ws-error-highlight=", "--inter-hunk-context="] { if a.starts_with(start) { return true } }
     is_about_words(a)
 }
 
@@ -268,6 +274,8 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
         else if a == "--textconv" { choosing = false; q.textconv = true }
         else if a == "-r" { choosing = false }
         else if q.names_refs(args, mut i, mut now)? {}
+        // No git prints beside this one then.
+        else if long_value(args, mut i, "--line-prefix")? is .Some(v) { q.margin = v }
         else if a == "--left-only" { q.walk.left_only = true }
         else if a == "--right-only" { q.walk.right_only = true }
         else if a == "--cherry-pick" { picks = true }
@@ -325,10 +333,10 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
                 i += 1
                 if i >= args.len() || args[i].starts_with("-") { fail Handoff { why: "$a needs a value" } }
                 one = "$a=${args[i]}"
-            } else if a == "--diff-merges" || a == "-I" || a == "--ignore-matching-lines" || a.starts_with("--output-indicator-") && !a.contains("=") {
+            } else if a == "-O" || a == "--diff-merges" || a == "-I" || a == "--ignore-matching-lines" || a.starts_with("--output-indicator-") && !a.contains("=") {
                 i += 1
                 if i >= args.len() || args[i].starts_with("-") { fail Handoff { why: "$a needs a value" } }
-                one = if a == "-I" { "-I${args[i]}" } else { "$a=${args[i]}" }
+                one = if a == "-I" || a == "-O" { "$a${args[i]}" } else { "$a=${args[i]}" }
             }
             let taken = try { style.option(one)? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }
             if !taken {
@@ -354,7 +362,7 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     q.walk.sources = style.asks_source()
     q.walk.backwards = q.reverse
     q.walk.skips = q.skip > 0
-    if q.drawing.on && style.has_marks() { fail Handoff { why: "a graph with other marks" } }
+    if q.drawing.on { q.drawing.sided = style.leave_marks_to_graph() }
     q.shape.colours = style.colours.clone()
     q.shape.nul = style.nul
     q.merges = merges.settle(q.walk.first_parent)
@@ -370,28 +378,46 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     if q.shape.harder && q.shape.more.relative { fail Handoff { why: "copies of any file with --relative" } }
     q.wish.fold = q.fold
     // git marks in colours what it has found there. Otherwise it need not look again.
-    if !q.wish.is_empty() && style.shows_finds() {
-        style.finds = q.wish.finds()
-        for a in q.wish.args { q.show_args.push(a.clone()) }
-        if style.finds is .None && q.git_does.is_empty() { q.git_does = q.wish.args[0].clone() }
-    }
+    q.marks = !q.wish.is_empty() && style.shows_finds()
+    if q.marks { for a in q.wish.args { q.show_args.push(a.clone()) } }
     // git takes a merge that is the same as one parent for a commit with that parent alone, and with these options it shows it all the same.
     if (q.full_diff || q.shape.more.says) && (q.walk.sparse || q.walk.pulls) { fail Handoff { why: "merges that git has simplified are looked into" } }
     // There git comes to parents that it knows no name for. A graph has an order of its own.
     if q.walk.sources && q.walk.first_parent && (q.walk.order != .Dates || q.drawing.on) { fail Handoff { why: "the names from which commits are reached by first parents in another order" } }
     // Then the last commit that git looks at decides, and with these options whatever it has seen before that.
-    if q.shape.more.says && (q.merges.is_wide() || !q.git_does.is_empty() || !q.wish.is_empty() || q.shape.picks() || q.shape.goes_by_content() || q.shape.more.external) { fail Handoff { why: "--exit-code together with an option that may drop hits" } }
+    if q.shape.more.says && (q.merges.is_wide() || !q.git_does.is_empty() || q.shape.picks() || q.shape.goes_by_content() || q.shape.more.external) { fail Handoff { why: "--exit-code together with an option that may drop hits" } }
     q.git_colours = q.git_does.is_empty() && q.shape.patch && q.shape.moved && q.shape.words == .None && style.colours.are_on()
     // Of these git may leave some out, so it has to count them as well.
     if q.git_colours && q.shape.picks() { q.git_colours = false; q.git_does = "colours for moved lines" }
     // Whatever git is to print, it looks at the files of each commit once more by its own rules.
-    q.by_letter = !drops && q.shape.picks() && !q.git_does.is_empty()
-    q.git_drops = (drops || q.by_letter) && !q.git_does.is_empty()
+    q.may_drop = drops
+    q.weigh_drops()
     if q.pickaxe_regex && q.look == .Lines { fail Handoff { why: "-G and --pickaxe-regex are both given" } }
     if q.logs { q.refuse_beside_logs(style)? }
     q.settle_lines()?
     if q.lines.len() > 0 && style.checks_signatures() { fail Handoff { why: "-L together with a signature" } }
     q
+}
+
+priv fn Query.weigh_drops(mut q: Query) {
+    q.by_letter = !q.may_drop && q.shape.picks() && !q.git_does.is_empty()
+    q.git_drops = (q.may_drop || q.by_letter) && !q.git_does.is_empty()
+}
+
+/// Makes ready what a filter marks in colours, once the settings are known. Where only git can tell what that is, it prints the hits.
+pub fn Query.settle_marks(mut q: Query, mut style: Style, config: Config, sizes: Sizes) needs { std.sys.Env } fails { Handoff } {
+    if !q.marks { return }
+    let sure = match head_locale().0 { .Unknown => false, .Mac => is_utf8_or_bytes(locale_name()), _ => true }
+    match try q.wish.finds(q.wish.syntax_in(config)?, sure, sizes) {
+        .Ok(f) => { style.finds = .Some(move f) },
+        .Err(e) => {
+            if !q.git_does.is_empty() { return }
+            q.git_does = e.why.clone()
+            q.git_colours = false
+            q.weigh_drops()
+            if q.logs { q.refuse_beside_logs(style)? }
+        },
+    }
 }
 
 /// What does not go together with `-g`, or only git knows what comes of it.

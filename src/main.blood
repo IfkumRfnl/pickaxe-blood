@@ -229,7 +229,9 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
     shape.more.here = repo.prefix.clone()
     if std.sys.Env.var("GIT_EXTERNAL_DIFF") is .Some(_) { shape.more.programs = true }
     let q = Query.parse(args[i..], mut style, move shape)?
-    if style.finds is .Some(_) { style.know_letters(match head_locale().0 { .Unknown => false, .Mac => is_utf8_or_bytes(locale_name()), _ => true }, perl_readings()) }
+    let sizes = Sizes.read()
+    q.settle_marks(mut style, config, sizes)?
+    q.shape.read_order(full, repo.work_tree, config)?
     if style.checks_signatures() {
         if screen is .Some(s) { sink.joined = s.joins_errors() is .Some(_); sink.bare = s.is_bare() } else { sink.joined = shares_stderr(config)? }
     }
@@ -250,7 +252,6 @@ priv fn search(args: [str], fresh_index: bool, mut sink: Sink, screen: Option<vi
     let dirs = object_dirs(place.repo)?
     // An index knows commits by what they say, and where a shallow clone ends they say too much.
     let store = IndexFiles.new(if place.repo.has("shallow") { "" } else { home }, place.repo, scribe)
-    let sizes = Sizes.read()
     let maps = Vec.new_linear<std.ReadMap>()
     let names: Vec<str> = []
     let from: Vec<u64> = []
