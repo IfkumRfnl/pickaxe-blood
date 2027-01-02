@@ -196,7 +196,8 @@ for (const dir of argv.map((d) => path.resolve(d))) {
   const rows = [];
   const name = dir === process.cwd() ? path.basename(process.cwd()) : path.basename(dir);
   for (const look of looks) for (const word of words) for (const form of formsOf(`-${look}${x[word]}`, x)) {
-    const label = form.join(" ");
+    // That file has another name each time, and what has been measured is known by this.
+    const label = form.join(" ").replace(order, "ORDER");
     if (!only.test(label) || done.has(`${name} ${label}`)) continue;
     if (Date.now() - began > seconds * 1000) { left++; continue; }
     const times = {};
