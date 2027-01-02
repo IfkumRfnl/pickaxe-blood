@@ -522,6 +522,20 @@ pub fn Regex.find(re: Regex, mut scratch: RegexScratch, data: [u8], from: u64, n
     rx_first_match(re, mut scratch, data, from, not_bol)
 }
 
+/// The same in a part of a line, for a mark: where the locale is not known for certain, what all that it may be agree on.
+pub fn Regex.find_mark(re: Regex, mut scratch: RegexScratch, data: [u8], from: u64) -> RegexMatch {
+    let unsure = RegexMatch { verdict: .Unsure, start: data.len(), end: data.len() }
+    let line = data[from..]
+    if !rx_is_odd(re, line) { return rx_first_match(re, mut scratch, data, from, from > 0) }
+    if re.facts.odd_case && rx_odd_case(line, 0, line.len()) < line.len() { return unsure }
+    if re.facts.wary_of_nul && (re.icase || std.bytes.find_byte(line, 0, line.len(), 0) < line.len() || (try std.text.from_utf8_slice(line)) is .Err(_)) { return unsure }
+    if re.doubt == .Letters && !re.facts.ctype_matters && !line.any({ b => b == 0xdd || b == 0xfd }) { return rx_first_match(re, mut scratch, data, from, from > 0) }
+    if re.twin.len() == 0 { return unsure }
+    let as_text = rx_first_match(re, mut scratch, data, from, from > 0)
+    if scratch.twin.is_empty() { scratch.twin.push(re.twin[0].scratch()) }
+    if rx_first_match(re.twin[0], mut scratch.twin[0], data, from, from > 0) == as_text { as_text } else { unsure }
+}
+
 priv fn rx_first_match(re: Regex, mut scratch: RegexScratch, data: [u8], from: u64, not_bol: bool) -> RegexMatch {
     let n = data.len()
     let none = RegexMatch { verdict: .No, start: n, end: n }

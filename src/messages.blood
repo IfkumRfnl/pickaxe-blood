@@ -112,7 +112,7 @@ pub struct Sieve {
 pub struct SieveScratch { priv regexes: Vec<RegexScratch>, priv perls: Vec<PerlScratch>, priv buffer: Vec<u8>, priv found: Vec<RegexVerdict> }
 
 /// Whether git's `is_fixed` takes a character for one that means itself.
-priv fn is_special(c: u8) -> bool { pretty_among(b"$()*+.?[\\^{|", c) }
+pub fn is_special(c: u8) -> bool { pretty_among(b"$()*+.?[\\^{|", c) }
 
 /// A text as a pattern of the extended syntax.
 priv fn as_pattern(text: [u8]) -> Vec<u8> {
@@ -132,6 +132,13 @@ priv fn is_plain_basic(p: [u8]) -> bool {
     true
 }
 
+/// A pattern for git's own library. `literal`: it has no operators.
+pub fn posix_filter(text: [u8], fold: bool, basic: bool, literal: bool, sizes: Sizes) -> Regex needs { std.sys.Env } fails { Handoff } {
+    if literal { return regex_for_locale(as_pattern(text), fold, false, true, sizes)? }
+    if basic && std.os.target() is .MacOs && !is_plain_basic(text) { fail Handoff { why: "a basic pattern on macOS" } }
+    regex_for_locale(text, fold, basic, false, sizes)?
+}
+
 /// Compiles one of the patterns as git would, or says why only git can.
 pub fn Sieve.seek(mut s: Sieve, field: Field, text: [u8], syntax: Syntax, fold: bool, sizes: Sizes) needs { std.sys.Env } fails { Handoff } {
     if std.bytes.find_byte(text, 0, text.len(), '\n') < text.len() { fail Handoff { why: "a pattern of several lines" } }
@@ -144,9 +151,7 @@ pub fn Sieve.seek(mut s: Sieve, field: Field, text: [u8], syntax: Syntax, fold: 
         s.perls.push(move p)
         return
     }
-    let basic = !literal && syntax == .Basic
-    if basic && std.os.target() is .MacOs && !is_plain_basic(text) { fail Handoff { why: "a basic pattern on macOS" } }
-    let re = regex_for_locale(if literal { as_pattern(text) } else { text.to_vec() }, fold, basic, literal, sizes)?
+    let re = posix_filter(text, fold, syntax == .Basic, literal, sizes)?
     s.sought.push(Sought { field, at: s.regexes.len(), perl: false, folds: fold && literal })
     s.regexes.push(move re)
 }
@@ -158,7 +163,7 @@ pub fn perl_readings() -> PerlReadings needs { std.sys.Env } {
 }
 
 /// How patterns are to be read, by the options or else by the settings.
-priv fn Wish.syntax_in(w: Wish, c: Config) -> Syntax fails { Handoff } {
+pub fn Wish.syntax_in(w: Wish, c: Config) -> Syntax fails { Handoff } {
     if w.syntax != .Usual { return w.syntax }
     let named = c.get("grep.patterntype") ?? "default"
     if named == "basic" { .Basic } else if named == "extended" { .Extended } else if named == "fixed" { .Fixed } else if named == "perl" { .Perl }

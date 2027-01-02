@@ -78,6 +78,10 @@ pub struct Query {
     /// itself knows as well.
     git_drops: bool = false
     by_letter: bool = false
+    /// Whether it could if it had to print them.
+    may_drop: bool = false
+    /// What a filter has found in the messages is marked in colours.
+    marks: bool = false
     /// git prints the hits as well, but because of `diff.colorMoved`: it is given a few of them at a time, as they are found.
     git_colours: bool = false
     /// The arguments without everything that chooses commits, for that same purpose.
@@ -294,11 +298,8 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     if q.shape.harder && q.shape.more.relative { fail Handoff { why: "copies of any file with --relative" } }
     q.wish.fold = q.fold
     // git marks in colours what it has found there. Otherwise it need not look again.
-    if !q.wish.is_empty() && style.shows_finds() {
-        style.finds = q.wish.finds()
-        for a in q.wish.args { q.show_args.push(a.clone()) }
-        if style.finds is .None && q.git_does.is_empty() { q.git_does = q.wish.args[0].clone() }
-    }
+    q.marks = !q.wish.is_empty() && style.shows_finds()
+    if q.marks { for a in q.wish.args { q.show_args.push(a.clone()) } }
     // git takes a merge that is the same as one parent for a commit with that parent alone, and with these options it shows it all the same.
     if (q.full_diff || q.shape.more.says) && (q.walk.sparse || q.walk.pulls) { fail Handoff { why: "merges that git has simplified are looked into" } }
     // There git comes to parents that it knows no name for. A graph has an order of its own.
@@ -309,13 +310,34 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
     // Of these git may leave some out, so it has to count them as well.
     if q.git_colours && q.shape.picks() { q.git_colours = false; q.git_does = "colours for moved lines" }
     // Whatever git is to print, it looks at the files of each commit once more by its own rules.
-    q.by_letter = !drops && q.shape.picks() && !q.git_does.is_empty()
-    q.git_drops = (drops || q.by_letter) && !q.git_does.is_empty()
+    q.may_drop = drops
+    q.weigh_drops()
     if q.pickaxe_regex && q.look == .Lines { fail Handoff { why: "-G and --pickaxe-regex are both given" } }
     if q.logs { q.refuse_beside_logs(style)? }
     q.settle_lines()?
     if q.lines.len() > 0 && style.checks_signatures() { fail Handoff { why: "-L together with a signature" } }
     q
+}
+
+priv fn Query.weigh_drops(mut q: Query) {
+    q.by_letter = !q.may_drop && q.shape.picks() && !q.git_does.is_empty()
+    q.git_drops = (q.may_drop || q.by_letter) && !q.git_does.is_empty()
+}
+
+/// Makes ready what a filter marks in colours, once the settings are known. Where only git can tell what that is, it prints the hits.
+pub fn Query.settle_marks(mut q: Query, mut style: Style, config: Config, sizes: Sizes) needs { std.sys.Env } fails { Handoff } {
+    if !q.marks { return }
+    let sure = match head_locale().0 { .Unknown => false, .Mac => is_utf8_or_bytes(locale_name()), _ => true }
+    match try q.wish.finds(q.wish.syntax_in(config)?, sure, sizes) {
+        .Ok(f) => { style.finds = .Some(move f) },
+        .Err(e) => {
+            if !q.git_does.is_empty() { return }
+            q.git_does = e.why.clone()
+            q.git_colours = false
+            q.weigh_drops()
+            if q.logs { q.refuse_beside_logs(style)? }
+        },
+    }
 }
 
 /// What does not go together with `-g`, or only git knows what comes of it.
