@@ -110,7 +110,8 @@ def letters(rng):
 
 
 def margin(rng):
-    return [b"--line-prefix=" + rng.choice([b"> ", b"XX", b"|", b"    ", b"", b"\t", b"\xc3\xbc", b"%s", b"-"])]
+    """What stands in front of each line, and often a graph behind that."""
+    return [b"--line-prefix=" + rng.choice([b"> ", b"> ", b"XX", b"|", b"    ", b"", b"\t", b"\xc3\xbc", b"%s", b"-"])] + [b"--graph"] * (rng.random() < 0.35)
 
 
 # What changes the look of those, each with its own chance. FUZZ_FILING=10 makes those about the order of files and the like ten times as many.
