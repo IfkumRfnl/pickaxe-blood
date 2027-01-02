@@ -820,7 +820,7 @@ pub fn Finder.new(q: Query, place: Place, move records: Records, near: u64, size
             options: JudgeOptions {
                 lines: q.look == .Lines, as_text: q.as_text, renames: !loose && pairs, git_renames: loose || pairs, copies, harder: q.shape.harder, rename_limit: if q.shape.most is .Some(n) { n } else { place.config.rename_limit()? }, alike: q.shape.alike, trims: q.shape.hunks.context == 0, crowd: sizes.crowd, inside: [], attrs: .None, loose, turned: q.shape.more.turned, merges: q.merges,
                 // One that moved has come and gone. With --pickaxe-all it is enough that another file is a hit.
-                came: q.shape.all || q.shape.takes(if q.shape.more.turned { 'D' } else { 'A' }) || q.shape.takes('R') || q.shape.takes('C'), went: q.shape.all || q.shape.takes(if q.shape.more.turned { 'A' } else { 'D' }) || q.shape.takes('R'), stayed: q.shape.all || q.shape.takes('M') || q.shape.takes('T'),
+                came: q.shape.all || q.shape.takes_guests() || q.shape.takes(if q.shape.more.turned { 'D' } else { 'A' }) || q.shape.takes('R') || q.shape.takes('C'), went: q.shape.all || q.shape.takes_guests() || q.shape.takes(if q.shape.more.turned { 'A' } else { 'D' }) || q.shape.takes('R'), stayed: q.shape.all || q.shape.takes_guests() || q.shape.takes('M') || q.shape.takes('T'),
             },
             converted: Converted.new(), has_texts: false, silent: Set.new(), config: place.config.clone(),
         },
@@ -2152,7 +2152,7 @@ priv fn Shower.short_of(mut s: Shower, st: Store, id: [u8]) -> u64 needs { std.s
 /// Has git print a few commits in a row that cannot be printed here as it would.
 priv fn Shower.show_foreign(mut s: Shower, q: Query, place: Place, h: History, commits: [u32], why: str, mut sink: Sink) needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Handoff } {
     // The file may have had another name by then. And without `-g` git knows nothing of a reflog.
-    if q.walk.kin || q.follows || q.logs || q.lines.len() > 0 || (q.walk.edge && commits.any({ c => s.trail.edge.contains(c) })) { fail Handoff { why: why.clone() } }
+    if q.walk.kin || !q.margin.is_empty() || q.follows || q.logs || q.lines.len() > 0 || (q.walk.edge && commits.any({ c => s.trail.edge.contains(c) })) { fail Handoff { why: why.clone() } }
     if s.flags.len() > 0 || s.format.pluses || s.sources.len() > 0 { for a in q.show_args { if tells_the_way(a) { fail Handoff { why: "a format asks how a commit was reached" } } } }
     let args: Vec<str> = ["log", "--no-walk=unsorted", "--stdin"]
     for a in q.show_args { args.push(a.clone()) }
@@ -2227,6 +2227,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
     let foreign: Vec<u32> = []
     let why_foreign = ""
     let table = std.bytes.Bytes.new()
+    let woven = q.walk.draws || !q.margin.is_empty()
     for n in 0..hits.len() {
         let c = hits[n]
         if q.max_count >= 0 && !q.reverse && s.shown >= q.max_count { break }
@@ -2241,7 +2242,7 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             let p = painted[n]
             if p.why == HALTED { fail Handoff { why: HALTED } }
             why_foreign = if p.why.is_empty() && p.files == 0 && !p.bare { "a hit without a file" } else { p.why.clone() }
-            if why_foreign.is_empty() && q.shape.stat && !q.walk.draws { why_foreign = try { p.stats.print(q.shape, s.columns, mut table)?; for o in p.others { let own = std.bytes.Bytes.new(); o.stats.print(q.shape, s.columns, mut own)? }; "" } catch { NeedsGit { why } => why.clone() } }
+            if why_foreign.is_empty() && q.shape.stat && !woven { why_foreign = try { p.stats.print(q.shape, s.columns, mut table)?; for o in p.others { let own = std.bytes.Bytes.new(); o.stats.print(q.shape, s.columns, mut own)? }; "" } catch { NeedsGit { why } => why.clone() } }
             if !why_foreign.is_empty() { foreign.push(c); continue }
         }
         if foreign.len() > 0 { s.show_foreign(q, place, h, foreign, "git did not show a commit", mut sink)?; foreign.clear() }
@@ -2299,10 +2300,9 @@ priv fn Shower.show(mut s: Shower, q: Query, place: Place, st: Store, h: History
             joined: n < painted.len() && painted[n].bare && q.shape.shows(), source: if k < s.sources.len() && s.sources[k] != NONE { s.names[s.sources[k].to_u64()] } else { "" },
             seals, entry: if k < s.entries.len() { .Some(s.entries[k].line()) } else { .None },
         }
-        if q.walk.draws {
+        if woven {
             let text = std.bytes.Bytes.new()
-            let row = s.trail.row_of[k]
-            s.trail.drawing.reach(s.trail.rows, row.to_u64(), if q.max_count < 0 || q.walk.edge { -1 } else { q.max_count - s.shown })
+            if q.walk.draws { s.trail.drawing.reach(s.trail.rows, s.trail.row_of[k].to_u64(), if q.max_count < 0 || q.walk.edge { -1 } else { q.max_count - s.shown }) }
             let first = s.shown == 1
             let cut = try { s.printer.bare(s.format, one, s.people, mut text)? } catch { NeedsGit { why } => fail Handoff { why } }
             let signature: [u8] = nobody

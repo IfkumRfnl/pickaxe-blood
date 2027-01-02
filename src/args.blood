@@ -90,6 +90,8 @@ pub struct Query {
     dashdash: bool = false
     /// `--graph`
     drawing: DrawingAsked = DrawingAsked {}
+    /// `--line-prefix`
+    margin: str = ""
     /// `-g`: the entries of reflogs, and not a history.
     logs: bool = false
     /// Only what stands behind the last `-g` names a reflog. git goes by nothing that came before it.
@@ -139,13 +141,13 @@ priv fn git_can_finish(a: str) -> bool {
 priv fn asks_for_copies(a: str) -> bool { a.starts_with("-C") || a.starts_with("--find-copies") }
 
 /// Those of them that only say what is shown of a hit. All others may make git drop some: `-M` and `-U` change which files are pairs and which
-/// lines of theirs differ, and a `*` in `--diff-filter` lets one file decide about all.
+/// lines of theirs differ.
 priv fn only_shows(a: str) -> bool {
     for exact in ["-p", "-u", "--patch", "--stat", "--shortstat", "--numstat", "--summary", "--compact-summary", "--name-only", "--name-status", "--raw", "--patch-with-stat", "--patch-with-raw", "-s", "--no-patch",
-        "--binary", "-W", "--function-context", "--no-prefix", "--default-prefix", "--full-index", "--no-full-index", "--minimal", "--patience", "--histogram", "--indent-heuristic", "--no-indent-heuristic", "--no-ext-diff"] {
+        "--binary", "-D", "--irreversible-delete", "-W", "--function-context", "--no-prefix", "--default-prefix", "--full-index", "--no-full-index", "--minimal", "--patience", "--histogram", "--indent-heuristic", "--no-indent-heuristic", "--no-ext-diff"] {
         if a == exact { return true }
     }
-    for start in ["--dirstat", "--stat=", "--stat-", "--diff-algorithm=", "--src-prefix=", "--dst-prefix=", "--ws-error-highlight=", "--inter-hunk-context="] { if a.starts_with(start) { return true } }
+    for start in ["-O", "--dirstat", "--stat=", "--stat-", "--diff-algorithm=", "--src-prefix=", "--dst-prefix=", "--ws-error-highlight=", "--inter-hunk-context="] { if a.starts_with(start) { return true } }
     is_about_words(a)
 }
 
@@ -208,6 +210,8 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
         else if a.starts_with("--tags=") { q.revs.push(RevArg { kind: .Tags, text: ref_pattern("refs/tags/", a[7..].clone()), negated, except: std.mem.take(mut except) }) }
         else if a.starts_with("--remotes=") { q.revs.push(RevArg { kind: .Remotes, text: ref_pattern("refs/remotes/", a[10..].clone()), negated, except: std.mem.take(mut except) }) }
         else if long_value(args, mut i, "--exclude")? is .Some(v) { except.push(v) }
+        // No git prints beside this one then.
+        else if long_value(args, mut i, "--line-prefix")? is .Some(v) { q.margin = v }
         else if a == "--not" { negated = !negated }
         else if a == "--left-only" { q.walk.left_only = true }
         else if a == "--right-only" { q.walk.right_only = true }
@@ -253,10 +257,10 @@ pub fn Query.parse(args: [str], mut style: Style, move shape: Shape) -> Query fa
                 i += 1
                 if i >= args.len() || args[i].starts_with("-") { fail Handoff { why: "$a needs a value" } }
                 one = "$a=${args[i]}"
-            } else if a == "--diff-merges" || a == "-I" || a == "--ignore-matching-lines" || a.starts_with("--output-indicator-") && !a.contains("=") {
+            } else if a == "-O" || a == "--diff-merges" || a == "-I" || a == "--ignore-matching-lines" || a.starts_with("--output-indicator-") && !a.contains("=") {
                 i += 1
                 if i >= args.len() || args[i].starts_with("-") { fail Handoff { why: "$a needs a value" } }
-                one = if a == "-I" { "-I${args[i]}" } else { "$a=${args[i]}" }
+                one = if a == "-I" || a == "-O" { "$a${args[i]}" } else { "$a=${args[i]}" }
             }
             let taken = try { style.option(one)? } catch { Unsupported { what } => fail Handoff { why: "$what is not done here" } }
             if !taken {
