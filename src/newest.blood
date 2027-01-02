@@ -299,7 +299,7 @@ priv fn Newest.listen(mut l: Newest, crew: Option<view Crew>) -> bool needs { st
 /// What git takes to read a message, in nanoseconds.
 priv const GIT_READS: u64 = 12_000
 
-/// How many commits to wait for before git is asked again. To start it takes as long as to read hundreds of messages, or thousands of them on
+/// How many commits to wait for before git is asked again. To start it takes as long as to read more than a hundred messages, or a thousand on
 /// Windows. So the next time it is for as many as take as long as `all` until now, of which it was `waited` for git. `heard`: how many there were,
 /// and `asked`: those of them that git has read.
 priv fn next_question(all: u64, waited: u64, heard: u64, asked: u64) -> u64 { std.num.min(all * heard / (all.saturating_sub(waited) + asked * GIT_READS + 1), 16_384) }

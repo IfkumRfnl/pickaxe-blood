@@ -523,11 +523,12 @@ static int check(const char *cases, const char *answers)
 		while (count--) {
 			uint32_t m, from;
 			char *text;
-			int k, part, asks = m < 16;
+			int k, part, asks;
 			Answer theirs[3][3][ENDS], mine[3][3];
 			get(f, &m, 4); get(f, &from, 4);
 			text = malloc(m + 1);
 			get(f, text, m);
+			asks = m < 16;
 			if (!ours) { free(text); continue; }
 			for (k = 0; k < 9; k++) {
 				Answer *a = &mine[k / 3][k % 3];
